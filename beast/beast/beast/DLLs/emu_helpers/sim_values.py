@@ -1,0 +1,141 @@
+import random
+
+class emulationSimulationValues:
+    def __init__(self):
+        # Values Not From Config
+        self.availMem = 0x25000000
+        self.lastErrorCode = 0x0
+        self.nextProcessID = 421
+        self.nextThreadID = 200
+        self.processIDs = [] # Figure Out How To Track ProcessIDs
+        self.threadIDs = []
+        self.processTable = {}
+        self.pIDProcessDict ={}
+        self.nameProcessDict = {}
+        self.currentProcess = 0x22
+        self.currentThread = 0x109
+
+
+        # Values From Config
+        self.user_name = "administrator"
+        self.computer_name = "Desktop-SHAREM"
+        self.temp_file_prefix = "SHAREM"
+        self.default_registry_value = "(SHAREM Default Value)"
+        self.computer_ip_address = "192.168.1.111"
+        self.timezone = "UTC"
+        self.system_time_since_epoch = 0
+        self.system_uptime_minutes = 60
+        self.clipboard_data = "https://sharem.com/login/#"
+        self.users = ["administrator"]
+        self.drive_letter = "C:"
+        self.start_directory = "C:\\users\\adminitsrator\\desktop"
+
+    def getNextPID(self, pid: int = 0):
+        if pid == 0:
+            id = self.nextProcessID
+            self.nextProcessID += 8
+        else:
+            id = pid
+        self.processIDs.append(id)
+        return id
+
+    def getNextTID(self, tid: int = 0):
+        if tid == 0:
+            id = self.nextThreadID
+            self.nextThreadID += 8
+        else:
+            id = tid
+        self.threadIDs.append(id)
+        return id
+
+
+
+    def setCurrentProcess(self, processID: int = None, threadID: int = None, parentProcessID: int = None):
+        name="current"
+        if processID is None:
+            processID = self.getNextPID()
+        if threadID is None:
+            threadID = self.getNextTID()
+        self.currentProcess=processID
+        self.currentThread=threadID
+        newProcess = Process_Info(name, processID, threadID, parentProcessID)
+        self.pIDProcessDict[processID] = newProcess
+        self.nameProcessDict[name] = newProcess
+
+    def addNewProcess(self, name: str, processID: int = None, threadID: int = None, parentProcessID: int = None):
+        if processID is None:
+            processID = self.getNextPID()
+        if threadID is None:
+            threadID = self.getNextTID()
+       
+        newProcess = Process_Info(name, processID, threadID, parentProcessID)
+        self.pIDProcessDict[processID] = newProcess
+        self.nameProcessDict[name] = newProcess
+
+    def getProcessByPid(self, index: int):
+        return self.pIDProcessDict[index]
+
+    def getProcessByName(self, name:str):
+        return self.nameProcessDict[name]
+    def getProcessIDByName(self, name:str):
+        curP= self.nameProcessDict[name]
+        pid=curP.processID
+        return pid
+    def getProcessCurrentProcessId(self):
+        print ("getProcessCurrentID")
+        curP= self.pIDProcessDict[self.currentProcess]
+        pid=curP.processID
+        return pid
+        # return self.currentProcess 
+
+    def getProcessCurrentThreadId(self):
+        curP= self.pIDProcessDict[self.currentProcess]
+        tid=curP.threadID
+        return tid
+        # print ("getProcessCurrentID")
+        # return self.
+
+emuSimVals = emulationSimulationValues()
+
+nextProcessID = 0x400      # starting PID; pick whatever base you like
+usedThreadIDs = set()
+usedParentPIDs = set()
+
+
+class Process_Info:
+    def __init__(self, name: str, processID=None, threadID: int=None, parentProcessID: int=None, path=None, permissions=None):
+
+        if name == None:
+            self.name="UnknownProcess"
+        else:
+            self.name = name
+        self.processID = processID
+        self.threadID = threadID
+        self.parentProcessID = parentProcessID
+
+        self.path = '' #future implementation
+        self.permissions = '' #future implementation
+        # emuSimVals.processTable[self.pID] = self
+
+    def setProcessID(self, processID: int):
+        self.processID = processID
+
+    def setThreadID(self, threadID: int):
+        self.threadID = threadID
+
+    def getProcessInfo(self):
+        info = {}
+        info['name'] = self.name
+        info['processID'] = self.processID
+        info['threadID'] = self.threadID
+        info['parentProcessID'] = self.parentProcessID
+        info['path'] = self.path
+        info['permissions'] = self.permissions
+        return info
+
+
+
+emuSimVals.setCurrentProcess(0x24,0x109)
+# print (emuSimVals.getProcessIDByName("current"))
+print(hex(emuSimVals.getProcessCurrentProcessId()))
+print(hex(emuSimVals.getProcessCurrentThreadId()))

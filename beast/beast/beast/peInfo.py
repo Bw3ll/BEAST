@@ -1,0 +1,3153 @@
+import colorama
+import traceback
+import signal
+import hashlib
+import platform
+
+import struct
+import traceback
+signal.signal(signal.SIGINT, signal.default_int_handler)
+from .helper.moduleHelpers import *
+from .modules import *
+from . import state as st
+
+
+platformType = platform.uname()[0]
+
+peDict={}
+
+red ='\u001b[31;1m'
+gre = '\u001b[32;1m'
+yel = '\u001b[33;1m'
+blu = '\u001b[34;1m'
+mag = '\u001b[35;1m'
+cya = '\u001b[36;1m'
+whi = '\u001b[37m'
+res = '\u001b[0m'
+res2 = '\u001b[0m'
+forwardedExports = {}   # (origDllLower, funcKeyLower) -> ForwardedExport
+
+class generalPeInfo():
+	def __init__(self):
+		self.arch = 32
+		self.bits=False  # False = 32, True = 64
+	def set(self,val):
+		if val==True:
+			self.arch = 64
+			self.bits=True  # False = 32, True = 64
+		else:
+			self.arch = 32
+			self.bits=False  # False = 32, True = 64
+
+
+class PEInfo:
+	def __init__(self): #, name):
+		"""Initializes the data."""
+		self.peName = "PeName"
+		self.modName = "modName"
+		self.pe = "pe" #pefile.PE(self.peName)
+		self.data = b'\x00'
+		self.VirtualAdd = 0
+		self.imageBase = 0
+		self.vSize = 0
+		self.SizeOfRawData = 0
+		self.isDLL=False
+		self.sections = []		  # list of section dicts (one per section in the PE)
+		self.sections_by_name = {}  # convenience lookup: name -> section dict
+		self.startLoc = 0
+		self.endAddy = 0
+		self.entryPoint = 0
+		self.sectionName = 'sectionName'
+		self.protect =""
+		self.depStatus=None
+		self.aslrStatus=None
+		self.sehStatus=None
+		self.CFGStatus=None
+		self.magic=0
+		self.Hash_sha256_section=0
+		self.Hash_md5_section=0
+		self.sizeOfImage =0
+		self.dlls=[]
+		self.subdirectories = []
+		self.subdirectoriesSet = set()
+		self.absPath=None
+		self.files = []
+		self.filesSet =set()
+		self.path=""
+		self.systemWin=False
+		self.skipDll=False
+		self.extracted=False
+		self.dllDict={}
+		self.emBase=0  # emulated base - nothing to do with actual bases used - these are allocated in emulation to avoid conflicts
+		self.emBaseOld=0  # emulated base - nothing to do with actual bases used - these are allocated in emulation to avoid conflicts
+		self.machine=False
+		self.IAT=set()
+		self.tls = None		# {"present":bool, "raw_rva":int, "raw_size":int, "zerofill":int,
+							#  "index_rva":int, "callbacks_rva":int, "callbacks":[int], "characteristics":int}
+
+
+
+	def add_section(self, sec_dict):
+		"""Append a section dictionary and register by name (if name present)."""
+		self.sections.append(sec_dict)
+		try:
+			nm = sec_dict.get("name", "")
+			if nm:
+				self.sections_by_name[nm] = sec_dict
+		except Exception:
+			pass
+	def showSections(self):
+		"""Print all section information stored in this PEInfo object."""
+
+		if not hasattr(self, "sections") or not self.sections:
+			print(f"[!] {self.peName}: no sections recorded.")
+			return
+
+		print(f"\n=== {self.peName} ===")
+		print(f"ImageBase: 0x{self.imageBase:04x}")
+		print(f"EmBase:	0x{getattr(self, 'emBase', 0):04x}")
+		print(f"Number of sections: {len(self.sections)}\n")
+
+		header = f"{'Name':<10} {'RVA':>10} {'VA':>12} {'VirtSize':>10} " \
+				 f"{'RawSize':>10} {'PtrRaw':>10} {'MD5':>14}"
+		print(header)
+		print("-" * len(header))
+
+		for sec in self.sections:
+			name   = sec.get("name", "")
+			rva	= sec.get("rva", 0)
+			va	 = sec.get("va", 0)
+			vsize  = sec.get("vsize", 0)
+			rawsz  = sec.get("raw_size", 0)
+			ptrraw = sec.get("raw_ptr", 0)
+			data   = sec.get("data", b"")
+			md5	= hashlib.md5(data).hexdigest()[:12] if data else "-"
+			print(f"{name:<10} 0x{rva:04x} 0x{va:010X} "
+				  f"{vsize:10d} {rawsz:10d} 0x{ptrraw:04x} {md5:>14}")
+
+	def setExtracted(self,val):
+		self.extracted=True
+	def setSkip(self, val):
+		self.setSkip=val
+	def setMagic(self,val):
+		self.magic=val
+	def setMachine(self,val):
+		# print ("setMachine",val)
+		self.machine=val
+	def setIsDLL(self,val):
+		self.isDLL=val
+	def setPath(self,val):
+		self.path=val
+	def setSystem(self,val):
+		self.systemWin=val
+	def setData(self, val):
+		self.data=val
+	def setHash_sha256(self,val):
+		self.Hash_sha256_section=val
+	def setHash_md5(self,val):
+		self.Hash_md5_section=val
+	def setPeName(self, val):
+		self.peName =val
+	def setModName(self, val):		
+		self.modName =val
+	def setPe(self, val):		
+		self.pe = val
+	def setVirtualAdd(self, val):		
+		self.VirtualAdd = val
+	def setVSize(self, val):		
+		self.vSize = val
+	def setSizeOfRawData(self, val):		
+		self.SizeOfRawData = val
+	def setStartLoc(self, val):		
+		self.startLoc = val
+	def setImageBase(self,val):
+		self.imageBase=val
+	def setEndAddy(self, val):		
+		self.endAddy = val
+	def setEntryPoint(self, val):		
+		self.entryPoint = val
+	def setSectionName(self, val):		
+		self.sectionName = val
+	def setDEPStatus(self, val):		
+		self.depStatus= val
+	def setASLRStatus(self, val):		
+		self.aslrStatus=val
+	def setSEHStatus(self, val):		
+		self.sehStatus= val
+	def setCFGStatus(self, val):		
+		self.CFGStatus= val
+	def setTLS(self, tls_dict):
+		self.tls = tls_dict
+
+	def showTLS(self):
+		"""Minimal TLS summary to verify parsing result."""
+		if not self.tls or not self.tls.get("present"):
+			print(f"[TLS] {self.peName}: none")
+			return
+		imgBase = int(getattr(self, "imageBase", 0) or 0)
+		emBase = int(getattr(self, "emBase", 0) or 0)
+		raw_rva = int(self.tls.get("raw_rva", 0) or 0)
+		index_rva = int(self.tls.get("index_rva", 0) or 0)
+		cb_rva = int(self.tls.get("callbacks_rva", 0) or 0)
+		cbs = self.tls.get("callbacks", []) or []
+		print(f"\n[TLS] {self.peName}")
+		print(f"\tImageBase\t0x{imgBase:08X}\tEmBase\t0x{emBase:08X}")
+		print(f"\traw_rva\t\t0x{raw_rva:08X}\traw_size\t0x{int(self.tls.get('raw_size',0)):X}\tzerofill\t0x{int(self.tls.get('zerofill',0)):X}")
+		print(f"\tindex_rva\t0x{index_rva:08X}\tcallbacks_rva\t0x{cb_rva:08X}\t#callbacks\t{len(cbs)}")
+		if cbs:
+			print("\tcallbacks (RVA → EmuVA if mapped):")
+			for r in cbs[:16]:
+				ev = (emBase + r) if emBase else 0
+				print(f"\t\t0x{r:08X}\t→\t0x{ev:08X}")
+
+
+# global saveForLater retained from your earlier code
+saveForLater = ""
+
+def addSingleImgToEmulation(name, mu, zero_fill=True):
+	debug=False
+	if debug:
+		print (mag,"addSingleImgToEmulation", cya,name,res)
+	global forwardedExports
+	"""
+	Map & write ALL sections for each PEInfo in peDict into Unicorn memory.
+
+	Rules:
+	- Identify primary via global peName (exact key in peDict).
+	- Non-primary (DLLs or others): never choose a new base; use maps (or existing info.emBase). If neither -> skip.
+	- Primary: if not mapped, choose once here and register in maps.
+	- Avoid computeImageSpan unless we actually need to add a missing entry to maps.
+	- Only non-system modules (not info.systemWin) get relocations / IAT resolution.
+	"""
+	info=peDict[name]
+	# print("addSingleImgToEmulation")
+	global saveForLater
+	saveForLater = ""
+	PAGE = 0x1000
+
+	def round_up(x, a=PAGE):
+		return (x + (a - 1)) & ~(a - 1)
+
+	# primary name (exact index, no lower/joins)
+	try:
+		primaryName = peName
+	except Exception:
+		primaryName = None
+
+	mod_name = info.modName
+	if 1==1:
+		try:
+			# ---------- decide base without redundant work ----------
+			isPrimary = (primaryName is not None and mod_name == primaryName)
+
+			actualBase = int(getattr(info, "emBase", 0) or 0)
+			entry = maps.getByName(mod_name)
+
+			if entry:
+				# Already mapped → use existing; do NOT compute span
+				actualBase = int(entry["base"])
+				info.emBase = actualBase
+
+			else:
+				# Not in maps
+				if actualBase:
+					# PEInfo already has a chosen base (worker did it) → register once (need span)
+					sizeOfImage, _ = maps.computeImageSpan(info)
+					try:
+						# print (yel,"adding to maps", cya, mod_name,res)
+
+						maps.add(mod_name, actualBase, sizeOfImage)
+					except Exception:
+						pass
+
+				else:
+					# No base anywhere
+					if isPrimary:
+						# Primary (EXE or DLL): choose once here and register; span needed only now
+						sizeOfImage, _ = maps.computeImageSpan(info)
+						actualBase, _ignore = maps.chooseBase(info)
+						info.emBase = int(actualBase)
+						try:
+							maps.add(mod_name, actualBase, sizeOfImage)
+						except Exception:
+							pass
+
+
+			# Normalize section VAs to chosen emBase
+			for s in info.sections:
+				s["va"] = info.emBase + int(s.get("rva", 0) or 0)
+
+			saveForLater += f"[{mod_name}] sections: {len(info.sections)}\n"
+
+			# ---------- map + write headers (MZ/PE at emBase) ----------
+			headerFailed = False
+			try:
+				sizeOfHeaders = int(info.pe.OPTIONAL_HEADER.SizeOfHeaders) if getattr(info, "pe", None) else 0
+				if sizeOfHeaders > 0:
+					hdrSize = round_up(sizeOfHeaders)
+					try:
+						mu.mem_map(info.emBase, hdrSize)
+					except Exception:
+						try:
+							_ = mu.mem_read(info.emBase, 1)
+						except Exception:
+							try:
+								mu.mem_unmap(info.emBase, hdrSize)
+							except Exception:
+								pass
+							mu.mem_map(info.emBase, hdrSize)
+					hdrData = info.pe.__data__[:sizeOfHeaders] if getattr(info, "pe", None) else b""
+					if hdrData:
+						mu.mem_write(info.emBase, hdrData)
+					if hdrSize > sizeOfHeaders:
+						mu.mem_write(info.emBase + sizeOfHeaders, b"\x00" * (hdrSize - sizeOfHeaders))
+			except Exception as _e_hdr:
+				print(f"[{mod_name}] header map/write failed: {_e_hdr}")
+				headerFailed = True
+
+			# ---------- map/write all sections ----------
+			sectionsFailed = False
+			if not headerFailed:
+				for sec in info.sections:
+					try:
+						name   = sec.get("name", "")
+						base   = int(sec.get("va", 0) or 0)
+						vsize  = int(sec.get("vsize", 0) or 0)
+						data   = sec.get("data", b"") or b""
+						raw_sz = int(sec.get("raw_size", len(data)) or len(data))
+
+						eff_vsize = max(vsize, raw_sz)
+						if eff_vsize == 0 and raw_sz == 0:
+							saveForLater += f"  - {name}: empty (vsize=0, raw=0), skipping\n"
+							continue
+
+						map_size = round_up(eff_vsize)
+
+						try:
+							mu.mem_map(base, map_size)
+						except Exception:
+							try:
+								_ = mu.mem_read(base, 1 if raw_sz == 0 else min(8, raw_sz))
+							except Exception:
+								try:
+									mu.mem_unmap(base, map_size)
+								except Exception:
+									pass
+								mu.mem_map(base, map_size)
+
+						if raw_sz:
+							mu.mem_write(base, data)
+
+						if zero_fill and eff_vsize > raw_sz:
+							mu.mem_write(base + raw_sz, b"\x00" * (eff_vsize - raw_sz))
+
+						saveForLater += f"  - {name:<8} wrote {raw_sz:8d} bytes @ {hex(base)} (vsize={hex(eff_vsize)})\n"
+
+					except Exception as sec_exc:
+						saveForLater += f"  - {name or '?'}: ERROR during map/write @ {hex(base)} - {sec_exc}\n"
+						saveForLater += traceback.format_exc() + "\n"
+						sectionsFailed = True
+						break
+
+			# ---------- if mapping failed at this base, try up to 5 alternates ----------
+			if headerFailed or sectionsFailed:
+				maxRetries = 5
+				retry = 0
+				while retry < maxRetries:
+					retry += 1
+
+					# Determine sizeOfImage without redundant compute if possible
+					entryNow = maps.getByName(mod_name)
+					if entryNow and int(entryNow["size"]) > 0:
+						sizeOfImage = int(entryNow["size"])
+					else:
+						sizeOfImage, _ = maps.computeImageSpan(info)
+
+					# Best-effort unmap old region (headers) to avoid leaks
+					try:
+						if entryNow:
+							mu.mem_unmap(int(info.emBase), sizeOfImage)
+					except Exception:
+						pass
+
+					# Clear sticky emBase so chooseBase won't return the same address
+					info.emBase = 0
+					# Remove the map entry so chooseBase can scan freely
+					if entryNow:
+						try:
+							maps.removeByName(mod_name)
+						except Exception:
+							pass
+
+					newBase, _ = maps.chooseBase(info)  # scan for a genuinely different base
+					info.emBase = int(newBase)
+					# Refresh per-section VAs
+					for s in info.sections:
+						s["va"] = info.emBase + int(s.get("rva", 0) or 0)
+
+					# Re-register in maps
+					try:
+						maps.add(mod_name, info.emBase, sizeOfImage)
+					except Exception:
+						# Fallback to rebase/resize if name collision
+						try:
+							maps.rebase(mod_name, info.emBase)
+							maps.resize(mod_name, sizeOfImage)
+						except Exception:
+							pass
+
+					# Try mapping again at the new base
+					failedAgain = False
+
+					# headers
+					try:
+						sizeOfHeaders = int(info.pe.OPTIONAL_HEADER.SizeOfHeaders) if getattr(info, "pe", None) else 0
+						if sizeOfHeaders > 0:
+							hdrSize = round_up(sizeOfHeaders)
+							try:
+								mu.mem_map(info.emBase, hdrSize)
+							except Exception:
+								try:
+									_ = mu.mem_read(info.emBase, 1)
+								except Exception:
+									try:
+										mu.mem_unmap(info.emBase, hdrSize)
+									except Exception:
+										pass
+									mu.mem_map(info.emBase, hdrSize)
+							hdrData = info.pe.__data__[:sizeOfHeaders] if getattr(info, "pe", None) else b""
+							if hdrData:
+								mu.mem_write(info.emBase, hdrData)
+							if hdrSize > sizeOfHeaders:
+								mu.mem_write(info.emBase + sizeOfHeaders, b"\x00" * (hdrSize - sizeOfHeaders))
+					except Exception as _e_hdr2:
+						print(f"[{mod_name}] header map/write failed on retry {retry}: {_e_hdr2}")
+						failedAgain = True
+
+					# sections
+					if not failedAgain:
+						for sec in info.sections:
+							try:
+								name   = sec.get("name", "")
+								base   = int(sec.get("va", 0) or 0)
+								vsize  = int(sec.get("vsize", 0) or 0)
+								data   = sec.get("data", b"") or b""
+								raw_sz = int(sec.get("raw_size", len(data)) or len(data))
+
+								eff_vsize = max(vsize, raw_sz)
+								if eff_vsize == 0 and raw_sz == 0:
+									saveForLater += f"  - {name}: empty (vsize=0, raw=0), skipping\n"
+									continue
+
+								map_size = round_up(eff_vsize)
+
+								try:
+									mu.mem_map(base, map_size)
+								except Exception:
+									try:
+										_ = mu.mem_read(base, 1 if raw_sz == 0 else min(8, raw_sz))
+									except Exception:
+										try:
+											mu.mem_unmap(base, map_size)
+										except Exception:
+											pass
+										mu.mem_map(base, map_size)
+
+								if raw_sz:
+									mu.mem_write(base, data)
+
+								if zero_fill and eff_vsize > raw_sz:
+									mu.mem_write(base + raw_sz, b"\x00" * (eff_vsize - raw_sz))
+
+								saveForLater += f"  - {name:<8} wrote {raw_sz:8d} bytes @ {hex(base)} (vsize={hex(eff_vsize)})\n"
+
+							except Exception as sec_exc2:
+								saveForLater += f"  - {name or '?'}: ERROR during map/write @ {hex(base)} - {sec_exc2}\n"
+								saveForLater += traceback.format_exc() + "\n"
+								failedAgain = True
+								break
+
+					if not failedAgain:
+						# success at new base
+						break
+
+				# After trying 5 alternates
+				if headerFailed or sectionsFailed:
+					if retry >= maxRetries and failedAgain:
+						print(f"[{mod_name}] mapping failed after 5 alternate bases; skipping.")
+						return
+
+			# ---------- relocations (only for non-system) ----------
+			try:
+				if getattr(info, "pe", None) and info.emBase:
+					if not info.systemWin:
+						if shouldApplyRelocations(info.pe, info.emBase):
+							numPatched, _ = applyRelocations(info.pe, mu, info.emBase)
+							if debug:
+
+								print(f"[{mod_name}] relocations applied: {numPatched} (base=0x{info.emBase:x})")
+						else:
+							if debug:
+
+								print(f"[{mod_name}] no relocations needed (delta=0 or no reloc table)")
+				else:
+					if debug:
+
+						print(f"[{mod_name}] relocation skipped (no PE object or base)")
+			except Exception as e:
+				print(f"[{mod_name}] relocation step failed: {e}")
+
+			# ---------- (optional) imports for non-system) ----------
+			# if not info.systemWin:
+			if 1==1:
+				resolvedCount = resolveIAT(info, mu, reverseExports)
+				if debug:
+					print (yel,"start - name:",gre,info.peName,info.modName,res)
+					print(gre,f"\n[IAT] resolveIAT wrote {resolvedCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
+
+				# print (mag)
+				# auditIATPointers(info, mu, reverseExports, 1000)
+				# print (res)
+				# auditIATvsILT(info, mu, reverseExports, forwardedExports, limit=200)
+
+				resolvedDelayCount = resolveDelayIAT(info, mu, reverseExports)
+				if debug:
+					print(yel,f"\n[IAT] resolveDelayIAT wrote {resolvedDelayCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
+				
+				
+				# printDllForwarders(info, reverseExports, forwardedExports, peDict, limit=50)
+
+				# print (mag, "start resolve forward", len(forwardedExports))
+
+				resolveForwards(info, mu, reverseExports, forwardedExports, peDict,0)
+				
+
+				# showMemStuff()
+
+				# print ("tls",gre)
+				# info.showTLS()
+				# print ("setupTLSRuntime",mag)
+				# setupTLSRuntime(info, mu, maps, threadId=0)
+
+				if debug:
+					print (red, "end", info.peName, info.modName,res)
+				# print (cya)
+				# printTLSRuntimeAudit(info, mu, maps)
+				# print (res)
+			# Do NOT re-add to maps here; we either used an existing entry
+			# or added exactly once above when it was truly needed.
+
+		except Exception as e_outer:
+			saveForLater += f"[{mod_name}] unexpected error - {e_outer}\n"
+			saveForLater += traceback.format_exc() + "\n"
+			
+	# testingInfo(mu)
+	from .modules import processReverseRVADict
+	processReverseRVADict(mod_name)
+
+def showMemStuff():
+	print("\n=== Memory Map (registered by loader) ===")
+	print(f"{'Name':<24} {'Base':>10} {'End':>10} {'Size':>10}")
+	print("-" * 60)
+	for e in maps.all():
+		b = e["base"] #& 0xFFFFFFFF
+		en = e["end"]  #& 0xFFFFFFFF
+		sz = e["size"] #& 0xFFFFFFFF
+		print(f"{e['name']:<24} 0x{b:04X}  0x{en:04X}  0x{sz:04X}")
+
+	print ("Maps dump")
+	# maps.dump()
+	
+
+	print("\n=== Module Summary ===")
+	print(f"{'Module':<24} {'ImageBase':>10} {'EmBase':>10} {'InMap':>6}")
+	print("-" * 56)
+	for mod_name, info in peDict.items():
+		img = int(getattr(info, "imageBase", 0) or 0) & 0xFFFFFFFF
+		emb = int(getattr(info, "emBase", 0) or 0) & 0xFFFFFFFF
+		inMap = "yes" if maps.getByName(mod_name.lower()) else "no"
+		print(f"{mod_name:<24} 0x{img:04X}  0x{emb:04X}  {inMap:>6}")
+def buildReverseExportsByName(exportsByVa):
+	# print (blu,"buildReverseExportsByName",res)
+	for va, info in exportsByVa.items():
+		dllName = info['dllName']
+		apiName = info['apiName']
+		rva = info['rva']
+		dllKey = dllName.lower()
+
+		entry = {
+			'va': va,
+			'rva': rva,
+			'dllName': dllName,
+			'apiName': apiName,
+		}
+
+		dllDict = st.reverseExportsByName.get(dllKey)
+		if dllDict is None:
+			dllDict = {}
+			st.reverseExportsByName[dllKey] = dllDict
+		if apiName not in dllDict:
+			dllDict[apiName] = entry
+	# t=0
+	# for x in st.reverseExportsByName:
+	# 	print (st.reverseExportsByName[x])
+	# 	t=t+1
+	# 	if t>1:
+	# 		break
+	# print (findApi("VirtualAlloc"))
+
+def findApi(apiName):
+
+	for dllDict in st.reverseExportsByName.values():
+		entry = dllDict.get(apiName)
+		if entry is not None:
+			return entry
+	return None
+
+
+def addImgsToEmulation(peDict, mu, zero_fill=True):
+	global forwardedExports
+	"""
+	Map & write ALL sections for each PEInfo in peDict into Unicorn memory.
+
+	Rules:
+	- Identify primary via global peName (exact key in peDict).
+	- Non-primary (DLLs or others): never choose a new base; use maps (or existing info.emBase). If neither -> skip.
+	- Primary: if not mapped, choose once here and register in maps.
+	- Avoid computeImageSpan unless we actually need to add a missing entry to maps.
+	- Only non-system modules (not info.systemWin) get relocations / IAT resolution.
+	"""
+
+	print("addImgsToEmulation")
+	global saveForLater
+	saveForLater = ""
+	PAGE = 0x1000
+
+	def round_up(x, a=PAGE):
+		return (x + (a - 1)) & ~(a - 1)
+
+	# primary name (exact index, no lower/joins)
+	try:
+		primaryName = peName
+	except Exception:
+		primaryName = None
+
+	for mod_name, info in peDict.items():
+		if mod_name=="main":
+			continue
+		try:
+			# ---------- decide base without redundant work ----------
+			isPrimary = (primaryName is not None and mod_name == primaryName)
+
+			actualBase = int(getattr(info, "emBase", 0) or 0)
+			entry = maps.getByName(mod_name)
+
+			if entry:
+				# Already mapped → use existing; do NOT compute span
+				actualBase = int(entry["base"])
+				info.emBase = actualBase
+
+			else:
+				# Not in maps
+				if actualBase:
+					# PEInfo already has a chosen base (worker did it) → register once (need span)
+					sizeOfImage, _ = maps.computeImageSpan(info)
+					try:
+						print (yel,"adding to maps", cya, mod_name,res)
+
+						maps.add(mod_name, actualBase, sizeOfImage)
+					except Exception:
+						pass
+
+				else:
+					# No base anywhere
+					if isPrimary:
+						# Primary (EXE or DLL): choose once here and register; span needed only now
+						sizeOfImage, _ = maps.computeImageSpan(info)
+						actualBase, _ignore = maps.chooseBase(info)
+						info.emBase = int(actualBase)
+						try:
+							maps.add(mod_name, actualBase, sizeOfImage)
+						except Exception:
+							pass
+					else:
+						# Non-primary DLLs should already have bases; skip if missing
+						print(f"[{mod_name}] no base present (not primary); skipping mapping")
+						continue
+
+			# Normalize section VAs to chosen emBase
+			for s in info.sections:
+				s["va"] = info.emBase + int(s.get("rva", 0) or 0)
+
+			saveForLater += f"[{mod_name}] sections: {len(info.sections)}\n"
+
+			# ---------- map + write headers (MZ/PE at emBase) ----------
+			headerFailed = False
+			try:
+				sizeOfHeaders = int(info.pe.OPTIONAL_HEADER.SizeOfHeaders) if getattr(info, "pe", None) else 0
+				if sizeOfHeaders > 0:
+					hdrSize = round_up(sizeOfHeaders)
+					try:
+						mu.mem_map(info.emBase, hdrSize)
+					except Exception:
+						try:
+							_ = mu.mem_read(info.emBase, 1)
+						except Exception:
+							try:
+								mu.mem_unmap(info.emBase, hdrSize)
+							except Exception:
+								pass
+							mu.mem_map(info.emBase, hdrSize)
+					hdrData = info.pe.__data__[:sizeOfHeaders] if getattr(info, "pe", None) else b""
+					if hdrData:
+						mu.mem_write(info.emBase, hdrData)
+					if hdrSize > sizeOfHeaders:
+						mu.mem_write(info.emBase + sizeOfHeaders, b"\x00" * (hdrSize - sizeOfHeaders))
+			except Exception as _e_hdr:
+				print(f"[{mod_name}] header map/write failed: {_e_hdr}")
+				headerFailed = True
+
+			# ---------- map/write all sections ----------
+			sectionsFailed = False
+			if not headerFailed:
+				for sec in info.sections:
+					try:
+						name   = sec.get("name", "")
+						base   = int(sec.get("va", 0) or 0)
+						vsize  = int(sec.get("vsize", 0) or 0)
+						data   = sec.get("data", b"") or b""
+						raw_sz = int(sec.get("raw_size", len(data)) or len(data))
+
+						eff_vsize = max(vsize, raw_sz)
+						if eff_vsize == 0 and raw_sz == 0:
+							saveForLater += f"  - {name}: empty (vsize=0, raw=0), skipping\n"
+							continue
+
+						map_size = round_up(eff_vsize)
+
+						try:
+							mu.mem_map(base, map_size)
+						except Exception:
+							try:
+								_ = mu.mem_read(base, 1 if raw_sz == 0 else min(8, raw_sz))
+							except Exception:
+								try:
+									mu.mem_unmap(base, map_size)
+								except Exception:
+									pass
+								mu.mem_map(base, map_size)
+
+						if raw_sz:
+							mu.mem_write(base, data)
+
+						if zero_fill and eff_vsize > raw_sz:
+							mu.mem_write(base + raw_sz, b"\x00" * (eff_vsize - raw_sz))
+
+						saveForLater += f"  - {name:<8} wrote {raw_sz:8d} bytes @ {hex(base)} (vsize={hex(eff_vsize)})\n"
+
+					except Exception as sec_exc:
+						saveForLater += f"  - {name or '?'}: ERROR during map/write @ {hex(base)} - {sec_exc}\n"
+						saveForLater += traceback.format_exc() + "\n"
+						sectionsFailed = True
+						break
+
+			# ---------- if mapping failed at this base, try up to 5 alternates ----------
+			if headerFailed or sectionsFailed:
+				maxRetries = 5
+				retry = 0
+				while retry < maxRetries:
+					retry += 1
+
+					# Determine sizeOfImage without redundant compute if possible
+					entryNow = maps.getByName(mod_name)
+					if entryNow and int(entryNow["size"]) > 0:
+						sizeOfImage = int(entryNow["size"])
+					else:
+						sizeOfImage, _ = maps.computeImageSpan(info)
+
+					# Best-effort unmap old region (headers) to avoid leaks
+					try:
+						if entryNow:
+							mu.mem_unmap(int(info.emBase), sizeOfImage)
+					except Exception:
+						pass
+
+					# Clear sticky emBase so chooseBase won't return the same address
+					info.emBase = 0
+					# Remove the map entry so chooseBase can scan freely
+					if entryNow:
+						try:
+							maps.removeByName(mod_name)
+						except Exception:
+							pass
+
+					newBase, _ = maps.chooseBase(info)  # scan for a genuinely different base
+					info.emBase = int(newBase)
+					# Refresh per-section VAs
+					for s in info.sections:
+						s["va"] = info.emBase + int(s.get("rva", 0) or 0)
+
+					# Re-register in maps
+					try:
+						maps.add(mod_name, info.emBase, sizeOfImage)
+					except Exception:
+						# Fallback to rebase/resize if name collision
+						try:
+							maps.rebase(mod_name, info.emBase)
+							maps.resize(mod_name, sizeOfImage)
+						except Exception:
+							pass
+
+					# Try mapping again at the new base
+					failedAgain = False
+
+					# headers
+					try:
+						sizeOfHeaders = int(info.pe.OPTIONAL_HEADER.SizeOfHeaders) if getattr(info, "pe", None) else 0
+						if sizeOfHeaders > 0:
+							hdrSize = round_up(sizeOfHeaders)
+							try:
+								mu.mem_map(info.emBase, hdrSize)
+							except Exception:
+								try:
+									_ = mu.mem_read(info.emBase, 1)
+								except Exception:
+									try:
+										mu.mem_unmap(info.emBase, hdrSize)
+									except Exception:
+										pass
+									mu.mem_map(info.emBase, hdrSize)
+							hdrData = info.pe.__data__[:sizeOfHeaders] if getattr(info, "pe", None) else b""
+							if hdrData:
+								mu.mem_write(info.emBase, hdrData)
+							if hdrSize > sizeOfHeaders:
+								mu.mem_write(info.emBase + sizeOfHeaders, b"\x00" * (hdrSize - sizeOfHeaders))
+					except Exception as _e_hdr2:
+						print(f"[{mod_name}] header map/write failed on retry {retry}: {_e_hdr2}")
+						failedAgain = True
+
+					# sections
+					if not failedAgain:
+						for sec in info.sections:
+							try:
+								name   = sec.get("name", "")
+								base   = int(sec.get("va", 0) or 0)
+								vsize  = int(sec.get("vsize", 0) or 0)
+								data   = sec.get("data", b"") or b""
+								raw_sz = int(sec.get("raw_size", len(data)) or len(data))
+
+								eff_vsize = max(vsize, raw_sz)
+								if eff_vsize == 0 and raw_sz == 0:
+									saveForLater += f"  - {name}: empty (vsize=0, raw=0), skipping\n"
+									continue
+
+								map_size = round_up(eff_vsize)
+
+								try:
+									mu.mem_map(base, map_size)
+								except Exception:
+									try:
+										_ = mu.mem_read(base, 1 if raw_sz == 0 else min(8, raw_sz))
+									except Exception:
+										try:
+											mu.mem_unmap(base, map_size)
+										except Exception:
+											pass
+										mu.mem_map(base, map_size)
+
+								if raw_sz:
+									mu.mem_write(base, data)
+
+								if zero_fill and eff_vsize > raw_sz:
+									mu.mem_write(base + raw_sz, b"\x00" * (eff_vsize - raw_sz))
+
+								saveForLater += f"  - {name:<8} wrote {raw_sz:8d} bytes @ {hex(base)} (vsize={hex(eff_vsize)})\n"
+
+							except Exception as sec_exc2:
+								saveForLater += f"  - {name or '?'}: ERROR during map/write @ {hex(base)} - {sec_exc2}\n"
+								saveForLater += traceback.format_exc() + "\n"
+								failedAgain = True
+								break
+
+					if not failedAgain:
+						# success at new base
+						break
+
+				# After trying 5 alternates
+				if headerFailed or sectionsFailed:
+					if retry >= maxRetries and failedAgain:
+						print(f"[{mod_name}] mapping failed after 5 alternate bases; skipping.")
+						continue
+
+			# ---------- relocations (only for non-system) ----------
+			try:
+				if getattr(info, "pe", None) and info.emBase:
+					if not info.systemWin:
+						if shouldApplyRelocations(info.pe, info.emBase):
+							numPatched, _ = applyRelocations(info.pe, mu, info.emBase)
+							print(f"[{mod_name}] relocations applied: {numPatched} (base=0x{info.emBase:x})")
+						else:
+							print(f"[{mod_name}] no relocations needed (delta=0 or no reloc table)")
+				else:
+					print(f"[{mod_name}] relocation skipped (no PE object or base)")
+			except Exception as e:
+				print(f"[{mod_name}] relocation step failed: {e}")
+
+			# ---------- (optional) imports for non-system) ----------
+			if not info.systemWin:
+				# print (yel,"start - name:",gre,info.peName,info.modName,res)
+				resolvedCount = resolveIAT(info, mu, reverseExports)
+				print(gre,f"\n[IAT] resolveIAT wrote {resolvedCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
+
+				print (mag)
+				# auditIATPointers(info, mu, reverseExports, 1000)
+				print (res)
+				# auditIATvsILT(info, mu, reverseExports, forwardedExports, limit=200)
+
+				resolvedDelayCount = resolveDelayIAT(info, mu, reverseExports)
+				print(yel,f"\n[IAT] resolveDelayIAT wrote {resolvedDelayCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
+				
+				
+				# printDllForwarders(info, reverseExports, forwardedExports, peDict, limit=50)
+
+				# print (mag, "start resolve forward")
+				resolveForwards(info, mu, reverseExports, forwardedExports, peDict,0)
+				
+
+				# print ("tls",gre)
+				info.showTLS()
+				print ("setupTLSRuntime",mag)
+				setupTLSRuntime(info, mu, maps, threadId=0)
+
+				
+				print (red, "End initializing for ", info.peName, info.modName)
+				print (cya)
+				# printTLSRuntimeAudit(info, mu, maps)
+
+
+				print (res)
+			# Do NOT re-add to maps here; we either used an existing entry
+			# or added exactly once above when it was truly needed.
+
+		except Exception as e_outer:
+			saveForLater += f"[{mod_name}] unexpected error - {e_outer}\n"
+			saveForLater += traceback.format_exc() + "\n"
+			continue
+	buildReverseExportsByName(st.liveExportDict)
+	# testingInfo(mu)
+
+
+foundDLLAddresses32 = os.path.join(os.path.dirname(__file__), "foundDLLAddresses32.json")
+foundDLLAddrs =foundDLLAddresses32
+export_dict={}
+export_dict = readDLLsAddsFromFile(foundDLLAddrs, export_dict)
+reverseExports = {}
+forwarders={}
+
+def testingInfo(mu):
+	limitShow=100
+	t=0
+	for mod_name, info in peDict.items():
+		if not hasattr(info, "sections") or not info.sections:
+			continue
+		print(f"\n[{mod_name}] first 8 bytes per section:")
+		for sec in info.sections:
+			base = int(sec.get("va", 0) or 0)
+			name = sec.get("name", "")
+			try:
+				val = bytes(mu.mem_read(base, 8))
+				print(f"  {name:<8} @ {hex(base)}  {binaryToStr(val)}")
+			except Exception as e:
+				print(f"  {name:<8} @ {hex(base)}  (read error: {e})")
+		t=t+1
+		if t>limitShow:
+			break
+
+	print ("\n4d5a check\n")
+	t=0
+	for name, info in peDict.items():
+		emBase = int(getattr(info, "emBase", 0) or 0)
+		try:
+			val = bytes(mu.mem_read(emBase, 8))
+			print(f"{name:<24} @ 0x{emBase:04X}  {binaryToStr(val)}")
+		except Exception as e:
+			print(f"{name:<24} read error: {e}")
+		t=t+1
+		if t>limitShow:
+			break
+	val = mu.mem_read(info.emBase, 8)
+	# print(binaryToStr(val))
+
+	### new
+
+	print("\n=== Memory Map (registered by loader) ===")
+	print(f"{'Name':<24} {'Base':>10} {'End':>10} {'Size':>10}")
+	print("-" * 60)
+	for e in maps.all():
+		b = e["base"] #& 0xFFFFFFFF
+		en = e["end"]  #& 0xFFFFFFFF
+		sz = e["size"] #& 0xFFFFFFFF
+		print(f"{e['name']:<24} 0x{b:04X}  0x{en:04X}  0x{sz:04X}")
+
+	print ("Maps dump")
+	# maps.dump()
+	
+
+	print("\n=== Module Summary ===")
+	print(f"{'Module':<24} {'ImageBase':>10} {'EmBase':>10} {'InMap':>6}")
+	print("-" * 56)
+	for mod_name, info in peDict.items():
+		img = int(getattr(info, "imageBase", 0) or 0) & 0xFFFFFFFF
+		emb = int(getattr(info, "emBase", 0) or 0) & 0xFFFFFFFF
+		inMap = "yes" if maps.getByName(mod_name.lower()) else "no"
+		print(f"{mod_name:<24} 0x{img:04X}  0x{emb:04X}  {inMap:>6}")
+
+
+	print("\n=== Collision probes (non-destructive) ===")
+	for mod_name, info in peDict.items():
+		sizeOfImage, preferredBase = maps.computeImageSpan(info)
+		preferredBase = int(preferredBase or 0)
+		sizeOfImage  = int(sizeOfImage or 0)
+		isFree = maps.isRangeFree(preferredBase, sizeOfImage)
+		conf = maps.firstConflict(preferredBase, sizeOfImage)
+		confName = conf["name"] if conf else "none"
+		print(f"{mod_name:<24} try preferred base 0x{(preferredBase & 0xFFFFFFFF):04X} "
+			  f"size 0x{(sizeOfImage & 0xFFFFFFFF):04X} -> free={isFree} conf={confName}")
+		break  # remove break to probe all
+
+	print("\n=== Owner spot-checks ===")
+	for mod_name, info in peDict.items():
+		emb = int(getattr(info, "emBase", 0) or 0)
+		own = maps.containsAddr(emb)
+		ownName = own["name"] if own else "none"
+		print(f"{mod_name} (peDict): 0x{(emb & 0xFFFFFFFF):04X}   maps:\t {ownName}")
+		if info.sections:
+			addr = emb + int(info.sections[0].get("rva", 0) or 0)
+			own2 = maps.containsAddr(addr)
+			own2Name = own2["name"] if own2 else "none"
+			print(f"\tfirst Sec ({mod_name}) -> 0x{(addr & 0xFFFFFFFF):04X} -> {own2Name}")
+			break
+
+
+def shouldApplyRelocations(pe, actualBase):
+	"""
+	Return True when relocations are present AND image must be rebased.
+	"""
+	try:
+		imageBase = int(pe.OPTIONAL_HEADER.ImageBase)
+	except Exception:
+		# malformed PE or no header
+		return False
+
+	delta = int(actualBase) - imageBase
+	hasRelocs = hasattr(pe, "DIRECTORY_ENTRY_BASERELOC") and bool(getattr(pe, "DIRECTORY_ENTRY_BASERELOC", []))
+	# apply only if non-zero delta and relocations exist
+	return (delta != 0) and hasRelocs
+
+def applyRelocations(pe, mu, actualBase):
+	"""
+	Apply base relocations into the Unicorn memory image.
+
+	pe: pefile.PE instance
+	mu: unicorn.Uc instance
+	actualBase: VA where you mapped the image in Unicorn (int)
+
+	Returns: (numPatched, patchedEntriesList)
+		patchedEntriesList: [(rva, typ, oldVal, newVal), ...]
+	"""
+	patched = []
+	try:
+		if not hasattr(pe, "DIRECTORY_ENTRY_BASERELOC"):
+			return (0, patched)
+
+		imageBase = int(pe.OPTIONAL_HEADER.ImageBase)
+		delta = int(actualBase) - imageBase
+		if delta == 0:
+			# nothing to do
+			return (0, patched)
+
+		# relocation types we expect
+		TYPE_ABSOLUTE = 0
+		TYPE_HIGHLOW = 3   # 32-bit
+		TYPE_DIR64   = 10  # 64-bit
+
+		count = 0
+		for baseReloc in pe.DIRECTORY_ENTRY_BASERELOC:
+			baseRva = int(baseReloc.struct.VirtualAddress)
+			for entry in baseReloc.entries:
+				typ = int(entry.type)
+				entryRva = int(entry.rva)  # RVA of the target
+				targetVa = actualBase + entryRva
+
+				if typ == TYPE_ABSOLUTE:
+					# padding, no-op
+					continue
+
+				try:
+					if typ == TYPE_HIGHLOW:
+						# 32-bit patch
+						raw = mu.mem_read(targetVa, 4)
+						orig = struct.unpack("<I", raw)[0]
+						new = (orig + delta) & 0xFFFFFFFF
+						mu.mem_write(targetVa, struct.pack("<I", new))
+						patched.append((entryRva, typ, orig, new))
+						count += 1
+
+					elif typ == TYPE_DIR64:
+						# 64-bit patch
+						raw = mu.mem_read(targetVa, 8)
+						orig = struct.unpack("<Q", raw)[0]
+						new = (orig + delta) & 0xFFFFFFFFFFFFFFFF
+						mu.mem_write(targetVa, struct.pack("<Q", new))
+						patched.append((entryRva, typ, orig, new))
+						count += 1
+
+					else:
+						# Other relocation types are rare; skip with a warning
+						# You can extend support if you encounter them
+						# e.g., HIGH(1), LOW(2), HIGHADJ(9)
+						# print(f"Warning: unhandled reloc type {typ} @ RVA {hex(entryRva)}")
+						pass
+
+				except Exception as e_rw:
+					# target might not be mapped or accessible; skip but record
+					# optional: collect errors or log them
+					# print(f"Reloc patch failed at {hex(targetVa)}: {e_rw}")
+					continue
+
+		return (count, patched)
+
+	except Exception:
+		# robust failure: return 0 and no patches
+		# optionally return traceback for debugging
+		# print(traceback.format_exc())
+		return (0, patched)
+
+
+def binaryToStr(binary, mode = None):
+	newop=""
+	
+
+	try:
+		if mode ==None or mode ==1:
+			for v in binary:
+				newop += "\\x"+"{0:02x}".format(v) #   e.g \\xab\\xac\\xad\\xae
+			return newop
+		elif mode==2:
+			for v in binary:
+				newop += "{0:02x}".format(v)		#   e.g abacadae
+				# print ("newop",newop)
+			return newop
+		elif mode==3:
+			for v in binary:
+				newop += "{0:02x} ".format(v)	#   e.g ab ac ad ae
+				# print ("newop",newop)
+				
+
+
+			return newop
+	except Exception as e:
+		print ("*Not valid format")
+		print(e)
+
+# create this class once (from the version we just finalized)
+PAGE_SIZE = 0x1000
+ALLOC_GRAN = 0x10000
+
+class MemoryMap:
+	def __init__(self):
+		self._byName = {}
+		self._byBase = {}
+		self.hookPages = {}			# page_base (aligned to 0x10000) -> module name
+		self.hookGran = 0x10000		# Windows allocation granularity
+		self._hook_enabled = True
+
+	def alignUp(self, x, a):
+		return (int(x) + (int(a) - 1)) & ~(int(a) - 1)
+
+	def _makeEntry(self, name, base, size):
+		base = int(base); size = int(size)
+		return {"name": str(name), "base": base, "size": size, "end": base + size}
+
+	def _insert(self, e):
+		self._byName[e["name"]] = e
+		self._byBase[e["base"]] = e
+
+	def _removeEntry(self, e):
+		self._byName.pop(e["name"], None)
+		self._byBase.pop(e["base"], None)
+
+	def add(self, name, base, size):
+		if name in self._byName:
+			raise ValueError(f"name already mapped: {name}")
+		base = int(base)
+		if base in self._byBase:
+			raise ValueError(f"base already mapped: 0x{base:x}")
+		e = self._makeEntry(name, base, size)
+		self._insert(e)
+		# NEW: index hookable pages for this mapping
+		self._indexhookPages(name, base, size)
+		return e
+
+	def allocateRegion(self, name, size, baseHint=None):
+		"""
+		Reserve an arbitrary RWX block for runtime data (e.g., TLS).
+		Registers it via self.add(name.lower(), base, size) and returns the base.
+		"""
+		size	= self.alignUp(int(size), PAGE_SIZE)
+		start	= self.alignUp(self.maxEnd() or (baseHint or 0x70000000), ALLOC_GRAN)
+		cand	= start
+		step	= self.alignUp(size, ALLOC_GRAN)
+		for _ in range(4096):
+			if self.isRangeFree(cand, size):
+				self.add(name.lower(), cand, size)
+				return cand
+			cand += step
+		raise RuntimeError("allocateRegion: unable to reserve region")
+
+	def removeByName(self, name):
+		e = self._byName.get(name)
+		if not e: return False
+		self._unindexhookPages(name)
+		self._removeEntry(e)
+		return True
+
+	def removeByBase(self, base):
+		base = int(base)
+		e = self._byBase.get(base)
+		if not e: return False
+		self._removeEntry(e)
+		return True
+
+	def getByName(self, name):
+		return self._byName.get(name)
+
+	def getByBase(self, base):
+		return self._byBase.get(int(base))
+
+	def all(self):
+		return [self._byBase[k] for k in sorted(self._byBase.keys())]
+
+	def rename(self, oldName, newName):
+		if oldName == newName: return True
+		if newName in self._byName:
+			raise ValueError(f"name already exists: {newName}")
+		e = self._byName.get(oldName)
+		if not e: return False
+		self._byName.pop(oldName, None)
+		e["name"] = str(newName)
+		self._byName[newName] = e
+		return True
+
+	def rebase(self, name, newBase):
+		e = self._byName.get(name)
+		if not e: return False
+		newBase = int(newBase)
+		if newBase in self._byBase and self._byBase[newBase] is not e:
+			raise ValueError(f"new base already in use: 0x{newBase:x}")
+		self._byBase.pop(e["base"], None)
+		e["base"] = newBase
+		e["end"] = newBase + e["size"]
+		self._byBase[newBase] = e
+		self._reindex_one(name)
+		return True
+
+	def resize(self, name, newSize):
+		e = self._byName.get(name)
+		if not e: return False
+		e["size"] = int(newSize)
+		e["end"] = e["base"] + e["size"]
+		self._reindex_one(name)
+		return True
+
+	def isRangeFree(self, start, size):
+		start = int(start); end = start + int(size)
+		for e in self._byBase.values():
+			if not (end <= e["base"] or start >= e["end"]):
+				return False
+		return True
+
+	def firstConflict(self, start, size):
+		start = int(start); end = start + int(size)
+		for e in self._byBase.values():
+			if not (end <= e["base"] or start >= e["end"]):
+				return e
+		return None
+
+	def containsAddr(self, addr):
+		addr = int(addr)
+		for e in self._byBase.values():
+			if e["base"] <= addr < e["end"]:
+				return e
+		return None
+
+	def maxEnd(self):
+		if not self._byBase: return 0
+		return max(e["end"] for e in self._byBase.values())
+
+	def computeImageSpan(self, info):
+		preferredBase = int(getattr(info, "imageBase", 0) or 0)
+		sizeOfImage = 0
+		try:
+			if getattr(info, "pe", None):
+				sizeOfImage = int(info.pe.OPTIONAL_HEADER.SizeOfImage)
+		except Exception:
+			sizeOfImage = 0
+		if not sizeOfImage:
+			maxEndRva = 0
+			for s in getattr(info, "sections", []) or []:
+				rva = int(s.get("rva", 0) or 0)
+				vsz = int(s.get("vsize", 0) or 0)
+				raw = int(s.get("raw_size", 0) or 0)
+				endRva = rva + max(vsz, raw)
+				if endRva > maxEndRva:
+					maxEndRva = endRva
+			sizeOfImage = self.alignUp(maxEndRva, PAGE_SIZE)
+		return (sizeOfImage, preferredBase)
+
+	def chooseBase(self, info, hintBase=None, preferImageBase=True, maxProbes=1024):
+		sizeOfImage, preferredBase = self.computeImageSpan(info)
+		if sizeOfImage == 0:
+			raise RuntimeError("computeImageSpan returned size 0")
+
+		# Normalize a module name for map lookups (match what you store in maps.add)
+		try:
+			name = (getattr(info, "modName", None) or getattr(info, "peName", None) or "").lower()
+		except Exception:
+			name = ""
+
+		# --- Sticky semantics ---
+		# 0) If PEInfo already has an emBase, honor it unconditionally (do not "free-check" against self).
+		em = int(getattr(info, "emBase", 0) or 0)
+		if em:
+			return (em, sizeOfImage)
+
+		# 1) If we already mapped this module by name, honor that map and propagate to info.emBase.
+		if name:
+			existing = self.getByName(name)
+			if existing:
+				try:
+					info.emBase = int(existing["base"])
+				except Exception:
+					pass
+				return (int(existing["base"]), sizeOfImage)
+
+		# 2) Otherwise we are choosing a base for the first time:
+		#	prefer imageBase if provided and free; else scan.
+		if preferImageBase and preferredBase:
+			cand = self.alignUp(preferredBase, ALLOC_GRAN)
+			if self.isRangeFree(cand, sizeOfImage):
+				return (cand, sizeOfImage)
+
+		# 3) Optional hint (kept for compatibility; harmless if unused)
+		if hintBase:
+			cand = self.alignUp(int(hintBase), ALLOC_GRAN)
+			if self.isRangeFree(cand, sizeOfImage):
+				return (cand, sizeOfImage)
+
+		# 4) Scan upward from the highest mapped end or a reasonable default
+		start = max(self.maxEnd(), preferredBase or 0x10000000)
+		cand = self.alignUp(start, ALLOC_GRAN)
+		step = self.alignUp(sizeOfImage, ALLOC_GRAN)
+		for _ in range(maxProbes):
+			if self.isRangeFree(cand, sizeOfImage):
+				return (cand, sizeOfImage)
+			cand += step
+
+		# 5) High-region fallback scan
+		cand = self.alignUp(0x180000000, ALLOC_GRAN)
+		for _ in range(maxProbes):
+			if self.isRangeFree(cand, sizeOfImage):
+				return (cand, sizeOfImage)
+			cand += step
+
+		raise RuntimeError("chooseBase: unable to find non-colliding base")
+
+	def allocateSlotsBlock(self, name, nSlots, slotStride=16, baseHint=None):
+		"""
+		Reserve a contiguous block for nSlots synthetic stubs.
+		Registers via maps.add(name.lower(), base, size) and returns (base, size, stride).
+		"""
+		if nSlots <= 0:
+			raise ValueError("nSlots must be > 0")
+
+		totalSize = self.alignUp(nSlots * slotStride, 0x1000)
+		start	 = self.alignUp(self.maxEnd() or (baseHint or 0x70000000), 0x10000)
+
+		cand = start
+		for _ in range(4096):
+			if self.isRangeFree(cand, totalSize):
+				self.add(name.lower(), cand, totalSize)
+				return cand, totalSize, slotStride
+			cand += self.alignUp(totalSize, 0x10000)
+
+		raise RuntimeError("allocateSlotsBlock: unable to reserve region")
+	# helper: decide if a module should be hookable
+	def _is_hookable_module(self, name):
+		# Uses global peDict; treat Windows system DLLs (info.systemWin) as hookable.
+		# Also include your forwarded-helper module(s) if present.
+		try:
+			n = (name or "").lower()
+			info = peDict.get(n) or peDict.get(name) or peDict.get(n.upper())
+			if not info:
+				# print ("not info")
+				return False
+			if getattr(info, "systemWin", False):
+				# print ("systemWin")
+				return True
+			if n.startswith("__forwarded"):
+				# print ("forwarded")
+				return True
+		except Exception:
+			pass
+		return False
+	# helper: add all 64KB pages of [base, base+size) to the hook map for this module
+	def _indexhookPages(self, name, base, size):
+		if not self._hook_enabled:
+			return
+		if not self._is_hookable_module(name):
+			return
+		gran = self.hookGran
+		start = int(base) & ~(gran - 1)
+		end = int(base) + int(size)
+		p = start
+		while p < end:
+			self.hookPages[p] = name
+			p += gran
+	# helper: add all 64KB pages of [base, base+size) to the hook map for this module
+	def _indexhookPages(self, name, base, size):
+		if not self._hook_enabled:
+			return
+		if not self._is_hookable_module(name):
+			return
+		gran = self.hookGran
+		start = int(base) & ~(gran - 1)
+		end = int(base) + int(size)
+		p = start
+		while p < end:
+			self.hookPages[p] = name
+			p += gran
+	# helper: remove all pages belonging to a module from the hook map
+	def _unindexhookPages(self, name):
+		if not self.hookPages:
+			return
+		# collect then delete to avoid runtime dict-size changes while iterating
+		to_del = [p for p, owner in self.hookPages.items() if owner == name]
+		for p in to_del:
+			self.hookPages.pop(p, None)
+	# fast membership query for your hook path
+	def hookOwner(self, va):
+		gran = self.hookGran
+		page = int(va) & ~(gran - 1)
+		return self.hookPages.get(page)	# -> module name or None
+
+	def isHookableVA(self, va):
+		return self.hookOwner(va) is not None
+
+	def dumpHookPages(self, limit=None):
+		print ("dumpHookPages")
+		i = 0
+		print (len(self.hookPages))
+		for p in sorted(self.hookPages.keys()):
+			name = self.hookPages[p]
+			print(f"hook 0x{p:08X}-0x{p + self.hookGran:08X}\t{name}")
+			i += 1
+			if limit and i >= int(limit):
+				break
+
+
+	def dump(self):
+		for e in sorted(self._byBase.values(), key=lambda x: x["base"]):
+			print(f"{e['name']:<24} base=0x{e['base']:08x} end=0x{e['end']:08x} size=0x{e['size']:x}")
+
+if platformType == "Windows":
+	# https://code.activestate.com/recipes/578035-disable-file-system-redirector/
+	class disable_file_system_redirection:
+		_disable = ctypes.windll.kernel32.Wow64DisableWow64FsRedirection
+		_revert = ctypes.windll.kernel32.Wow64RevertWow64FsRedirection
+		def __enter__(self):
+			self.old_value = ctypes.c_long()
+			self.success = self._disable(ctypes.byref(self.old_value))
+		def __exit__(self, type, value, traceback):
+			if self.success:
+				self._revert(self.old_value)
+
+
+
+def printDllForwarders(info, reverseExports, forwardedExports, peDict, limit=None):
+	"""
+	Print all *forwarded* imports for this module (normal + delay), with a correct count.
+	- Counts only entries that have a forwarder in forwardedExports.
+	- 'Resolved' means we can compute a target VA: (target emBase) + (final RVA).
+	- Keeps API names in original case.
+	"""
+	pe = getattr(info, "pe", None)
+	if not pe:
+		print(f"=== Forwarders for {getattr(info,'modName',getattr(info,'peName','<?>'))} (count=0) ===")
+		print("[none]")
+		return
+
+	tables = []
+	if hasattr(pe, "DIRECTORY_ENTRY_IMPORT") and pe.DIRECTORY_ENTRY_IMPORT:
+		tables.append(pe.DIRECTORY_ENTRY_IMPORT)
+	if hasattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT") and pe.DIRECTORY_ENTRY_DELAY_IMPORT:
+		tables.append(pe.DIRECTORY_ENTRY_DELAY_IMPORT)
+
+	rows = []
+	imgBase = int(getattr(pe.OPTIONAL_HEADER, "ImageBase", 0) or 0)
+	emBase  = int(getattr(info, "emBase", 0) or 0)
+
+	for table in tables:
+		for imp in table:
+			try:
+				dllLower = imp.dll.decode(errors="ignore").lower()
+			except Exception:
+				dllLower = str(imp.dll).lower()
+
+			for ent in getattr(imp, "imports", []) or []:
+				# func key (keep exact case) or ordinal
+				if getattr(ent, "name", None):
+					try:
+						funcKey = ent.name.decode(errors="ignore")
+					except Exception:
+						funcKey = str(ent.name)
+				else:
+					try:
+						funcKey = f"ord_{int(getattr(ent, 'ordinal', 0))}"
+					except Exception:
+						continue
+
+				# Only care about *forwarded* exports
+				fe = forwardedExports.get((dllLower, funcKey))
+				if not fe:
+					continue
+
+				# IAT slot VA (for display)
+				rvaSlot = int(getattr(ent, "thunk_rva", 0) or 0)
+				if not rvaSlot:
+					addrField = int(getattr(ent, "rva", 0) or 0)
+					if addrField == 0:
+						addrField = int(getattr(ent, "address", 0) or 0)
+					rvaSlot = addrField - imgBase if addrField >= imgBase else addrField
+				iatVa = emBase + rvaSlot
+
+				# Resolve target (prefer finalized forwarder; else materialized legacy entry)
+				resolved = False
+				tgtDllLower = None
+				finalRva = None
+				finalVa  = None
+
+				if fe.resolved and isinstance(fe.resolvedRva, int) and isinstance(fe.resolvedDll, str):
+					tgtDllLower = fe.resolvedDll.lower()
+					finalRva = int(fe.resolvedRva)
+				else:
+					# If you materialized into reverseExports (RVA-only), this path catches it
+					tryRva = reverseExports.get((dllLower, funcKey))
+					if isinstance(tryRva, int):
+						tgtDllLower = dllLower
+						finalRva = int(tryRva)
+
+				if finalRva is not None and tgtDllLower in peDict:
+					tgtBase = int(getattr(peDict[tgtDllLower], "emBase", 0) or 0)
+					if tgtBase:
+						finalVa = tgtBase + finalRva
+						resolved = True
+
+				rows.append({
+					"dllLower": dllLower,
+					"funcKey": funcKey,
+					"iatVa": iatVa,
+					"rvaSlot": rvaSlot,
+					"resolved": resolved,
+					"targetShowDll": fe.resolvedDll if fe.resolved else fe.targetDll,
+					"targetShowFunc": fe.resolvedFunc if fe.resolved else fe.targetFunc,
+					"finalRva": finalRva,
+					"finalVa": finalVa
+				})
+
+	# Totals and header
+	total = len(rows)
+	resolvedCnt = sum(1 for r in rows if r["resolved"])
+	missingCnt = total - resolvedCnt
+	modName = getattr(info, "modName", getattr(info, "peName", "<??>"))
+	print(f"\n=== Forwarders for {modName} (count={total} resolved={resolvedCnt} missing={missingCnt}) ===")
+
+	if total == 0:
+		print("[none]")
+		return
+
+	# Pretty print rows (apply optional limit)
+	shown = 0
+	for r in rows:
+		if limit is not None and shown >= int(limit):
+			break
+		if r["resolved"]:
+			rvaTxt = f"0x{r['finalRva']:X}"
+			vaTxt  = f"0x{r['finalVa']:X}"
+			print(f"[IAT_FWD] {modName}: {r['dllLower']}!{r['funcKey']}  "
+			      f"slot=0x{r['iatVa']:X} (rva=0x{r['rvaSlot']:X})  ->  "
+			      f"{r['targetShowDll']}!{r['targetShowFunc']}  RVA={rvaTxt} VA={vaTxt}")
+		else:
+			print(f"[IAT_FWD] {modName}: {r['dllLower']}!{r['funcKey']}  "
+			      f"slot=0x{r['iatVa']:X} (rva=0x{r['rvaSlot']:X})  ->  "
+			      f"{r['targetShowDll']}!{r['targetShowFunc']}  [UNRESOLVED]")
+		shown += 1
+
+
+def resolveForwards(info, mu, reverseExports, forwardedExports, peDict, show_first=50):
+	"""
+	Patch ONLY forwarded imports (both normal & delay) for a module.
+	- Does NOT touch non-forwarded entries (skips anything not present in forwardedExports).
+	- Uses finalized forwardedExports[(dllLower, FuncExact)] with resolvedDll/resolvedRva.
+	- Computes VA = peDict[resolvedDllLower].emBase + resolvedRva and writes to the IAT slot.
+	Returns (written, missing). Prints every miss; prints first `show_first` successful writes.
+	"""
+	import struct
+
+	pe = getattr(info, "pe", None)
+	if not pe:
+		return (0, 0)
+
+	# Gather both import tables
+	tables = []
+	if hasattr(pe, "DIRECTORY_ENTRY_IMPORT") and pe.DIRECTORY_ENTRY_IMPORT:
+		tables.append(pe.DIRECTORY_ENTRY_IMPORT)
+	if hasattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT") and pe.DIRECTORY_ENTRY_DELAY_IMPORT:
+		tables.append(pe.DIRECTORY_ENTRY_DELAY_IMPORT)
+	if not tables:
+		return (0, 0)
+
+	is64	= (getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
+	pack	= "<Q" if is64 else "<I"
+	hexw	= 16 if is64 else 8
+	imgBase = int(pe.OPTIONAL_HEADER.ImageBase or 0)
+	emBase  = int(getattr(info, "emBase", 0) or 0)
+	modName = getattr(info, "modName", getattr(info, "peName", "<??>"))
+
+	written = 0
+	missing = 0
+	shown   = 0
+	missing_lines = []
+
+	# tiny helper for IAT slot rva
+	def _thunk_rva(ent):
+		r = int(getattr(ent, "thunk_rva", 0) or 0)
+		if r:
+			return r
+		addrField = int(getattr(ent, "rva", 0) or 0)
+		if addrField == 0:
+			addrField = int(getattr(ent, "address", 0) or 0)
+		return addrField - imgBase if addrField >= imgBase else addrField
+
+	for table in tables:
+		for imp in table:
+			try:
+				dllLower = imp.dll.decode(errors="ignore").lower()
+			except Exception:
+				dllLower = str(imp.dll).lower()
+
+			for ent in (getattr(imp, "imports", None) or []):
+				# Build function key (KEEP ORIGINAL CASE)
+				if getattr(ent, "name", None):
+					try:
+						funcKey = ent.name.decode(errors="ignore")
+					except Exception:
+						funcKey = str(ent.name)
+				else:
+					try:
+						funcKey = f"ord_{int(getattr(ent, 'ordinal', 0))}"
+					except Exception:
+						# no name/ordinal? skip
+						continue
+
+				key = (dllLower, funcKey)
+
+				# Only process forwarded entries
+				fe = forwardedExports.get(key)
+				if fe is None:
+					continue  # not a forwarder -> ignored by design
+
+				rvaSlot = _thunk_rva(ent)
+				iatVa   = emBase + rvaSlot
+
+				# Must be finalized/materialized: need resolvedDll + resolvedRva
+				if not (fe.resolved and isinstance(fe.resolvedRva, int) and isinstance(fe.resolvedDll, str)):
+					missing += 1
+					missing_lines.append(
+						f"  - {modName}: {dllLower}!{funcKey}  IAT@0x{iatVa:0{hexw}X}  [forwarder-unresolved]"
+					)
+					continue
+
+				tgtDllLower = fe.resolvedDll.lower()
+				tgtInfo = peDict.get(tgtDllLower)
+				if not tgtInfo:
+					missing += 1
+					missing_lines.append(
+						f"  - {modName}: {dllLower}!{funcKey}  IAT@0x{iatVa:0{hexw}X}  [no-target-dll: {tgtDllLower}]"
+					)
+					continue
+
+				tgtBase = int(getattr(tgtInfo, "emBase", 0) or 0)
+				if not tgtBase:
+					missing += 1
+					missing_lines.append(
+						f"  - {modName}: {dllLower}!{funcKey}  IAT@0x{iatVa:0{hexw}X}  [no-emBase: {tgtDllLower}]"
+					)
+					continue
+
+				targetVa = tgtBase + int(fe.resolvedRva)
+				try:
+					mu.mem_write(iatVa, struct.pack(pack, targetVa))
+					written += 1
+					if shown < show_first:
+						print(
+							f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  "
+							f"slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} "
+							f"(base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})"
+						)
+						shown += 1
+				except Exception as ex:
+					missing += 1
+					missing_lines.append(
+						f"  - {modName}: {dllLower}!{funcKey}  IAT@0x{iatVa:0{hexw}X}  [write-failed: {ex}]"
+					)
+
+	if missing_lines:
+		print("\n[IAT-FWD MISSING]")
+		for line in missing_lines:
+			print(line)
+
+	print(f"[IAT-FWD] {modName}: wrote={written} missing={missing}")
+	return (written, missing)
+
+
+
+
+
+def resolveIAT(info, mu, reverseExports):
+	print("* resolveIAT()")
+	import struct
+
+	pe = getattr(info, "pe", None)
+	if not pe or not hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
+		return 0
+
+	is64 = (getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
+	ptr_sz = 8 if is64 else 4
+	pack = "<Q" if is64 else "<I"
+	ptrMask = 0xFFFFFFFFFFFFFFFF if is64 else 0xFFFFFFFF
+
+	emBase = int(getattr(info, "emBase", 0) or 0)
+	if not emBase:
+		print(f"[{getattr(info,'modName',info.peName)}] resolveIAT: no emBase; skipping")
+		return 0
+
+	print(f"[IAT] module={getattr(info,'modName',info.peName)} arch={'x64' if is64 else 'x86'} ptr={ptr_sz}B")
+
+	count = 0
+	missing = 0
+
+	for imp in pe.DIRECTORY_ENTRY_IMPORT:
+		# dllLower is the ONLY thing we lower()
+		try:
+			dllLower = imp.dll.decode(errors="ignore").lower()
+		except Exception:
+			dllLower = str(imp.dll).lower()
+
+		baseFirstThunk = int(getattr(imp, "struct", None).FirstThunk if getattr(imp, "struct", None) else 0)
+		if baseFirstThunk == 0:
+			# nothing to patch for this descriptor
+			continue
+
+		for idx, ent in enumerate(getattr(imp, "imports", []) or []):
+			# --- destination IAT slot (absolute VA) ---
+			iatRva = baseFirstThunk + idx * ptr_sz
+			iatVa = emBase + iatRva
+
+			# --- resolve export RVA from your db ---
+			funcKey = None
+			if getattr(ent, "name", None):
+				try:
+					funcKey = ent.name.decode(errors="ignore")
+				except Exception:
+					funcKey = str(ent.name)
+			ordNum = getattr(ent, "ordinal", None)
+
+			exportRva = None
+			ownerDll = dllLower
+
+			if funcKey:
+				exportRva = reverseExports.get((dllLower, funcKey))
+				# common forward path on modern Windows: kernel32 -> kernelbase
+				if exportRva is None and dllLower == "kernel32.dll":
+					exportRva = reverseExports.get(("kernelbase.dll", funcKey))
+					if exportRva is not None:
+						ownerDll = "kernelbase.dll"
+
+			if exportRva is None and ordNum is not None:
+				exportRva = reverseExports.get((dllLower, f"ord_{int(ordNum)}"))
+
+			if exportRva is None:
+				missing += 1
+				continue
+
+			# --- target module base (from your peDict, or stable synthetic) ---
+			targetInfo = peDict.get(ownerDll) if 'peDict' in globals() else None
+			if targetInfo:
+				targetEmBase = int(getattr(targetInfo, "emBase", 0) or 0)
+			else:
+				# deterministic synthetic base so deref still looks like a real VA
+				h = 0x811C9DC5
+				for ch in ownerDll:
+					h = (h ^ ord(ch)) * 0x01000193 & 0xFFFFFFFF
+				baseHi = 0x70000000 if not is64 else 0x0000000070000000
+				targetEmBase = (baseHi + ((h & 0x7FFF) << 12)) & ptrMask
+
+			targetVa = (int(targetEmBase) + int(exportRva)) & ptrMask
+
+			# --- write absolute VA into IAT slot ---
+			try:
+				mu.mem_write(iatVa, struct.pack(pack, targetVa))
+				count += 1
+			except Exception as ex:
+				print(f"[{getattr(info,'modName',info.peName)}] IAT write failed @ 0x{iatVa:0{16 if is64 else 8}X}: {ex}")
+
+	if missing:
+		print(f"[{getattr(info,'modName',info.peName)}] IAT resolved {count}, missing {missing}")
+	else:
+		print(f"[{getattr(info,'modName',info.peName)}] IAT resolved {count} (all)")
+	# print("end resolveIAT()")
+	return count
+
+
+
+def auditIATvsILT(info, mu, reverseExports, forwardedExports=None, limit=100):
+	"""
+	For the importing module `info`:
+	- For each import thunk index i:
+	  ILT slot VA = emBase + OriginalFirstThunk + i*ptr
+	  IAT slot VA = emBase + FirstThunk         + i*ptr
+	- Reads the ILT raw value (ordinal or Hint/Name RVA).
+	- Reads the IAT pointer (post-resolve absolute VA).
+	- Maps the IAT VA to an owner DLL + RVA and checks:
+	    * reverseExports[(ownerDllLower, FuncExact)] == RVA
+	    * or, if forwardedExports says (origDll, FuncExact)->owner+RVA, that matches.
+	- Prints a compact line per thunk and a summary.
+	"""
+	try:
+		pe = getattr(info, "pe", None)
+		if not pe or not hasattr(pe, "DIRECTORY_ENTRY_IMPORT") or not pe.DIRECTORY_ENTRY_IMPORT:
+			print(f"[iat/ilt] {getattr(info,'modName',info.peName)}: no import table")
+			return 0
+	except Exception:
+		print(f"[iat/ilt] {getattr(info,'modName',getattr(info,'peName','<?>'))}: PE unavailable")
+		return 0
+
+	emBase = int(getattr(info, "emBase", 0) or 0)
+	is64   = bool(getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
+	ptr_sz = 8 if is64 else 4
+	aw     = 16 if is64 else 8
+	ord_bit = 0x8000000000000000 if is64 else 0x80000000
+	rva_mask = (0xFFFFFFFFFFFFFFFF if is64 else 0xFFFFFFFF) ^ ord_bit
+
+	total = 0
+	matched = 0
+	for desc in pe.DIRECTORY_ENTRY_IMPORT:
+		try:
+			origDllLower = desc.dll.decode(errors="ignore").lower()
+		except Exception:
+			origDllLower = str(desc.dll).lower()
+
+		ilt_rva = int(desc.struct.OriginalFirstThunk or desc.struct.Characteristics or 0)
+		iat_rva = int(desc.struct.FirstThunk or 0)
+		if not iat_rva:
+			continue
+
+		print(f"\n[iat/ilt] DLL={origDllLower}  ILT=0x{ilt_rva:08X}  IAT=0x{iat_rva:08X}")
+		for idx, ent in enumerate(getattr(desc, "imports", []) or []):
+			if limit and total >= int(limit):
+				break
+			total += 1
+
+			ilt_va = emBase + ilt_rva + idx*ptr_sz if ilt_rva else 0
+			iat_va = emBase + iat_rva + idx*ptr_sz
+
+			# --- ILT raw (ordinal or name)
+			ilt_kind = "n/a"
+			funcNameExact = None
+			try:
+				if ilt_va:
+					raw = mu.mem_read(ilt_va, ptr_sz)
+					ilt_val = int.from_bytes(raw, "little", signed=False)
+					if (ilt_val & ord_bit) != 0:
+						ord_num = ilt_val & rva_mask
+						ilt_kind = f"ORD_{ord_num}"
+						funcNameExact = f"ord_{ord_num}"
+					else:
+						name_rva = ilt_val & rva_mask
+						# Prefer pefile-provided name if present
+						if getattr(ent, "name", None):
+							try:
+								funcNameExact = ent.name.decode(errors="ignore")
+							except Exception:
+								funcNameExact = str(ent.name)
+						else:
+							# best-effort read IMAGE_IMPORT_BY_NAME (skip 2-byte hint)
+							name_va = emBase + name_rva + 2
+							s = bytearray()
+							for _ in range(256):
+								b = mu.mem_read(name_va + len(s), 1)
+								if b == b'\x00': break
+								s += b
+							funcNameExact = s.decode(errors="ignore") if s else None
+						ilt_kind = f"BYNAME@rva=0x{name_rva:08X}" if funcNameExact else "BYNAME"
+			except Exception:
+				ilt_kind = "ERR"
+
+			# --- IAT target VA
+			target_va = 0
+			try:
+				raw = mu.mem_read(iat_va, ptr_sz)
+				target_va = int.from_bytes(raw, "little", signed=False)
+			except Exception as e:
+				print(f"  #{idx:03d}  ILT 0x{ilt_va:0{aw}X} [{ilt_kind:<18}]  IAT 0x{iat_va:0{aw}X} -> ERR:{e}")
+				continue
+
+			# Map the target VA to an owner module and RVA
+			owner = maps.containsAddr(target_va)
+			ownerName = owner["name"] if owner else None
+			rva = None
+			if ownerName and ownerName in peDict:
+				rva = target_va - int(getattr(peDict[ownerName], "emBase", 0) or 0)
+
+			# Decide match:
+			ok = False
+			expl = ""
+			if ownerName and isinstance(rva, int):
+				# direct export match (dll lower + exact case function name)
+				if funcNameExact and reverseExports.get((ownerName.lower(), funcNameExact)) == rva:
+					ok = True
+				# forwarder path explains it?
+				elif forwardedExports and funcNameExact:
+					fe = forwardedExports.get((origDllLower, funcNameExact))
+					if fe and getattr(fe, "resolved", False):
+						if fe.resolvedDll == ownerName.lower() and int(getattr(fe, "resolvedRva", -1)) == int(rva):
+							ok = True
+							expl = "via-fwd"
+			status = "MATCH" if ok else "MISMATCH"
+
+			name_show = funcNameExact if funcNameExact else "?"
+			owner_show = ownerName if ownerName else "none"
+			rva_show = f"0x{rva:X}" if isinstance(rva, int) else "n/a"
+
+			print(f"  #{idx:03d}  ILT 0x{ilt_va:0{aw}X} [{ilt_kind:<18}]  "
+			      f"IAT 0x{iat_va:0{aw}X} -> 0x{target_va:0{aw}X}  "
+			      f"owner={owner_show:<16} rva={rva_show:<10}  name={name_show:<32}  {status}{(' '+expl) if expl else ''}")
+
+			if ok:
+				matched += 1
+
+		if limit and total >= int(limit):
+			break
+
+	print(f"\n[iat/ilt] summary: total={total} matched={matched} mismatched={total - matched}")
+	return matched
+
+
+def auditIATPointers(info, mu, reverseExports, limit=100):
+	"""
+	Post-resolveIAT verifier.
+	For each IAT slot in `info`:
+	- compute the slot VA
+	- dereference it from Unicorn memory
+	- (optionally) derive the EXPECTED VA from reverseExports (+ peDict bases)
+	- print up to `limit` rows:  slot_va  ->  value_va  [owner]  expected=...  MATCH/DIFF/NOEXP/NOMAP
+	Returns a small summary dict.
+	"""
+	# globals used elsewhere in your loader
+	global peDict, maps
+
+	pe = getattr(info, "pe", None)
+	if not pe or not hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
+		print(f"[IATCHK] {getattr(info,'modName',getattr(info,'peName','<?>'))}: no import table")
+		return {"slots":0,"printed":0,"matches":0,"diff":0,"missing":0}
+
+	is64 = (getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
+	ptr_sz = 8 if is64 else 4
+	aw = 16 if is64 else 8
+	mask = 0xFFFFFFFFFFFFFFFF if is64 else 0xFFFFFFFF
+
+	imgBase = int(getattr(pe.OPTIONAL_HEADER, "ImageBase", 0) or 0)
+	emBase  = int(getattr(info, "emBase", 0) or 0)
+
+	total = printed = matches = diff = missing = 0
+
+	modName = getattr(info, "modName", getattr(info, "peName", "<??>"))
+	print(f"[IATCHK] module={modName} arch={'x64' if is64 else 'x86'}")
+
+	for imp in pe.DIRECTORY_ENTRY_IMPORT:
+		try:
+			dllLower = imp.dll.decode(errors="ignore").lower()
+		except Exception:
+			dllLower = str(imp.dll).lower()
+
+		for ent in getattr(imp, "imports", []) or []:
+			total += 1
+
+			# slot RVA resolution (mirror resolveIAT)
+			rva = int(getattr(ent, "thunk_rva", 0) or 0)
+			if rva == 0:
+				addrField = int(getattr(ent, "rva", 0) or 0)
+				if addrField == 0:
+					addrField = int(getattr(ent, "address", 0) or 0)
+				rva = addrField - imgBase if addrField >= imgBase else addrField
+			iatVa = (emBase + rva) & mask
+
+			# read current pointer from Unicorn
+			try:
+				raw = mu.mem_read(iatVa, ptr_sz)
+				curVal = int.from_bytes(raw, "little", signed=False) & mask
+			except Exception as e:
+				if printed < limit:
+					print(f"  0x{iatVa:0{aw}X} -> <read failed: {e}>")
+					printed += 1
+				missing += 1
+				continue
+
+			# expected target computation (best effort)
+			funcKey = None
+			if getattr(ent, "name", None):
+				try:
+					funcKey = ent.name.decode(errors="ignore")
+				except Exception:
+					funcKey = str(ent.name)
+			else:
+				try:
+					funcKey = f"ord_{int(getattr(ent, 'ordinal', 0))}"
+				except Exception:
+					funcKey = None
+
+			expVa = None
+			expLbl = "NOEXP"
+			baseUsed = dllLower
+
+			if funcKey is not None:
+				expRva = reverseExports.get((dllLower, funcKey))
+				# common kernel32 -> kernelbase fallback as in resolveIAT
+				if expRva is None and dllLower == "kernel32.dll":
+					expRva = reverseExports.get(("kernelbase.dll", funcKey))
+					if expRva is not None:
+						baseUsed = "kernelbase.dll"
+
+				if isinstance(expRva, int):
+					tinfo = peDict.get(baseUsed)
+					if tinfo and int(getattr(tinfo, "emBase", 0) or 0):
+						expVa = (int(tinfo.emBase) + int(expRva)) & mask
+						expLbl = f"{baseUsed}!{funcKey}"
+
+			# who owns the current target VA?
+			owner = None
+			try:
+				owner = maps.containsAddr(curVal)
+			except Exception:
+				owner = None
+			ownerTxt = owner["name"] if isinstance(owner, dict) and "name" in owner else "none"
+
+			# compare
+			state = "NOMAP"
+			if expVa is None:
+				state = "NOEXP"
+				missing += 1
+			else:
+				if (curVal & mask) == (expVa & mask):
+					state = "MATCH"
+					matches += 1
+				else:
+					state = "DIFF"
+					diff += 1
+
+			# print (bounded)
+			if printed < limit:
+				if expVa is not None:
+					print(f"  0x{iatVa:0{aw}X} -> 0x{curVal:0{aw}X}  [{ownerTxt}]  exp=0x{expVa:0{aw}X} ({expLbl})  {state}")
+				else:
+					print(f"  0x{iatVa:0{aw}X} -> 0x{curVal:0{aw}X}  [{ownerTxt}]  exp=(none)  {state}")
+				printed += 1
+
+	# tail note if truncated
+	if total > printed:
+		remain = total - printed
+		print(f"[IATCHK] .. {remain} more slot(s) omitted (use higher limit)")
+
+	sumd = {"slots":total, "printed":printed, "matches":matches, "diff":diff, "missing":missing}
+	print(f"[IATCHK] summary: {sumd}")
+	return sumd
+
+def resolveDelayIAT(info, mu, reverseExports):
+	"""
+	Eagerly resolve delay-load imports.
+
+	reverseExports key: (dll.lower(), func) -> exportRva (int)
+	Uses only peDict (global) to find target DLL emBase; if not present, synthesizes a base.
+	"""
+	pe = getattr(info, "pe", None)
+	if not pe or not hasattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT"):
+		return 0
+
+	is64 = (getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
+	pack = "<Q" if is64 else "<I"
+	ptrMask = 0xFFFFFFFFFFFFFFFF if is64 else 0xFFFFFFFF
+
+	imageBase = int(pe.OPTIONAL_HEADER.ImageBase)
+	emBase = int(getattr(info, "emBase", 0) or 0)
+
+	count = 0
+	missing = 0
+
+	# iterate all delay-import descriptors
+	for ddesc in pe.DIRECTORY_ENTRY_DELAY_IMPORT:
+		dllLower = ddesc.dll.decode(errors="ignore").lower()
+
+		for ent in ddesc.imports:
+			# --- compute IAT slot RVA/VA for this delay import ---
+			# prefer 'iat' (delay thunk rva), then rva, then recover from 'address'
+			rva = int(getattr(ent, "iat", 0) or 0)
+			if rva == 0:
+				rva = int(getattr(ent, "rva", 0) or 0)
+			if rva == 0:
+				addrField = int(getattr(ent, "address", 0) or 0)
+				rva = addrField - imageBase if addrField >= imageBase else addrField
+			iatVa = emBase + rva
+
+			funcLower = ent.name.decode(errors="ignore") if ent.name else None
+			ordNum = getattr(ent, "ordinal", None)
+
+			# --- resolve export RVA from reverseExports (exact dll first, then common forwarders) ---
+			exportRva = None
+			if funcLower:
+				exportRva = reverseExports.get((dllLower, funcLower))
+				if exportRva is None:
+					for alt in ("kernelbase.dll", "kernel32.dll"):
+						exportRva = reverseExports.get((alt, funcLower))
+						if exportRva is not None:
+							dllLower = alt
+							break
+			if exportRva is None and ordNum is not None:
+				exportRva = reverseExports.get((dllLower, f"ord_{ordNum}"))
+
+			if exportRva is None:
+				missing += 1
+				print(f"[{getattr(info,'modName',info.peName)}] delay-IAT missing export {dllLower}!{funcLower or ('ord_'+str(ordNum))} @ 0x{(iatVa & 0xFFFFFFFF):04X}")
+				continue
+
+			# --- find target DLL emBase from peDict (directly), else synthesize base deterministically ---
+			targetEmBase = 0
+			# try exact key
+			ti = peDict.get(dllLower)
+			if not ti:
+				# try any PEInfo whose modName/peName matches dllLower
+				for k, v in peDict.items():
+					mn = str(getattr(v, "modName", k)).lower()
+					pn = str(getattr(v, "peName", mn)).lower()
+					if mn == dllLower or pn == dllLower or mn.endswith(dllLower) or pn.endswith(dllLower):
+						ti = v
+						break
+			if ti:
+				targetEmBase = int(getattr(ti, "emBase", 0) or 0)
+
+			if not targetEmBase:
+				# synthesize a stable, page-aligned base from dllLower (bitness-aware)
+				h = 0x811C9DC5
+				for ch in dllLower:
+					h = (h ^ ord(ch)) * 0x01000193 & 0xFFFFFFFF
+				baseHi = 0x70000000 if not is64 else 0x0000000070000000
+				targetEmBase = (baseHi + ((h & 0x7FFF) << 12)) & ptrMask
+				# print(f"[{getattr(info,'modName',info.peName)}] delay-IAT synthetic base for {dllLower}: 0x{(targetEmBase & 0xFFFFFFFF):04X}")
+
+			targetVa = (targetEmBase + int(exportRva)) & ptrMask
+
+			# --- write final pointer into delay-IAT slot ---
+			try:
+				mu.mem_write(iatVa, struct.pack(pack, targetVa))
+				count += 1
+				# verbose line to verify what got written
+				# print(f"[{getattr(info,'modName',info.peName)}] delay-IAT {dllLower}!{funcLower or ('ord_'+str(ordNum))} @ 0x{(iatVa & 0xFFFFFFFF):04X} -> 0x{(targetVa & 0xFFFFFFFF):04X}")
+			except Exception as ex:
+				print(f"[{getattr(info,'modName',info.peName)}] delay-IAT write failed @ 0x{iatVa:04X}: {ex}")
+
+	# summary
+	if missing:
+		print(f"[{getattr(info,'modName',info.peName)}] delay-IAT resolved {count}, missing {missing}")
+	else:
+		print(f"[{getattr(info,'modName',info.peName)}] delay-IAT resolved {count} (all)")
+
+	return count
+
+
+def verifyIAT(info, mu, reverseExports, targets):
+	
+	"""
+	Verbose IAT check: show selected entries BEFORE and AFTER resolveIAT,
+	with detailed diagnostics so we can see why a slot didn't change.
+	targets: list of (dllName, funcName)
+	"""
+	pe = getattr(info, "pe", None)
+	if not pe or not hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
+		print(f"[{getattr(info,'modName',info.peName)}] no import directory")
+		return
+
+	is64 = (getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
+	ptrSize = 8 if is64 else 4
+	pack = "<Q" if is64 else "<I"
+	imageBase = int(pe.OPTIONAL_HEADER.ImageBase)
+	emBase = int(getattr(info, "emBase", 0) or 0)
+
+	# normalize targets
+	want = [(dll.lower(), func) for (dll, func) in targets]
+
+	# build a fast func->[(dll,addr),...] index so we can suggest alternates
+	funcIndex = {}
+	for (dllLower, funcLower), addr in reverseExports.items():
+		funcIndex.setdefault(funcLower, []).append((dllLower, addr))
+
+	# collect requested slots
+	slots = []  # each: {'dll','func','iatVa','rva','thunkRva','addrField'}
+	for imp in pe.DIRECTORY_ENTRY_IMPORT:
+		dllLower = imp.dll.decode(errors="ignore").lower()
+		for ent in imp.imports:
+			funcLower = ent.name.decode(errors="ignore") if ent.name else None
+			if not funcLower:
+				continue
+			if (dllLower, funcLower) not in want:
+				continue
+
+			thunkRva = int(getattr(ent, "thunk_rva", 0) or 0)
+			addrField = int(getattr(ent, "address", 0) or 0)
+			rva = thunkRva
+			if rva == 0:
+				rva = int(getattr(ent, "rva", 0) or 0)
+			if rva == 0:
+				# try to recover from address (which may be VA based on imageBase)
+				if addrField >= imageBase:
+					rva = addrField - imageBase
+				else:
+					rva = addrField
+
+			iatVa = emBase + rva
+			slots.append({
+				"dll": dllLower,
+				"func": funcLower,
+				"iatVa": iatVa,
+				"rva": rva,
+				"thunkRva": thunkRva,
+				"addrField": addrField
+			})
+
+	# header
+	print("\n=== IAT (before) ===")
+	print(f"{'DLL':<16} {'Function':<32} {'IAT_VA':>10} {'Value':>10}  {'thunkRVA':>10} {'addrField':>10} {'RVA':>10}")
+	print("-" * 100)
+
+	# BEFORE + diagnostics
+	for s in slots:
+		try:
+			beforeVal = int.from_bytes(mu.mem_read(s["iatVa"], ptrSize), "little", signed=False)
+		except Exception as e:
+			beforeVal = None
+		bv = f"0x{(beforeVal & 0xFFFFFFFF):04X}" if beforeVal is not None else "(read err)"
+		print(f"{s['dll']:<16} {s['func']:<32} 0x{(s['iatVa'] & 0xFFFFFFFF):04X} {bv:>10}  "
+			  f"0x{(s['thunkRva'] & 0xFFFFFFFF):04X}  0x{(s['addrField'] & 0xFFFFFFFF):04X}  0x{(s['rva'] & 0xFFFFFFFF):04X}")
+
+		# lookup diagnostics
+		key = (s["dll"], s["func"])
+		hasExact = key in reverseExports
+		if hasExact:
+			print(f"	lookup: reverseExports[({s['dll']},{s['func']})] -> 0x{(reverseExports[key] & 0xFFFFFFFF):04X}")
+		else:
+			print(f"	lookup: no exact ({s['dll']},{s['func']}) in reverseExports")
+			alts = funcIndex.get(s["func"], [])
+			if alts:
+				# show up to 5 alternates (to catch forwards: kernelbase, api-ms-win-*)
+				show = alts[:5]
+				altsTxt = ", ".join([f"{d}:{hex(a)}" for (d,a) in show])
+				print(f"	alternates for '{s['func']}': {altsTxt}")
+			else:
+				print(f"	alternates: none for '{s['func']}'")
+
+	# attempt resolution now
+	# resolvedCount = resolveIAT(info, mu, reverseExports)
+	# print(f"\n[IAT] resolveIAT wrote {resolvedCount} entries (module: {getattr(info,'modName',info.peName)})\n")
+
+	# resolvedDelayCount =resolveDelayIAT(info, mu, reverseExports)
+
+
+	# print(f"\n[IAT] resolveDelayIAT wrote {resolvedDelayCount} entries (module: {getattr(info,'modName',info.peName)})\n")
+
+	# exit()
+	# AFTER readback
+	print("=== IAT (after) ===")
+	print(f"{'DLL':<16} {'Function':<32} {'IAT_VA':>10} {'Value':>10}")
+	print("-" * 80)
+	for s in slots:
+		try:
+			afterVal = int.from_bytes(mu.mem_read(s["iatVa"], ptrSize), "little", signed=False)
+			print(f"{s['dll']:<16} {s['func']:<32} 0x{(s['iatVa'] & 0xFFFFFFFF):04X}  0x{(afterVal & 0xFFFFFFFF):04X}")
+		except Exception as e:
+			print(f"{s['dll']:<16} {s['func']:<32} 0x{(s['iatVa'] & 0xFFFFFFFF):04X}  (read err: {e})")
+
+
+
+_SYSTEM_BASENAMES = {
+	"ntdll.dll","kernel32.dll","kernelbase.dll","user32.dll","gdi32.dll","gdi32full.dll","ucrtbase.dll",
+	"vcruntime140.dll","vcruntime140_1.dll","msvcrt.dll","advapi32.dll","sechost.dll","ole32.dll","oleaut32.dll",
+	"combase.dll","rpcrt4.dll","psapi.dll","ws2_32.dll","wsock32.dll","shell32.dll","shlwapi.dll","comdlg32.dll",
+	"comctl32.dll","bcrypt.dll","crypt32.dll","cryptbase.dll","ncrypt.dll","dnsapi.dll","iphlpapi.dll","cfgmgr32.dll",
+	"powrprof.dll","wtsapi32.dll","wininet.dll","winhttp.dll","urlmon.dll","oleacc.dll","imm32.dll","uxtheme.dll",
+	"version.dll","dbghelp.dll","mpr.dll","pdh.dll","odbc32.dll","advpack.dll","usp10.dll","wldap32.dll",
+	"msi.dll","websocket.dll","virtdisk.dll","iscsidsc.dll","httpapi.dll","netapi32.dll","netutils.dll","samcli.dll",
+	"wkscli.dll","clfsw32.dll","mprapi.dll","cabinet.dll","kernel.appcore.dll","api-ms-win-crt-runtime-l1-1-0.dll",
+}
+
+def dllFileName(dllName):
+	return dllName if dllName.lower().endswith(".dll") else (dllName + ".dll")
+
+def classifyImportDll(dllName, sourcePath, savePath):
+	"""
+	Return (isSystem:bool, reason:str, resolvedPath:str|None).
+	Fast rules:
+	- API sets (api-ms-win-*, ext-ms-win-*) => system
+	- Known system basenames => system
+	- If found under %WINDIR%\\System32, SysWOW64, or WinSxS => system
+	- Otherwise non-system
+	"""
+	name = dllFileName(dllName)
+	key  = name.lower()
+
+	# 1) API-set / umbrella names
+	if key.startswith(("api-ms-win-", "ext-ms-win-")):
+		return (True, "api-set pattern", None)
+
+	# 2) core allow-list quick path
+	if key in _SYSTEM_BASENAMES:
+		return (True, "allowlist", None)
+
+	# 3) filesystem resolution
+	winDir = os.environ.get("WINDIR", r"C:\Windows")
+	sys32  = os.path.join(winDir, "System32", name)
+	syswow = os.path.join(winDir, "SysWOW64", name)
+	# Some SDKs keep side-by-side in WinSxS; we check existence by basename match
+	def exists(p):
+		if platformType == "Windows":
+			with disable_file_system_redirection():
+				return os.path.exists(p)
+		return os.path.exists(p)
+
+	if exists(sys32):
+		return (True, "on-disk System32", sys32)
+	if exists(syswow):
+		return (True, "on-disk SysWOW64", syswow)
+
+	# WinSxS probe (basename match anywhere under WinSxS)
+	winsxs = os.path.join(winDir, "WinSxS")
+	if platformType == "Windows":
+		with disable_file_system_redirection():
+			if os.path.isdir(winsxs):
+				try:
+					for d in os.listdir(winsxs):
+						p = os.path.join(winsxs, d, name)
+						if os.path.exists(p):
+							return (True, "on-disk WinSxS", p)
+				except Exception:
+					pass
+
+	# 4) Optional: version info (CompanyName) if you want stronger signal
+	try:
+		if platformType == "Windows":
+			with disable_file_system_redirection():
+				from win32api import GetFileVersionInfo, VerQueryValue
+				for probe in (sys32, syswow):
+					if os.path.exists(probe):
+						vi = GetFileVersionInfo(probe, "\\VarFileInfo\\Translation")
+						lang, codepage = vi[0]
+						block = f"\\StringFileInfo\\{lang:04x}{codepage:04x}\\CompanyName"
+						company = VerQueryValue(GetFileVersionInfo(probe, block), block)
+						if company and "Microsoft" in company:
+							return (True, "version: Microsoft", probe)
+	except Exception:
+		pass
+
+	# 5) Not an API-set, not allow-listed, not found in system dirs ⇒ treat as non-system
+	# If it sits beside the sample, that’s a good indicator
+	sp = os.path.join(sourcePath, name)
+	dp = os.path.join(savePath,  name)
+	if platformType == "Windows":
+		with disable_file_system_redirection():
+			if os.path.exists(sp): return (False, "found in sourcePath", sp)
+			if os.path.exists(dp): return (False, "found in savePath",   dp)
+	else:
+		if os.path.exists(sp): return (False, "found in sourcePath", sp)
+		if os.path.exists(dp): return (False, "found in savePath",   dp)
+
+	return (False, "no system indicators", None)
+
+
+_APISET_HINTS = {
+	# minimal, expand as you like
+	"api-ms-win-core-file-": "kernelbase.dll",
+	"api-ms-win-core-heap-": "kernelbase.dll",
+	"api-ms-win-core-synch-": "kernelbase.dll",
+	"api-ms-win-core-processthreads-": "kernelbase.dll",
+	"api-ms-win-core-libraryloader-": "kernelbase.dll",
+	"api-ms-win-crt-": "ucrtbase.dll",
+}
+
+def normalizeDllName(dllName):
+	name = dllName.strip()
+	if not name.lower().endswith(".dll"):
+		name += ".dll"
+	return name
+
+def aliasApiSet(nameLower):
+	for prefix, target in _APISET_HINTS.items():
+		if nameLower.startswith(prefix):
+			return target
+	return None
+
+def findDllOnDisk(dllName, importerInfo, sourcePath, savePath, is64Target):
+	print ("findDllOnDisk",dllName)
+	"""
+	Return absolute path to dllName if found, else None.
+	- importerInfo: a PEInfo for the importing module; we use importerInfo.path if you recorded it
+	- is64Target: bitness of the target being emulated (True=x64, False=x86) for System32/SysWOW64 choice
+	- Uses disable_file_system_redirection() on Windows for path checks
+	"""
+	name = normalizeDllName(dllName)
+	lower = name.lower()
+
+	# 0) If caller handed an absolute/relative path, honor it
+	if os.path.isabs(name) or ("\\" in name) or ("/" in name):
+		if platformType == "Windows":
+			with disable_file_system_redirection():
+				return name if os.path.exists(name) else None
+		return name if os.path.exists(name) else None
+
+	# 1) API set aliasing → try a concrete DLL name
+	alias = aliasApiSet(lower)
+	if alias:
+		name, lower = alias, alias
+
+	candidates = []
+
+	# 2) Importer directory (if you saved it on PEInfo.path)
+	try:
+		if importerInfo and getattr(importerInfo, "path", None):
+			appDir = os.path.dirname(importerInfo.path)
+			if appDir:
+				candidates.append(os.path.join(appDir, name))
+	except Exception:
+		pass
+
+	# 3) Your corpus dirs
+	candidates.append(os.path.join(sourcePath, name))
+	candidates.append(os.path.join(savePath,  name))
+
+	# 4) System directories
+	winDir = os.environ.get("WINDIR", r"C:\Windows")
+	sys32  = os.path.join(winDir, "System32",  name)
+	syswow = os.path.join(winDir, "SysWOW64", name)
+	if is64Target:
+		candidates.append(sys32)
+	else:
+		# 32-bit target prefers SysWOW64 on WoW64 systems
+		candidates.append(syswow)
+		candidates.append(sys32)  # also check System32 in case of 32-bit OS
+
+	# 5) Windows dir
+	candidates.append(os.path.join(winDir, name))
+
+	# 6) PATH
+	for p in os.environ.get("PATH", "").split(os.pathsep):
+		if p:
+			candidates.append(os.path.join(p, name))
+
+	def _exists(p):
+		if platformType == "Windows":
+			with disable_file_system_redirection():
+				return os.path.exists(p)
+		return os.path.exists(p)
+
+	for p in candidates:
+		try:
+			if _exists(p):
+				return p
+		except Exception:
+			continue
+
+	# 7) Optional: WinSxS basename scan (slow; comment out if not needed)
+	winsxs = os.path.join(winDir, "WinSxS")
+	try:
+		if platformType == "Windows":
+			with disable_file_system_redirection():
+				if os.path.isdir(winsxs):
+					for d in os.listdir(winsxs):
+						p = os.path.join(winsxs, d, normalizeDllName(dllName))
+						if os.path.exists(p):
+							return p
+	except Exception:
+		pass
+
+	return None
+# --- TLS runtime prep (no tlsState, no new allocators) -----------------------
+# Call this in addImgsToEmulation() AFTER resolveIAT/resolveDelayIAT/resolveForwards,
+# only for non-system modules.
+# tabs only
+def setupTLSRuntime(info, mu, maps, threadId=0, verbose=False):
+	tls = getattr(info, "tls", None) or {}
+	if not tls.get("present"):
+		return False
+
+	emBase = int(getattr(info, "emBase", 0) or 0)
+	if not emBase:
+		return False
+
+	is64   = bool(getattr(info.pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B) if getattr(info, "pe", None) else False
+	ptr_sz = 8 if is64 else 4
+
+	raw_rva = int(tls.get("raw_rva", 0) or 0)
+	raw_sz  = int(tls.get("raw_size", 0) or 0)
+	zero_f  = int(tls.get("zerofill", 0) or 0)
+	idx_rva = int(tls.get("index_rva", 0) or 0)
+
+	# get any previously stored base (aliases accepted)
+	block_base = int(tls.get("runtime_base") or tls.get("tls_block_base") or tls.get("TLS_block") or tls.get("block_base") or 0)
+
+	# 1) allocate/map runtime TLS block if missing
+	if not block_base:
+		total_sz = maps.alignUp((raw_sz or 0) + (zero_f or 0) or 1, PAGE_SIZE)
+		name = f"__tls__{getattr(info,'modName',getattr(info,'peName','mod'))}_{threadId}"
+		block_base = maps.allocateRegion(name, total_sz)
+		try:
+			mu.mem_map(block_base, total_sz)
+		except Exception:
+			# already mapped; probe to confirm
+			_ = mu.mem_read(block_base, 1)
+
+	# 2) copy template + zero-fill
+	if raw_rva and raw_sz:
+		src_va = emBase + raw_rva
+		data = bytes(mu.mem_read(src_va, raw_sz))
+		mu.mem_write(block_base, data)
+		if zero_f:
+			mu.mem_write(block_base + raw_sz, b"\x00" * zero_f)
+
+	# 3) write index slot (common TLS index pattern)
+	if idx_rva:
+		idx_va = emBase + idx_rva
+		try:
+			mu.mem_write(idx_va, int(threadId).to_bytes(ptr_sz, "little"))
+		except Exception:
+			pass
+
+	# 4) persist the runtime base so the audit can see it
+	tls["runtime_base"] = block_base
+	tls["tls_block_base"] = block_base
+	tls["TLS_block"] = block_base
+	tls["block_base"] = block_base
+	info.setTLS(tls)
+
+	if verbose:
+		print(f"[TLS] {getattr(info,'modName',getattr(info,'peName','<?>'))}: block=0x{block_base:08X} copied=0x{raw_sz:X} zfill=0x{zero_f:X}")
+	return True
+
+
+def printTLSRuntimeAudit(info, mu, maps):
+	
+	peek_cb=2
+	"""
+	After setupTLSRuntime(), verify TLS for this module by reading Unicorn memory.
+	- Confirms raw TLS template was copied to the runtime block.
+	- Reads the TLS index slot at (emBase + index_rva).
+	- Peeks the first couple of callback pointers (if any).
+	- Prints alignment and pointer-size sanity.
+	"""
+	try:
+		tls = getattr(info, "tls", None) or {}
+		if not tls or not tls.get("present"):
+			print(f"[TLS] {getattr(info,'peName',getattr(info,'modName','<?>'))}: no TLS present")
+			return
+
+		# basics
+		is64 = bool(getattr(info.pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B) if getattr(info, "pe", None) else False
+		ptr_sz = 8 if is64 else 4
+		emBase = int(getattr(info, "emBase", 0) or 0)
+		imgBase = int(getattr(info, "imageBase", 0) or 0)
+		raw_rva = int(tls.get("raw_rva", 0) or 0)
+		raw_sz  = int(tls.get("raw_size", 0) or 0)
+		zero_f  = int(tls.get("zerofill", 0) or 0)
+		idx_rva = int(tls.get("index_rva", 0) or 0)
+		cb_rva  = int(tls.get("callbacks_rva", 0) or 0)
+
+		# runtime block base recorded by your TLS setup helper (accept several key names)
+		block_base = int(tls.get("runtime_base") or tls.get("tls_block_base") or tls.get("TLS_block") or tls.get("block_base") or 0)
+
+		mod = getattr(info, "modName", getattr(info, "peName", "<??>"))
+		print(f"\n[TLS] {mod}")
+		print(f"\tImageBase\t0x{imgBase:08X}\tEmBase\t0x{emBase:08X}\tPtrSize\t{ptr_sz}")
+		print(f"\traw_rva\t\t0x{raw_rva:08X}\traw_size\t0x{raw_sz:X}\tzerofill\t0x{zero_f:X}")
+		print(f"\tindex_rva\t0x{idx_rva:08X}\tcallbacks_rva\t0x{cb_rva:08X}")
+
+		# --- copy check: file raw template -> runtime TLS block ---
+		copy_txt = "SKIP"
+		print (emBase, raw_rva, raw_sz, block_base)
+		if emBase and raw_rva and raw_sz and block_base:
+			try:
+				src = mu.mem_read(emBase + raw_rva, raw_sz)
+				dst = mu.mem_read(block_base, raw_sz)
+				if bytes(src) == bytes(dst):
+					copy_txt = "OK"
+				else:
+					# find first diff for quick diagnosis
+					diff_at = next((i for i,(a,b) in enumerate(zip(src, dst)) if a != b), -1)
+					copy_txt = f"DIFF@+0x{diff_at:X}" if diff_at >= 0 else "DIFF"
+			except Exception as e:
+				copy_txt = f"ERR:{e}"
+		print(f"\tcopy_check\t{copy_txt}")
+
+		# --- index slot check (AddressOfIndex points to a slot we wrote) ---
+		idx_val_txt = "n/a"
+		idx_ok = "SKIP"
+		print ("emBase", emBase, "idx_rva",idx_rva)
+		if emBase and idx_rva:
+			idx_va = emBase + idx_rva
+			mapped = maps.containsAddr(idx_va) is not None
+			try:
+				raw = mu.mem_read(idx_va, ptr_sz)
+				idx_val = int.from_bytes(raw, "little", signed=False)
+				idx_val_txt = f"0x{idx_val:0{ptr_sz*2}X}"
+				idx_ok = "OK" if mapped else "UNMAPPED"
+			except Exception as e:
+				idx_ok = f"ERR:{e}"
+			print(f"\tindex_read\t{idx_ok}\tvalue\t{idx_val_txt}")
+		else:
+			print(f"\tindex_read\tSKIP\tvalue\t{idx_val_txt}")
+
+		# --- alignment sanity on the runtime TLS block ---
+		align_txt = "SKIP"
+		if block_base:
+			align_txt = "OK" if (block_base % ptr_sz) == 0 else "BAD"
+		print(f"\talign_block\t{align_txt}")
+
+		# --- callback array peek (first two entries) ---
+		cb_txt = "(none)"
+		if emBase and cb_rva:
+			try:
+				cb_va = emBase + cb_rva
+				raw = mu.mem_read(cb_va, ptr_sz * max(2, peek_cb))
+				vals = [int.from_bytes(raw[i*ptr_sz:(i+1)*ptr_sz], "little", signed=False) for i in range(peek_cb)]
+				# stop at first zero (terminator)
+				seen = []
+				for v in vals:
+					if v == 0:
+						break
+					# convert VA back to RVA relative to target module if it belongs there
+					as_rva = v - emBase if v >= emBase else v
+					seen.append(f"0x{v:08X}(rva=0x{as_rva:08X})")
+				cb_txt = ", ".join(seen) if seen else "(terminator@0)"
+			except Exception as e:
+				cb_txt = f"ERR:{e}"
+		print(f"\tcallbacks\t{cb_txt}")
+
+	except Exception as e_outer:
+		print(f"[TLS] audit failed for {getattr(info,'modName',getattr(info,'peName','<?>'))}: {e_outer}")
+
+
+def findDllNearPrimaryNoCorpus(dllName, fullPath, PE_path, mods, maxDepth=2):
+	"""
+	Search for a NON-system DLL near the primary image when source/save paths are unknown.
+	- Uses fullPath ONLY (absolute path to the primary executable/DLL).
+	- Skips Windows system DLLs, api-ms/ext-ms, VC/CRT (vcruntime/msvcr/ucrt), and Qt (qt/qt5).
+	- On success, inserts WinDLL into 'mods' with d32 == d64 == absolute path.
+	Returns absolute path if found, else None.
+	"""
+	name  = normalizeDllName(dllName)
+	lower = name.lower()
+
+	# Policy skips
+	if lower.startswith(("api-ms-win-", "ext-ms-win-")):
+		return None
+	if lower.startswith(("vcruntime", "msvcr", "ucrt")):
+		return None
+	if lower.startswith(("qt", "qt5")):
+		return None
+
+	# Do nothing for system DLLs
+	isSystem, _why, _resolved = classifyImportDll(name, "", "")
+	if isSystem:
+		return None
+
+	# Resolve primary directory from fullPath (ignore PE_path entirely)
+	def _isdir(p):
+		if platformType == "Windows":
+			with disable_file_system_redirection():
+				return os.path.isdir(p)
+		return os.path.isdir(p)
+
+	def _listdir(p):
+		if platformType == "Windows":
+			with disable_file_system_redirection():
+				return os.listdir(p)
+		return os.listdir(p)
+
+	def _exists(p):
+		if platformType == "Windows":
+			with disable_file_system_redirection():
+				return os.path.exists(p)
+		return os.path.exists(p)
+
+	pnorm = os.path.normpath(fullPath)
+	if _isdir(pnorm):
+		primaryDir = pnorm
+	else:
+		primaryDir = os.path.dirname(pnorm)
+
+	# Candidate list: same dir as primary, then bounded subdirs, then PATH
+	candidates = [os.path.join(primaryDir, name)]
+
+	# Bounded BFS over subdirectories under primaryDir
+	try:
+		q = [(primaryDir, 0)]
+		seen = set([os.path.normcase(primaryDir)])
+		while q:
+			cur, depth = q.pop(0)
+			if depth >= maxDepth:
+				continue
+			try:
+				entries = _listdir(cur)
+			except Exception:
+				continue
+
+			for entry in entries:
+				p = os.path.join(cur, entry)
+				norm = os.path.normcase(p)
+				if norm in seen:
+					continue
+				seen.add(norm)
+				try:
+					if _isdir(p):
+						q.append((p, depth + 1))
+						candidates.append(os.path.join(p, name))
+				except Exception:
+					continue
+	except Exception:
+		pass
+
+	# PATH
+	for pth in os.environ.get("PATH", "").split(os.pathsep):
+		if pth:
+			candidates.append(os.path.join(pth, name))
+
+	# Probe in order
+	absPath = None
+	for cand in candidates:
+		try:
+			if _exists(cand):
+				absPath = os.path.normpath(cand)
+				break
+		except Exception:
+			continue
+
+	if not absPath:
+		return None
+
+	# Insert into mods: id is basename without extension; d32 == d64 == absolute path
+	p = os.path.normpath(absPath)
+	dllDir = os.path.dirname(p)
+	if not dllDir:  # fallback if absPath was already a dir
+		dllDir = p
+	return dllDir
+
+def disasmChunk(mu, start_va, size=30, is64=False, emBase=None):
+	"""
+	Read `size` bytes from Unicorn at `start_va`, print bytes (via binaryToStr if present),
+	then print Capstone disassembly with absolute VAs; optionally also show RVA if emBase is given.
+	"""
+	try:
+		buf = mu.mem_read(int(start_va), int(size))
+	except Exception as e:
+		print(f"[disasm] mem_read failed @ 0x{int(start_va):X}: {e}")
+		return 0
+
+	# Raw bytes preview
+	try:
+		print(binaryToStr(bytes(buf)))
+	except Exception:
+		print(" ".join(f"{b:02X}" for b in bytes(buf)))
+
+	try:
+		from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
+	except Exception as e:
+		print(f"[disasm] Capstone import failed: {e}")
+		return 0
+
+	md = Cs(CS_ARCH_X86, CS_MODE_64 if is64 else CS_MODE_32)
+	md.detail = False
+	addrw = 16 if is64 else 8
+
+	header = f"[disasm] start=0x{int(start_va):X} size={int(size)} arch={'x64' if is64 else 'x86'}"
+	if emBase is not None:
+		header += f" emBase=0x{int(emBase):X}"
+	print(header)
+
+	n = 0
+	for ins in md.disasm(bytes(buf), int(start_va)):
+		if emBase is not None:
+			rva = ins.address - int(emBase)
+			print(f"0x{ins.address:0{addrw}X}\t(rva=0x{rva:08X})\t{ins.mnemonic}\t{ins.op_str}")
+		else:
+			print(f"0x{ins.address:0{addrw}X}\t{ins.mnemonic}\t{ins.op_str}")
+		n += 1
+
+	if n == 0:
+		print("[disasm] (no instructions decoded)")
+	return n
+
+def disasmInteractive(mu, start_va, is64=False, page_lines=35, scan_min=0x400):
+	"""
+	Interactive disassembler (robust instruction-boundary paging).
+
+	Commands:
+		<addr>         : disassemble a page at absolute VA, or ±offset from current page start
+		d <addr|±off>  : deref pointer at VA/offset (4B x86 / 8B x64); if ILT slot, translate to sibling IAT slot
+		k[:N] / k N    : page FORWARD; optional N sets new page_lines
+		j[:N] / j N    : page BACKWARD; optional N sets new page_lines
+		n <N>          : set page_lines (lines per page)
+		s <bytes>      : set scan_min (minimum scan window in bytes)
+		e              : exit
+	"""
+	import re, os
+	aw = 16 if is64 else 8
+	ptr_sz = 8 if is64 else 4
+
+	def _owner_entry_and_info(va):
+		try:
+			e = maps.containsAddr(int(va))
+			if not e:
+				return None, None
+			name = e.get("name") or ""
+			return e, (peDict.get(name) or peDict.get(name.lower()) or peDict.get(name.upper()))
+		except Exception:
+			return None, None
+
+	def _ilt_to_iat_target(mu, at_va, ownerInfo):
+		try:
+			pe = getattr(ownerInfo, "pe", None)
+			if not pe or not hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
+				return None, None
+			emBase = int(getattr(ownerInfo, "emBase", 0) or 0)
+			for desc in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []) or []:
+				ilt_rva = int(desc.struct.OriginalFirstThunk or 0)
+				iat_rva = int(desc.struct.FirstThunk or 0)
+				if not ilt_rva or not iat_rva:
+					continue
+				ilt_va = emBase + ilt_rva
+				count = len(getattr(desc, "imports", []) or []) * ptr_sz
+				if ilt_va <= int(at_va) < (ilt_va + count):
+					idx = (int(at_va) - ilt_va) // ptr_sz
+					iat_va = emBase + iat_rva + idx * ptr_sz
+					raw = mu.mem_read(iat_va, ptr_sz)
+					tgt = int.from_bytes(raw, "little", signed=False)
+					return tgt, iat_va
+		except Exception:
+			pass
+		return None, None
+
+	def _api_name_from_va(target_va, ownerEntry, ownerInfo):
+		try:
+			if not ownerEntry or not ownerInfo:
+				return None
+			dllName = ownerEntry.get("name") or ""
+			dllLower = dllName.lower()
+			base = int(getattr(ownerInfo, "emBase", 0) or 0)
+			rva = int(target_va) - base
+			for (d, f), r in reverseExports.items():
+				if d == dllLower and int(r) == rva:
+					mod = os.path.basename(dllName)
+					if mod.lower().endswith(".dll"):
+						mod = mod[:-4]
+					if mod:
+						mod = mod[0].upper() + mod[1:]
+					out=f"{mod}!{f}"
+					out = yel + mod + blu + "!" + cya + f + res
+					return out
+			return None
+		except Exception:
+			return None
+
+	def _annot_api_memop(ins, op_str):
+		try:
+			m = re.search(r'\[(.+?)\]', op_str)
+			if not m:
+				return ""
+			expr = m.group(1).replace(" ", "").lower()
+			mem_addr = None
+			if is64 and expr.startswith("rip+"):
+				try:
+					disp = int(expr[4:], 0)
+					mem_addr = ins.address + ins.size + disp
+				except Exception:
+					return ""
+			else:
+				if any(reg in expr for reg in ("eax","ebx","ecx","edx","esi","edi","esp","ebp","rax","rbx","rcx","rdx","rsi","rdi","rsp","rbp")):
+					return ""
+				try:
+					mem_addr = int(expr, 0)
+				except Exception:
+					return ""
+			raw = mu.mem_read(int(mem_addr), ptr_sz)
+			raw_val = int.from_bytes(raw, "little", signed=False)
+			ownerEntry, ownerInfo = _owner_entry_and_info(mem_addr)
+			target, iat_slot = (None, None)
+			if ownerInfo:
+				target, iat_slot = _ilt_to_iat_target(mu, mem_addr, ownerInfo)
+			if target is None:
+				target = raw_val
+				via = "raw"
+			else:
+				via = f"IAT@0x{int(iat_slot):0{aw}X}"
+			tOwnerEntry, tOwnerInfo = _owner_entry_and_info(target)
+			name = _api_name_from_va(target, tOwnerEntry, tOwnerInfo)
+			return f"=> {name} (0x{int(target):0{aw}X})" if name else ""
+		except Exception:
+			return ""
+
+	def _decode(addr, size):
+		try:
+			from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
+		except Exception as e:
+			print(f"[disasm] Capstone import failed: {e}")
+			return []
+		try:
+			buf = mu.mem_read(int(addr), int(size))
+		except Exception as e:
+			print(f"[disasm] mem_read failed @ 0x{int(addr):0{aw}X}: {e}")
+			return []
+		# try:
+		# 	print(binaryToStr(bytes(buf)))
+		# except Exception:
+		# 	print(" ".join(f"{b:02X}" for b in bytes(buf)))
+		md = Cs(CS_ARCH_X86, CS_MODE_64 if is64 else CS_MODE_32)
+		md.detail = False
+		lines = []
+		for ins in md.disasm(bytes(buf), int(addr)):
+			anno = _annot_api_memop(ins, ins.op_str)
+			txt = blu + f"0x{ins.address:0{aw}X} " + res + f"\t{ins.mnemonic}\t{ins.op_str}"
+			if anno:
+				txt += f"\t; {anno}"
+			lines.append((ins.address, ins.size, txt))
+		return lines
+
+	def _print_page(lines):
+		for _, _, t in lines:
+			print(t)
+
+	def _page_forward(from_va):
+		win = max(int(scan_min), page_lines * 15)  # 15 is a safe max x86/x64 insn length
+		for _ in range(7):
+			lines = _decode(from_va, win)
+			if len(lines) >= 1:
+				page = lines[:page_lines] if len(lines) > page_lines else lines
+				_print_page(page)
+				first = page[0][0]
+				last_end = page[-1][0] + page[-1][1]
+				return int(first), int(last_end), page
+			win *= 2
+		print("[page] forward: no instructions decoded")
+		return int(from_va), int(from_va), []
+
+	def _page_backward(before_va):
+		if before_va <= 0:
+			print("[page] at start")
+			return int(before_va), int(before_va), []
+		win = max(int(scan_min), page_lines * 15)
+		for _ in range(8):
+			start = max(0, int(before_va) - win)
+			lines = _decode(start, int(before_va) - start)
+			lines = [t for t in lines if t[0] + t[1] <= int(before_va)]
+			if lines:
+				if len(lines) > page_lines:
+					page = lines[-page_lines:]
+				else:
+					page = lines
+				_print_page(page)
+				first = page[0][0]
+				last_end = page[-1][0] + page[-1][1]
+				return int(first), int(last_end), page
+			win *= 2
+		print("[page] backward: no earlier instructions decoded")
+		return int(before_va), int(before_va), []
+
+	def _parse_addr(tok, cur):
+		t = tok.strip()
+		if t.startswith(('+', '-')):
+			return int(cur) + int(t, 0)
+		try:
+			return int(t, 0)
+		except ValueError:
+			return int(t, 16)
+
+	def _parse_num(cmd, default_val):
+		cmd = cmd.strip()
+		if ':' in cmd:
+			try:
+				return int(cmd.split(':', 1)[1], 0)
+			except Exception:
+				return default_val
+		parts = cmd.split(None, 1)
+		if len(parts) == 2:
+			try:
+				return int(parts[1], 0)
+			except Exception:
+				return default_val
+		return default_val
+
+	# initial page
+	print(f"[disasm] start=0x{int(start_va):0{aw}X} lines={int(page_lines)} arch={'x64' if is64 else 'x86'}")
+	fst, lst_end, cur_page = _page_forward(int(start_va))
+	if not cur_page:
+		fst, lst_end, cur_page = int(start_va), int(start_va), []
+
+	while True:
+		try:
+			line = input("[disasm] <addr>|d <addr>|k[:N]|j[:N]|n <N>|s <bytes>|e > ").strip()
+		except EOFError:
+			break
+		if not line:
+			continue
+		l = line.strip()
+
+		if l.lower() in ('e','q','exit'):
+			break
+
+		if l.lower().startswith('n '):
+			try:
+				page_lines = int(l.split(None,1)[1], 0)
+				print(f"[disasm] page_lines={page_lines}")
+			except Exception:
+				print("[disasm] bad N; use: n 35")
+			continue
+
+		if l.lower().startswith('s '):
+			try:
+				scan_min = int(l.split(None,1)[1], 0)
+				print(f"[disasm] scan_min=0x{int(scan_min):X}")
+			except Exception:
+				print("[disasm] bad size; use: s 0x800")
+			continue
+
+		if l.lower().startswith('k'):
+			pl = _parse_num(l, page_lines)
+			if pl != page_lines:
+				page_lines = pl
+			start = max(lst_end, fst + 1)
+			print(f"[disasm] start=0x{start:0{aw}X} lines={page_lines} arch={'x64' if is64 else 'x86'}")
+			fst, lst_end, cur_page = _page_forward(start)
+			continue
+
+		if l.lower().startswith('j'):
+			pl = _parse_num(l, page_lines)
+			if pl != page_lines:
+				page_lines = pl
+			before = fst
+			print(f"[disasm] start<0x{before:0{aw}X} lines={page_lines} arch={'x64' if is64 else 'x86'}")
+			fst, lst_end, cur_page = _page_backward(before)
+			continue
+
+		if l.lower().startswith('d '):
+			arg = l.split(None,1)[1]
+			try:
+				deref_at = _parse_addr(arg, fst)
+				raw = mu.mem_read(int(deref_at), ptr_sz)
+				raw_val = int.from_bytes(raw, "little", signed=False)
+			except Exception as e:
+				print(f"[deref] failed @ {arg}: {e}")
+				continue
+			ownerEntry, ownerInfo = _owner_entry_and_info(deref_at)
+			target, iat_slot = (None, None)
+			if ownerInfo:
+				target, iat_slot = _ilt_to_iat_target(mu, deref_at, ownerInfo)
+			if target is None:
+				target = raw_val
+				via = "raw"
+			else:
+				via = f"IAT@0x{int(iat_slot):0{aw}X}"
+			print(f"[deref] *0x{int(deref_at):0{aw}X} -> 0x{int(target):0{aw}X} ({via}, raw=0x{int(raw_val):0{aw}X})")
+			print(f"[disasm] start=0x{int(target):0{aw}X} lines={page_lines} arch={'x64' if is64 else 'x86'}")
+			fst, lst_end, cur_page = _page_forward(int(target))
+			continue
+
+		# absolute / ±relative address
+		try:
+			nxt = _parse_addr(l, fst)
+			print(f"[disasm] start=0x{int(nxt):0{aw}X} lines={page_lines} arch={'x64' if is64 else 'x86'}")
+			fst, lst_end, cur_page = _page_forward(int(nxt))
+		except Exception:
+			print("[disasm] bad address; try e.g. 0x401000 or +0x20")
+
+
+
+
+def findEmuStart(genPeInfo1, peDict, verbose=True):
+	"""
+	Pick the emulation start address
+
+	"""
+	# --- find primary image ---
+	if "main" not in peDict:
+		raise RuntimeError("determineEmuStart: peDict lacks 'main' entry")
+	info = peDict["main"]
+	mod_name = getattr(info, "modName", getattr(info, "peName", "main"))
+
+	# --- bitness / pointer size from genPeInf1 ---
+	bits = 64 if getattr(genPeInfo1, "bits", False) else 32
+	ptr_size = 8 if bits == 64 else 4
+
+	# --- AoEP (RVA) and emBase ---
+	aoep_rva = int(getattr(info, "entryPoint", 0) or 0)
+	if aoep_rva == 0 and getattr(info, "pe", None):
+		try:
+			aoep_rva = int(info.pe.OPTIONAL_HEADER.AddressOfEntryPoint or 0)
+		except Exception:
+			aoep_rva = 0
+	em_base = int(getattr(info, "emBase", 0) or 0)
+	start_va = em_base + aoep_rva if (em_base and aoep_rva) else 0
+
+	# --- figure out which section holds start_va ---
+	sec_name = None
+	if start_va and getattr(info, "sections", None):
+		for s in info.sections:
+			sec_va = int(s.get("va", 0) or (em_base + int(s.get("rva", 0) or 0)))
+			sec_sz = int(max(int(s.get("vsize", 0) or 0), int(s.get("raw_size", 0) or 0)))
+			if sec_sz and sec_va <= start_va < (sec_va + sec_sz):
+				sec_name = s.get("name", None)
+				break
+
+	# --- source label (EXE vs DLL) ---
+	is_dll = bool(getattr(info, "isDLL", False))
+	entry_source = "dll:AoEP" if is_dll else "exe:AoEP"
+
+	# --- verbose print ---
+	if verbose:
+		phex = (lambda v: f"0x{v:016X}") if bits == 64 else (lambda v: f"0x{v:08X}")
+		print(f"[start] module={mod_name}  bits={bits}  ptr={ptr_size}")
+		print(f"\tAddressOfEntryPoint (RVA): {phex(aoep_rva)}")
+		print(f"\tEmBase:                     {phex(em_base)}")
+		print(f"\tStart VA:                   {phex(start_va)}")
+		print(f"\tEntry source:               {entry_source}")
+		print(f"\tSection:                    {sec_name or '(unknown)'}")
+
+	return start_va		
+
+	
+# instantiate once
+maps = MemoryMap()
+genPeInfo= generalPeInfo()
