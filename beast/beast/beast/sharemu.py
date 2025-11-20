@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 
 from __future__ import print_function
-from sharem.sharem.helper.variable import Variables
+from beast.beast.helper.variable import Variables
 from unicorn import *
 from unicorn.x86_const import *
 from capstone import *

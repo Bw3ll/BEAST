@@ -25,7 +25,7 @@ class emulationSimulationValues:
         self.timezone = "UTC"
         self.system_time_since_epoch = 0
         self.system_uptime_minutes = 60
-        self.clipboard_data = "https://sharem.com/login/#"
+        self.clipboard_data = "https://beast.com/login/#"
         self.users = ["administrator"]
         self.drive_letter = "C:"
         self.start_directory = "C:\\users\\adminitsrator\\desktop"

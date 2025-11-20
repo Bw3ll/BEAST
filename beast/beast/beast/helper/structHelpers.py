@@ -1,8 +1,8 @@
 from ctypes import LittleEndianStructure, c_byte, c_char, c_double, c_float, c_int16, c_int32, c_int64, c_ubyte, c_uint16, c_uint32, c_uint64, c_ushort, c_wchar
 from struct import unpack
-from sharem.sharem.DLLs.emu_helpers.handles import Handle, HandlesDict
+from beast.beast.DLLs.emu_helpers.handles import Handle, HandlesDict
 import traceback
-from sharem.sharem.helper.ctypesUnion import LittleEndianUnion
+from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from ..helper.emuHelpers import Uc
 
 # Window C Type Mappings

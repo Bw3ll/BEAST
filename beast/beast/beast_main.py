@@ -16411,7 +16411,7 @@ def anaFindStrings(data, startingAddress):
 	global minStrLen
 	global sBy
 	# bprint("\t\tinside anaFindStrings")
-	# dprint2 (sharem.stringsTemp)
+	# dprint2 (beast.stringsTemp)
 	OP_FF=b"\xff"
 	mBool[o].bAnaFindStrDone=True
 

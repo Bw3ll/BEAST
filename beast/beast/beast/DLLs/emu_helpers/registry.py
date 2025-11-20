@@ -3,7 +3,7 @@ from struct import pack
 
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType, HandlesDict
 from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
-from sharem.sharem.parseconf import Configuration
+from beast.beast.parseconf import Configuration
 from ...helper.emuHelpers import Uc
 
 RegistryKeys: 'dict[str,RegKey]' = {} # Dictionary of All Reg Keys

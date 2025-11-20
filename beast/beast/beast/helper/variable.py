@@ -1,7 +1,7 @@
 import colorama
-from sharem.sharem.DLLs.emu_helpers.sharem_artifacts import Artifacts_emulation
-from sharem.sharem.helper.emu import *
-from sharem.sharem.singleton.helpers import Singleton
+from beast.beast.DLLs.emu_helpers.sharem_artifacts import Artifacts_emulation
+from beast.beast.helper.emu import *
+from beast.beast.singleton.helpers import Singleton
 
 
 class Variables(metaclass=Singleton):

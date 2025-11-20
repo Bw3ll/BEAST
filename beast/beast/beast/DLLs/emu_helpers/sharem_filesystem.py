@@ -1,6 +1,6 @@
 from tkinter import Variable
 
-from sharem.sharem.parseconf import Configuration
+from beast.beast.parseconf import Configuration
 from .handles import Handle,HandleType,HandlesDict
 from .sharem_artifacts import Artifacts_regex
 import re

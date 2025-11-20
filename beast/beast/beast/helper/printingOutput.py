@@ -1,7 +1,7 @@
 import colorama
 import textwrap3
 
-from sharem.sharem.helper.variable import Variables
+from beast.beast.helper.variable import Variables
 
 colorama.init()
 

@@ -16071,7 +16071,7 @@ def anaFindStrings(data, startingAddress):
 	global minStrLen
 	global sBy
 	# bprint("\t\tinside anaFindStrings")
-	# dprint2 (sharem.stringsTemp)
+	# dprint2 (beast.stringsTemp)
 	OP_FF=b"\xff"
 	mBool[o].bAnaFindStrDone=True
 
@@ -25484,7 +25484,6 @@ def SharemMain(parserNamespace: Namespace):
 
 		if yes == 2:
 			init2(filename)
-			# bramwellDisassembly2()   # Takes as input .txt file of shellcode	- also takes .bin (py sharem.py shellcode.bin raw) - note the raw keyword at the end!!!
 
 			print (len(m[o].rawData2))
 			# input()

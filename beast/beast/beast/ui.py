@@ -3,7 +3,7 @@ import re
 import colorama
 import itertools
 
-from sharem.sharem.parseconf import Configuration
+from beast.beast.parseconf import Configuration
 from .helper import get_max_length
 from .helper import foundBooleans
 from .sharemu import *

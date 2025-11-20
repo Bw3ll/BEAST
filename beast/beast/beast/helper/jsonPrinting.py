@@ -5,7 +5,7 @@ import datetime
 import pathlib
 import os
 import re
-from sharem.sharem.helper.variable import Variables
+from beast.beast.helper.variable import Variables
 import platform
 
 
@@ -19,16 +19,16 @@ if platformType == "Windows":
 else:
 	slash = "/"
 
-# from sharem.sharem.helper.variable import Variables
+# from beast.beast.helper.variable import Variables
 
 class jsonPrint:
 	def __init__(self,  
 						filename:str = '',
 						rawHex = False,
 						current_arch:int = 0,
-						sharem_out_dir:str = os.path.join(os.path.dirname(__file__),"..", "logs")
+						beast_out_dir:str = os.path.join(os.path.dirname(__file__),"..", "logs")
 						):
-		self.sharem_out_dir = sharem_out_dir
+		self.beast_out_dir = beast_out_dir
 		self.filename = filename
 		self.rawHex = rawHex
 		self.current_arch = current_arch
@@ -105,7 +105,7 @@ class jsonPrint:
 #####################
 ##  Main Shellcode ##
 #####################
-	def generateJson(self, filename, peName, sharem_out_dir, rawHex):
+	def generateJson(self, filename, peName, beast_out_dir, rawHex):
 		#append the time analyzed to the json
 		time = datetime.datetime.now()
 		fileNameTime = time.strftime("%Y%m%d_%H%M%S")
@@ -113,7 +113,7 @@ class jsonPrint:
 		self.jsonData['dateAnalyzed'] = analyzedTime
 		
 		#create filenames and folder names
-		folder_out, default_folder, mainName, importName, dissName, defaultMain, defaultDiss = self.createFileNames(fileNameTime, filename, peName, sharem_out_dir)
+		folder_out, default_folder, mainName, importName, dissName, defaultMain, defaultDiss = self.createFileNames(fileNameTime, filename, peName, beast_out_dir)
 
 		# print ("folder_out", folder_out)
 		# print ("default_folder", default_folder)
@@ -137,7 +137,7 @@ class jsonPrint:
 		self.writeJson(defaultMain,self.jsonData)
 		self.writeJson(defaultDiss,self.jsonDissasembly)
 		
-	def createFileNames(self,fileNameTime, filename,peName, sharem_out_dir):
+	def createFileNames(self,fileNameTime, filename,peName, beast_out_dir):
 		#try to extract the file name without the extension, but in the case of no extension we just take the filename as the path
 		try:
 			fileNameOnly = pathlib.Path(self.filename).stem
@@ -160,19 +160,19 @@ class jsonPrint:
 					outfileName=outfileName[:-4]
 					# print (outfileName)
 
-			if sharem_out_dir == "current_dir":
+			if beast_out_dir == "current_dir":
 				# output_dir = os.path.join(os.path.dirname(__file__), "sharem", "logs")
-				output_dir = os.path.join(self.sharem_out_dir)
+				output_dir = os.path.join(self.beast_out_dir)
 
 			else:
-				output_dir = sharem_out_dir
+				output_dir = beast_out_dir
 
 
 			outfileName =  os.path.join(output_dir,  outfileName.split("\\")[-1].strip(), outfileName.split("\\")[-1].strip())
 
 			fileNameOnly=outfileName
 		
-		folder_out = os.path.join(self.sharem_out_dir,fileNameOnly)
+		folder_out = os.path.join(self.beast_out_dir,fileNameOnly)
 
 		#create the main json file output name
 		if(self.current_arch == 64):
@@ -189,7 +189,7 @@ class jsonPrint:
 		dissName = fileNameOnly+'-disassembly'+'.json'
 		
 		#default json names
-		default_folder = os.path.join(self.sharem_out_dir,'default')
+		default_folder = os.path.join(self.beast_out_dir,'default')
 		defaultMain = os.path.join(default_folder,'jsondefault.json')
 		defaultDiss = os.path.join(default_folder,'jsondefaultdisasm.json')
 		

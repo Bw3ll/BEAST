@@ -171,7 +171,7 @@ class Artifacts_emulation:
 			else:
 				pass
 
-		#remove any objects like ***<sharem.sharem.DLLs.emu_helpers.handles.Handle object at 0x0327E9D0>*** that get picked up from the regex
+		#remove any objects like ***<beast.beast.DLLs.emu_helpers.handles.Handle object at 0x0327E9D0>*** that get picked up from the regex
 		self.removeObjectsFromDLLS()
 
 		#convert back
@@ -401,7 +401,7 @@ class Artifacts_emulation:
 				pass
 
 	def removeObjectsFromDLLS(self):
-		dllsObject = '<sharem.sharem.DLLs.emu_helpers.'
+		dllsObject = '<beast.beast.DLLs.emu_helpers.'
 		removeSet = set()
 		for each in self.exe_dll_artifacts:
 			if dllsObject in each:

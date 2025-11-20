@@ -1,4 +1,3 @@
-# from sharem import SharemMain
 from beast import BeastMain
 # from beast import beast_main
 
