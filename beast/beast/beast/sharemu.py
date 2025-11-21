@@ -540,10 +540,10 @@ def hook_code(uc, address, size, user_data):
     debug=True
     # debug=False
 
-    # showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
+    showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
-    # advancedShowInstructions=False
-    advancedShowInstructions=True
+    advancedShowInstructions=False
+    # advancedShowInstructions=True
 
     if advancedShowInstructions:     #You only want to see disassembly for certain section
         disassemblyStart=0x401a5e
@@ -552,7 +552,7 @@ def hook_code(uc, address, size, user_data):
             showInstructions=True 
         if address==disassemblyEnd:
             showInstructions=False
-            exit()   #if you want an immediate stop   - comment on or off
+            # exit()   #if you want an immediate stop   - comment on or off
     
     finalAddress=address
 
