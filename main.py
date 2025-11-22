@@ -1,10 +1,27 @@
-from beast import BeastMain
 import sys
+import os
+
+
+# Directory containing main.py  ->  C:\Github\BEAST
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Directory that contains the *actual* beast package
+# i.e. where 'beast\__init__.py' and 'beast_main.py' live.
+# In your layout that is: C:\Github\BEAST\beast\beast\__init__.py
+PACKAGE_ROOT = os.path.join(SCRIPT_DIR, "beast")  # C:\Github\BEAST\beast
+
+
+# Ensure PACKAGE_ROOT is searched *before* the script dir or site-packages
+if PACKAGE_ROOT not in sys.path:
+    sys.path.insert(0, PACKAGE_ROOT)
+
+from beast import BeastMain
 import beast
 
-# print("DEBUG beast file:", getattr(beast, "__file__", None))
-# print("DEBUG beast path:", getattr(beast, "__path__", None))
-# print("DEBUG sys.path[0:5]:", sys.path[:5])
+
+print("DEBUG beast file:", getattr(beast, "__file__", None))
+print("DEBUG beast path:", getattr(beast, "__path__", None))
+print("DEBUG sys.path[0:5]:", sys.path[:5])
 
 import argparse
 

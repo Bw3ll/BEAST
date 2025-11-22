@@ -1,52 +1,53 @@
+# from .beast import *
+# from .beast_main import *
+
+
+
+# if 1==2:  #back up in case ther problems
 from .beast import *
 from .beast_main import *
 
 
-if 1==2:  #back up in case ther problems
-	from .beast import *
-	from .beast_main import *
+# beast/__init__.py
 
+from importlib import import_module
 
-	# beast/__init__.py
+_cachedBeastMain = None
 
-	from importlib import import_module
+def _loadBeastMain():
+	"""
+	Locate the real BeastMain implementation by trying a few layouts.
+	Adjust the candidate list if you ever move files around.
+	"""
+	candidates = (
+		"beast_main",        # beast/beast_main.py
+		"beast.beast_main",  # beast/beast/beast_main.py
+	)
 
-	_cachedBeastMain = None
+	lastErr = None
 
-	def _loadBeastMain():
-		"""
-		Locate the real BeastMain implementation by trying a few layouts.
-		Adjust the candidate list if you ever move files around.
-		"""
-		candidates = (
-			"beast_main",        # beast/beast_main.py
-			"beast.beast_main",  # beast/beast/beast_main.py
-		)
+	for relName in candidates:
+		try:
+			mod = import_module("." + relName, __name__)
+		except ImportError as e:
+			lastErr = e
+			continue
 
-		lastErr = None
+		try:
+			return getattr(mod, "BeastMain")
+		except AttributeError as e:
+			lastErr = e
+			continue
 
-		for relName in candidates:
-			try:
-				mod = import_module("." + relName, __name__)
-			except ImportError as e:
-				lastErr = e
-				continue
+	raise ImportError(
+		f"Cannot locate BeastMain in any of {candidates}; last error was: {lastErr}"
+	)
 
-			try:
-				return getattr(mod, "BeastMain")
-			except AttributeError as e:
-				lastErr = e
-				continue
+def BeastMain(*args, **kwargs):
+	
+	global _cachedBeastMain
+	if _cachedBeastMain is None:
+		_cachedBeastMain = _loadBeastMain()
+	return _cachedBeastMain(*args, **kwargs)
 
-		raise ImportError(
-			f"Cannot locate BeastMain in any of {candidates}; last error was: {lastErr}"
-		)
-
-	def BeastMain(*args, **kwargs):
-		
-		global _cachedBeastMain
-		if _cachedBeastMain is None:
-			_cachedBeastMain = _loadBeastMain()
-		return _cachedBeastMain(*args, **kwargs)
-
-	__all__ = ["BeastMain"]
+__all__ = ["BeastMain"]
