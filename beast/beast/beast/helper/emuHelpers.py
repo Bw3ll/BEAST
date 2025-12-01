@@ -929,6 +929,7 @@ def bprint(*args):
             print (e)
             print (args)
 
+
 def findRetVal(funcName, rs_dict):
     
     rsLookUp = {'S_OK': 0x00000000, 'STATUS_SUCCESS': 0x00000000, 'E_ABORT': 0x80004004, 'E_ACCESSDENIED': 0x80070005, 'E_FAIL': 0x80004005,
@@ -937,6 +938,12 @@ def findRetVal(funcName, rs_dict):
                 'E_UNEXPECTED': 0x8000FFFF, 'TRUE': 0x00000001}
     retValStr=""
 
+    # somewhere in your generic hook_default handling
+    if funcName in ("InitializeCriticalSection","InitializeCriticalSectionEx","EnterCriticalSection","LeaveCriticalSection","DeleteCriticalSection","InitializeSListHead"):
+        retVal = 1 
+        retValStr=hex(retVal)
+        return retVal,retValStr
+        
     if funcName in rs_dict:
         
         retValStr= rs_dict[funcName]

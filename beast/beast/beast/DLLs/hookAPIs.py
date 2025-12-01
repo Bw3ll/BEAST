@@ -117,9 +117,12 @@ class CustomWinAPIs():
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         # print ("LoadlibraryExW retVal", hex(retVal))
         if retVal==0xbad:
-            loadModulePE(name,uc,em)
-            retVal = resolveModuleHandleFromMaps(uc, em, name)
-
+            succeed=loadModulePE(name,uc,em)
+            if succeed:
+                retVal = resolveModuleHandleFromMaps(uc, em, name)
+            else:
+                retVal=0
+            
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
         retValStr=hex(retVal)
@@ -138,9 +141,11 @@ class CustomWinAPIs():
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         # print ("LoadlibraryExW retVal", hex(retVal))
         if retVal==0xbad:
-            loadModulePE(name,uc,em)
-            retVal = resolveModuleHandleFromMaps(uc, em, name)
-
+            succeed=loadModulePE(name,uc,em)
+            if succeed:
+                retVal = resolveModuleHandleFromMaps(uc, em, name)
+            else:
+                retVal=0
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
         retValStr=hex(retVal)
@@ -161,8 +166,11 @@ class CustomWinAPIs():
             retVal = resolveModuleHandleFromMaps(uc, em, name)
             # print ("LoadlibraryExW retVal", hex(retVal))
             if retVal==0xbad:
-                loadModulePE(name,uc,em)
-                retVal = resolveModuleHandleFromMaps(uc, em, name)
+                succeed=loadModulePE(name,uc,em)
+                if succeed:
+                    retVal = resolveModuleHandleFromMaps(uc, em, name)
+                else:
+                    retVal=0
 
             pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.LoadLibrary.Flags)
 
@@ -191,14 +199,16 @@ class CustomWinAPIs():
 
             # retVal = resolveModuleHandle(uc, em, allDllsDict, name)
             retVal = resolveModuleHandleFromMaps(uc, em, name)
-            print ("LoadlibraryExW retVal", hex(retVal))
             if retVal==0xbad:
-                loadModulePE(name,uc,em)
-                retVal = resolveModuleHandleFromMaps(uc, em, name)
-
+                succeed=loadModulePE(name,uc,em)
+                if succeed:
+                    retVal = resolveModuleHandleFromMaps(uc, em, name)
+                else:
+                    retVal=0
             retValStr = hex(retVal)
             regWriteEax(uc,em,retVal)
             
+            print ("LoadlibraryExW",name,retValStr)
             logged_calls = ("LoadLibraryExW", hex(callAddr), retValStr, 'HMODULE', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
@@ -213,19 +223,27 @@ class CustomWinAPIs():
         unicode_string = get_UNICODE_STRING(uc, pVals[2], em)
         name = read_unicode(uc, unicode_string.Buffer)
 
-        try:
-            moduleLoc = allDllsDict[name]
-        except:
-            try:
-                nameL = name.lower()
-                moduleLoc = allDllsDict[nameL]
-            except:
-                try:
-                    nameLdll = nameL + '.dll'
-                    moduleLoc = allDllsDict[nameLdll]
-                except:
-                    print("\tError: The shellcode tried to load a DLL that isn't handled by this tool: ", name)
-                    moduleLoc = 0
+        moduleLoc = resolveModuleHandleFromMaps(uc, em, name)
+        if retVal==0xbad:
+            succeed=loadModulePE(name,uc,em)
+            if succeed:
+                moduleLoc = resolveModuleHandleFromMaps(uc, em, name)
+            else:
+                moduleLoc=0
+
+        # try:
+        #     moduleLoc = allDllsDict[name]
+        # except:
+        #     try:
+        #         nameL = name.lower()
+        #         moduleLoc = allDllsDict[nameL]
+        #     except:
+        #         try:
+        #             nameLdll = nameL + '.dll'
+        #             moduleLoc = allDllsDict[nameLdll]
+        #         except:
+        #             print("\tError: The shellcode tried to load a DLL that isn't handled by this tool: ", name)
+        #             moduleLoc = 0
 
         # regWriteEax(uc,em,retVal)
         if moduleLoc != 0:
@@ -571,30 +589,65 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
-
-
     def WSAStartup(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            #     int WSAStartup(
-            #   [in]  WORD      wVersionRequired,
-            #   [out] LPWSADATA lpWSAData
-            # );
-            # SOCKET WSAAPI socket([in] int af, [in] int type, [in] int protocol)
-            pTypes = ['WORD','LPWSADATA ']
+            # int WSAAPI WSAStartup(WORD wVersionRequired, LPWSADATA lpWSAData)
+            pTypes = ['WORD', 'LPWSADATA']
             pNames = ['wVersionRequired', 'lpWSAData']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
-            writeWSAData(uc, pVals[1], em,pVals[0])
+            wReq      = pVals[0] & 0xFFFF
+            lpWSAData = pVals[1]
 
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
+            # Fill WSADATA if caller provided a buffer
+            if lpWSAData != 0:
+                writeWSAData(uc, lpWSAData, em, wReq)
 
-            retVal = 0
+            try:
+                cur = getattr(st, "wsaRefCount", 0)
+            except Exception:
+                cur = 0
+            setattr(st, "wsaRefCount", cur + 1)
+
+            # Just for logging; WSADATA isn't a string, so don't try to decode it
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            retVal    = 0  # success
             retValStr = hex(retVal)
-            regWriteEax(uc,em,retVal)
-            logged_calls = ("WSAStartup", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
+            regWriteEax(uc, em, retVal)
+            # print("WSAStartup", retValStr)
+            logged_calls = ("WSAStartup", hex(callAddr), retValStr, 'INT', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(e,traceback.format_exc())
+            print("WSAStartup", e, traceback.format_exc())
+
+    def WSACleanup(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # print("WSACleanup")
+            # int WSAAPI WSACleanup(void);
+            pTypes = []
+            pNames = []
+            pVals  = []
+
+            # Decrement refcount if we have one, but never fail if it's already 0
+            try:
+                cur = getattr(st, "wsaRefCount", 0)
+            except Exception:
+                cur = 0
+            if cur > 0:
+                setattr(st, "wsaRefCount", cur - 1)
+            else:
+                setattr(st, "wsaRefCount", 0)
+
+            retVal    = 0  # success
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            # print("WSACleanup",retValStr)
+            logged_calls = ("WSACleanup", hex(callAddr), retValStr, 'INT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("WSACleanup",e, traceback.format_exc())
+
 
 
     def WSASocketA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -1295,7 +1348,6 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print (e,traceback.format_exc())
-            input()
     def GetCurrentProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         print ("GetCurrentProcess")
         pTypes=  []
@@ -1422,6 +1474,67 @@ class CustomWinAPIs():
 
         logged_calls= ("GetMessageA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def MessageBoxA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # int MessageBoxA(
+        #   HWND   hWnd,
+        #   LPCSTR lpText,
+        #   LPCSTR lpCaption,
+        #   UINT   uType
+        # );
+        try:
+            pTypes = ['HWND', 'LPCSTR', 'LPCSTR', 'UINT']
+            pNames = ['hWnd', 'lpText', 'lpCaption', 'uType']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            uType = int(pVals[3]) & 0xFFFFFFFF
+
+            # Decode lpText/lpCaption for logging, but keep hWnd/uType numeric
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            # --- Decide what button we "clicked" ---
+            # Basic type mask for MessageBox
+            MB_TYPE_MASK       = 0x0000000F
+            MB_OK              = 0x0
+            MB_OKCANCEL        = 0x1
+            MB_ABORTRETRYIGNORE = 0x2
+            MB_YESNOCANCEL     = 0x3
+            MB_YESNO           = 0x4
+            MB_RETRYCANCEL     = 0x5
+            MB_CANCELTRYCONTINUE = 0x6
+
+            # Return codes
+            IDOK       = 1
+            IDCANCEL   = 2
+            IDABORT    = 3
+            IDRETRY    = 4
+            IDIGNORE   = 5
+            IDYES      = 6
+            IDNO       = 7
+            IDTRYAGAIN=10
+            IDCONTINUE=11 
+
+            baseType = (uType & MB_TYPE_MASK)
+
+            # For realism, pick something consistent but “user-friendly”:
+            if baseType in (MB_YESNO, MB_YESNOCANCEL):
+                # “User clicked YES”
+                retVal = IDYES
+            elif baseType == MB_ABORTRETRYIGNORE:
+                # Pick "Ignore" to keep execution flowing
+                retVal = IDIGNORE
+            else:
+                # All OK-style boxes -> “User clicked OK”
+                retVal = IDOK
+
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+            # print("MessageBoxA",retValStr)
+            logged_calls = ("MessageBoxA",hex(callAddr),retValStr,'INT',pVals,pTypes,pNames,False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("MessageBoxA",e,traceback.format_exc())
 
     def xxExpandEnvironemtnStringsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['LPCSTR', 'LPSTR', 'DWORD']
@@ -8774,24 +8887,53 @@ class CustomWinAPIs():
         logged_calls = ("WideCharToMultiByte", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def GetComputerNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL GetComputerNameA([out] LPSTR lpBuffer,[in, out] LPDWORD nSize);
-        pTypes = ['LPSTR', 'LPDWORD']
-        pNames = ['lpBuffer', 'nSize']
+    def GetCommandLineA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # BOOL GetCommandLineA([out] LPSTR lpBuffer,[in, out] LPDWORD nSize);
+        pTypes = []
+        pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        computerName = conr.simulatedValues_computer_name.encode('ascii')
-        uc.mem_write(pVals[0], pack(f'<{len(computerName) + 2}s', computerName))
-        uc.mem_write(pVals[1], pack('<I', len(computerName)))
+        cmd_text, cmdA, cmdW = build_process_cmdline(uc)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
+        regWriteEax(uc, em, cmdA)
+        retValStr = hex(cmdA)
 
-        logged_calls = ("GetComputerNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        logged_calls = ("GetCommandLineA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
+
+    def GetCommandLineW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # BOOL GetCommandLineW([out] LPSTR lpBuffer,[in, out] LPDWORD nSize);
+        try:
+            pTypes = []
+            pNames = []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            cmd_text, cmdA, cmdW = build_process_cmdline(uc)
+            regWriteEax(uc, em, cmdW)
+            retValStr = hex(cmdW)
+
+            logged_calls = ("GetCommandLineW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            print("GetCommandLineW  ",retValStr,"\n\n\n\n\n", cmd_text)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    def GetComputerNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            cmd_text, cmdA, cmdW = build_process_cmdline(uc)
+
+            regWriteEax(uc, em, cmdA)
+            retValStr = hex(cmdA)
+
+            logged_calls = ("GetComputerNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            # print("GetComputerNameA  ",retValStr,"\n\n\n\n\n", cmd_text)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+
 
     def GetComputerNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL GetComputerNameW([out] LPWSTR lpBuffer,[in, out] LPDWORD nSize);
@@ -9225,27 +9367,34 @@ class CustomWinAPIs():
             print (e, traceback.format_exc())
 
     def QueryPerformanceFrequency(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LARGE_INTEGER *']
-        pNames = ['lpFrequency']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LARGE_INTEGER *']
+            pNames = ['lpFrequency']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        if pVals[0] != 0x0:
-            freq = get_LARGE_INTEGER(uc, pVals[0], em)
-            freq.QuadPart = 10000
-            freq.writeToMemory(uc,pVals[0])
-            pVals[0] = makeStructVals(uc,freq,pVals[0])
-        else:
-            pVals[0] = hex(pVals[0])
-        
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-    
-        retVal = 1
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls= ("QueryPerformanceFrequency", hex(callAddr), (retValStr), 'Return Value Type', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            if pVals[0] != 0x0:
+                freq = get_LARGE_INTEGER(uc, pVals[0], em)
+                freq.QuadPart = 10_000_000
+                freq.writeToMemory(uc,pVals[0])
+                pVals[0] = makeStructVals(uc,freq,pVals[0])
+            else:
+                pVals[0] = hex(pVals[0])
+            
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
+            
+            retVal = 1
+            
+            if pVals[0] == 0x0:
+                retVal = 0
 
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            # print ("QueryPerformanceFrequency", retValStr)
+            logged_calls= ("QueryPerformanceFrequency", hex(callAddr), (retValStr), 'Return Value Type', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("QueryPerformanceFrequency",e,traceback.format_exc())
     def GetUserNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL GetUserNameA([out] LPSTR lpBuffer,[in, out] LPDWORD pcbBuffer);
         pTypes = ['LPSTR', 'LPDWORD']
@@ -9628,10 +9777,12 @@ class CustomWinAPIs():
         name = read_string(uc, pVals[0])
 
         retVal = resolveModuleHandleFromMaps(uc, em, name)
-        print ("GetModuleHandleA retVal", hex(retVal))
         if retVal==0xbad:
-            loadModulePE(name,uc,em)
-            retVal = resolveModuleHandleFromMaps(uc, em, name)
+            succeed=loadModulePE(name,uc,em)
+            if succeed:
+                retVal = resolveModuleHandleFromMaps(uc, em, name)
+            else:
+                retVal=0
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
@@ -9649,11 +9800,14 @@ class CustomWinAPIs():
 
         # Expand Possibly Make Function Similary to Load Library Research First
         name = read_unicode(uc, pVals[0])
+       
         retVal = resolveModuleHandleFromMaps(uc, em, name)
-        print ("GetModuleHandleW retVal", hex(retVal))
         if retVal==0xbad:
-            loadModulePE(name,uc,em)
-            retVal = resolveModuleHandleFromMaps(uc, em, name)
+            succeed=loadModulePE(name,uc,em)
+            if succeed:
+                retVal = resolveModuleHandleFromMaps(uc, em, name)
+            else:
+                retVal=0
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
@@ -9670,21 +9824,23 @@ class CustomWinAPIs():
         # print ("pVals", pVals)
         name = read_unicode(uc, pVals[1])
         # print ("name",name)
+
         retVal = resolveModuleHandleFromMaps(uc, em, name)
-        print ("GetModuleHandleW retVal", hex(retVal))
         if retVal==0xbad:
-            loadModulePE(name,uc,em)
-            modHandle = resolveModuleHandleFromMaps(uc, em, name)
+            succeed=loadModulePE(name,uc,em)
+            if succeed:
+                retVal = resolveModuleHandleFromMaps(uc, em, name)
+            else:
+                retVal=0
 
         if getattr(em, "arch", 32) == 64:
             # 64-bit guest
-            uc.mem_write(pVals[2], pack('<Q', modHandle))
+            uc.mem_write(pVals[2], pack('<Q', retVal))
         else:
             # 32-bit guest
-            uc.mem_write(pVals[2], pack('<I', modHandle))
+            uc.mem_write(pVals[2], pack('<I', retVal))
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        retVal=1
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
         logged_calls = ("GetModuleHandleExW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
@@ -9700,76 +9856,267 @@ class CustomWinAPIs():
         print ("name",name)
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         print ("GetModuleHandleW retVal", hex(retVal))
-        if retVal==0xbad:
-            loadModulePE(name,uc,em)
-            modHandle = resolveModuleHandleFromMaps(uc, em, name)
-
-        if getattr(em, "arch", 32) == 64:
-            # 64-bit guest
-            uc.mem_write(pVals[2], pack('<Q', modHandle))
-        else:
-            # 32-bit guest
-            uc.mem_write(pVals[2], pack('<I', modHandle))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        retVal=1
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ("GetModuleHandleExW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-
-    def GetModuleFileNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['DWORD', 'LPCWSTR', 'HMODULE' ]
-        pNames = ['dwFlags','lpModuleName','phModule']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        name = read_string(uc, pVals[1])
+        
         retVal = resolveModuleHandleFromMaps(uc, em, name)
-        print ("GetModuleHandleW retVal", hex(retVal))
         if retVal==0xbad:
-            loadModulePE(name,uc,em)
-            retVal = resolveModuleHandleFromMaps(uc, em, name)
-
+            succeed=loadModulePE(name,uc,em)
+            if succeed:
+                retVal = resolveModuleHandleFromMaps(uc, em, name)
+            else:
+                retVal=0
         if getattr(em, "arch", 32) == 64:
             # 64-bit guest
             uc.mem_write(pVals[2], pack('<Q', retVal))
         else:
             # 32-bit guest
             uc.mem_write(pVals[2], pack('<I', retVal))
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        
-        retVal = 0x0
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
-
-        logged_calls = ("GetModuleFileNameA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+        logged_calls = ("GetModuleHandleExW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def SetUnhandledExceptionFilter(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter);
+            pTypes = ['LPTOP_LEVEL_EXCEPTION_FILTER']
+            pNames = ['lpTopLevelExceptionFilter']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            # raw pointer value (guest VA of the filter, or 0)
+            newFilter = int(pVals[0]) & 0xFFFFFFFF
+
+            # get previous filter from state (default: 0 = none)
+            prevFilter = getattr(st, "unhandledExceptionFilter", 0)
+            setattr(st, "unhandledExceptionFilter", newFilter)
+
+            # pretty-print args for logging
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            # return previous filter
+            regWriteEax(uc, em, prevFilter)
+            retValStr = hex(prevFilter)
+            # print ("SetUnhandledExceptionFilter",retValStr)
+            logged_calls = ("SetUnhandledExceptionFilter", hex(callAddr), retValStr, 'LPTOP_LEVEL_EXCEPTION_FILTER', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("SetUnhandledExceptionFilter", e, traceback.format_exc())
+    def GetModuleFileNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # print ("GetModuleFileNameW")
+            #        DWORD GetModuleFileNameW(
+            #   [in, optional] HMODULE hModule,
+            #   [out]          LPWSTR  lpFilename,
+            #   [in]           DWORD   nSize
+            # );
+            pTypes = ['HMODULE', 'LPWSTR', 'DWORD' ]
+            pNames = ['hModule','lpFilename','nSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hModule    = int(pVals[0]) & 0xFFFFFFFF
+            lpFilename = int(pVals[1])
+            nSize      = int(pVals[2]) & 0xFFFFFFFF
+
+            path = resolve_module_path_for_hmodule(hModule) 
+
+            retVal = 0
+
+            if lpFilename != 0 and nSize != 0:
+                # nSize = number of WCHARs in buffer (including terminator)
+                max_chars = max(nSize - 1, 0)
+
+                if max_chars > 0:
+                    s_to_write = path[:max_chars]
+                else:
+                    s_to_write = ""
+
+                retVal = len(s_to_write)  # chars, excluding terminating NUL
+
+                try:
+                    data = (s_to_write + "\x00").encode("utf-16le")
+                    uc.mem_write(lpFilename, data)
+                    pVals[1]=lpFilename
+                    # debug_read_wide_z(uc,lpFilename)
+                    # debug_hexdump(uc, lpFilename)
+                except Exception as e:
+                    # on failure, behave like API error: no chars written, return 0
+                    print("GetModuleFileNameW mem_write failed:", e)
+                    print(traceback.format_exc())
+                    retVal = 0
+
+            # set return value in EAX
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            # print ("GetModuleFileNameW",retValStr)
+            logged_calls = ("GetModuleFileNameW", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    def GetModuleFileNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # DWORD GetModuleFileNameA(
+            #   [in, optional] HMODULE hModule,
+            #   [out]          LPSTR  lpFilename,
+            #   [in]           DWORD  nSize
+            # );
+            pTypes = ['HMODULE', 'LPSTR', 'DWORD']
+            pNames = ['hModule', 'lpFilename', 'nSize']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            hModule    = int(pVals[0]) & 0xFFFFFFFF
+            lpFilename = int(pVals[1])
+            nSize      = int(pVals[2]) & 0xFFFFFFFF
+
+            path = resolve_module_path_for_hmodule(hModule)
+            retVal = 0
+
+            if lpFilename != 0 and nSize != 0:
+                # nSize = number of ANSI chars in buffer (including terminator)
+                max_chars = max(nSize - 1, 0)
+                if max_chars > 0:
+                    s_to_write = path[:max_chars]
+                else:
+                    s_to_write = ""
+                # number of chars written (excluding terminating NUL)
+                retVal = len(s_to_write)
+
+                try:
+                    # ANSI-like
+                    data = (s_to_write + "\x00").encode("ascii", errors="replace")
+                    uc.mem_write(lpFilename, data)
+                    pVals[1]=lpFilename
+                except Exception as e:
+                    print("GetModuleFileNameA mem_write failed:", e)
+                    print(traceback.format_exc())
+                    retVal = 0  # behave like failure
+
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+            # treat lpFilename as a pointer, so skip index 1 in string decoding
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("GetModuleFileNameA", hex(callAddr), retValStr,'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def GetModuleFileNameExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'HMODULE', 'LPSTR', 'DWORD']
-        pNames = ['hProcess', 'hModule', 'lpFilename', 'nSize']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            # DWORD GetModuleFileNameExA(
+            #   [in]           HANDLE  hProcess,
+            #   [in, optional] HMODULE hModule,
+            #   [out]          LPSTR   lpFilename,
+            #   [in]           DWORD   nSize
+            # );
+            pTypes = ['HANDLE', 'HMODULE', 'LPSTR', 'DWORD']
+            pNames = ['hProcess', 'hModule', 'lpFilename', 'nSize']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
-        # Expand to Return filename in pVals[2]
+            hProcess   = int(pVals[0]) & 0xFFFFFFFF   # currently unused, we emulate current process
+            hModule    = int(pVals[1]) & 0xFFFFFFFF
+            lpFilename = int(pVals[2])
+            nSize      = int(pVals[3]) & 0xFFFFFFFF
 
-        #string1 = read_string(uc, pVals[1])
-        #try:
-            #uc.mem_write(pVals[0], pack(f'<{pVals[2]}s', string1.encode("ascii")))
-        #except:
-            #pass
+            # Re-use your existing resolver; ignores hProcess and figures out path from hModule/maps/peDict/etc.
+            path = resolve_module_path_for_hmodule(hModule)
 
-        #retVal = pVals[0]
+            retVal = 0
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+            if lpFilename != 0 and nSize != 0:
+                # nSize is the number of ANSI chars *including* the trailing NUL
+                max_chars = max(nSize - 1, 0)
+                if max_chars > 0:
+                    s_to_write = path[:max_chars]
+                else:
+                    s_to_write = ""
 
-        logged_calls = ("GetModuleFileNameExA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+                # Return value is count of chars excluding the terminator
+                retVal = len(s_to_write)
+
+                try:
+                    # ANSI / “system codepage” – ASCII with replacement is fine for malware paths
+                    data = (s_to_write + "\x00").encode("ascii", errors="replace")
+                    uc.mem_write(lpFilename, data)
+                    pVals[2]=lpFilename
+                except Exception as e:
+                    print("GetModuleFileNameExA mem_write failed:", e)
+                    print(traceback.format_exc())
+                    retVal = 0  # emulate failure
+
+            # Set EAX = number of chars written (0 on failure)
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            # Don’t try to pretty-print lpFilename (index 2) as an input string, it’s an output buffer
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("GetModuleFileNameExA", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("GetModuleFileNameExA error:", e)
+            print(traceback.format_exc())
+
+    def GetModuleFileNameExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # DWORD GetModuleFileNameExW(
+            #   [in]           HANDLE  hProcess,
+            #   [in, optional] HMODULE hModule,
+            #   [out]          LPWSTR  lpFilename,
+            #   [in]           DWORD   nSize
+            # );
+            pTypes = ['HANDLE', 'HMODULE', 'LPWSTR', 'DWORD']
+            pNames = ['hProcess', 'hModule', 'lpFilename', 'nSize']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            hProcess   = int(pVals[0]) & 0xFFFFFFFF  # currently unused (single-process emu)
+            hModule    = int(pVals[1]) & 0xFFFFFFFF
+            lpFilename = int(pVals[2])
+            nSize      = int(pVals[3]) & 0xFFFFFFFF
+
+            # Reuse existing resolver; ignores hProcess, figures out path from hModule/maps/peDict/etc.
+            path = resolve_module_path_for_hmodule(hModule)
+
+            retVal = 0
+
+            if lpFilename != 0 and nSize != 0:
+                # nSize is number of WCHARs in the buffer, including the terminating NUL
+                max_chars = max(nSize - 1, 0)
+                if max_chars > 0:
+                    s_to_write = path[:max_chars]
+                else:
+                    s_to_write = ""
+
+                # Return value is number of characters copied, *not* counting the NUL
+                retVal = len(s_to_write)
+
+                try:
+                    data = (s_to_write + "\x00").encode("utf-16le")
+                    uc.mem_write(lpFilename, data)
+                    pVals[2]=lpFilename
+
+                except Exception as e:
+                    print("GetModuleFileNameExW mem_write failed:", e)
+                    print(traceback.format_exc())
+                    retVal = 0  # emulate failure
+
+            # Set EAX
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            # Don’t try to decode lpFilename (index 2) – it’s an OUT buffer
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+
+            logged_calls = ("GetModuleFileNameExW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("GetModuleFileNameExW error:", e)
+            print(traceback.format_exc())
+          
 
     def AppPolicyGetProcessTerminationMethod(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -10638,7 +10985,6 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print (e,traceback.format_exc())
-            input()
     def GetSystemInfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPSYSTEM_INFO'] 
         pNames = ['lpSystemInfo'] 
@@ -13397,6 +13743,352 @@ class CustomWinAPIs():
         logged_calls= ("GetKeyboardState", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetACP(self, uc: Uc, eip: int, esp: int,
+               export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # UINT GetACP(void);
+
+            # No parameters
+            pTypes = []
+            pNames = []
+            pVals  = []
+
+            # Use our emulated ANSI code page (1252 by default)
+            cp = 1252  # defined at module level
+            
+            retVal = cp
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            logged_calls = ("GetACP",hex(callAddr),retValStr,'UINT',pVals,pTypes,pNames,False)
+            print("GetACP",retValStr)
+
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("GetACP",e,traceback.format_exc())
+
+    def IsValidCodePage(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # BOOL IsValidCodePage(UINT CodePage);
+        pTypes = ['UINT']
+        pNames = ['CodePage']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        retVal = 0x1  # non-zero == TRUE
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+
+        logged_calls = ("IsValidCodePage", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        # print ("IsValidCodePage",retValStr)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
+    def GetCPInfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:   
+            # BOOL GetCPInfo(UINT CodePage, LPCPINFO lpCPInfo);
+            pTypes = ['UINT', 'LPCPINFO']
+            pNames = ['CodePage', 'lpCPInfo']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpCPInfo = int(pVals[1])
+
+            retVal = 1
+            if lpCPInfo != 0:
+                ci=newCPInfo()
+                disPlayVal = getCPInfo(uc, pVals[1], em)
+                pVals[1] = makeStructVals(uc, disPlayVal, pVals[1])
+            # print ("GetCPINFO",pVals[1])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])  # don't treat lpCPInfo as a string
+
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            logged_calls = ("GetCPInfo", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("GetCPINFO",e,traceback.format_exc())
+
+    def GetStringTypeW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # BOOL GetStringTypeW(
+            #   DWORD  dwInfoType,
+            #   LPCWCH lpSrcStr,
+            #   int    cchSrc,
+            #   LPWORD lpCharType
+            # );
+            pTypes = ['DWORD', 'PWSTR', 'INT', 'LPWORD']
+            pNames = ['dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            dwInfoType = int(pVals[0]) & 0xFFFFFFFF
+            lpSrcStr   = int(pVals[1])
+            cchSrc     = int(pVals[2]) & 0xFFFFFFFF
+            lpCharType = int(pVals[3])
+
+            # No buffers → fail (but don't crash)
+            if lpSrcStr == 0 or lpCharType == 0:
+                retVal = 0
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                # print ("GetStringTypeW", retValStr)
+                logged_calls = ("GetStringTypeW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            # Interpret cchSrc as signed 32-bit
+            if cchSrc & 0x80000000:
+                cchSrc = cchSrc - 0x100000000
+
+            # Get the source text as Python str
+            if cchSrc < 0:
+                # Negative → null-terminated wide string
+                text = read_unicode(uc, lpSrcStr)
+            elif cchSrc == 0:
+                text = ""
+            else:
+                # cchSrc is a character count; read exactly that many WCHARs
+                try:
+                    raw = uc.mem_read(lpSrcStr, cchSrc * 2)
+                    text = raw.decode('utf-16le', errors='ignore')
+                except Exception:
+                    text = ""
+
+            if cchSrc >= 0 and len(text) > cchSrc:
+                text = text[:cchSrc]
+
+            n = len(text)
+
+            # If caller asked for something other than CTYPE1, we just zero out but still "succeed"
+            if dwInfoType != 1 or n == 0:
+                if n > 0:
+                    uc.mem_write(lpCharType, b'\x00\x00' * n)
+                retVal = 1
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                logged_calls = ("GetStringTypeW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                # print ("GetStringTypeW", retValStr)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            # Basic CTYPE1 flags (approximate but plausible)
+            # C1_UPPER = 0x0001, C1_LOWER = 0x0002, C1_DIGIT = 0x0004,
+            # C1_SPACE = 0x0008, C1_PUNCT = 0x0010, C1_CNTRL = 0x0020,
+            # C1_BLANK = 0x0040, C1_XDIGIT = 0x0080, C1_ALPHA = 0x0100
+            buf = bytearray()
+            for ch in text:
+                code = ord(ch)
+                flags = 0
+
+                if 'A' <= ch <= 'Z':
+                    flags |= 0x0001 | 0x0100  # upper + alpha
+                elif 'a' <= ch <= 'z':
+                    flags |= 0x0002 | 0x0100  # lower + alpha
+
+                if '0' <= ch <= '9':
+                    flags |= 0x0004          # digit
+                    if ch in "0123456789ABCDEFabcdef":
+                        flags |= 0x0080      # xdigit
+
+                if ch in (' ', '\t'):
+                    flags |= 0x0008 | 0x0040  # space + blank
+                elif ch in '\r\n\v\f':
+                    flags |= 0x0008          # space (non-blank)
+
+                if ch in '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~':
+                    flags |= 0x0010          # punct
+
+                if code < 0x20 or code == 0x7F:
+                    flags |= 0x0020          # control
+
+                buf += struct.pack('<H', flags)
+
+            uc.mem_write(lpCharType, bytes(buf))
+
+            # Success
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("GetStringTypeW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("GetStringTypeW error:", e,traceback.format_exc())
+    
+    def GetStringTypeA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # BOOL GetStringTypeA(
+            #   DWORD  dwInfoType,
+            #   LPCSTR lpSrcStr,
+            #   int    cchSrc,
+            #   LPWORD lpCharType
+            # );
+            pTypes = ['DWORD', 'LPSTR', 'INT', 'LPWORD']
+            pNames = ['dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            dwInfoType = int(pVals[0]) & 0xFFFFFFFF
+            lpSrcStr   = int(pVals[1])
+            cchSrc     = int(pVals[2]) & 0xFFFFFFFF
+            lpCharType = int(pVals[3])
+
+            if lpSrcStr == 0 or lpCharType == 0:
+                retVal = 0
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                logged_calls = ("GetStringTypeA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            # signed 32-bit cchSrc
+            if cchSrc & 0x80000000:
+                cchSrc = cchSrc - 0x100000000
+
+            # Get ANSI text
+            if cchSrc < 0:
+                text = read_string(uc, lpSrcStr)
+            elif cchSrc == 0:
+                text = ""
+            else:
+                try:
+                    raw = uc.mem_read(lpSrcStr, cchSrc)
+                    text = raw.split(b'\x00', 1)[0].decode('latin-1', errors='ignore')
+                except Exception:
+                    text = ""
+
+            if cchSrc >= 0 and len(text) > cchSrc:
+                text = text[:cchSrc]
+
+            n = len(text)
+
+            # Only implement CTYPE1; other info types: zero output but still success
+            if dwInfoType != 1 or n == 0:
+                if n > 0:
+                    uc.mem_write(lpCharType, b'\x00\x00' * n)
+                retVal = 1
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                logged_calls = ("GetStringTypeA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            buf = bytearray()
+            for ch in text:
+                code = ord(ch)
+                flags = 0
+
+                if 'A' <= ch <= 'Z':
+                    flags |= 0x0001 | 0x0100  # upper + alpha
+                elif 'a' <= ch <= 'z':
+                    flags |= 0x0002 | 0x0100  # lower + alpha
+
+                if '0' <= ch <= '9':
+                    flags |= 0x0004
+                    if ch in "0123456789ABCDEFabcdef":
+                        flags |= 0x0080
+
+                if ch in (' ', '\t'):
+                    flags |= 0x0008 | 0x0040
+                elif ch in '\r\n\v\f':
+                    flags |= 0x0008
+
+                if ch in '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~':
+                    flags |= 0x0010
+
+                if code < 0x20 or code == 0x7F:
+                    flags |= 0x0020
+
+                buf += struct.pack('<H', flags)
+
+            uc.mem_write(lpCharType, bytes(buf))
+
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,3])
+            logged_calls = ("GetStringTypeA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("GetStringTypeA error:", e)
+            print(traceback.format_exc())
+    def LCMapStringEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # int LCMapStringEx(
+            #   LPCWSTR         lpLocaleName,
+            #   DWORD           dwMapFlags,
+            #   LPCWSTR         lpSrcStr,
+            #   int             cchSrc,
+            #   LPWSTR          lpDestStr,
+            #   int             cchDest,
+            #   LPNLSVERSIONINFO lpVersionInformation,
+            #   LPVOID          lpReserved,
+            #   LPARAM          sortHandle
+            # );
+            pTypes = ['LPWSTR','DWORD','LPWSTR','INT','LPWSTR','INT','LPVOID','LPVOID','LPARAM']
+            pNames = ['lpLocaleName','dwMapFlags','lpSrcStr','cchSrc','lpDestStr','cchDest','lpVersionInformation','lpReserved','sortHandle']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpSrcStr  = int(pVals[2])
+            cchSrc    = int(pVals[3]) & 0xFFFFFFFF
+            lpDestStr = int(pVals[4])
+            cchDest   = int(pVals[5]) & 0xFFFFFFFF
+
+            retVal = 0
+
+            # no source → fail
+            if lpSrcStr != 0:
+                # interpret cchSrc as signed
+                if cchSrc & 0x80000000:
+                    cchSrc = cchSrc - 0x100000000
+
+                # --- read source wide string ---
+                if cchSrc < 0:
+                    # null-terminated
+                    src = read_unicode(uc, lpSrcStr)
+                elif cchSrc == 0:
+                    src = ""
+                else:
+                    try:
+                        raw = uc.mem_read(lpSrcStr, cchSrc * 2)
+                        src = raw.decode('utf-16le', errors='ignore')
+                    except Exception:
+                        src = ""
+
+                # clamp to explicit length if needed
+                if cchSrc >= 0 and len(src) > cchSrc:
+                    src = src[:cchSrc]
+
+                needed = len(src)  # chars, excluding NUL
+
+                # probe call: caller wants required length only
+                if cchDest == 0 or lpDestStr == 0:
+                    retVal = needed
+                else:
+                    # real mapping; cchDest is character count
+                    if cchDest > 0:
+                        # leave room for NUL if possible
+                        write_len = min(needed, cchDest - 1) if cchDest > 0 else 0
+                        out = src[:write_len]
+                        try:
+                            data = (out + "\x00").encode('utf-16le')
+                            uc.mem_write(lpDestStr, data)
+                            retVal = write_len
+                        except Exception as e:
+                            print(e, traceback.format_exc())
+                            # leave retVal = 0 (failure)
+
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+            # skip pointer-like params so findStringsParms doesn't try to decode them
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            # print("LCMapStringEx",retValStr)
+            logged_calls = ("LCMapStringEx", hex(callAddr), retValStr, 'INT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("LCMapStringEx",  e, traceback.format_exc())
     def GetAsyncKeyState(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'GetAsyncKeyState': (1, ['int'], ['vKey'], 'SHORT')
         pTypes= ['int']
@@ -15516,14 +16208,17 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
 
 
 def loadModulePE(name,mu,em):
-    # import modules as m1
-    from ..modules import beastLoadDll
-    beastLoadDll(name,em,mu)
-    from ..peInfo import addSingleImgToEmulation
-    # import peInfo as pInfo
-    addSingleImgToEmulation(name+".dll",mu)
-    # print ("module loaded")
-    
+    try:
+        # import modules as m1
+        from ..modules import beastLoadDll
+        beastLoadDll(name,em,mu)
+        from ..peInfo import addSingleImgToEmulation
+        # import peInfo as pInfo
+        addSingleImgToEmulation(name+".dll",mu)
+        # print ("module loaded")
+        return True
+    except:
+        return False
 
 # def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
 #     makeArgVals(uc, em, esp, numParams)
@@ -15832,3 +16527,43 @@ def writeAsciiStrToMemory(uc: Uc, address: int, string: str):
 
 def writeUnicodeStrToMemory(uc: Uc, address: int, string: str):
     uc.mem_write(address, pack(f"<{len(string.encode('utf-16')[2:])+2}s",string.encode('utf-16')[2:]))
+
+def debug_hexdump(uc, addr: int, size: int = 32):
+    try:
+        addr = int(addr)
+        raw = uc.mem_read(addr, size)
+        print(f"HEX  @ 0x{addr:08X}: {raw.hex(' ')}")
+    except Exception as e:
+        print(f"debug_hexdump failed at 0x{addr:08X}: {e}")
+        print(traceback.format_exc())
+
+def debug_read_wide_z(uc, addr: int, max_chars: int = 0x200) -> str:
+    try:
+        addr = int(addr)
+        max_bytes = max_chars * 2  # UTF-16LE = 2 bytes per char max
+
+        raw = uc.mem_read(addr, max_bytes)
+
+        # Find terminator 0x0000
+        end = 0
+        for i in range(0, len(raw) - 1, 2):
+            if raw[i] == 0 and raw[i + 1] == 0:
+                end = i
+                break
+            end = i + 2   # advance to end of last full code unit
+
+        if end == 0:
+            # No terminator in range; trim to even length anyway
+            end = (len(raw) // 2) * 2
+
+        raw = raw[:end]
+
+        # Strict so we see real errors if alignment/length is bad
+        s = raw.decode("utf-16le", errors="strict")
+        print(f"WSTR @ 0x{addr:08X}: {s!r}")
+        return s
+
+    except Exception as e:
+        print(f"debug_read_wide_z failed at 0x{addr:08X}: {e}")
+        print(traceback.format_exc())
+        return ""

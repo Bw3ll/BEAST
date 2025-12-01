@@ -1,6 +1,7 @@
 from struct import pack
 from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from beast.beast.helper.emuHelpers import Uc
+import traceback
 
 HeapsDict: 'dict[int,Heap]' = {}  # Dictionary of All Heaps
 
@@ -87,14 +88,38 @@ class Heap:
             print(' Address:', hex(self.allocations[i].address), 'Size:', self.allocations[i].size)
 
 
+# class HeapAllocation:
+#     def __init__(self, uc: Uc, size: int):
+#         print ("type uc", type(uc), size)
+#         try:
+#             self.address = emuSimVals.availMem
+#             print (hex(self.address))
+#             self.size = size
+#             uc.mem_map(self.address, self.size)
+#             emuSimVals.availMem += self.size
+#         except Exception as e:
+#             self.address = 0
+#             self.size = 0
+#             print('Heap Allocation Failed\n',e)
+#             print(traceback.format_exc())
+            
 class HeapAllocation:
     def __init__(self, uc: Uc, size: int):
+        print("type uc", type(uc), size)
         try:
+            PAGE_SIZE   = 0x1000
             self.address = emuSimVals.availMem
-            self.size = size
+
+            # Round up to page size for the actual mapping
+            mapped_size = (size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
+
+            print(hex(self.address), "mapped_size=", hex(mapped_size), "requested=", hex(size))
+            self.size = mapped_size
+
             uc.mem_map(self.address, self.size)
             emuSimVals.availMem += self.size
-        except:
+        except Exception as e:
             self.address = 0
             self.size = 0
-            print('Heap Allocation Failed')
+            print('Heap Allocation Failed\n', e)
+            print(traceback.format_exc())

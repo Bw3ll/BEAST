@@ -1969,6 +1969,143 @@ def getCriticalSection(uc, address: int, em):
 # Alias Names: tagMSG, NPMSG
 # Alias Pointer Names: PMSG, LPMSG
 
+
+class CPINFO3(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    # One entry per *field*, in order
+    types   = ['UINT', 'BYTE[2]', 'BYTE[12]']
+    lookUps = {}
+
+    # Struct members
+    MaxCharSize: UINT
+    DefaultChar: BYTE * 2
+    LeadByte:    BYTE * 12
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+    def initAnsiSingleByte(self):
+        """
+        Initialize as a generic single-byte ANSI code page (e.g. CP 1252):
+        - MaxCharSize = 1
+        - DefaultChar = '?\\0'
+        - No lead byte ranges
+        """
+        self.MaxCharSize = 1
+        self.DefaultChar[0] = ord('?')
+        self.DefaultChar[1] = 0
+        for i in range(12):
+            self.LeadByte[i] = 0
+
+def get_CPINFO(uc: Uc, address: int, em: EMU):
+    return CPINFO.from_buffer_copy(uc.mem_read(address, sizeof(CPINFO)))
+
+# --- CPINFO --------------------------------------------------------------
+# WinAPI:
+# typedef struct _CPINFO {
+#   UINT MaxCharSize;
+#   BYTE DefaultChar[2];
+#   BYTE LeadByte[12];
+# } CPINFO, *LPCPINFO;
+
+class CPINFO(C.Structure):
+    _fields_ = [
+        ("MaxCharSize", C.c_uint32),      # UINT
+        ("DefaultChar", C.c_ubyte * 2),   # BYTE[2]
+        ("LeadByte",    C.c_ubyte * 12),  # BYTE[12]
+    ]
+
+    # For makeStructVals:
+    #   - one entry per field, in the same order as _fields_
+    #   - strings here are just your own meta-types, not ctypes
+    types   = ['UINT', 'BYTE[2]', 'BYTE[12]']
+    lookUps = {}  # no reverse lookups for CPINFO
+    names   = ['MaxCharSize', 'DefaultChar', 'LeadByte']
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+
+def newCPInfo(em=None, codePage=0):
+    """
+    Construct a CPINFO for a single-byte ANSI codepage.
+
+    Right now we treat all codepages as SBCS:
+      MaxCharSize = 1
+      DefaultChar = '?'
+      LeadByte[]  = all zeros
+    If you ever care about DBCS (e.g. 932), special-case it here.
+    """
+    ci = CPINFO()
+    ci.MaxCharSize = 1
+    ci.DefaultChar[0] = ord('?')
+    ci.DefaultChar[1] = 0
+    for i in range(12):
+        ci.LeadByte[i] = 0
+    return ci
+
+
+def writeCPInfo(uc: Uc, address: int, em=None, codePage=0):
+    """
+    Serialize CPINFO to guest memory at 'address' and return the struct.
+    StartupInfo-style helper.
+    """
+    ci = newCPInfo(em, codePage)
+    uc.mem_write(address, bytes(ci))
+    return ci
+
+
+def getCPInfo(uc: Uc, address: int, em=None):
+    """
+    Read a CPINFO struct back from guest memory.
+    Equivalent to your get_DISPLAY_DEVICEA/W helpers.
+    """
+    buf = uc.mem_read(address, C.sizeof(CPINFO))
+    return CPINFO.from_buffer_copy(buf)
+
+
+
+class CPINFO2(C.Structure):
+    _fields_ = [
+        ("MaxCharSize", C.c_uint32),
+        ("DefaultChar", C.c_ubyte * 2),
+        ("LeadByte",    C.c_ubyte * 12),
+    ]
+    # sizeof(CPINFO) == 4 + 2 + 12 = 18 bytes on both x86/x64 (no pointers)
+
+
+def newCPInfo(em=None, codePage=0):
+    """
+    Construct a CPINFO for a single-byte ANSI codepage.
+    Right now we treat all codepages as SBCS: MaxCharSize = 1, no lead byte ranges.
+    If you ever care about DBCS (e.g. 932), special-case it here.
+    """
+    ci = CPINFO()
+    ci.MaxCharSize = 1
+    ci.DefaultChar[0] = ord('?')
+    ci.DefaultChar[1] = 0
+    for i in range(12):
+        ci.LeadByte[i] = 0
+    return ci
+
+
+def writeCPInfo(uc, address: int, em=None, codePage=0):
+    """
+    Serialize CPINFO to guest memory at 'address'.
+    """
+    ci = newCPInfo(em, codePage)
+    uc.mem_write(address, bytes(ci))
+    return ci
+
+
+def getCPInfoStruct(uc, address: int, em=None):
+    """
+    Read a CPINFO struct back from guest memory.
+    Useful for logging/inspection, not required by the API itself.
+    """
+    buf = uc.mem_read(address, C.sizeof(CPINFO))
+    return CPINFO.from_buffer_copy(buf)
+
+
 # ----- 32-bit guest (x86) -----
 class STARTUPINFO32(C.Structure):
     _fields_ = [

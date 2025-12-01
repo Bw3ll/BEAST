@@ -1,4 +1,5 @@
 import random
+from ... import state as st
 
 class emulationSimulationValues:
     def __init__(self):
@@ -82,9 +83,10 @@ class emulationSimulationValues:
         pid=curP.processID
         return pid
     def getProcessCurrentProcessId(self):
-        print ("getProcessCurrentID")
         curP= self.pIDProcessDict[self.currentProcess]
         pid=curP.processID
+        print ("getProcessCurrentID", pid)
+
         return pid
         # return self.currentProcess 
 
@@ -113,7 +115,7 @@ class Process_Info:
         self.threadID = threadID
         self.parentProcessID = parentProcessID
 
-        self.path = '' #future implementation
+        self.path = 'c:/temp/' #future implementation
         self.permissions = '' #future implementation
         # emuSimVals.processTable[self.pID] = self
 
@@ -133,9 +135,10 @@ class Process_Info:
         info['permissions'] = self.permissions
         return info
 
-
-
-emuSimVals.setCurrentProcess(0x24,0x109)
-# print (emuSimVals.getProcessIDByName("current"))
+emuSimVals.setCurrentProcess(0x24,0x109)  ## this is the current process
+print ("FROM sim_values:      current process",  hex(emuSimVals.nameProcessDict["current"].processID))
+print ("current process",  emuSimVals.nameProcessDict["current"].path)
+print ("st.peName",st.peName)
+# input()
 print(hex(emuSimVals.getProcessCurrentProcessId()))
 print(hex(emuSimVals.getProcessCurrentThreadId()))

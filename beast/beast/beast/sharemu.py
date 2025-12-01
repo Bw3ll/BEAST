@@ -49,6 +49,15 @@ finalAddress=0
 #         # self.winSP = "SP1" # "2004"
 #         self.winVersion = "Windows 10"
 #         self.winSP = "2004"
+_NOISY_SYNC_APIS = {
+    "EnterCriticalSection",
+    "LeaveCriticalSection",
+    "InitializeCriticalSectionEx",
+    "InitializeSListHead",
+    "DeleteCriticalSection",
+}
+noisyCounts = {}
+noisyLimit=5
 
 class EMU():        #### see EMU note below  
     def __init__(self):
@@ -538,7 +547,7 @@ def hook_code(uc, address, size, user_data):
     global showInstructions
 
     debug=True
-    # debug=False
+    debug=False
 
     showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
@@ -1123,9 +1132,14 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
         print("Error!", e)
         print(traceback.format_exc())
 
-
 def logCall(funcName, funcInfo):
-    global paramValues
+    global paramValues, loggedList, noisyCounts, noisyLimit
+    if funcName in _NOISY_SYNC_APIS:
+        count = noisyCounts.get(funcName, 0)
+        noisyCounts[funcName] = count + 1
+        if count > noisyLimit:   
+            paramValues += funcInfo[4]
+            return
     loggedList.append(funcInfo)
     paramValues += funcInfo[4]
 

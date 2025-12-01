@@ -2,11 +2,13 @@ liveExportDict={}
 reverseExportsByName={}
 prototypeDict={}
 prototypeDictByAPI={}
-
+wsaRefCount=0
 prototypeDict = {}
 prototypeDictByAPI = {}
-
-
+peName="pe.exe"
+fullDir="c:\\temp"
+fullPath="c:\\temp\\pe.exe"
+unhandledExceptionFilter=0
 def registerDict(kind, dllName, d, dictName):
 	"""
 	Register an API signature dict under a given kind and DLL name.

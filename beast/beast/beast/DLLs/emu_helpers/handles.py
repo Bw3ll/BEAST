@@ -1,6 +1,15 @@
 from enum import Enum, auto
 import traceback
 import os
+import beast.beast.state as st
+from beast.beast.DLLs.emu_helpers.heap import HeapsDict, Heap   # adjust import to your layout
+
+# from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals  # already used by Heap
+
+# Cached addresses for the process command line
+_CMDLINE_A_ADDR = 0
+_CMDLINE_W_ADDR = 0
+_CMDLINE_TEXT   = None
 
 HandlesDict: 'dict[int,Handle]' = {}  # Dictionary of All Handles
 
@@ -547,28 +556,211 @@ class Handle:
         self.value = handleValue
         self.type = type
         self.name = name
+        if self.name=="":
+            self.name="pe.exe"
         self.data = data
         self.path = path
+        if self.path==None:
+            self.path="C:\\Users\\Public\\Downloads\\"+self.name
         self.aliasOf = aliasOf
         HandlesDict.update({self.value: self})
 
+# Cached process‑wide state
+_CMDLINE_TEXT   = None
+_CMDLINE_A_ADDR = 0   # char* for GetCommandLineA
+_CMDLINE_W_ADDR = 0   # wchar_t* for GetCommandLineW
 
 
-# A) std handles (should be CHAR)
-stdin_h  = lookupHandle(-10)
-stdout_h = lookupHandle(-11)
-stderr_h = lookupHandle(-12)
-print(displayHandle(stdin_h))   # ... fileType=2
-print(displayHandle(stdout_h))  # ... fileType=2
-print(displayHandle(stderr_h))  # ... fileType=2
+def build_process_cmdline(uc):
+    print ("build_process_cmdline")
+    """
+    Ensure the process command line exists in guest memory and return:
+        (cmdline_text, cmdlineA_addr, cmdlineW_addr)
 
-# B) disk file
-h = register_file_handle_from_path(r"C:\temp\log.txt", HandleType.CreateFileW)
-print(hex(get_file_type_from_handle_value(h.value)))  # 0x1 (FILE_TYPE_DISK)
+    Uses globals from st:
+        st.peName   : 'pe.exe'
+        st.fullDir  : 'C:\\temp'
+        st.fullPath : 'C:\\temp\\pe.exe'
+    """
+    try:
+        global _CMDLINE_TEXT, _CMDLINE_A_ADDR, _CMDLINE_W_ADDR
 
+        # If we've already built and stored it once, just return cached values.
+        if _CMDLINE_A_ADDR and _CMDLINE_W_ADDR and _CMDLINE_TEXT is not None:
+            return _CMDLINE_TEXT, _CMDLINE_A_ADDR, _CMDLINE_W_ADDR
+
+        # ---------- 1) Build the Windows-style command line text ----------
+
+        exe_full = getattr(st, "fullPath", "") or ""
+        exe_name = getattr(st, "peName", "") or ""
+        dir_full = getattr(st, "fullDir", "") or ""
+
+        if not exe_full:
+            if dir_full and exe_name:
+                exe_full = dir_full.rstrip("\\/") + "\\" + exe_name
+            elif exe_name:
+                exe_full = exe_name
+            else:
+                exe_full = "unknown.exe"
+
+        # Quote if there are spaces and it isn't already quoted
+        if " " in exe_full and not (exe_full.startswith('"') and exe_full.endswith('"')):
+            exe_full = '"' + exe_full + '"'
+
+        cmd_text = exe_full  # what Windows would treat as the command line here
+
+        # ---------- 2) Make ANSI + UTF-16LE versions with terminators ----------
+
+        ansi_bytes = cmd_text.encode("ascii", errors="replace") + b"\x00"
+        wide_bytes = cmd_text.encode("utf-16le") + b"\x00\x00"
+        total_size = len(ansi_bytes) + len(wide_bytes) + 0x10  # a little padding
+
+        # ---------- 3) Choose a heap and allocate one block ----------
+
+        if HeapsDict:
+            # reuse any existing heap (e.g. the process heap)
+            heap = next(iter(HeapsDict.values()))
+        else:
+            # no heap yet: create a tiny one just for this
+            heap = Heap(uc, handle=0, size=max(0x1000, total_size))
+
+        alloc = heap.createAllocation(uc, total_size)
+        base  = alloc.address
+
+        # ---------- 4) Lay out ANSI and wide strings in that block ----------
+
+        a_addr = base
+        uc.mem_write(a_addr, ansi_bytes)
+
+        w_addr = base + len(ansi_bytes)
+        if w_addr & 1:
+            w_addr += 1  # align wide string to 2-byte boundary
+        uc.mem_write(w_addr, wide_bytes)
+
+        # ---------- 5) Cache and return ----------
+
+        _CMDLINE_TEXT   = cmd_text
+        _CMDLINE_A_ADDR = a_addr
+        _CMDLINE_W_ADDR = w_addr
+
+        return _CMDLINE_TEXT, _CMDLINE_A_ADDR, _CMDLINE_W_ADDR
+    except Exception as e:
+        print (e, traceback.format_exc())
+
+def build_process_cmdlineOld():
+    """
+    Best-effort Windows-style command line string for the current sample.
+
+    Uses module globals:
+      peName   : 'pe.exe'
+      fullDir  : 'C:\\temp'
+      fullPath : 'C:\\temp\\pe.exe'
+    """
+
+    # Prefer the full path if we have it
+    exe_full = st.fullPath or ""
+    exe_name = st.peName or ""
+    dir_full = st.fullDir or ""
+
+    if not exe_full:
+        if dir_full and exe_name:
+            exe_full = dir_full.rstrip("\\/") + "\\" + exe_name
+        elif exe_name:
+            exe_full = exe_name
+        else:
+            exe_full = "unknown.exe"
+
+    # Quote if there are spaces and it's not already quoted
+    if " " in exe_full and not (exe_full.startswith('"') and exe_full.endswith('"')):
+        exe_full = '"' + exe_full + '"'
+
+    return exe_full
+
+def resolve_module_path_for_hmodule(hModule):
+    """
+    Best-effort path resolver for GetModuleFileNameW.
+
+    Uses existing globals only:
+        - st.fullPath / st.fullDir / st.peName
+        - peDict (PEInfo.path / peName / modName)
+        - maps.containsAddr
+        - HandlesDict (HandleType.HMODULE, .path / .name)
+    """
+    try:
+        # --- default/fallbacks from global state ---
+        default_name = st.peName
+        default_dir  = st.fullDir
+        default_path = st.fullPath
+
+        try:
+            hv = int(hModule) & 0xFFFFFFFF
+        except Exception:
+            hv = 0
+
+        # --- 1) NULL hModule → current process module (main EXE) ---
+        if hv == 0:
+            fp = getattr(st, "fullPath", "") or ""
+            if fp:
+                return fp.replace("/", "\\")
+            # try main PEInfo entry if present
+            info = peDict.get("main")
+            if info and getattr(info, "path", None):
+                return info.path.replace("/", "\\")
+            # last fallback
+            return default_path.replace("/", "\\")
+
+        # --- 2) If caller is using a Handle object for HMODULE ---
+        h_obj = HandlesDict.get(hv)
+        if h_obj is not None and getattr(h_obj, "type", None) == HandleType.HMODULE:
+            p = getattr(h_obj, "path", "") or getattr(h_obj, "name", "") or ""
+            if p:
+                return str(p).replace("/", "\\")
+
+        # --- 3) Treat hModule as a base address and ask maps/peDict ---
+        entry = maps.containsAddr(hv)
+        if entry:
+            mod_key = entry.get("name") or ""
+            info = (peDict.get(mod_key)
+                    or peDict.get(mod_key.lower())
+                    or peDict.get(mod_key.upper()))
+            if info:
+                # prefer PEInfo.path if you recorded it
+                p = getattr(info, "path", "") or ""
+                if p:
+                    return str(p).replace("/", "\\")
+                # otherwise synthesize from default_dir + peName/modName
+                nm = getattr(info, "peName", "") or getattr(info, "modName", "") or default_name
+                return os.path.join(default_dir, nm).replace("/", "\\")
+
+        # --- 4) Nothing better found → use default_path ---
+        return default_path.replace("/", "\\")
+    except Exception as e:
+        print("_resolve_module_path_for_hmodule error:", e)
+        print(traceback.format_exc())
+        # absolute worst-case fallback
+        return r"C:\Users\Public\Downloads\pe.exe"
+
+
+# print ("Checking STD handles")
+# # A) std handles (should be CHAR)
+# stdin_h  = lookupHandle(-10)
+# stdout_h = lookupHandle(-11)
+# stderr_h = lookupHandle(-12)
+# print(displayHandle(stdin_h))   # ... fileType=2
+# print(displayHandle(stdout_h))  # ... fileType=2
+# print(displayHandle(stderr_h))  # ... fileType=2
+
+# print ("register file handle from path")
+# # B) disk file
+# h = register_file_handle_from_path(r"C:\temp\log.txt", HandleType.CreateFileW)
+# print(hex(get_file_type_from_handle_value(h.value)))  # 0x1 (FILE_TYPE_DISK)
+
+# print ("name pipes")
 # C) named pipe
-r = Handle(HandleType.ReadPipe,  data={})
-w = Handle(HandleType.WritePipe, data={})
-_set_handle_filetype(r, FILE_TYPE_PIPE, r"\\.\pipe\demo")
-_set_handle_filetype(w, FILE_TYPE_PIPE, r"\\.\pipe\demo")
-print(hex(get_file_type_from_handle_value(r.value)))  # 0x3 (FILE_TYPE_PIPE)
+# r = Handle(HandleType.ReadPipe,  data={})
+# w = Handle(HandleType.WritePipe, data={})
+# _set_handle_filetype(r, FILE_TYPE_PIPE, r"\\.\pipe\demo")
+# _set_handle_filetype(w, FILE_TYPE_PIPE, r"\\.\pipe\demo")
+# print(hex(get_file_type_from_handle_value(r.value)))  # 0x3 (FILE_TYPE_PIPE)
+
+

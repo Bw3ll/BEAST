@@ -25,7 +25,7 @@ from argparse import Namespace
 import hashlib
 import platform
 import textwrap3
-
+import beast.beast.state as st
 
 
 
@@ -450,9 +450,18 @@ def CliParser(args: Namespace):
 		gDirectory = os.path.dirname(fullPath) or os.getcwd()
 		PE_path    = gDirectory
 		peName     = args.pe   
+		st.peName=gName
+		print (st.peName)
+		print (PE_path)
+		print (peName)
+		path1=PE_path+"\\"+gName
+		st.peName=gName
+		st.fullDir=PE_path
+		st.fullPath=path1
 
-		# print ("PE_path",PE_path, "peName", peName, "gDirectory",gDirectory, "fullPath", fullPath)
-		# input()
+		# print (gre, PE_path,res, st.fullDir)
+		# print (yel, gName,res, st.peName)
+		# print (red,"path1",path1,res, st.fullPath)
 
 	# if args.pe:
 	# 	if os.path.isfile(args.pe):
