@@ -57,6 +57,9 @@ FakeProcess = 0xbadd0000
 
 
 class CustomWinAPIs():
+
+
+
     def GetProcAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HMODULE', 'LPCSTR']
@@ -9767,10 +9770,31 @@ class CustomWinAPIs():
         except Exception as e:
             print (e,traceback.format_exc())
 
-    def GetModuleHandleA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['LPCSTR'] 
-        pNames = ['lpModuleName'] 
+    def GetPhysicallyInstalledSystemMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes =['PULONGLONG'] 
+        pNames = ['TotalMemoryInKilobytes'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        RAM = emuSimVals.RAM
+        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
+        if getattr(em, "arch", 32) == 64:
+            # 64-bit guest
+            uc.mem_write(pVals[0], pack('<Q', RAM))
+        else:
+            # 32-bit guest
+            uc.mem_write(pVals[0], pack('<I', RAM))
+        retVal = True
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)
+        address = pVals[0]
+        pVals[0] = hex(address) + " --> ("+ hex(RAM) +")"
+       
+        logged_calls= ("GetPhysicallyInstalledSystemMemory", hex(callAddr), (retValStr), 'BOOLEAN', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+     def GetModuleHandleA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes =['LPCSTR'] 
+        pNames = ['lpModuleName']
 
         # Expand Possibly Make Function Similary to Load Library Research First
 

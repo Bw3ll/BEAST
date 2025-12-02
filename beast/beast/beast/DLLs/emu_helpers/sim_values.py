@@ -16,7 +16,6 @@ class emulationSimulationValues:
         self.currentProcess = 0x22
         self.currentThread = 0x109
 
-
         # Values From Config
         self.user_name = "administrator"
         self.computer_name = "Desktop-SHAREM"
@@ -30,6 +29,7 @@ class emulationSimulationValues:
         self.users = ["administrator"]
         self.drive_letter = "C:"
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
+        self.RAM = 0x7A1200
 
     def getNextPID(self, pid: int = 0):
         if pid == 0:
