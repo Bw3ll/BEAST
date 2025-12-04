@@ -22,6 +22,7 @@ from .sharem_debugger import *
 from .DLLs.emu_helpers.sharem_artifacts import Artifacts_regex
 #from .sharem_artifacts import *
 from .peInfo import *
+import pefile
 from . import state as st
 
 
@@ -1502,6 +1503,11 @@ def showTravAdds():
     for each in traversedAdds:
         myOut+=hex(each) + gre+", "+whi
     print (myOut)
+
+def showPercentTrav():
+    #Find the total size of the file code section, compare to size of traversedAdds
+    pass
+
 
 def restartEmu(mu, mode, code):
     global cs

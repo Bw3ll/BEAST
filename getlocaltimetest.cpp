@@ -1,0 +1,38 @@
+#include <windows.h>
+
+#pragma comment(lib, "user32.lib")
+
+int main() {
+    SYSTEMTIME start, end;
+    int startMs, endMs, elapsed;
+    
+    // Get time before suspicious operation
+    GetLocalTime(&start);
+    startMs = start.wMilliseconds + start.wSecond * 1000;
+    
+    // Simple operation that would be slow under debugger
+    int dummy = 0;
+    for (int i = 0; i < 1000; i++) {
+        dummy += i;
+    }
+    
+    // Get time after operation
+    GetLocalTime(&end);
+    endMs = end.wMilliseconds + end.wSecond * 1000;
+    
+    // Calculate elapsed time
+    elapsed = endMs - startMs;
+    if (elapsed < 0) elapsed += 60000; // Handle second rollover
+    
+    // If operation took unusually long, might be debugged
+    if (elapsed > 100) {
+        MessageBoxA(NULL, 
+                    "Debugger detected via timing analysis!", 
+                    "Anti-Debug Alert", 
+                    MB_OK | MB_ICONWARNING);
+        return 1;
+    }
+    
+    // No debugger detected
+    return 0;
+}

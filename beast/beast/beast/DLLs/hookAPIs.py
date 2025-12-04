@@ -59,6 +59,42 @@ FakeProcess = 0xbadd0000
 class CustomWinAPIs():
 
 
+    def GetParentProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            if emuSimVals.nameProcessDict["Csrss.exe"] is None:
+                emuSimVals.addNewProcess("Csrss.exe")
+
+            retVal=str(emuSimVals.getProcessIDByName("Csrss.exe"))
+            regWriteEax(uc,em,retVal)           
+
+            logged_calls = ("CSRGetProcessId", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e)
+            print(traceback.format_exc())
+
+    def CsrGetProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            if emuSimVals.nameProcessDict["Csrss.exe"] is None:
+                emuSimVals.addNewProcess("Csrss.exe")
+
+            retVal=emuSimVals.getProcessIDByName("Csrss.exe")
+            regWriteEax(uc,em,retVal)           
+
+            logged_calls = ("CSRGetProcessId", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e)
+            print(traceback.format_exc())
+
 
     def GetProcAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -9792,7 +9828,7 @@ class CustomWinAPIs():
         logged_calls= ("GetPhysicallyInstalledSystemMemory", hex(callAddr), (retValStr), 'BOOLEAN', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-     def GetModuleHandleA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def GetModuleHandleA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['LPCSTR'] 
         pNames = ['lpModuleName']
 
@@ -12748,9 +12784,14 @@ class CustomWinAPIs():
         dwDesiredAccess_ReverseLookUp = {65536: 'DELETE', 131072: 'READ_CONTROL', 1048576: 'SYNCHRONIZE', 262144: 'WRITE_DAC', 983040: 'STANDARD_RIGHTS_REQUIRED', 128:'PROCESS_CREATE_PROCESS', 2: 'PROCESS_CREATE_THREAD', 64:'PROCESS_DUP_HANDLE', 1024: 'PROCESS_QUERY_INFORMATION', 4096:'PROCESS_QUERY_LIMITED_INFORMATION', 512: 'PROCESS_SET_INFORMATION', 256: 'PROCESS_SET_QUOTA', 2048: 'PROCESS_SUSPEND_RESUME', 1: 'PROCESS_TERMINATE', 8: 'PROCESS_VM_OPERATION', 16: 'PROCESS_VM_READ', 32: 'PROCESS_VM_WRITE'}
 
         pVals[0] = getLookUpVal(pVals[0], dwDesiredAccess_ReverseLookUp)
+        process = emuSimVals.getProcessByPid(pVals[3])
+        procInfo = process.getProcessInfo()
+        if procInfo["name"] == "Csrss.exe":
+            retVal = 0
+        else:
+            retVal = FakeProcess # Should be changed to a handle to the process
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-
-        retVal = FakeProcess # Might Need Changed
+        
         retValStr=hex(retVal)
         regWriteEax(uc,em,retVal)     
 

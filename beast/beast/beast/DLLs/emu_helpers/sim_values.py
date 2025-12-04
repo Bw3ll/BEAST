@@ -49,8 +49,6 @@ class emulationSimulationValues:
         self.threadIDs.append(id)
         return id
 
-
-
     def setCurrentProcess(self, processID: int = None, threadID: int = None, parentProcessID: int = None):
         name="current"
         if processID is None:
