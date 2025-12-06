@@ -26,6 +26,110 @@ UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
 
 
 
+################################# START NTQueryObject Structures ############################################
+# Define the OBJECT_INFORMATION_CLASS enum
+class OBJECT_INFORMATION_CLASS(C.c_uint32):
+    ObjectBasicInformation = 0
+    ObjectNameInformation = 1
+    ObjectTypeInformation = 2
+    ObjectTypesInformation = 3
+    ObjectHandleFlagInformation = 4
+    ObjectSessionInformation = 5
+# Structure for OBJECT_BASIC_INFORMATION
+class OBJECT_BASIC_INFORMATION(C.Structure):
+    _fields_ = [
+        ("Attributes", ULONG),
+        ("GrantedAccess", DWORD),
+        ("HandleCount", ULONG),
+        ("PointerCount", ULONG),
+        ("PagedPoolCharge", ULONG),
+        ("NonPagedPoolCharge", ULONG),
+        ("Reserved", ULONG * 3),
+        ("NameInfoSize", ULONG),
+        ("TypeInfoSize", ULONG),
+        ("SecurityDescriptorSize", ULONG),
+        ("CreationTime", ULONGLONG)
+    ]
+# Structure for OBJECT_NAME_INFORMATION
+class UNICODE_STRING(C.Structure):
+    _fields_ = [
+        ("Length", USHORT),
+        ("MaximumLength", USHORT),
+        ("Buffer", C.c_wchar_p)
+    ]
+class OBJECT_NAME_INFORMATION(C.Structure):
+    _fields_ = [
+        ("Name", UNICODE_STRING)
+    ]
+################################# END NTQueryObject Structures ############################################
+
+
+
+
+
+#################################  START EventPairHandles ############################################
+class RTL_DEBUG_INFORMATION():
+    class RTL_DEBUG_INFORMATION32(C.Structure): #This is the buffer that is called by RTLQueryProcessDebugInformation
+        _fields_ = [
+        ("SectionHandleClient", HANDLE_32BIT),      # HANDLE
+        ("ViewBaseClient", POINTER_32BIT),           # PVOID
+        ("ViewBaseTarget", POINTER_32BIT),           # PVOID
+        ("ViewBaseDelta", ULONG_PTR_32BIT),            # ULONG_PTR
+        ("EventPairClient", HANDLE_32BIT),          # HANDLE
+        ("EventPairTarget", HANDLE_32BIT),          # HANDLE
+        ("TargetProcessId", HANDLE_32BIT),          # HANDLE
+        ("TargetThreadHandle", HANDLE_32BIT),       # HANDLE
+        ("Flags", ULONG),                     # ULONG
+        ("OffsetFree", SIZE_T_32BIT),               # SIZE_T
+        ("CommitSize", SIZE_T_32BIT),               # SIZE_T
+        ("ViewSize", SIZE_T_32BIT),                 # SIZE_T
+        ("ViewBaseClientEx", POINTER_32BIT),         # Union member 1
+        ("Backtraces", POINTER_32BIT),               # PRTL_PROCESS_BACKTRACES
+        ("Heaps", POINTER_32BIT),                    # PRTL_PROCESS_HEAPS
+        ("Locks", POINTER_32BIT),                    # PRTL_PROCESS_LOCKS
+        ("SpecificHeap", POINTER_32BIT),             # PVOID
+        ("TargetProcessHandle", HANDLE_32BIT),      # HANDLE
+        ("VerifierOptions", POINTER_32BIT),          # PRTL_PROCESS_VERIFIER_OPTIONS
+        ("ProcessHeap", POINTER_32BIT),              # PVOID
+        ("CriticalSectionHandle", HANDLE_32BIT),    # HANDLE
+        ("CriticalSectionOwnerThread", HANDLE_32BIT), # HANDLE
+        ("Reserved", POINTER_32BIT * 4),             # PVOID[4]
+        ]
+
+
+# # RTL_PROCESS_HEAPS
+# class RTL_PROCESS_HEAPS(C.Structure):
+#     _fields_ = [
+#         ("NumberOfHeaps", ULONG),
+#         ("Heaps", RTL_HEAP_INFORMATION * 1)  # Variable length array
+#     ]
+    
+#     # RTL_HEAP_INFORMATION
+# class RTL_HEAP_INFORMATION(C.Structure):
+#     _fields_ = [
+#         ("BaseAddress", c_void_p),
+#         ("Flags", ULONG),
+#         ("EntryOverhead", c_ushort),
+#         ("CreatorBackTraceIndex", c_ushort),
+#         ("BytesAllocated", c_size_t),
+#         ("BytesCommitted", c_size_t),
+#         ("NumberOfTags", ULONG),
+#         ("NumberOfEntries", ULONG),
+#         ("NumberOfPseudoTags", ULONG),
+#         ("PseudoTagGranularity", ULONG),
+#         ("Reserved", ULONG * 5),
+#         ("Tags", c_void_p),
+#         ("Entries", c_void_p)
+#     ]
+
+#################################  END EventPairHandles ############################################
+
+
+
+
+
+
+
 def hexdump(buf: bytes, width: int = 16) -> str:
     lines = []
     for off in range(0, len(buf), width):
