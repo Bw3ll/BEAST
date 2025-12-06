@@ -1,0 +1,32 @@
+Metadata-Version: 2.4
+Name: beast
+Version: 0.0
+Summary: Beast
+Home-page: https://github.com/
+Author: Beast
+Classifier: Programming Language :: Python :: 3
+Requires-Python: >=3.6
+Requires-Dist: capstone
+Requires-Dist: Cython==0.29.27
+Requires-Dist: colorama>=0.4.4
+Requires-Dist: pycos>=4.12.1
+Requires-Dist: dispy==4.15.0
+Requires-Dist: numpy>=1.19.5
+Requires-Dist: future
+Requires-Dist: netifaces>=0.11.0
+Requires-Dist: pefile
+Requires-Dist: psutil>=5.8.0
+Requires-Dist: pypiwin32>=223; platform_system == "Windows"
+Requires-Dist: toml>=0.9.6
+Requires-Dist: unicorn>=1.0.2
+Requires-Dist: textwrap3>=0.9.2
+Requires-Dist: urllib3
+Dynamic: author
+Dynamic: classifier
+Dynamic: description
+Dynamic: home-page
+Dynamic: requires-dist
+Dynamic: requires-python
+Dynamic: summary
+
+Words
