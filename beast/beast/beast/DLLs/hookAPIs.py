@@ -58,7 +58,6 @@ FakeProcess = 0xbadd0000
 
 class CustomWinAPIs():
 
-
     def GetParentProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = []
@@ -94,6 +93,44 @@ class CustomWinAPIs():
         except Exception as e:
             print("Error: ", e)
             print(traceback.format_exc())
+
+    
+    def OutputDebugStringA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #in the modern day, this function does not set an error, but older OS did
+        #this is to catch someone targeting those systems and trying to see if they are in a debugger
+        pTypes = ['LPCSTR']
+        pNames = ['lpOutputString']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        emuSimVals.lastErrorCode = 1111 
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        retVal = 0
+        uc.reg_write(UC_X86_REG_EAX, retVal)
+        retValStr = "None"
+        logged_calls = ("OutputDebugStringA", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def OutputDebugStringW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #in the modern day, this function does not set an error, but older OS did
+        #this is to catch someone targeting those systems and trying to see if they are in a debugger
+        #TODO: check for windows version before setting error code
+        pTypes = ['LPWSTR']
+        pNames = ['lpOutputString']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        emuSimVals.lastErrorCode = 1111
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        retVal = 0
+        uc.reg_write(UC_X86_REG_EAX, retVal)
+        retValStr = "None"
+        logged_calls = ("OutputDebugStringW", hex(callAddr), (retValStr), 'void',pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CSRGetProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #providing a dummy process ID that OpenProcess can recognize as blacklisted
+        retVal = 0x0000BEEF
+        uc.reg_write(UC_X86_REG_EAX, retVal)
+        logged_calls = ("CSRGetProcessId", hex(callAddr), hex(retVal), 'INT', False)
+        return logged_calls, stackCleanup(uc, em, esp)
+
 
 
     def GetProcAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -10363,7 +10400,7 @@ class CustomWinAPIs():
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
         retVal = 0
-        retValStr = 'TRUE'
+        retValStr = 'False'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("CheckRemoteDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -12776,13 +12813,22 @@ class CustomWinAPIs():
 
     
     def OpenProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'OpenProcess': (3, ['DWORD', 'BOOL', 'DWORD'], ['dwDesiredAccess', 'bInheritHandle', 'dwProcessId'], 'HANDLE')
-        pTypes= ['DWORD', 'BOOL', 'DWORD']
-        pNames= ['dwDesiredAccess', 'bInheritHandle', 'dwProcessId']
+        pTypes = ['DWORD', 'BOOL', 'DWORD']
+        pNames = ['dwDesiredAccess', 'bInheritHandle', 'dwProcessId']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwDesiredAccess_ReverseLookUp = {65536: 'DELETE', 131072: 'READ_CONTROL', 1048576: 'SYNCHRONIZE', 262144: 'WRITE_DAC', 983040: 'STANDARD_RIGHTS_REQUIRED', 128:'PROCESS_CREATE_PROCESS', 2: 'PROCESS_CREATE_THREAD', 64:'PROCESS_DUP_HANDLE', 1024: 'PROCESS_QUERY_INFORMATION', 4096:'PROCESS_QUERY_LIMITED_INFORMATION', 512: 'PROCESS_SET_INFORMATION', 256: 'PROCESS_SET_QUOTA', 2048: 'PROCESS_SUSPEND_RESUME', 1: 'PROCESS_TERMINATE', 8: 'PROCESS_VM_OPERATION', 16: 'PROCESS_VM_READ', 32: 'PROCESS_VM_WRITE'}
-
+    
+        dwDesiredAccess_ReverseLookUp = {
+            65536: 'DELETE', 131072: 'READ_CONTROL', 1048576: 'SYNCHRONIZE', 
+            262144: 'WRITE_DAC', 983040: 'STANDARD_RIGHTS_REQUIRED', 
+            128: 'PROCESS_CREATE_PROCESS', 2: 'PROCESS_CREATE_THREAD', 
+            64: 'PROCESS_DUP_HANDLE', 1024: 'PROCESS_QUERY_INFORMATION', 
+            4096: 'PROCESS_QUERY_LIMITED_INFORMATION', 512: 'PROCESS_SET_INFORMATION', 
+            256: 'PROCESS_SET_QUOTA', 2048: 'PROCESS_SUSPEND_RESUME', 
+            1: 'PROCESS_TERMINATE', 8: 'PROCESS_VM_OPERATION', 
+            16: 'PROCESS_VM_READ', 32: 'PROCESS_VM_WRITE'
+        }
+    
+        dwProcessId = pVals[2]
         pVals[0] = getLookUpVal(pVals[0], dwDesiredAccess_ReverseLookUp)
         process = emuSimVals.getProcessByPid(pVals[3])
         procInfo = process.getProcessInfo()
@@ -12796,6 +12842,7 @@ class CustomWinAPIs():
         regWriteEax(uc,em,retVal)     
 
         logged_calls= ("OpenProcess", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     
     def CreateEventA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
