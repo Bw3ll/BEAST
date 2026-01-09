@@ -35,10 +35,11 @@ class OBJECT_INFORMATION_CLASS(C.c_uint32):
     ObjectTypesInformation = 3
     ObjectHandleFlagInformation = 4
     ObjectSessionInformation = 5
+
 # Structure for OBJECT_BASIC_INFORMATION
 class OBJECT_BASIC_INFORMATION(C.Structure):
     _fields_ = [
-        ("Attributes", ULONG),
+        ("Attributes", C.c_ulong),
         ("GrantedAccess", DWORD),
         ("HandleCount", ULONG),
         ("PointerCount", ULONG),
@@ -68,59 +69,91 @@ class OBJECT_NAME_INFORMATION(C.Structure):
 
 
 #################################  START EventPairHandles ############################################
-class RTL_DEBUG_INFORMATION():
-    class RTL_DEBUG_INFORMATION32(C.Structure): #This is the buffer that is called by RTLQueryProcessDebugInformation
-        _fields_ = [
-        ("SectionHandleClient", HANDLE_32BIT),      # HANDLE
-        ("ViewBaseClient", POINTER_32BIT),           # PVOID
-        ("ViewBaseTarget", POINTER_32BIT),           # PVOID
-        ("ViewBaseDelta", ULONG_PTR_32BIT),            # ULONG_PTR
-        ("EventPairClient", HANDLE_32BIT),          # HANDLE
-        ("EventPairTarget", HANDLE_32BIT),          # HANDLE
-        ("TargetProcessId", HANDLE_32BIT),          # HANDLE
-        ("TargetThreadHandle", HANDLE_32BIT),       # HANDLE
-        ("Flags", ULONG),                     # ULONG
-        ("OffsetFree", SIZE_T_32BIT),               # SIZE_T
-        ("CommitSize", SIZE_T_32BIT),               # SIZE_T
-        ("ViewSize", SIZE_T_32BIT),                 # SIZE_T
-        ("ViewBaseClientEx", POINTER_32BIT),         # Union member 1
-        ("Backtraces", POINTER_32BIT),               # PRTL_PROCESS_BACKTRACES
-        ("Heaps", POINTER_32BIT),                    # PRTL_PROCESS_HEAPS
-        ("Locks", POINTER_32BIT),                    # PRTL_PROCESS_LOCKS
-        ("SpecificHeap", POINTER_32BIT),             # PVOID
-        ("TargetProcessHandle", HANDLE_32BIT),      # HANDLE
-        ("VerifierOptions", POINTER_32BIT),          # PRTL_PROCESS_VERIFIER_OPTIONS
-        ("ProcessHeap", POINTER_32BIT),              # PVOID
-        ("CriticalSectionHandle", HANDLE_32BIT),    # HANDLE
-        ("CriticalSectionOwnerThread", HANDLE_32BIT), # HANDLE
-        ("Reserved", POINTER_32BIT * 4),             # PVOID[4]
-        ]
+#Several anti-debugging techniques use this information. One targets the heap flags, and one uses the event pair data
 
-
-# # RTL_PROCESS_HEAPS
-# class RTL_PROCESS_HEAPS(C.Structure):
-#     _fields_ = [
-#         ("NumberOfHeaps", ULONG),
-#         ("Heaps", RTL_HEAP_INFORMATION * 1)  # Variable length array
-#     ]
+class RTL_DEBUG_INFORMATION32(C.Structure):
+    _fields_ = [
+        ("SectionHandleClient", c.c_uint32),
+        ("ViewBaseClient", c.c_uint32),
+        ("ViewBaseTarget", c.c_uint32),
+        ("ViewBaseDelta", c.c_uint32),
+        ("EventPairClient", c.c_uint32),
+        ("EventPairTarget", c.c_uint32),
+        ("TargetProcessId", c.c_uint32),
+        ("TargetThreadHandle", c.c_uint32),
+        ("Flags", C.c_ulong),
+        ("OffsetFree", c.c_uint32),
+        ("CommitSize", c.c_uint32),
+        ("ViewSize", c.c_uint32),
+        ("ViewBaseClientEx", c.c_uint32),
+        ("Backtraces", c.c_uint32),
+        ("Heaps", c.c_uint32),
+        ("Locks", c.c_uint32),
+        ("SpecificHeap", c.c_uint32),
+        ("TargetProcessHandle", c.c_uint32),
+        ("VerifierOptions", c.c_uint32),
+        ("ProcessHeap", c.c_uint32),
+        ("CriticalSectionHandle", c.c_uint32),
+        ("CriticalSectionOwnerThread", c.c_uint32),
+        ("Reserved", c.c_uint32 * 4),
+    ]
     
-#     # RTL_HEAP_INFORMATION
-# class RTL_HEAP_INFORMATION(C.Structure):
-#     _fields_ = [
-#         ("BaseAddress", c_void_p),
-#         ("Flags", ULONG),
-#         ("EntryOverhead", c_ushort),
-#         ("CreatorBackTraceIndex", c_ushort),
-#         ("BytesAllocated", c_size_t),
-#         ("BytesCommitted", c_size_t),
-#         ("NumberOfTags", ULONG),
-#         ("NumberOfEntries", ULONG),
-#         ("NumberOfPseudoTags", ULONG),
-#         ("PseudoTagGranularity", ULONG),
-#         ("Reserved", ULONG * 5),
-#         ("Tags", c_void_p),
-#         ("Entries", c_void_p)
-#     ]
+    
+
+
+class RTL_HEAP_INFORMATION(C.Structure):
+    """Single heap information entry"""
+    _fields_ = [
+        ("BaseAddress", C.c_void_p),
+        ("Flags", C.c_ulong),                      
+        ("EntryOverhead", C.c_ushort),
+        ("CreatorBackTraceIndex", C.c_ushort),
+        ("BytesAllocated", C.c_size_t),
+        ("BytesCommitted", C.c_size_t),
+        ("NumberOfTags", C.c_ulong),
+        ("NumberOfEntries", C.c_ulong),
+        ("NumberOfPseudoTags", C.c_ulong),
+        ("PseudoTagGranularity", C.c_ulong),
+        ("Reserved", C.c_ulong * 5),
+        ("Tags", C.c_void_p),
+        ("Entries", C.c_void_p)
+    ]
+    
+
+
+class RTL_PROCESS_HEAPS(C.Structure):
+    """Container for all heaps in the process"""
+    _fields_ = [
+        ("NumberOfHeaps", ULONG),
+        ("Heaps", RTL_HEAP_INFORMATION * 1)  # Variable length
+    ]
+    
+
+
+class RTL_PROCESS_LOCK_INFORMATION(C.Structure):
+    """Information about a single lock"""
+    _fields_ = [
+        ("Address", C.c_void_p),
+        ("Type", C.c_ushort),
+        ("CreatorBackTraceIndex", C.c_ushort),
+        ("OwningThread", C.c_void_p),
+        ("LockCount", C.c_long),
+        ("ContentionCount", ULONG),
+        ("EntryCount", ULONG),
+        ("RecursionCount", C.c_long),
+        ("NumberOfWaitingShared", ULONG),
+        ("NumberOfWaitingExclusive", ULONG),
+    ]
+    
+
+
+class RTL_PROCESS_LOCKS(C.Structure):
+    """Container for all locks in the process"""
+    _fields_ = [
+        ("NumberOfLocks", ULONG),
+        ("Locks", RTL_PROCESS_LOCK_INFORMATION * 1)  # Variable length
+    ]
+    
 
 #################################  END EventPairHandles ############################################
 
@@ -2047,7 +2080,7 @@ def newCriticalSection(em,mySpin):
         cs.DebugInfo      = 0xFFFFFFFFFFFFFFFF
     else:
         cs = CRITICAL_SECTION32()
-        cs.DebugInfo      = 0xFFFFFFFF
+        cs.DebugInfo     = 0xFFFFFFFF
     cs.LockCount      = -1
     cs.RecursionCount = 0
     cs.OwningThread   = 0

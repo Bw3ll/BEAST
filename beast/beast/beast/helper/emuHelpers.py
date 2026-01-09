@@ -298,6 +298,156 @@ def read_unicode(uc, address):
     ret = ret.rstrip('\x00')
     return ret
 
+########################### AW: Under Construction ##############################################
+def _allocate_memory(self, uc: Uc, em, size: int):
+    """Allocate memory for debug buffer"""
+    for test_addr in range(0x20000000, 0x30000000, 0x10000):
+        try:
+            uc.mem_map(test_addr, size)
+            return test_addr
+        except:
+            continue
+    return 0
+    
+def _create_heap_info(self, uc: Uc, em, base_addr: int, offset: int, max_size: int):
+    """Create mock heap information - mimics what Windows returns"""
+    try:
+        num_heaps = 2  # Default heap + one additional
+            
+        # Size: ULONG (NumberOfHeaps) + array of RTL_HEAP_INFORMATION
+        heaps_struct_size = 4  # ULONG
+        heap_info_size = C.sizeof(RTL_HEAP_INFORMATION)
+        total_size = heaps_struct_size + (num_heaps * heap_info_size)
+            
+        if offset + total_size > max_size:
+            return 0, 0
+            
+        heap_addr = base_addr + offset
+            
+        # Write NumberOfHeaps
+        uc.mem_write(heap_addr, pack('<I', num_heaps))
+            
+        # Write heap entries with realistic values
+        for i in range(num_heaps):
+            heap_info = RTL_HEAP_INFORMATION()
+            heap_info.BaseAddress = 0x00400000 + (i * 0x100000)
+            if hasattr(em, 'is_debugged') and em.is_debugged:
+                if hasattr(em, 'use_ollydbg_signature') and em.use_ollydbg_signature:
+                    heap_flags = 0x50000062  # OllyDbg signature
+                else:
+                    heap_flags = 0x00000062  # Generic debug flags
+            else:
+                heap_flags = 0x00000002  # Normal
+            heap_info.Flags = heap_flags
+            heap_info.BytesAllocated = 0x10000 * (i + 1)
+            heap_info.BytesCommitted = 0x20000 * (i + 1)
+            heap_info.NumberOfEntries = 100 + (i * 50)
+                
+            entry_offset = heaps_struct_size + (i * heap_info_size)
+            uc.mem_write(heap_addr + entry_offset, bytes(heap_info))
+            
+        return heap_addr, total_size
+            
+    except Exception as e:
+        print(f"Error creating heap info: {e}")
+        return 0, 0
+    
+def _create_lock_info(self, uc: Uc, em, base_addr: int, offset: int, max_size: int):
+        """
+        Create mock lock information - mimics critical sections/resources.
+        
+        Structure layout (from Windows internals):
+        - RTL_PROCESS_LOCKS header: ULONG NumberOfLocks
+        - Array of RTL_PROCESS_LOCK_INFORMATION entries
+        
+        Each lock represents an ERESOURCE (kernel synchronization primitive)
+        or critical section in the process.
+        """
+        try:
+            # Simulate 3 locks: loader lock, heap lock, and one user lock
+            num_locks = 3
+            
+            # Size: ULONG (NumberOfLocks) + array of RTL_PROCESS_LOCK_INFORMATION
+            locks_header_size = 4  # ULONG
+            lock_info_size = C.sizeof(RTL_PROCESS_LOCK_INFORMATION)
+            total_size = locks_header_size + (num_locks * lock_info_size)
+            
+            if offset + total_size > max_size:
+                return 0, 0
+            
+            lock_addr = base_addr + offset
+            
+            # Write NumberOfLocks
+            uc.mem_write(lock_addr, pack('<I', num_locks))
+            
+            # Create mock lock entries with realistic values
+            locks_data = [
+                # Lock 1: Loader Lock (ntdll!LdrpLoaderLock)
+                {
+                    'Address': 0x77D60000,  # Mock ntdll address
+                    'Type': 1,              # Always 1 for ERESOURCE
+                    'CreatorBackTraceIndex': 0,
+                    'OwningThread': 0,      # Not currently held
+                    'LockCount': 0,         # Not locked
+                    'ContentionCount': 15,  # Has been contended 15 times
+                    'EntryCount': 0,
+                    'RecursionCount': 0,
+                    'NumberOfWaitingShared': 0,
+                    'NumberOfWaitingExclusive': 0,
+                },
+                # Lock 2: Heap Lock (process heap critical section)
+                {
+                    'Address': 0x00410000,  # Mock heap address
+                    'Type': 1,
+                    'CreatorBackTraceIndex': 0,
+                    'OwningThread': 0x1A4,  # Currently held by thread 0x1A4
+                    'LockCount': 1,         # One thread owns it
+                    'ContentionCount': 42,  # Contended 42 times
+                    'EntryCount': 5,
+                    'RecursionCount': 1,    # Acquired once (no recursion)
+                    'NumberOfWaitingShared': 0,
+                    'NumberOfWaitingExclusive': 2,  # 2 threads waiting
+                },
+                # Lock 3: User critical section
+                {
+                    'Address': 0x00405A20,  # Mock user data address
+                    'Type': 1,
+                    'CreatorBackTraceIndex': 0,
+                    'OwningThread': 0,      # Not held
+                    'LockCount': 0,
+                    'ContentionCount': 3,
+                    'EntryCount': 0,
+                    'RecursionCount': 0,
+                    'NumberOfWaitingShared': 0,
+                    'NumberOfWaitingExclusive': 0,
+                },
+            ]
+            
+            # Write each lock entry
+            for i, lock_data in enumerate(locks_data):
+                lock_info = RTL_PROCESS_LOCK_INFORMATION()
+                lock_info.Address = lock_data['Address']
+                lock_info.Type = lock_data['Type']
+                lock_info.CreatorBackTraceIndex = lock_data['CreatorBackTraceIndex']
+                lock_info.OwningThread = lock_data['OwningThread']
+                lock_info.LockCount = lock_data['LockCount']
+                lock_info.ContentionCount = lock_data['ContentionCount']
+                lock_info.EntryCount = lock_data['EntryCount']
+                lock_info.RecursionCount = lock_data['RecursionCount']
+                lock_info.NumberOfWaitingShared = lock_data['NumberOfWaitingShared']
+                lock_info.NumberOfWaitingExclusive = lock_data['NumberOfWaitingExclusive']
+                
+                # Write to buffer
+                entry_offset = locks_header_size + (i * lock_info_size)
+                uc.mem_write(lock_addr + entry_offset, bytes(lock_info))
+            
+            return lock_addr, total_size
+            
+        except Exception as e:
+            print(f"Error creating lock info: {e}")
+            return 0, 0
+###########################################################################################3
+
 def giveRegs(uc, arch):
     instructLine = "\n\t>>> "
     if arch == 32:

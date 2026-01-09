@@ -58,23 +58,235 @@ FakeProcess = 0xbadd0000
 
 class CustomWinAPIs():
 
-    def GetParentProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    ##########AW in progress ##############################################3
+    def RtlCreateQueryDebugBuffer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        """
+        PRTL_DEBUG_INFORMATION RtlCreateQueryDebugBuffer(
+            IN ULONG Size,
+            IN BOOLEAN EventPair
+        );
+        """
         try:
-            pTypes = []
-            pNames = []
+            pTypes = ['ULONG', 'BOOLEAN']
+            pNames = ['Size', 'EventPair']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             
-            if emuSimVals.nameProcessDict["Csrss.exe"] is None:
-                emuSimVals.addNewProcess("Csrss.exe")
-
-            retVal=str(emuSimVals.getProcessIDByName("Csrss.exe"))
-            regWriteEax(uc,em,retVal)           
-
-            logged_calls = ("CSRGetProcessId", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+            requested_size = pVals[0]
+            event_pair = pVals[1]
+            
+            # Default: 4MB (0x400 * 4096)
+            PAGE_SIZE = 0x1000
+            if requested_size == 0:
+                buffer_size = 0x400 * PAGE_SIZE
+            else:
+                buffer_size = requested_size
+            
+            # Align to page boundary
+            buffer_size = (buffer_size + 0xFFF) & ~0xFFF
+            
+            # Allocate memory
+            buffer_addr = self._allocate_memory(uc, em, buffer_size)
+            
+            if buffer_addr == 0:
+                retVal = 0
+                retValStr = 'NULL'
+            else:
+                # Initialize structure
+                debug_info = RTL_DEBUG_INFORMATION32()
+                debug_info.SectionHandleClient = 0
+                debug_info.ViewBaseClient = buffer_addr
+                debug_info.ViewBaseTarget = buffer_addr
+                debug_info.ViewBaseDelta = 0
+                debug_info.EventPairClient = 0
+                debug_info.EventPairTarget = 0
+                debug_info.TargetProcessId = 0
+                debug_info.TargetThreadHandle = 0
+                debug_info.Flags = 0
+                debug_info.OffsetFree = C.sizeof(RTL_DEBUG_INFORMATION32)
+                debug_info.CommitSize = 0x1000
+                debug_info.ViewSize = buffer_size
+                debug_info.ViewBaseClientEx = buffer_addr
+                debug_info.Backtraces = 0
+                debug_info.Heaps = 0
+                debug_info.Locks = 0
+                debug_info.SpecificHeap = 0
+                debug_info.TargetProcessHandle = 0
+                debug_info.VerifierOptions = 0
+                debug_info.ProcessHeap = 0
+                debug_info.CriticalSectionHandle = 0
+                debug_info.CriticalSectionOwnerThread = 0
+                
+                
+                # Write to memory
+                uc.mem_write(buffer_addr, bytes(debug_info))
+                
+                retVal = buffer_addr
+                retValStr = hex(buffer_addr)
+                
+                # Track allocation
+                if not hasattr(em, 'debug_buffers'):
+                    em.debug_buffers = {}
+                em.debug_buffers[buffer_addr] = buffer_size
+            
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, retVal)
+            
+            print(f"RtlCreateQueryDebugBuffer Size={hex(requested_size)} Buffer={retValStr}")
+            
+            logged_calls = ("RtlCreateQueryDebugBuffer", hex(callAddr), retValStr, 
+                          'PRTL_DEBUG_INFORMATION', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
         except Exception as e:
-            print("Error: ", e)
+            print(f"Error in RtlCreateQueryDebugBuffer: {e}")
             print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("RtlCreateQueryDebugBuffer", hex(callAddr), 'NULL', 
+                          'PRTL_DEBUG_INFORMATION', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlQueryProcessDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        """
+        NTSTATUS RtlQueryProcessDebugInformation(
+            IN ULONG ProcessId,
+            IN ULONG DebugInfoClassMask,
+            IN OUT PRTL_DEBUG_INFORMATION DebugBuffer
+        );
+        """
+        try:
+            pTypes = ['ULONG', 'ULONG', 'PRTL_DEBUG_INFORMATION']
+            pNames = ['ProcessId', 'DebugInfoClassMask', 'DebugBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            process_id = pVals[0]
+            flags = pVals[1]
+            debug_buffer_addr = pVals[2]
+            
+            # NTSTATUS codes
+            STATUS_SUCCESS = 0x00000000
+            STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
+            STATUS_INVALID_PARAMETER = 0xC000000D
+            STATUS_ACCESS_VIOLATION = 0xC0000005
+            
+            # Query flags
+            RTL_DEBUG_QUERY_MODULES = 0x01
+            RTL_DEBUG_QUERY_BACKTRACES = 0x02
+            RTL_DEBUG_QUERY_HEAPS = 0x04
+            RTL_DEBUG_QUERY_HEAP_TAGS = 0x08
+            RTL_DEBUG_QUERY_HEAP_BLOCKS = 0x10
+            RTL_DEBUG_QUERY_LOCKS = 0x20
+            
+            if debug_buffer_addr == 0:
+                retVal = STATUS_INVALID_PARAMETER
+                retValStr = 'STATUS_INVALID_PARAMETER'
+            elif process_id <= 1:
+                retVal = STATUS_ACCESS_VIOLATION
+                retValStr = 'STATUS_ACCESS_VIOLATION'
+            else:
+                # Read existing buffer
+                buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION32))
+                debug_info = RTL_DEBUG_INFORMATION32.from_buffer_copy(buffer_data)
+                
+                debug_info.Flags = flags
+                debug_info.OffsetFree = C.sizeof(RTL_DEBUG_INFORMATION32)
+                
+                current_offset = debug_info.OffsetFree
+                base_addr = debug_info.ViewBaseClient
+                view_size = debug_info.ViewSize
+                
+                # Handle heaps
+                if flags & RTL_DEBUG_QUERY_HEAPS:
+                    heap_addr, heap_size = self._create_heap_info(uc, em, base_addr, 
+                                                                   current_offset, view_size)
+                    if heap_addr > 0:
+                        debug_info.Heaps = heap_addr
+                        current_offset += heap_size
+                    else:
+                        retVal = STATUS_INFO_LENGTH_MISMATCH
+                        retValStr = 'STATUS_INFO_LENGTH_MISMATCH'
+                        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                        regWriteEax(uc, em, retVal)
+                        logged_calls = ("RtlQueryProcessDebugInformation", hex(callAddr), 
+                                      retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+                        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+                
+                # Handle locks
+                if flags & RTL_DEBUG_QUERY_LOCKS:
+                    lock_addr, lock_size = self._create_lock_info(uc, em, base_addr, 
+                                                                   current_offset, view_size)
+                    if lock_addr > 0:
+                        debug_info.Locks = lock_addr
+                        current_offset += lock_size
+                
+                debug_info.OffsetFree = current_offset
+                uc.mem_write(debug_buffer_addr, bytes(debug_info))
+                
+                retVal = STATUS_SUCCESS
+                retValStr = 'STATUS_SUCCESS'
+            
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, retVal)
+            
+            print(f"RtlQueryProcessDebugInformation PID={hex(process_id)} Flags={hex(flags)} {retValStr}")
+            
+            logged_calls = ("RtlQueryProcessDebugInformation", hex(callAddr), retValStr, 
+                          'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"Error in RtlQueryProcessDebugInformation: {e}")
+            print(traceback.format_exc())
+            retVal = 0xC0000001
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("RtlQueryProcessDebugInformation", hex(callAddr), 
+                          'STATUS_UNSUCCESSFUL', 'NTSTATUS', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
+    def RtlDestroyQueryDebugBuffer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        """
+        NTSTATUS RtlDestroyQueryDebugBuffer(
+            IN PRTL_DEBUG_INFORMATION DebugBuffer
+        );
+        """
+        try:
+            pTypes = ['PRTL_DEBUG_INFORMATION']
+            pNames = ['DebugBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            debug_buffer_addr = pVals[0]
+            
+            STATUS_SUCCESS = 0x00000000
+            STATUS_INVALID_PARAMETER = 0xC000000D
+            
+            if debug_buffer_addr == 0:
+                retVal = STATUS_INVALID_PARAMETER
+                retValStr = 'STATUS_INVALID_PARAMETER'
+            else:
+                if hasattr(em, 'debug_buffers') and debug_buffer_addr in em.debug_buffers:
+                    del em.debug_buffers[debug_buffer_addr]
+                
+                retVal = STATUS_SUCCESS
+                retValStr = 'STATUS_SUCCESS'
+            
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, retVal)
+            
+            print(f"RtlDestroyQueryDebugBuffer {hex(debug_buffer_addr)} {retValStr}")
+            
+            logged_calls = ("RtlDestroyQueryDebugBuffer", hex(callAddr), retValStr, 
+                          'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"Error in RtlDestroyQueryDebugBuffer: {e}")
+            print(traceback.format_exc())
+            retVal = 0xC0000001
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("RtlDestroyQueryDebugBuffer", hex(callAddr), 
+                          'STATUS_UNSUCCESSFUL', 'NTSTATUS', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    ###########################################################
 
     def CsrGetProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:

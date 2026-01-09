@@ -123,6 +123,9 @@ class Process_Info:
     def setThreadID(self, threadID: int):
         self.threadID = threadID
 
+    def getPPID(self):
+        return self.parentProcessID
+
     def getProcessInfo(self):
         info = {}
         info['name'] = self.name
