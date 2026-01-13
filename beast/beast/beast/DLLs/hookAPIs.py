@@ -76,14 +76,13 @@ class CustomWinAPIs():
             debug_info,buffer_addr = newDebugInformation32(uc, eip, esp, export_dict, callAddr, requested_size, em)
             retVal = buffer_addr
             retValStr = hex(buffer_addr)
-                
-            # Track allocation
-            if not hasattr(em, 'debug_buffers'):
-                em.debug_buffers = {}
-            em.debug_buffers[buffer_addr] = buffer_size
-            
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             regWriteEax(uc, em, retVal)
+
+            # # Track allocation
+            # if not hasattr(em, 'debug_buffers'):
+            #     em.debug_buffers = {}
+            # em.debug_buffers[buffer_addr] = buffer_size
             
             logged_calls = ("RtlCreateQueryDebugBuffer", hex(callAddr), retValStr,'PRTL_DEBUG_INFORMATION', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -134,9 +133,7 @@ class CustomWinAPIs():
                 retVal = STATUS_ACCESS_VIOLATION
                 retValStr = 'STATUS_ACCESS_VIOLATION'
             else:
-                # Read existing buffer
-                buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION32))
-                debug_info = RTL_DEBUG_INFORMATION32.from_buffer_copy(buffer_data)
+                buffer_data, debug_info = readDebugInformation32(self, uc, eip, esp, export_dict, callAddr, debug_buffer_addr, em)
                 
                 debug_info.Flags = flags
                 debug_info.OffsetFree = C.sizeof(RTL_DEBUG_INFORMATION32)
@@ -177,8 +174,6 @@ class CustomWinAPIs():
             
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             regWriteEax(uc, em, retVal)
-            
-            print(f"RtlQueryProcessDebugInformation PID={hex(process_id)} Flags={hex(flags)} {retValStr}")
             
             logged_calls = ("RtlQueryProcessDebugInformation", hex(callAddr), retValStr, 
                           'NTSTATUS', pVals, pTypes, pNames, False)

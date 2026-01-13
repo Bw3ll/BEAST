@@ -146,6 +146,14 @@ def writeDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict,
     uc.mem_write(buffer_addr, bytes(debug_info))
     return debug_info, buffer_addr
 
+def readDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, debug_buffer_addr:int, em):
+    # Read existing buffer
+    buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION32))
+    debug_info = RTL_DEBUG_INFORMATION32.from_buffer_copy(buffer_data)
+    return buffer_data, debug_info
+
+
+
 
 class RTL_HEAP_INFORMATION(C.Structure):
     """Single heap information entry"""
