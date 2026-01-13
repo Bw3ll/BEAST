@@ -98,7 +98,53 @@ class RTL_DEBUG_INFORMATION32(C.Structure):
         ("Reserved", c.c_uint32 * 4),
     ]
     
-    
+def newDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: long, em):
+    # Default: 4MB (0x400 * 4096)
+    PAGE_SIZE = 0x1000
+    if requested_size == 0:
+        buffer_size = 0x400 * PAGE_SIZE
+    else:
+        buffer_size = requested_size
+            
+    # Align to page boundary
+    buffer_size = (buffer_size + 0xFFF) & ~0xFFF
+    # Allocate memory
+    buffer_addr = self._allocate_memory(uc, em, buffer_size)
+            
+    if buffer_addr == 0:
+        retVal = 0
+        retValStr = 'NULL'
+    else:
+        # Initialize structure
+        debug_info = RTL_DEBUG_INFORMATION32()
+        debug_info.SectionHandleClient = 0
+        debug_info.ViewBaseClient = buffer_addr
+        debug_info.ViewBaseTarget = buffer_addr
+        debug_info.ViewBaseDelta = 0
+        debug_info.EventPairClient = 0
+        debug_info.EventPairTarget = 0
+        debug_info.TargetProcessId = 0
+        debug_info.TargetThreadHandle = 0
+        debug_info.Flags = 0
+        debug_info.OffsetFree = C.sizeof(RTL_DEBUG_INFORMATION32)
+        debug_info.CommitSize = 0x1000
+        debug_info.ViewSize = buffer_size
+        debug_info.ViewBaseClientEx = buffer_addr
+        debug_info.Backtraces = 0
+        debug_info.Heaps = 0
+        debug_info.Locks = 0
+        debug_info.SpecificHeap = 0
+        debug_info.TargetProcessHandle = 0
+        debug_info.VerifierOptions = 0
+        debug_info.ProcessHeap = 0
+        debug_info.CriticalSectionHandle = 0
+        debug_info.CriticalSectionOwnerThread = 0
+    return debug_info, buffer_addr
+
+def writeDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: long, em)
+    debug_info, buffer_addr = newDebugInformation32(uc, eip, esp, export_dict, callAddr, requested_size, em)
+    uc.mem_write(buffer_addr, bytes(debug_info))
+    return debug_info, buffer_addr
 
 
 class RTL_HEAP_INFORMATION(C.Structure):

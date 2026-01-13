@@ -72,69 +72,20 @@ class CustomWinAPIs():
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             
             requested_size = pVals[0]
-            event_pair = pVals[1]
-            
-            # Default: 4MB (0x400 * 4096)
-            PAGE_SIZE = 0x1000
-            if requested_size == 0:
-                buffer_size = 0x400 * PAGE_SIZE
-            else:
-                buffer_size = requested_size
-            
-            # Align to page boundary
-            buffer_size = (buffer_size + 0xFFF) & ~0xFFF
-            
-            # Allocate memory
-            buffer_addr = self._allocate_memory(uc, em, buffer_size)
-            
-            if buffer_addr == 0:
-                retVal = 0
-                retValStr = 'NULL'
-            else:
-                # Initialize structure
-                debug_info = RTL_DEBUG_INFORMATION32()
-                debug_info.SectionHandleClient = 0
-                debug_info.ViewBaseClient = buffer_addr
-                debug_info.ViewBaseTarget = buffer_addr
-                debug_info.ViewBaseDelta = 0
-                debug_info.EventPairClient = 0
-                debug_info.EventPairTarget = 0
-                debug_info.TargetProcessId = 0
-                debug_info.TargetThreadHandle = 0
-                debug_info.Flags = 0
-                debug_info.OffsetFree = C.sizeof(RTL_DEBUG_INFORMATION32)
-                debug_info.CommitSize = 0x1000
-                debug_info.ViewSize = buffer_size
-                debug_info.ViewBaseClientEx = buffer_addr
-                debug_info.Backtraces = 0
-                debug_info.Heaps = 0
-                debug_info.Locks = 0
-                debug_info.SpecificHeap = 0
-                debug_info.TargetProcessHandle = 0
-                debug_info.VerifierOptions = 0
-                debug_info.ProcessHeap = 0
-                debug_info.CriticalSectionHandle = 0
-                debug_info.CriticalSectionOwnerThread = 0
+            event_pair = pVals[1] #unimplemented feature, unnecessary for emulation in modern day
+            debug_info,buffer_addr = newDebugInformation32(uc, eip, esp, export_dict, callAddr, requested_size, em)
+            retVal = buffer_addr
+            retValStr = hex(buffer_addr)
                 
-                
-                # Write to memory
-                uc.mem_write(buffer_addr, bytes(debug_info))
-                
-                retVal = buffer_addr
-                retValStr = hex(buffer_addr)
-                
-                # Track allocation
-                if not hasattr(em, 'debug_buffers'):
-                    em.debug_buffers = {}
-                em.debug_buffers[buffer_addr] = buffer_size
+            # Track allocation
+            if not hasattr(em, 'debug_buffers'):
+                em.debug_buffers = {}
+            em.debug_buffers[buffer_addr] = buffer_size
             
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             regWriteEax(uc, em, retVal)
             
-            print(f"RtlCreateQueryDebugBuffer Size={hex(requested_size)} Buffer={retValStr}")
-            
-            logged_calls = ("RtlCreateQueryDebugBuffer", hex(callAddr), retValStr, 
-                          'PRTL_DEBUG_INFORMATION', pVals, pTypes, pNames, False)
+            logged_calls = ("RtlCreateQueryDebugBuffer", hex(callAddr), retValStr,'PRTL_DEBUG_INFORMATION', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
             
         except Exception as e:
