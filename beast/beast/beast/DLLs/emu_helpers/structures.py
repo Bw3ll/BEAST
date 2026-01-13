@@ -97,8 +97,36 @@ class RTL_DEBUG_INFORMATION32(C.Structure):
         ("CriticalSectionOwnerThread", c.c_uint32),
         ("Reserved", c.c_uint32 * 4),
     ]
+
+class RTL_DEBUG_INFORMATION64(C.Structure):
+    _fields_ = [
+        ("SectionHandleClient", c.c_uint64),
+        ("ViewBaseClient", c.c_uint64),
+        ("ViewBaseTarget", c.c_uint64),
+        ("ViewBaseDelta", c.c_uint64),
+        ("EventPairClient", c.c_uint64),
+        ("EventPairTarget", c.c_uint64),
+        ("TargetProcessId", c.c_uint64),
+        ("TargetThreadHandle", c.c_uint64),
+        ("Flags", C.c_ulong),
+        ("OffsetFree", c.c_uint64),
+        ("CommitSize", c.c_uint64),
+        ("ViewSize", c.c_uint64),
+        ("ViewBaseClientEx", c.c_uint64),
+        ("Backtraces", c.c_uint64),
+        ("Heaps", c.c_uint64),
+        ("Locks", c.c_uint64),
+        ("SpecificHeap", c.c_uint64),
+        ("TargetProcessHandle", c.c_uint64),
+        ("VerifierOptions", c.c_uint64),
+        ("ProcessHeap", c.c_uint64),
+        ("CriticalSectionHandle", c.c_uint64),
+        ("CriticalSectionOwnerThread", c.c_uint64),
+        ("Reserved", c.c_uint64 * 4),
+    ]
     
-def newDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: long, em):
+def newDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: long, em):
+
     # Default: 4MB (0x400 * 4096)
     PAGE_SIZE = 0x1000
     if requested_size == 0:
@@ -116,7 +144,10 @@ def newDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict, c
         retValStr = 'NULL'
     else:
         # Initialize structure
-        debug_info = RTL_DEBUG_INFORMATION32()
+        if getattr(em, "arch", 32) == 64:
+            debug_info = RTL_DEBUG_INFORMATION64()
+        else:
+            debug_info   = RTL_DEBUG_INFORMATION32()
         debug_info.SectionHandleClient = 0
         debug_info.ViewBaseClient = buffer_addr
         debug_info.ViewBaseTarget = buffer_addr
@@ -126,7 +157,10 @@ def newDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict, c
         debug_info.TargetProcessId = 0
         debug_info.TargetThreadHandle = 0
         debug_info.Flags = 0
-        debug_info.OffsetFree = C.sizeof(RTL_DEBUG_INFORMATION32)
+        if getattr(em, "arch", 32) == 64:
+            debug_info.OffsetFree = C.sizeof(RTL_DEBUG_INFORMATION64)
+        else:
+            debug_info.OffsetFree = C.sizeof(RTL_DEBUG_INFORMATION32)
         debug_info.CommitSize = 0x1000
         debug_info.ViewSize = buffer_size
         debug_info.ViewBaseClientEx = buffer_addr
@@ -141,12 +175,12 @@ def newDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict, c
         debug_info.CriticalSectionOwnerThread = 0
     return debug_info, buffer_addr
 
-def writeDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: long, em)
-    debug_info, buffer_addr = newDebugInformation32(uc, eip, esp, export_dict, callAddr, requested_size, em)
+def writeDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: long, em)
+    debug_info, buffer_addr = newDebugInformation(uc, eip, esp, export_dict, callAddr, requested_size, em)
     uc.mem_write(buffer_addr, bytes(debug_info))
     return debug_info, buffer_addr
 
-def readDebugInformation32(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, debug_buffer_addr:int, em):
+def readDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, debug_buffer_addr:int, em):
     # Read existing buffer
     buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION32))
     debug_info = RTL_DEBUG_INFORMATION32.from_buffer_copy(buffer_data)

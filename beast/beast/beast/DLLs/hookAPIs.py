@@ -73,7 +73,7 @@ class CustomWinAPIs():
             
             requested_size = pVals[0]
             event_pair = pVals[1] #unimplemented feature, unnecessary for emulation in modern day
-            debug_info,buffer_addr = newDebugInformation32(uc, eip, esp, export_dict, callAddr, requested_size, em)
+            debug_info,buffer_addr = writeDebugInformation(uc, eip, esp, export_dict, callAddr, requested_size, em)
             retVal = buffer_addr
             retValStr = hex(buffer_addr)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
