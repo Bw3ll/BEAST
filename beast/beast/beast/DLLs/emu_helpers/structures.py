@@ -850,7 +850,7 @@ def makeObjectTypeInformation(typeName: str, totalObjects: int, arch: int):
         typeInfo = OBJECT_TYPE_INFORMATION64()
     else:
         typeInfo = OBJECT_TYPE_INFORMATION32()
-    
+
     # Set counts
     typeInfo.TotalNumberOfObjects = totalObjects
     typeInfo.TotalNumberOfHandles = 0
@@ -869,7 +869,7 @@ def makeObjectTypeInformation(typeName: str, totalObjects: int, arch: int):
     typeInfo.PoolType = 0  # NonPagedPool
     typeInfo.DefaultPagedPoolCharge = 0
     typeInfo.DefaultNonPagedPoolCharge = 0
-    
+
     # TypeName will be filled in separately when writing to memory
     return typeInfo
 
@@ -880,69 +880,69 @@ def writeObjectTypesInformation(uc: Uc, buffer: int, debugged: bool, arch: int):
     Returns the total size written.
     """
     from ctypes import sizeof
-    
+
     is64 = (arch == 64)
-    
+
     # Define the types we'll create
     typeInfos = [
         ("File", 100),
         ("Process", 50),
         ("DebugObject", 1 if debugged else 0),
     ]
-    
+
     # Write header: NumberOfTypes
     numTypes = len(typeInfos)
     uc.mem_write(buffer, numTypes.to_bytes(4, 'little'))
     uc.mem_write(buffer + 4, (0).to_bytes(4, 'little'))  # Reserved[1]
     uc.mem_write(buffer + 8, (0).to_bytes(4, 'little')) #Reserved[2]
-    
+
     print(f"DEBUG: Writing {numTypes} object types at 0x{buffer:x}")
-    
+
     # Calculate layout
     header_size = 12
     if is64:
         type_struct_size = sizeof(OBJECT_TYPE_INFORMATION64)
     else:
         type_struct_size = sizeof(OBJECT_TYPE_INFORMATION32)
-    
+
     # Structures start immediately after header
     structs_start = buffer + header_size
     structs_size = type_struct_size * numTypes
-    
+
     # Strings start after all structures, aligned
     strings_start = structs_start + structs_size
     strings_start = (strings_start + 15) & ~15  # Align to 16 bytes
-    
+
     print(f"DEBUG: Structs at 0x{structs_start:x}, Strings at 0x{strings_start:x}")
-    
+
     current_struct_offset = structs_start
     current_string_offset = strings_start
-    
+
     for idx, (typeName, totalObjects) in enumerate(typeInfos):
         print(f"DEBUG: Type #{idx}: '{typeName}' with {totalObjects} objects")
-        
+
         # Create the structure
         typeInfo = makeObjectTypeInformation(typeName, totalObjects, arch)
-        
+
         # Write the string to the buffer FIRST
         nameBytes = typeName.encode('utf-16le') + b'\x00\x00'
         uc.mem_write(current_string_offset, nameBytes)
         print(f"DEBUG:   String at 0x{current_string_offset:x} (within buffer)")
-        
+
         # Set up UNICODE_STRING to point to the string IN THE BUFFER
         typeInfo.TypeName.Length = len(nameBytes) - 2
         typeInfo.TypeName.MaximumLength = len(nameBytes)
         typeInfo.TypeName.Buffer = current_string_offset  # Pointer is within buffer!
-        
+
         # Write the structure
         uc.mem_write(current_struct_offset, bytes(typeInfo))
         print(f"DEBUG:   Struct at 0x{current_struct_offset:x}, points to string at 0x{current_string_offset:x}")
-        
+
         # Move to next positions
         current_struct_offset += type_struct_size
         current_string_offset += len(nameBytes)
         current_string_offset = (current_string_offset + 7) & ~7  # Align strings to 8 bytes
-    
+
     total_size = current_string_offset - buffer
     print(f"DEBUG: Total size: {total_size} bytes")
     return total_size
@@ -988,14 +988,14 @@ class LIST_ENTRY64(C.Structure):
 
 class RTLP_HEAP_COMMIT_LIMIT_DATA32(C.Structure):
     _fields_ = [
-        ("CommitLimitBytes",       SIZE_T_32BIT), 
+        ("CommitLimitBytes",       SIZE_T_32BIT),
         ("CommitLimitFailureCode", SIZE_T_32BIT),
     ]
 
 class RTLP_HEAP_COMMIT_LIMIT_DATA64(C.Structure):
     _fields_ = [
-        ("CommitLimitBytes",       SIZE_T_64BIT), 
-        ("CommitLimitFailureCode", SIZE_T_64BIT), 
+        ("CommitLimitBytes",       SIZE_T_64BIT),
+        ("CommitLimitFailureCode", SIZE_T_64BIT),
     ]
 
 class HEAP32(C.Structure):
@@ -1162,7 +1162,7 @@ def setHeapDebugState(uc, address: int, arch: int, debugged: bool):
     # Update flags based on debug state
     heap.Flags = 0x50000062 if debugged else 0x00000002
     heap.ForceFlags = 0x40000060 if debugged else 0x00000000
-    
+
     # Write back to memory
     uc.mem_write(address, bytes(heap))
     print(f"DEBUG: sanity check heap at 0x{address:x}: Flags=0x{heap.Flags:x}, ForceFlags=0x{heap.ForceFlags:x}, Signature=0x{heap.Signature:x}")
@@ -1960,7 +1960,7 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
         self.BootId = 457 # Arbitrarily chosen high value
 
         self.TimeZoneId = 0 # TIME_ZONE_ID_UNKNOWN
-        
+
         self.NtProductType = 1 # NtProductWinNt: client OS
         self.ProductTypeIsValid = 1
 
@@ -4331,7 +4331,7 @@ class GUID(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         # value <<= 64
         # value |= self.Data4
         return value
-    
+
     def __eq__(self, value):
         if value is None:
             return False
@@ -4373,7 +4373,7 @@ class GUID(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         b5 = [int(p5[i:i+2], 16) for i in range(0, 12, 2)]
         data4_bytes = b4 + b5
         return cls(Data1, Data2, Data3, (UCHAR * 8)(*data4_bytes))
-    
+
 class DEVPROPKEY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     fmtid: GUID
     pid: ULONG
@@ -4387,7 +4387,7 @@ class DEVPROPKEY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         value <<= 32
         value |= self.pid
         return value
-    
+
     def __eq__(self, value):
         return int(self).__eq__(int(value))
 
@@ -4415,7 +4415,7 @@ class SP_DEVINFO_DATA:
         Reserved: ULONG_PTR_64BIT
 
 
-    
+
 
 # Struct SECURITY_ATTRIBUTES
 # Alias Names: _SECURITY_ATTRIBUTES
