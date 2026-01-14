@@ -225,6 +225,9 @@ def allocateWinStructs32(mu, mods):
     except:
         mu.mem_write(wa.peb_addr + 0xac, pack("<Q", int(osBuild)))
 
+    #Add NtGlobalFlags
+    mu.mem_write(wa.peb_addr+0x68, pack("<Q", int(0)))
+
     dlls_obj = []
 
     # Create ldr module for the running process
@@ -258,6 +261,7 @@ def allocateWinStructs32(mu, mods):
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
 
+#Alex note to self this is where you can edit the PEB
 def allocateWinStructs64(mu, mods):
     wa = Win64Addresses()
 
@@ -281,7 +285,8 @@ def allocateWinStructs64(mu, mods):
     except:
         mu.mem_write(wa.peb_addr + 0x120, pack("<Q", int(osBuild)))
 
-
+    #Add NtGlobalFlags
+    mu.mem_write(wa.peb_addr+0xBC, pack("<Q", int(0)))
 
     dlls_obj = []
 
@@ -1348,6 +1353,7 @@ def beastLoadDll(name, genPeInfo1, mu ):
         pe = pefile.PE(path, fast_load=True)
         pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
 
+            #Alex you can edit PEB here too
     # ---- fill PEInfo (only existing methods/fields) ----
     info = PEInfo()
     info.setPeName(dllFile)

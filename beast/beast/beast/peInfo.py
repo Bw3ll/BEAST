@@ -39,7 +39,7 @@ class generalPeInfo():
 			self.arch = 32
 			self.bits=False  # False = 32, True = 64
 
-
+#PEB indirectly editable
 class PEInfo:
 	def __init__(self): #, name):
 		"""Initializes the data."""
@@ -50,6 +50,7 @@ class PEInfo:
 		self.VirtualAdd = 0
 		self.imageBase = 0
 		self.vSize = 0
+		self.NTGlobalFlag = 0
 		self.SizeOfRawData = 0
 		self.isDLL=False
 		self.sections = []		  # list of section dicts (one per section in the PE)
