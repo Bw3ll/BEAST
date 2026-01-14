@@ -2858,6 +2858,174 @@ class MSG:
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
+
+#------------------------------------------------------------------------
+
+# Struct SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+# Alias Names: _SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+# Alias Pointer Names:  *PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, *LPSYSTEM_LOGICAL_PROCESSOR_INFORMATION;
+
+def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
+    if em.arch == 32:
+        info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32()
+        info.GetProcessorInfo()
+        #return SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32)))
+        # TODO: We're calling writeToMemory here, but we're also writing to memory back in hookAPIs. Maybe need to eliminate one+just return the struct here to be written out there and add a print statement in here to debug how this struct is looking
+        return info.writeToMemory(uc, address)
+    else:
+        #return SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64.from_buffer_copy(uc.mem_read(address, sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64)))
+        info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64()
+        # TODO: GetProcessorInfo actually takes args to determine what processor types and such; provide this and maybe construct a few to then group together and return?
+        info.GetProcessorInfo()
+        # TODO: We're calling writeToMemory here, but we're also writing to memory back in hookAPIs. Maybe need to eliminate one+just return the struct here to be written out there and add a print statement in here to debug how this struct is looking
+        return info.writeToMemory(uc, address)
+
+    #return SYSTEM_LOGICAL_PROCESSOR_INFORMATION.from_buffer_copy(uc.mem_read(address, sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION)))
+
+
+# Struct Aliases:
+# get__SYSTEM_LOGICAL_PROCESSOR_INFORMATION = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+
+# Struct Pointers:
+# PDISPLAY_32BIT = POINTER_32BIT
+# PDISPLAY_64BIT = POINTER_64BIT
+# LPDISPLAY_32BIT = POINTER_32BIT
+# LPDISPLAY_64BIT = POINTER_64BIT
+
+class DUMMYUNIONNAME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    #types = ['ULONGLONG']
+
+    # Reserved: ULONGLONG     # Reserved - not for use
+    pass
+
+class ProcessorCore(DUMMYUNIONNAME, metaclass=StructFieldsFromTypeHints):
+    types = ['BYTE']
+
+    Flags: BYTE
+
+class NumaNode(DUMMYUNIONNAME, metaclass=StructFieldsFromTypeHints):
+    types = ['DWORD']
+
+    NodeNumber: DWORD
+
+class CacheDescriptor(DUMMYUNIONNAME, metaclass=StructFieldsFromTypeHints):
+    types = ['BYTE', 'BYTE', 'WORD', 'DWORD', 'INT']
+
+    Level: BYTE
+    Associativity: BYTE
+    LineSize: WORD
+    Size: DWORD
+    Type: INT
+
+class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['DWORD', 'CHAR', 'CHAR', 'DWORD', 'CHAR', 'CHAR']
+        lookUps = {}
+
+        # Struct Members
+        ProcessorMask: ULONG_PTR_32BIT
+        Relationship: INT  # LOGICAL_PROCESSOR_RELATIONSHIP type, which is an enum
+        DummyUnionName: DUMMYUNIONNAME
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+            return self
+
+        def GetProcessorInfo(self, dummyType, count, cacheType=1):
+            self.ProcessorMask = hex(count)
+            self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if (dummyType == 0):  # RelationProcessorCore
+                self.DummyUnionName = ProcessorCore
+                self.DummyUnionName.Flags = 0x0
+            if (dummyType == 1):  # RelationNumaNode
+                self.DummyUnionName = NumaNode
+                self.DummyUnionName.NodeNumber = 0
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheDescriptor
+                # TODO: Hardcode some values for now; change these to be randomized or something later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if (cacheType == 1):
+                    self.DummyUnionName.Level = 1
+                    self.DummyUnionName.Associativity = 0x8
+                    self.DummyUnionName.LineSize = 64
+                    self.DummyUnionName.Size = 262144
+                    self.DummyUnionName.Type = 1
+                if (cacheType == 2):
+                    self.DummyUnionName.Level = 2
+                    self.DummyUnionName.Associativity = 0x4
+                    self.DummyUnionName.LineSize = 64
+                    self.DummyUnionName.Size = 262144
+                    self.DummyUnionName.Type = 0
+                if (cacheType == 3):
+                    self.DummyUnionName.Level = 3
+                    self.DummyUnionName.Associativity = 0x10
+                    self.DummyUnionName.LineSize = 64
+                    self.DummyUnionName.Size = 16777216
+                    self.DummyUnionName.Type = 0
+                if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = 1
+                    self.DummyUnionName.Associativity = 0x8
+                    self.DummyUnionName.LineSize = 64
+                    self.DummyUnionName.Size = 262144
+                    self.DummyUnionName.Type = 2
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorPackage means there's nothing here
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['DWORD','CHAR','CHAR','DWORD','CHAR','CHAR']
+        lookUps = {}
+
+        # Struct Members
+        ProcessorMask: ULONG_PTR_64BIT
+        Relationship: INT   # LOGICAL_PROCESSOR_RELATIONSHIP type, which is an enum
+        DummyUnionName: DUMMYUNIONNAME
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def GetProcessorInfo(self, dummyType, count, cacheType=1):
+            self.ProcessorMask = hex(count)
+            self.Relationship = dummyType   # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if(dummyType == 0):     # RelationProcessorCore
+                self.DummyUnionName = ProcessorCore
+                self.DummyUnionName.Flags = 0x0
+            if(dummyType == 1):     # RelationNumaNode
+                self.DummyUnionName = NumaNode
+                self.DummyUnionName.NodeNumber = 0
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheDescriptor
+                # TODO: Hardcode some values for now; change these to be randomized or something later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if(cacheType == 1):
+                    self.DummyUnionName.Level = 1
+                    self.DummyUnionName.Associativity = 0x8
+                    self.DummyUnionName.LineSize = 64
+                    self.DummyUnionName.Size = 262144
+                    self.DummyUnionName.Type = 1
+                if(cacheType == 2):
+                    self.DummyUnionName.Level = 2
+                    self.DummyUnionName.Associativity = 0x4
+                    self.DummyUnionName.LineSize = 64
+                    self.DummyUnionName.Size = 262144
+                    self.DummyUnionName.Type = 0
+                if(cacheType == 3):
+                    self.DummyUnionName.Level = 3
+                    self.DummyUnionName.Associativity = 0x10
+                    self.DummyUnionName.LineSize = 64
+                    self.DummyUnionName.Size = 16777216
+                    self.DummyUnionName.Type = 0
+                if(cacheType == 4):     # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = 1
+                    self.DummyUnionName.Associativity = 0x8
+                    self.DummyUnionName.LineSize = 64
+                    self.DummyUnionName.Size = 262144
+                    self.DummyUnionName.Type = 2
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = DUMMYUNIONNAME()      # ProcessorPackage means there's nothing here
+
+
+#------------------------------------------------------------------------
+
 # Struct DISPLAY_DEVICEA
 # Alias Names: _DISPLAY_DEVICEA
 # Alias Pointer Names:  *PDISPLAY_DEVICEA, *LPDISPLAY_DEVICEA;
