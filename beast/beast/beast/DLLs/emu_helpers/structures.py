@@ -67,10 +67,174 @@ class OBJECT_NAME_INFORMATION(C.Structure):
 
 
 
+############HEAP Structs ######################
+class HEAP_ENTRY32(C.Structure):
+    _fields_ = [
+        ("Size",              C.c_uint16),
+        ("Flags",             C.c_uint8),
+        ("SmallTagIndex",     C.c_uint8),
+        ("PreviousSize",      C.c_uint16),
+        ("SegmentOffset",     C.c_uint8),
+        ("UnusedBytes",       C.c_uint8),
+    ]
 
-#################################  START EventPairHandles ############################################
-#Several anti-debugging techniques use this information. One targets the heap flags, and one uses the event pair data
+class HEAP_ENTRY64(C.Structure):
+    _fields_ = [
+        ("Size",              C.c_uint64),
+        ("Flags",             C.c_uint8),
+        ("SmallTagIndex",     C.c_uint8),
+        ("PreviousSize",      C.c_uint16),
+        ("SegmentOffset",     C.c_uint8),
+        ("UnusedBytes",       C.c_uint8),
+        ("LFHFlags",          C.c_uint8),
+        ("Padding",           C.c_uint8),
+    ]
 
+class LIST_ENTRY32(C.Structure):
+    _fields_ = [
+        ("Flink",    C.c_uint32),
+        ("Blink",    C.c_uint32),
+    ]
+
+class LIST_ENTRY64(C.Structure):
+    _fields_ = [
+        ("Flink",    C.c_uint64),
+        ("Blink",    C.c_uint64),
+    ]
+
+class HEAP32(C.Structure):
+    _fields_ = [
+        ("Entry",                           HEAP_ENTRY32),           # 0x00
+        ("SegmentSignature",                C.c_uint32),             # 0x08
+        ("SegmentFlags",                    C.c_uint32),             # 0x0C
+        ("SegmentListEntry",                LIST_ENTRY32),           # 0x10
+        ("Heap",                            C.c_uint32),             # 0x18
+        ("BaseAddress",                     C.c_uint32),             # 0x1C
+        ("NumberOfPages",                   C.c_uint32),             # 0x20
+        ("FirstEntry",                      C.c_uint32),             # 0x24
+        ("LastValidEntry",                  C.c_uint32),             # 0x28
+        ("NumberOfUnCommittedPages",        C.c_uint32),             # 0x2C
+        ("NumberOfUnCommittedRanges",       C.c_uint32),             # 0x30
+        ("SegmentAllocatorBackTraceIndex",  C.c_uint16),             # 0x34
+        ("Reserved",                        C.c_uint16),             # 0x36
+        ("UCRSegmentList",                  LIST_ENTRY32),           # 0x38
+        ("Flags",                           C.c_uint32),             # 0x40 *** HERE ***
+        ("ForceFlags",                      C.c_uint32),             # 0x44 *** HERE ***
+        ("CompatibilityFlags",              C.c_uint32),             # 0x48
+        ("EncodeFlagMask",                  C.c_uint32),             # 0x4C
+        ("Encoding",                        HEAP_ENTRY32),           # 0x50
+        ("PointerKey",                      C.c_uint32),             # 0x58
+        ("Interceptor",                     C.c_uint32),             # 0x5C
+        ("VirtualMemoryThreshold",          C.c_uint32),             # 0x60
+        ("Signature",                       C.c_uint32),             # 0x64
+        ("SegmentReserve",                  C.c_uint32),             # 0x68
+        ("SegmentCommit",                   C.c_uint32),             # 0x6C
+        ("DeCommitFreeBlockThreshold",      C.c_uint32),             # 0x70
+        ("DeCommitTotalFreeThreshold",      C.c_uint32),             # 0x74
+        ("TotalFreeSize",                   C.c_uint32),             # 0x78
+        ("MaximumAllocationSize",           C.c_uint32),             # 0x7C
+        ("ProcessHeapsListIndex",           C.c_uint16),             # 0x80
+        ("HeaderValidateLength",            C.c_uint16),             # 0x82
+        ("HeaderValidateCopy",              C.c_uint32),             # 0x84
+        ("NextAvailableTagIndex",           C.c_uint16),             # 0x88
+        ("MaximumTagIndex",                 C.c_uint16),             # 0x8A
+        ("TagEntries",                      C.c_uint32),             # 0x8C
+        ("UCRList",                         LIST_ENTRY32),           # 0x90
+        ("AlignRound",                      C.c_uint32),             # 0x98
+        ("AlignMask",                       C.c_uint32),             # 0x9C
+        ("VirtualAllocdBlocks",             LIST_ENTRY32),           # 0xA0
+        ("SegmentList",                     LIST_ENTRY32),           # 0xA8
+    ]
+
+class HEAP64(C.Structure):
+    _fields_ = [
+        ("Entry",                           HEAP_ENTRY64),           # 0x00
+        ("SegmentSignature",                C.c_uint32),             # 0x10
+        ("SegmentFlags",                    C.c_uint32),             # 0x14
+        ("SegmentListEntry",                LIST_ENTRY64),           # 0x18
+        ("Heap",                            C.c_uint64),             # 0x28
+        ("BaseAddress",                     C.c_uint64),             # 0x30
+        ("NumberOfPages",                   C.c_uint32),             # 0x38
+        ("Padding1",                        C.c_uint32),             # 0x3C
+        ("FirstEntry",                      C.c_uint64),             # 0x40
+        ("LastValidEntry",                  C.c_uint64),             # 0x48
+        ("NumberOfUnCommittedPages",        C.c_uint32),             # 0x50
+        ("NumberOfUnCommittedRanges",       C.c_uint32),             # 0x54
+        ("SegmentAllocatorBackTraceIndex",  C.c_uint16),             # 0x58
+        ("Reserved",                        C.c_uint16),             # 0x5A
+        ("Padding2",                        C.c_uint32),             # 0x5C
+        ("UCRSegmentList",                  LIST_ENTRY64),           # 0x60
+        ("Flags",                           C.c_uint32),             # 0x70 *** HERE ***
+        ("ForceFlags",                      C.c_uint32),             # 0x74 *** HERE ***
+        ("CompatibilityFlags",              C.c_uint32),             # 0x78
+        ("EncodeFlagMask",                  C.c_uint32),             # 0x7C
+        ("Encoding",                        HEAP_ENTRY64),           # 0x80
+        ("PointerKey",                      C.c_uint32),             # 0x90
+        ("Interceptor",                     C.c_uint32),             # 0x94
+        ("VirtualMemoryThreshold",          C.c_uint32),             # 0x98
+        ("Signature",                       C.c_uint32),             # 0x9C
+        ("SegmentReserve",                  C.c_uint64),             # 0xA0
+        ("SegmentCommit",                   C.c_uint64),             # 0xA8
+        ("DeCommitFreeBlockThreshold",      C.c_uint64),             # 0xB0
+        ("DeCommitTotalFreeThreshold",      C.c_uint64),             # 0xB8
+        ("TotalFreeSize",                   C.c_uint64),             # 0xC0
+        ("MaximumAllocationSize",           C.c_uint64),             # 0xC8
+        ("ProcessHeapsListIndex",           C.c_uint16),             # 0xD0
+        ("HeaderValidateLength",            C.c_uint16),             # 0xD2
+        ("Padding3",                        C.c_uint32),             # 0xD4
+        ("HeaderValidateCopy",              C.c_uint64),             # 0xD8
+        ("NextAvailableTagIndex",           C.c_uint16),             # 0xE0
+        ("MaximumTagIndex",                 C.c_uint16),             # 0xE2
+        ("Padding4",                        C.c_uint32),             # 0xE4
+        ("TagEntries",                      C.c_uint64),             # 0xE8
+        ("UCRList",                         LIST_ENTRY64),           # 0xF0
+        ("AlignRound",                      C.c_uint32),             # 0x100
+        ("AlignMask",                       C.c_uint32),             # 0x104
+        ("VirtualAllocdBlocks",             LIST_ENTRY64),           # 0x108
+        ("SegmentList",                     LIST_ENTRY64),           # 0x118
+    ]
+
+# ---- instantiate seeded object (arch from em) ----
+def newHeap(arch: int):
+    if arch == 64:
+        heap = HEAP64()
+        heap.Flags = 0x00000002       # HEAP_GROWABLE
+        heap.ForceFlags = 0x00000000  # No debugger
+        heap.Signature = 0xEEFFEEFF   # Common heap signature
+    else:
+        heap = HEAP32()
+        heap.Flags = 0x00000002       # HEAP_GROWABLE
+        heap.ForceFlags = 0x00000000  # No debugger
+        heap.Signature = 0xEEFFEEFF   # Common heap signature
+    return heap
+
+def writeHeap(uc, address: int, arch: int):
+    heap = newHeap(arch)
+    uc.mem_write(address, bytes(heap))
+    return heap
+
+def getHeap(uc, address: int, arch: int):
+    if arch == 64:
+        buf = uc.mem_read(address, C.sizeof(HEAP64))
+        return HEAP64.from_buffer_copy(buf)
+    else:
+        buf = uc.mem_read(address, C.sizeof(HEAP32))
+        return HEAP32.from_buffer_copy(buf)
+
+
+###############################################
+
+
+
+
+
+
+
+
+
+
+
+#################################  START RTLDebugInformation ############################################
 class RTL_DEBUG_INFORMATION32(C.Structure):
     _fields_ = [
         ("SectionHandleClient", c.c_uint32),
