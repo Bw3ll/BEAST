@@ -26,7 +26,7 @@ UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
 
 
 
-################################# START NTQueryObject Structures ############################################
+############## START NTQueryObject Structures ########################
 # Define the OBJECT_INFORMATION_CLASS enum
 class OBJECT_INFORMATION_CLASS(C.c_uint32):
     ObjectBasicInformation = 0
@@ -51,6 +51,7 @@ class OBJECT_BASIC_INFORMATION(C.Structure):
         ("SecurityDescriptorSize", ULONG),
         ("CreationTime", ULONGLONG)
     ]
+
 # Structure for OBJECT_NAME_INFORMATION
 class UNICODE_STRING(C.Structure):
     _fields_ = [
@@ -62,12 +63,12 @@ class OBJECT_NAME_INFORMATION(C.Structure):
     _fields_ = [
         ("Name", UNICODE_STRING)
     ]
-################################# END NTQueryObject Structures ############################################
+############# END NTQueryObject Structures ####################
 
 
 
 
-############HEAP Structs ######################
+############ HEAP Structs ######################
 class HEAP_ENTRY32(C.Structure):
     _fields_ = [
         ("Size",              C.c_uint16),
@@ -227,69 +228,62 @@ def getHeap(uc, address: int, arch: int):
 
 
 
-
-
-
-
-
-
-
-#################################  START RTLDebugInformation ############################################
+######################  START RTLDebugInformation #########################
 class RTL_DEBUG_INFORMATION32(C.Structure):
     _fields_ = [
-        ("SectionHandleClient", c.c_uint32),
-        ("ViewBaseClient", c.c_uint32),
-        ("ViewBaseTarget", c.c_uint32),
-        ("ViewBaseDelta", c.c_uint32),
-        ("EventPairClient", c.c_uint32),
-        ("EventPairTarget", c.c_uint32),
-        ("TargetProcessId", c.c_uint32),
-        ("TargetThreadHandle", c.c_uint32),
+        ("SectionHandleClient", C.c_uint32),
+        ("ViewBaseClient", C.c_uint32),
+        ("ViewBaseTarget", C.c_uint32),
+        ("ViewBaseDelta", C.c_uint32),
+        ("EventPairClient", C.c_uint32),
+        ("EventPairTarget", C.c_uint32),
+        ("TargetProcessId", C.c_uint32),
+        ("TargetThreadHandle", C.c_uint32),
         ("Flags", C.c_ulong),
-        ("OffsetFree", c.c_uint32),
-        ("CommitSize", c.c_uint32),
-        ("ViewSize", c.c_uint32),
-        ("ViewBaseClientEx", c.c_uint32),
-        ("Backtraces", c.c_uint32),
-        ("Heaps", c.c_uint32),
-        ("Locks", c.c_uint32),
-        ("SpecificHeap", c.c_uint32),
-        ("TargetProcessHandle", c.c_uint32),
-        ("VerifierOptions", c.c_uint32),
-        ("ProcessHeap", c.c_uint32),
-        ("CriticalSectionHandle", c.c_uint32),
-        ("CriticalSectionOwnerThread", c.c_uint32),
-        ("Reserved", c.c_uint32 * 4),
+        ("OffsetFree", C.c_uint32),
+        ("CommitSize", C.c_uint32),
+        ("ViewSize", C.c_uint32),
+        ("ViewBaseClientEx", C.c_uint32),
+        ("Backtraces", C.c_uint32),
+        ("Heaps", C.c_uint32),
+        ("Locks", C.c_uint32),
+        ("SpecificHeap", C.c_uint32),
+        ("TargetProcessHandle", C.c_uint32),
+        ("VerifierOptions", C.c_uint32),
+        ("ProcessHeap", C.c_uint32),
+        ("CriticalSectionHandle", C.c_uint32),
+        ("CriticalSectionOwnerThread", C.c_uint32),
+        ("Reserved", C.c_uint32 * 4),
     ]
 
 class RTL_DEBUG_INFORMATION64(C.Structure):
     _fields_ = [
-        ("SectionHandleClient", c.c_uint64),
-        ("ViewBaseClient", c.c_uint64),
-        ("ViewBaseTarget", c.c_uint64),
-        ("ViewBaseDelta", c.c_uint64),
-        ("EventPairClient", c.c_uint64),
-        ("EventPairTarget", c.c_uint64),
-        ("TargetProcessId", c.c_uint64),
-        ("TargetThreadHandle", c.c_uint64),
+        ("SectionHandleClient", C.c_uint64),
+        ("ViewBaseClient", C.c_uint64),
+        ("ViewBaseTarget", C.c_uint64),
+        ("ViewBaseDelta", C.c_uint64),
+        ("EventPairClient", C.c_uint64),
+        ("EventPairTarget", C.c_uint64),
+        ("TargetProcessId", C.c_uint64),
+        ("TargetThreadHandle", C.c_uint64),
         ("Flags", C.c_ulong),
-        ("OffsetFree", c.c_uint64),
-        ("CommitSize", c.c_uint64),
-        ("ViewSize", c.c_uint64),
-        ("ViewBaseClientEx", c.c_uint64),
-        ("Backtraces", c.c_uint64),
-        ("Heaps", c.c_uint64),
-        ("Locks", c.c_uint64),
-        ("SpecificHeap", c.c_uint64),
-        ("TargetProcessHandle", c.c_uint64),
-        ("VerifierOptions", c.c_uint64),
-        ("ProcessHeap", c.c_uint64),
-        ("CriticalSectionHandle", c.c_uint64),
-        ("CriticalSectionOwnerThread", c.c_uint64),
-        ("Reserved", c.c_uint64 * 4),
+        ("OffsetFree", C.c_uint64),
+        ("CommitSize", C.c_uint64),
+        ("ViewSize", C.c_uint64),
+        ("ViewBaseClientEx", C.c_uint64),
+        ("Backtraces", C.c_uint64),
+        ("Heaps", C.c_uint64),
+        ("Locks", C.c_uint64),
+        ("SpecificHeap", C.c_uint64),
+        ("TargetProcessHandle", C.c_uint64),
+        ("VerifierOptions", C.c_uint64),
+        ("ProcessHeap", C.c_uint64),
+        ("CriticalSectionHandle", C.c_uint64),
+        ("CriticalSectionOwnerThread", C.c_uint64),
+        ("Reserved", C.c_uint64 * 4),
     ]
     
-def newDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: long, em):
+def newDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: int, em):
 
     # Default: 4MB (0x400 * 4096)
     PAGE_SIZE = 0x1000
@@ -339,7 +333,7 @@ def newDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, cal
         debug_info.CriticalSectionOwnerThread = 0
     return debug_info, buffer_addr
 
-def writeDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: long, em)
+def writeDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: int, em):
     debug_info, buffer_addr = newDebugInformation(uc, eip, esp, export_dict, callAddr, requested_size, em)
     uc.mem_write(buffer_addr, bytes(debug_info))
     return debug_info, buffer_addr

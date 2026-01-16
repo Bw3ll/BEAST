@@ -234,6 +234,23 @@ class CustomWinAPIs():
 
     ###########################################################
 
+    def NTSetInformationThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'THREADINFOCLASS', 'PVOID', 'ULONG']
+            pNames = ['ThreadHandle', 'ThreadInformationClass','ThreadInformation','ThreadInformationLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            retVal = 0
+            retValStr = 'STATUS_SUCCESS'
+            regWriteEax(uc,em,retVal)
+            logged_calls = ("NTSetInformationThread", hex(callAddr), hex(retVal), 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e)
+            print(traceback.format_exc())
+
+
+
     def CsrGetProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = []

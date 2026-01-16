@@ -2,6 +2,7 @@ from struct import pack, unpack
 import ctypes
 import os
 import pefile
+from .DLLs.emu_helpers.structures import *
 from pathlib import Path
 import json
 from .helper.moduleHelpers import *
@@ -59,7 +60,7 @@ class Win32Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x11017000
-        self.procheap_addr = peb_addr + 0x18
+        self.procheap_addr = 0x11017018
         self.tib_addr = 0x00000000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
@@ -70,7 +71,7 @@ class Win64Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x1101c000
-        self.procheap_addr = peb_addr + 0x30
+        self.procheap_addr = 0x1101c030
         self.tib_addr = 0x00000000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
@@ -228,12 +229,12 @@ def allocateWinStructs32(mu, mods):
         mu.mem_write(wa.peb_addr + 0xac, pack("<i", int(osBuild)))
 
     #Add NtGlobalFlags
-    mu.mem_write(wa.peb_addr+0x68, pack("<I", 0x00000000))
+    mu.mem_write(wa.peb_addr+0x68, pack("<I", 0x00000001))
 
     #procheap_addr holds a pointer to a HEAP structure
-    heapAddr = 0x00500000
-    writeHeap(mu, heapAddr, 32)
-    mu.mem_write(wa.procheap_addr, pack("<I", heapAddr))
+    # heapAddr = 0x00500000
+    # writeHeap(mu, heapAddr, 32)
+    # mu.mem_write(wa.procheap_addr, pack("<I", heapAddr))
 
     dlls_obj = []
 
@@ -293,12 +294,12 @@ def allocateWinStructs64(mu, mods):
         mu.mem_write(wa.peb_addr + 0x120, pack("<I", int(osBuild)))
 
     #Add NtGlobalFlags
-    mu.mem_write(wa.peb_addr+0xBC, pack("<I", int(0)))
+    mu.mem_write(wa.peb_addr+0xBC, pack("<I", int(1)))
 
     #Add heapflags
     heapAddr = 0x00500000
-    writeHeap(mu, heapAddr, 64)
-    mu.mem_write(wa.procheap_addr, pack("<Q", heapAddr))
+    # writeHeap(mu, heapAddr, 64)
+    # mu.mem_write(wa.procheap_addr, pack("<Q", heapAddr))
 
 
     dlls_obj = []
