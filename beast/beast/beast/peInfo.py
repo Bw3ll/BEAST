@@ -3094,9 +3094,6 @@ def disasmInteractive(mu, start_va, is64=False, page_lines=35, scan_min=0x400):
 		except Exception:
 			print("[disasm] bad address; try e.g. 0x401000 or +0x20")
 
-
-
-
 def findEmuStart(genPeInfo1, peDict, verbose=True):
 	"""
 	Pick the emulation start address

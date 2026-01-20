@@ -229,7 +229,8 @@ def allocateWinStructs32(mu, mods):
         mu.mem_write(wa.peb_addr + 0xac, pack("<i", int(osBuild)))
 
     #Add NtGlobalFlags
-    mu.mem_write(wa.peb_addr+0x68, pack("<I", 0x00000001))
+    mu.mem_write(wa.peb_addr+0x68, pack("<I", 0x00000000))
+
 
     #procheap_addr holds a pointer to a HEAP structure
     # heapAddr = 0x00500000
