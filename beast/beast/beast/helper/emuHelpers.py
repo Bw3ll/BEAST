@@ -299,15 +299,7 @@ def read_unicode(uc, address):
     return ret
 
 ########################### AW: Under Construction ##############################################
-def _allocate_memory(self, uc: Uc, em, size: int):
-    """Allocate memory for debug buffer"""
-    for test_addr in range(0x20000000, 0x30000000, 0x10000):
-        try:
-            uc.mem_map(test_addr, size)
-            return test_addr
-        except:
-            continue
-    return 0
+
     
 def _create_heap_info(self, uc: Uc, em, base_addr: int, offset: int, max_size: int):
     """Create mock heap information - mimics what Windows returns"""
