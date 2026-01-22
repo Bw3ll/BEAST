@@ -30,6 +30,11 @@ class emulationSimulationValues:
         self.drive_letter = "C:"
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
         self.RAM = 0x7A1200
+        self.debuggers = []
+        self.numDebuggers = 0
+
+        # Values for anti-debugging
+
 
     def getNextPID(self, pid: int = 0):
         if pid == 0:
@@ -103,7 +108,7 @@ usedParentPIDs = set()
 
 
 class Process_Info:
-    def __init__(self, name: str, processID=None, threadID: int=None, parentProcessID: int=None, path=None, permissions=None):
+    def __init__(self, name: str, processID=None, threadID: int=None, parentProcessID: int=None, path=None, permissions=None, debugged=False, debugger=-1):
 
         if name == None:
             self.name="UnknownProcess"
@@ -112,7 +117,8 @@ class Process_Info:
         self.processID = processID
         self.threadID = threadID
         self.parentProcessID = parentProcessID
-
+        self.debugged = debugged
+        self.debugger = debugger
         self.path = 'c:/temp/' #future implementation
         self.permissions = '' #future implementation
         # emuSimVals.processTable[self.pID] = self
@@ -122,6 +128,20 @@ class Process_Info:
 
     def setThreadID(self, threadID: int):
         self.threadID = threadID
+
+    def setDebugState(self, debugState: bool, debuggerID: int):
+        if isinstance(debugState, bool):
+            self.debugged = debugState
+            if isinstance(debuggerID, int):
+                self.debugger = debuggerID
+            else:
+                return -1
+            return 0
+        else:
+            return -1
+
+    def getDebugState(self):
+        return self.debugged, self.debugger
 
     def getPPID(self):
         return self.parentProcessID
@@ -134,6 +154,7 @@ class Process_Info:
         info['parentProcessID'] = self.parentProcessID
         info['path'] = self.path
         info['permissions'] = self.permissions
+        info['debugged'] = self.debugged
         return info
 
 emuSimVals.setCurrentProcess(0x24,0x109)  ## this is the current process
