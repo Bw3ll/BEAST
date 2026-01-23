@@ -202,7 +202,6 @@ def giveOsMajorMinorVersions():
 def allocateWinStructs32(mu, mods):
     print ("allocateWinStructs32")
     wa = Win32Addresses()
-    clearDebugRegs()
     # Put location of PEB at FS:30 and FS:18
     mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
     mu.mem_write(wa.tib_addr+0x18, pack("<I", wa.peb_addr))
@@ -271,7 +270,6 @@ def allocateWinStructs32(mu, mods):
 #Alex note to self this is where you can edit the PEB
 def allocateWinStructs64(mu, mods):
     wa = Win64Addresses()
-    clearDebugRegs()
     # Put location of PEB at GS:60
     mu.mem_write(wa.tib_addr+0x60, pack("<Q", wa.peb_addr))
 

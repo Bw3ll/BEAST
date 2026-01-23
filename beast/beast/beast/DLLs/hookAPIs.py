@@ -104,6 +104,8 @@ class CustomWinAPIs():
         );
         """
         try:
+            print("RtlQueryProcessDebugInformation start")
+            input()
             pTypes = ['ULONG', 'ULONG', 'PRTL_DEBUG_INFORMATION']
             pNames = ['ProcessId', 'DebugInfoClassMask', 'DebugBuffer']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -178,6 +180,7 @@ class CustomWinAPIs():
         except Exception as e:
             print(f"Error in RtlQueryProcessDebugInformation: {e}")
             print(traceback.format_exc())
+            input()
             retVal = 0xC0000001
             regWriteEax(uc, em, retVal)
             logged_calls = ("RtlQueryProcessDebugInformation", hex(callAddr), 

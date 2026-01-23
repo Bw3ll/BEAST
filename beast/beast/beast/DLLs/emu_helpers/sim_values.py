@@ -36,7 +36,7 @@ class emulationSimulationValues:
         # Values for anti-debugging
 
         #Methods to initialize
-        setCurrentProcess(self.currentProcess, self.currentThread)
+        self.setCurrentProcess(self.currentProcess, self.currentThread)
 
 
     def getNextPID(self, pid: int = 0):
@@ -114,15 +114,11 @@ class emulationSimulationValues:
         # print ("getProcessCurrentID")
         # return self.
 
-emuSimVals = emulationSimulationValues()
-
-nextProcessID = 0x400      # starting PID; pick whatever base you like
-usedThreadIDs = set()
-usedParentPIDs = set()
 
 
+#2688 is id of explorer.exe
 class Process_Info:
-    def __init__(self, name: str, processID=None, threadID: int=None, parentProcessID: int=None, path=None, permissions=None, debugged=False, debugger=-1):
+    def __init__(self, name: str, processID=None, threadID: int=None, parentProcessID: int=2688, path=None, permissions=None, debugged=False, debugger=-1):
 
         if name == None:
             self.name="UnknownProcess"
@@ -173,6 +169,13 @@ class Process_Info:
         info['permissions'] = self.permissions
         info['debugged'] = self.debugged
         return info
+
+
+emuSimVals = emulationSimulationValues()
+
+nextProcessID = 0x400      # starting PID; pick whatever base you like
+usedThreadIDs = set()
+usedParentPIDs = set()
 
 emuSimVals.setCurrentProcess(0x24,0x109)  ## this is the current process
 print ("FROM sim_values:      current process",  hex(emuSimVals.nameProcessDict["current"].processID))
