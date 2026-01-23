@@ -1619,6 +1619,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print (e,traceback.format_exc())
+            
     def GetCurrentProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         print ("GetCurrentProcess")
         pTypes=  []
@@ -10597,7 +10598,7 @@ class CustomWinAPIs():
         pNames = ['hProcess', 'pbDebuggerPresent']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         try: 
-            pid = emuSimVals.currentProcess
+            pid = emuSimVals.currentProcess # need to change this to use the handle (AW TODO)
             process = emuSimVals.getProcessByPid(pid)
             debugged, debugger = process.getDebugState()
         except:
@@ -10607,19 +10608,19 @@ class CustomWinAPIs():
         if debugged:
             try:
                 uc.mem_write(pVals[1], pack('<?',1))
-                retVal = 0
+                retVal = 1
                 retValStr = 'Success'
             except:
-                retVal = 87
+                retVal = 0
                 emuSimVals.lastErrorCode = 87 #error for invalid pointers
                 retValStr = 'Failed to access variable'
         else:
             try:
                 uc.mem_write(pVals[1], pack('<?',0))
-                retVal = 0
+                retVal = 1
                 retValStr = 'Success'
             except:
-                retVal = 87
+                retVal = 0
                 emuSimVals.lastErrorCode = 87 #error for invalid pointers
                 retValStr = 'Failed to access variable'
 
