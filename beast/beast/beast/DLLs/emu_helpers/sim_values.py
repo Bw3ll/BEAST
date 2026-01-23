@@ -35,6 +35,9 @@ class emulationSimulationValues:
 
         # Values for anti-debugging
 
+        #Methods to initialize
+        setCurrentProcess(self.currentProcess, self.currentThread)
+
 
     def getNextPID(self, pid: int = 0):
         if pid == 0:
@@ -45,6 +48,13 @@ class emulationSimulationValues:
         self.processIDs.append(id)
         return id
 
+
+    def getProcessList(self):
+        proclist = []
+        for process in self.pIDProcessDict.values():
+            proclist.append(process)
+        return proclist
+
     def getNextTID(self, tid: int = 0):
         if tid == 0:
             id = self.nextThreadID
@@ -54,7 +64,7 @@ class emulationSimulationValues:
         self.threadIDs.append(id)
         return id
 
-    def setCurrentProcess(self, processID: int = None, threadID: int = None, parentProcessID: int = None):
+    def setCurrentProcess(self, processID: int = None, threadID: int = None, parentProcessID: int = None, path=None, permissions=None, debugged=False, debugger=-1):
         name="current"
         if processID is None:
             processID = self.getNextPID()
@@ -62,10 +72,13 @@ class emulationSimulationValues:
             threadID = self.getNextTID()
         self.currentProcess=processID
         self.currentThread=threadID
-        newProcess = Process_Info(name, processID, threadID, parentProcessID)
-        self.pIDProcessDict[processID] = newProcess
-        self.nameProcessDict[name] = newProcess
+        if processID not in self.processIDs:
+            newProcess = Process_Info(name, processID, threadID, parentProcessID, path, permissions, debugged, debugger)
+            self.pIDProcessDict[processID] = newProcess
+            self.nameProcessDict[name] = newProcess
+            self.processIDs.append(processID)
 
+    #AW TODO: let's try and update these process methods once testing apis is done
     def addNewProcess(self, name: str, processID: int = None, threadID: int = None, parentProcessID: int = None):
         if processID is None:
             processID = self.getNextPID()
@@ -75,6 +88,7 @@ class emulationSimulationValues:
         newProcess = Process_Info(name, processID, threadID, parentProcessID)
         self.pIDProcessDict[processID] = newProcess
         self.nameProcessDict[name] = newProcess
+        self.processIDs.append(processID)
 
     def getProcessByPid(self, index: int):
         return self.pIDProcessDict[index]
@@ -145,6 +159,9 @@ class Process_Info:
 
     def getPPID(self):
         return self.parentProcessID
+
+    def getName(self):
+        return self.name
 
     def getProcessInfo(self):
         info = {}
