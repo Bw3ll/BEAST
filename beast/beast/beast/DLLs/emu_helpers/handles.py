@@ -548,7 +548,7 @@ def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 
 class Handle:
     nextValue = 0x24  # Start of Handle IDs
 
-    def __init__(self, type: HandleType, data=None, name='', handleValue=0,path=None, aliasOf=None):
+    def __init__(self, type: HandleType, data=None, name='', handleValue=0,path=None, aliasOf=None, target=None):
         if handleValue == 0:
             # Generate Handle Value
             handleValue = Handle.nextValue
@@ -558,11 +558,20 @@ class Handle:
         self.name = name
         if self.name=="":
             self.name="pe.exe"
-        self.data = data
+        self.data = data 
         self.path = path
         if self.path==None:
             self.path="C:\\Users\\Public\\Downloads\\"+self.name
         self.aliasOf = aliasOf
+        self.owner = emuSimVals.currentProcess
+        if target == None:
+            if type == HandleType.Process:
+                self.target = self.owner 
+            else:
+                self.target = target
+        else:
+            self.target = target
+
         HandlesDict.update({self.value: self})
 
 # Cached process‑wide state

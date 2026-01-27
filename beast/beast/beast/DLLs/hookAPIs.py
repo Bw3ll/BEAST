@@ -1619,7 +1619,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print (e,traceback.format_exc())
-            
+
     def GetCurrentProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         print ("GetCurrentProcess")
         pTypes=  []
@@ -10598,7 +10598,7 @@ class CustomWinAPIs():
         pNames = ['hProcess', 'pbDebuggerPresent']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         try: 
-            pid = emuSimVals.currentProcess # need to change this to use the handle (AW TODO)
+            pid = emuSimVals.currentProcess # need to change this to use the handle (AW TODO)... handle -1 is current process pseudohandle
             process = emuSimVals.getProcessByPid(pid)
             debugged, debugger = process.getDebugState()
         except:
