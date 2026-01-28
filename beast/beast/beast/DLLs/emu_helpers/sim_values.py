@@ -48,6 +48,8 @@ class emulationSimulationValues:
         self.processIDs.append(id)
         return id
 
+    def doesProcessExist(self, pid: int):
+        return pid in self.pIDProcessDict
 
     def getProcessList(self):
         proclist = []

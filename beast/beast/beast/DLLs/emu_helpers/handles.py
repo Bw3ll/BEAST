@@ -547,7 +547,7 @@ def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 
 
 class Handle:
     nextValue = 0x24  # Start of Handle IDs
-
+    #Alex recommendation: add handling for exclusivity eventually...
     def __init__(self, type: HandleType, data=None, name='', handleValue=0,path=None, aliasOf=None, target=None):
         if handleValue == 0:
             # Generate Handle Value
@@ -573,6 +573,23 @@ class Handle:
             self.target = target
 
         HandlesDict.update({self.value: self})
+
+    def setOwner(self, processID: int):
+        exists = emuSimVals.doesProcessExist(processID)
+        if exists:
+            self.owner = processID
+            return 0
+        else:
+            return -1 
+
+    def setTarget(self, processID: int):
+        exists = emuSimVals.doesProcessExist(processID)
+        if exists:
+            self.target = processID
+            return 0
+        else:
+            return -1 
+
 
 # Cached process‑wide state
 _CMDLINE_TEXT   = None
