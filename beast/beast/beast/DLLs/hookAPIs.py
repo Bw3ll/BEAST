@@ -10594,43 +10594,47 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CheckRemoteDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'PBOOL']
-        pNames = ['hProcess', 'pbDebuggerPresent']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        try: 
-            pid = emuSimVals.currentProcess # need to change this to use the handle (AW TODO)... handle -1 is current process pseudohandle
-            process = emuSimVals.getProcessByPid(pid)
-            debugged, debugger = process.getDebugState()
-        except:
-            debugged = False
-            print("Could not find process by ID")
-
-        if debugged:
-            try:
-                uc.mem_write(pVals[1], pack('<?',1))
-                retVal = 1
-                retValStr = 'Success'
+        try:
+            pTypes = ['HANDLE', 'PBOOL']
+            pNames = ['hProcess', 'pbDebuggerPresent']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            try: 
+                pid = emuSimVals.currentProcess # need to change this to use the handle (AW TODO)... handle -1 is current process
+                process = emuSimVals.getProcessByPid(pid)
+                debugged, debugger = process.getDebugState()
             except:
-                retVal = 0
-                emuSimVals.lastErrorCode = 87 #error for invalid pointers
-                retValStr = 'Failed to access variable'
-        else:
-            try:
-                uc.mem_write(pVals[1], pack('<?',0))
-                retVal = 1
-                retValStr = 'Success'
-            except:
-                retVal = 0
-                emuSimVals.lastErrorCode = 87 #error for invalid pointers
-                retValStr = 'Failed to access variable'
+                debugged = False
+                print("Could not find process by ID")
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            if debugged:
+                try:
+                    uc.mem_write(pVals[1], pack('<?',1))
+                    retVal = 1
+                    retValStr = '0x1 (Success)'
+                except:
+                    retVal = 0
+                    emuSimVals.lastErrorCode = 87 #error for invalid pointers
+                    retValStr = '0x0 (Failed to access variable)'
+            else:
+                try:
+                    uc.mem_write(pVals[1], pack('<?',0))
+                    retVal = 1
+                    retValStr = "0x1 (Success)"
+                except:
+                    retVal = 0
+                    emuSimVals.lastErrorCode = 87 #error for invalid pointers
+                    retValStr = '0x0 (Failed to access variable)'
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
         
-        regWriteEax(uc,em,retVal)
+            regWriteEax(uc,em,retVal)
 
-        logged_calls = ("CheckRemoteDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls = ("CheckRemoteDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e)
+            print(traceback.format_exc())
 
     def SetClipboardData(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['UINT', 'HANDLE'] 

@@ -1,6 +1,8 @@
 #include <windows.h>
 #include <stdio.h>
 
+# cl /Fe:test_checkremotedebugger.exe test_checkremotedebugger.cpp /link user32.lib kernel32.lib
+
 int main() {
     printf("=== CheckRemoteDebuggerPresent Test ===\n\n");
     

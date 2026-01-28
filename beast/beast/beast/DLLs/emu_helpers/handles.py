@@ -2,7 +2,7 @@ from enum import Enum, auto
 import traceback
 import os
 import beast.beast.state as st
-from beast.beast.DLLs.emu_helpers.heap import HeapsDict, Heap   # adjust import to your layout
+from beast.beast.DLLs.emu_helpers.heap import HeapsDict, Heap, emuSimVals   # adjust import to your layout
 
 # from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals  # already used by Heap
 
