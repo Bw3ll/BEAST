@@ -95,6 +95,49 @@ class CustomWinAPIs():
                           'PRTL_DEBUG_INFORMATION', [], pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    #Alex Wood suggested improvements: consider possible points of failure. some complicated privilege
+    #stuff is hidden in the underlying logic here, the debugging process might need SE_DEBUG_NAME privilege for example
+    def DebugActiveProcess(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        try:
+            pTypes = ['DWORD']
+            pNames = ['dwProcessId']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            process = getProcessByPid(pVals[0])
+            process.setDebugState(True,emuSimVals.currentProcess)
+            retVal = 1
+            retValStr = hex(retVal)
+            logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except:
+            retVal = 0
+            retValStr = hex(retVal) + " (Failed)"
+            logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+        def DebugActiveProcessStop(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        try:
+            pTypes = ['DWORD']
+            pNames = ['dwProcessId']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            process = getProcessByPid(pVals[0])
+            process.setDebugState(False, -1)
+            retVal = 1
+            retValStr = hex(retVal)
+            logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except:
+            retVal = 0
+            retValStr = hex(retVal) + " (Failed)"
+            logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+
     def RtlQueryProcessDebugInformation(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
         """
         NTSTATUS RtlQueryProcessDebugInformation(

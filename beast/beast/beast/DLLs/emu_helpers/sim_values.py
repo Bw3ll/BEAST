@@ -145,14 +145,12 @@ class Process_Info:
         self.threadID = threadID
 
     def setDebugState(self, debugState: bool, debuggerID: int):
-        if isinstance(debugState, bool):
+        try:
             self.debugged = debugState
-            if isinstance(debuggerID, int):
+            if debugState:
                 self.debugger = debuggerID
-            else:
-                return -1
             return 0
-        else:
+        except:
             return -1
 
     def getDebugState(self):
