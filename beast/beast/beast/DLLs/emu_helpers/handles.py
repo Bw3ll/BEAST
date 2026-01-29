@@ -619,7 +619,7 @@ class Handle:
     def setOwner(self, processID: int, exclusive:bool):
         exists = emuSimVals.doesProcessIDExist(processID)
         if exists:
-            if self.owner && exclusive:
+            if self.owner and exclusive:
                 self.owner = []
             self.owner.append(processID)
             return 0

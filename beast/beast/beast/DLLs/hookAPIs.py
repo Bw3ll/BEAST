@@ -118,23 +118,23 @@ class CustomWinAPIs():
 
 
         def DebugActiveProcessStop(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
-        try:
-            pTypes = ['DWORD']
-            pNames = ['dwProcessId']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            process = getProcessByPid(pVals[0])
-            process.setDebugState(False, -1)
-            retVal = 1
-            retValStr = hex(retVal)
-            logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
+            try:
+                pTypes = ['DWORD']
+                pNames = ['dwProcessId']
+                pVals = makeArgVals(uc, em, esp, len(pTypes))
+                process = getProcessByPid(pVals[0])
+                process.setDebugState(False, -1)
+                retVal = 1
+                retValStr = hex(retVal)
+                logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
                           'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except:
-            retVal = 0
-            retValStr = hex(retVal) + " (Failed)"
-            logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            except:
+                retVal = 0
+                retValStr = hex(retVal) + " (Failed)"
+                logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
                           'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
 

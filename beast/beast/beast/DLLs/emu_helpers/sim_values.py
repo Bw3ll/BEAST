@@ -51,7 +51,7 @@ class emulationSimulationValues:
     def doesProcessIDExist(self, pid: int):
         return pid in self.pIDProcessDict
 
-    def doesProcessNameExist(self, name:string):
+    def doesProcessNameExist(self, name:str):
         return name in self.nameProcessDict
 
     def getProcessList(self):
