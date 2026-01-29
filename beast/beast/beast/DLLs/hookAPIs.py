@@ -759,12 +759,28 @@ class CustomWinAPIs():
         logged_calls = ("CreateFileA", hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
+    #Alex Wood- needs testing
     def CreateFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwbeastode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
         pTypes=['LPCWSTR', 'DWORD', 'DWORD', 'LPSECURITY_ATTRIBUTES', 'DWORD', 'DWORD', 'HANDLE']
         pNames= ["lpFileName", "dwDesiredAccess", "dwbeastode","lpSecurityAttributes", "dwCreationDistribution","dwFlagsAndAttributes", "hTemplateFile"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         
+        filename = pVals[0].split('\\')[-1]
+        exists = emuSimVals.doesProcessNameExist(name)
+        if exists:
+            process = getProcessByName(name)
+            debugged, debugger = process.getDebugState()
+            if debugged:
+                retVal = -1
+                retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
+                regWriteEax(uc,em,retVal)
+                print("Failed to access file with CreateFileW due to attached debugger")
+                emuSimVals.lastErrorCode = 32 #ERROR_SHARING_VIOLATION
+                logged_calls = ("CreateFileW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
         handle = Handle(HandleType.CreateFileW)
 
         pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.File.DesiredAccess)
@@ -789,9 +805,6 @@ class CustomWinAPIs():
         path_list.append(handle.name)
         art.path_artifacts.append('\\'.join(path_list))
         art.file_artifacts.append(handle.name)
-
-
-
 
         retVal = handle.value
         retValStr = hex(retVal)

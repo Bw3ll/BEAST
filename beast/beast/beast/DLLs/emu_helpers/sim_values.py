@@ -48,8 +48,11 @@ class emulationSimulationValues:
         self.processIDs.append(id)
         return id
 
-    def doesProcessExist(self, pid: int):
+    def doesProcessIDExist(self, pid: int):
         return pid in self.pIDProcessDict
+
+    def doesProcessNameExist(self, name:string):
+        return name in self.nameProcessDict
 
     def getProcessList(self):
         proclist = []
@@ -98,8 +101,8 @@ class emulationSimulationValues:
     def getProcessByName(self, name:str):
         return self.nameProcessDict[name]
     def getProcessIDByName(self, name:str):
-        curP= self.nameProcessDict[name]
-        pid=curP.processID
+        currProc= self.nameProcessDict[name]
+        pid=currProc.processID
         return pid
     def getProcessCurrentProcessId(self):
         curP= self.pIDProcessDict[self.currentProcess]

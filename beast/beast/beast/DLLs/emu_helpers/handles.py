@@ -547,8 +547,7 @@ def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 
 
 class Handle:
     nextValue = 0x24  # Start of Handle IDs
-    #Alex recommendation: add handling for exclusivity eventually...
-    def __init__(self, type: HandleType, data=None, name='', handleValue=0,path=None, aliasOf=None, target=None):
+    def __init__(self, type: HandleType, data=None, name='', handleValue=0,path=None, aliasOf=None, target=None, exclusive=False):
         if handleValue == 0:
             # Generate Handle Value
             handleValue = Handle.nextValue
@@ -563,10 +562,14 @@ class Handle:
         if self.path==None:
             self.path="C:\\Users\\Public\\Downloads\\"+self.name
         self.aliasOf = aliasOf
-        self.owner = emuSimVals.currentProcess
+        self.exclusive = exclusive
+        self.owners = []
+        
+        self.owners.append(emuSimVals.currentProcess)
+        
         if target == None:
             if type == HandleType.Process:
-                self.target = self.owner 
+                self.target = emuSimVals.currentProcess 
             else:
                 self.target = target
         else:
@@ -574,16 +577,57 @@ class Handle:
 
         HandlesDict.update({self.value: self})
 
-    def setOwner(self, processID: int):
-        exists = emuSimVals.doesProcessExist(processID)
+    def relinquishHandle(self, processID=None) -> bool:
+        """
+        Remove a process from owners. If no processID given, uses current process.
+        Returns True on success, False on failure.
+        """
+        if processID is None:
+            processID = emuSimVals.currentProcess
+        
+        if processID in self.owners:
+            self.owners.remove(processID)
+            
+            if not self.owners and self.value in HandlesDict:
+                del HandlesDict[self.value]
+            
+            return True
+        else:
+            print(f"Cannot relinquish handle - process {processID} does not own it")
+            return False
+
+    def relinquishHandle(self, processID=None):
+        if processID is None:
+            processID = emuSimVals.currentProcess
+        
+        if processID in self.owners:
+            self.owners.remove(processID)
+            
+            if not self.owners and self.value in HandlesDict:
+                del HandlesDict[self.value]
+            
+            return True
+        else:
+            print(f"Cannot relinquish handle - process {processID} does not own it")
+            return False
+
+    def forceHandleRelease(self):
+        self.owners = []
+        if self.value in HandlesDict:
+            del HandlesDict[self.value]
+
+    def setOwner(self, processID: int, exclusive:bool):
+        exists = emuSimVals.doesProcessIDExist(processID)
         if exists:
-            self.owner = processID
+            if self.owner && exclusive:
+                self.owner = []
+            self.owner.append(processID)
             return 0
         else:
             return -1 
 
-    def setTarget(self, processID: int):
-        exists = emuSimVals.doesProcessExist(processID)
+    def setTargetProcess(self, processID: int):
+        exists = emuSimVals.doesProcessIDExist(processID)
         if exists:
             self.target = processID
             return 0
