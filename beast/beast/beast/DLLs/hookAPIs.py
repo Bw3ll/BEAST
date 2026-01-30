@@ -15465,12 +15465,16 @@ class CustomWinAPIs():
 
             try:
                 # The buffer gets written to during the function call, but save the obj too to get its length
-                memory = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
+                #processorInfo = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
+                length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
+                #processorInfo.writeToMemory(uc, buffer)
+                #uc.mem_write(buffer, pack(f'<{len(processorInfo)}s', processorInfo))
+                ##uc.mem_write(buffer, pack('<s', processorInfo))
                 #uc.mem_write(buffer, pack(f'<{len(memory)}s', memory))
-                uc.mem_write(returnedLength, pack('<Q', len(memory)))
+                uc.mem_write(returnedLength, pack('<Q', length))
                 #TODO: Figure out why Pvals seem flip flopped and debugging skips out at line 14736
-            except:
-                pass
+            except Exception as e:
+                print("Error: ", e, traceback.format_exc())
 
             # This is the ReturnedLength
             #pVals[1] = len(pVals[0])
