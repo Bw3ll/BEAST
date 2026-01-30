@@ -5237,12 +5237,21 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
         Relationship: INT  # LOGICAL_PROCESSOR_RELATIONSHIP type, which is an enum
         #DummyUnionName: DUMMYUNIONNAME
 
+        def writeToMemory(self, uc: Uc, address: int):
+            #uc.mem_write(address, bytes(self))
+            attributes = vars(self)
+            # for prop in attributes.items():
+            #     print("CURRENT ATTRIBUTE IS: " + str(prop))
+            #     #uc.mem_write(address, pack('<', prop))
+            return
+
         def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            #self.ProcessorMask = ULONG_PTR_32BIT(hex(count))
             self.ProcessorMask = ULONG_PTR_32BIT(count)
-            uc.mem_write(address, pack('<I', self.ProcessorMask))
             # objLength will be added to with each variable to track the size of the overall object as it is formed
             objLength = sizeof(ctypes.c_uint32(count))
 
+            uc.mem_write(address, pack('<I', self.ProcessorMask))
             self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
             if (dummyType == 0):  # RelationProcessorCore
                 self.DummyUnionName = ProcessorCore
@@ -5338,8 +5347,13 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
         ProcessorMask: ULONG_PTR_64BIT
         Relationship: INT  # LOGICAL_PROCESSOR_RELATIONSHIP type, which is an enum
 
-        # DummyUnionName: DUMMYUNIONNAME
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
 
+        def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            self.ProcessorMask = hex(count)
+            self.Relationship = dummyType   # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if(dummyType == 0):     # RelationProcessorCore
         def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
             # self.ProcessorMask = hex(count)
             self.ProcessorMask = ULONG_PTR_64BIT(count)
