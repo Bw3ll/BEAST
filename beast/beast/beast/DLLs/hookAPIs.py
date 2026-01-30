@@ -9792,8 +9792,8 @@ class CustomWinAPIs():
         logged_calls= ("GetPhysicallyInstalledSystemMemory", hex(callAddr), (retValStr), 'BOOLEAN', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-     def GetModuleHandleA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['LPCSTR'] 
+    def GetModuleHandleA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes =['LPCSTR']
         pNames = ['lpModuleName']
 
         # Expand Possibly Make Function Similary to Load Library Research First
@@ -9812,7 +9812,7 @@ class CustomWinAPIs():
 
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
-       
+
         logged_calls= ("GetModuleHandleA", hex(callAddr), (retValStr), 'HMODULE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -14690,6 +14690,72 @@ class CustomWinAPIs():
     
         logged_calls= ("InitAtomTable", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def FindWindowA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR', 'LPCSTR']
+            pNames = ['lpClassName', 'lpWindowName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            retValStr = "NULL"
+            retVal = 0
+
+            uc.reg_write(UC_X86_REG_EAX, retVal)
+
+            logged_calls= ("FindWindowA", hex(callAddr), (retValStr), 'HWND', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e, traceback.format_exc())
+
+    def FindWindowW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCWSTR', 'LPCWSTR']
+            pNames = ['lpClassName', 'lpWindowName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            retValStr = "NULL"
+            retVal = 0
+
+            uc.reg_write(UC_X86_REG_EAX, retVal)
+
+            logged_calls = ("FindWindowW", hex(callAddr), (retValStr), 'HWND', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e, traceback.format_exc())
+
+    def FindWindowExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # TODO: Figure out why this API does not seem to get tripped using the current testing program
+        try:
+            pTypes = ['HWND', 'HWND', 'LPCSTR', 'LPCSTR']
+            pNames = ['hWndParent', 'hWndChildAfter', 'lpszClass', 'lpszWindow']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            retValStr = "NULL"
+            retVal = 0
+
+            uc.reg_write(UC_X86_REG_EAX, retVal)
+
+            logged_calls = ("FindWindowExA", hex(callAddr), (retValStr), 'HWND', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e, traceback.format_exc())
+
+    def FindWindowExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HWND', 'HWND', 'LPCWSTR', 'LPCWSTR']
+            pNames = ['hWndParent', 'hWndChildAfter', 'lpszClass', 'lpszWindow']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            retValStr = "NULL"
+            retVal = 0
+
+            uc.reg_write(UC_X86_REG_EAX, retVal)
+
+            logged_calls = ("FindWindowExW", hex(callAddr), (retValStr), 'HWND', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e, traceback.format_exc())
 
 
     # Place Other Function Above Here
