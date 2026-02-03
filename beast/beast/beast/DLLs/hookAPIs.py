@@ -103,7 +103,7 @@ class CustomWinAPIs():
             pNames = ['dwProcessId']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             process = getProcessByPid(pVals[0])
-            process.setDebugState(True,emuSimVals.currentProcess)
+            process.setDebugState(True,emuSimVals.getCurrentProcessId())
             retVal = 1
             retValStr = hex(retVal)
             logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
@@ -320,7 +320,7 @@ class CustomWinAPIs():
         pNames = ['lpOutputString']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         try: 
-            pid = emuSimVals.currentProcess
+            pid = emuSimVals.getCurrentProcessId()
             process = emuSimVals.getProcessByPid(pid)
             debugged, debugger = process.getDebugState()
         except:
@@ -345,7 +345,7 @@ class CustomWinAPIs():
         pNames = ['lpOutputString']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         try: 
-            pid = emuSimVals.currentProcess
+            pid = emuSimVals.getCurrentProcessId()
             process = emuSimVals.getProcessByPid(pid)
             debugged, debugger = process.getDebugState()
         except:
@@ -767,10 +767,24 @@ class CustomWinAPIs():
 
     def CreateFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["LPCSTR", "DWORD", "DWORD", "LPSECURITY_ATTRIBUTES", "DWORD", "DWORD", "HANDLE"]
-        pNames = ["lpFileName", "dwDesiredAccess", "dwbeastode", "lpSecurityAttributes", "dwCreationDistribution", "dwFlagsAndAttributes", "hTemplateFile"]
+        pNames = ["lpFileName", "dwDesiredAccess", "dwShareMode", "lpSecurityAttributes", "dwCreationDistribution", "dwFlagsAndAttributes", "hTemplateFile"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
         
+        filename = pVals[0]
+        exists = emuSimVals.doesProcessNameExist(name)
+        if exists:
+            input()
+            process = getProcessByName(name)
+            debugged, debugger = process.getDebugState()
+            if debugged:
+                retVal = -1
+                retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
+                regWriteEax(uc,em,retVal)
+                print("Failed to access file with CreateFileA due to attached debugger")
+                emuSimVals.lastErrorCode = 32 #ERROR_SHARING_VIOLATION
+                logged_calls = ("CreateFileW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
         handle = Handle(HandleType.CreateFileA)
 
         pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.File.DesiredAccess)
@@ -807,10 +821,10 @@ class CustomWinAPIs():
     def CreateFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwbeastode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
         pTypes=['LPCWSTR', 'DWORD', 'DWORD', 'LPSECURITY_ATTRIBUTES', 'DWORD', 'DWORD', 'HANDLE']
-        pNames= ["lpFileName", "dwDesiredAccess", "dwbeastode","lpSecurityAttributes", "dwCreationDistribution","dwFlagsAndAttributes", "hTemplateFile"]
+        pNames= ["lpFileName", "dwDesiredAccess", "dwShareMode","lpSecurityAttributes", "dwCreationDistribution","dwFlagsAndAttributes", "hTemplateFile"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         
-        filename = pVals[0].split('\\')[-1]
+        filename = pVals[0]
         exists = emuSimVals.doesProcessNameExist(name)
         if exists:
             process = getProcessByName(name)
@@ -1696,7 +1710,7 @@ class CustomWinAPIs():
             pTypes=  []
             pNames= []
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            pid=emuSimVals.getProcessCurrentProcessId()
+            pid=emuSimVals.getCurrentProcessId()
             retVal=pid
             regWriteEax(uc,em,retVal)             
             retValStr=hex(pid)
@@ -2757,6 +2771,14 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.ProcessCreation)
+
+        ppid = emuSimVals.getCurrentProcessId()
+        name = pVals[0]
+        cmd = pVals[1]
+        if not pVals[0]:
+            name = cmd 
+        emuSimVals.addNewProcess(name, None, None, ppid)
+
 
         hProcess = Handle(HandleType.Process)
         hThread = Handle(HandleType.Thread)
@@ -10630,7 +10652,7 @@ class CustomWinAPIs():
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         try: 
-            pid = emuSimVals.currentProcess
+            pid = emuSimVals.getCurrentProcessId()
             process = emuSimVals.getProcessByPid(pid)
             debugged, debugger = process.getDebugState()
         except:
@@ -10655,7 +10677,7 @@ class CustomWinAPIs():
             pNames = ['hProcess', 'pbDebuggerPresent']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             try: 
-                pid = emuSimVals.currentProcess # need to change this to use the handle (AW TODO)... handle -1 is current process
+                pid = emuSimVals.getCurrentProcessId() # need to change this to use the handle (AW TODO)... handle -1 is current process
                 process = emuSimVals.getProcessByPid(pid)
                 debugged, debugger = process.getDebugState()
             except:
