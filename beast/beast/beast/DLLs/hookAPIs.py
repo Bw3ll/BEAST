@@ -97,15 +97,17 @@ class CustomWinAPIs():
 
     #Alex Wood suggested improvements: consider possible points of failure. some complicated privilege
     #stuff is hidden in the underlying logic here, the debugging process might need SE_DEBUG_NAME privilege for example
-    def DebugActiveProcess(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+    def DebugActiveProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
         try:
             pTypes = ['DWORD']
             pNames = ['dwProcessId']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            process = getProcessByPid(pVals[0])
+            process = emuSimVals.getProcessByPid(pVals[0])
             process.setDebugState(True,emuSimVals.getCurrentProcessId())
             retVal = 1
             retValStr = hex(retVal)
+            print(process.getName(), process.getProcessID(), process.getDebugState())
+            input()
             logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
                           'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -770,12 +772,14 @@ class CustomWinAPIs():
         pNames = ["lpFileName", "dwDesiredAccess", "dwShareMode", "lpSecurityAttributes", "dwCreationDistribution", "dwFlagsAndAttributes", "hTemplateFile"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         
-        filename = pVals[0]
+        name = uc.read_string(pVals[0])
+        print(name)
+        input()
         exists = emuSimVals.doesProcessNameExist(name)
         if exists:
-            input()
-            process = getProcessByName(name)
+            process = emuSimVals.getProcessByName(name)
             debugged, debugger = process.getDebugState()
+            print("Alex Wood testing", debugged, debugger)
             if debugged:
                 retVal = -1
                 retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
@@ -784,6 +788,7 @@ class CustomWinAPIs():
                 emuSimVals.lastErrorCode = 32 #ERROR_SHARING_VIOLATION
                 logged_calls = ("CreateFileW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            input()
 
         handle = Handle(HandleType.CreateFileA)
 
@@ -2778,39 +2783,39 @@ class CustomWinAPIs():
         if not pVals[0]:
             name = cmd 
         emuSimVals.addNewProcess(name, None, None, ppid)
+        input()
 
+        # hProcess = Handle(HandleType.Process)
+        # hThread = Handle(HandleType.Thread)
+        # processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
+        # processInfo.setValues(hProcess.value, hThread.value)
+        # processInfo.writeToMemory(uc, pVals[9]) 
+        # pVals[9] = makeStructVals(uc, processInfo, pVals[9])
 
-        hProcess = Handle(HandleType.Process)
-        hThread = Handle(HandleType.Thread)
-        processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
-        processInfo.setValues(hProcess.value, hThread.value)
-        processInfo.writeToMemory(uc, pVals[9]) 
-        pVals[9] = makeStructVals(uc, processInfo, pVals[9])
+        # if pVals[2] != 0x0:
+        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
+        #     pVals[2] = makeStructVals(uc, sa, pVals[2])
+        # else:
+        #     hex(pVals[2])
 
-        if pVals[2] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
-            pVals[2] = makeStructVals(uc, sa, pVals[2])
-        else:
-            hex(pVals[2])
+        # if pVals[3] != 0x0:
+        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
+        #     pVals[3] = makeStructVals(uc, sa, pVals[3])
+        # else:
+        #     hex(pVals[3])
 
-        if pVals[3] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, sa, pVals[3])
-        else:
-            hex(pVals[3])
-
-        if pVals[8] != 0x0:
-            si = get_STARTUPINFOA(uc, pVals[8], em)
-            pVals[8] = makeStructVals(uc, si, pVals[8])
-        else:
-            hex(pVals[8])
+        # if pVals[8] != 0x0:
+        #     si = get_STARTUPINFOA(uc, pVals[8], em)
+        #     pVals[8] = makeStructVals(uc, si, pVals[8])
+        # else:
+        #     hex(pVals[8])
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3,5,8,9])
 
         retVal = 0x1
         retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
-
+        input()
         logged_calls = ("CreateProcessA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 

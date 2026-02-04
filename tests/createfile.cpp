@@ -1,58 +1,46 @@
 //cl createfile.cpp /link user32.lib
 #include <windows.h>
-#include <string>
 
 int main() {
-    // Create a new process (cmd.exe in suspended state)
-    STARTUPINFOA si = { sizeof(si) };
-    PROCESS_INFORMATION pi = { 0 };
+    // Get our own executable path
+    char exePath[MAX_PATH];
+    GetModuleFileNameA(NULL, exePath, MAX_PATH);
     
-    if (!CreateProcessA(
-        "C:\\Windows\\System32\\cmd.exe",
-        NULL,
-        NULL,
-        NULL,
-        FALSE,
-        CREATE_SUSPENDED,
-        NULL,
-        NULL,
-        &si,
-        &pi
-    )) {
-        MessageBoxA(NULL, "Failed to create process", "Error", MB_OK);
-        return 1;
-    }
+    // Get our own process ID
+    DWORD pid = GetCurrentProcessId();
     
-    DWORD pid = pi.dwProcessId;
-    std::string filename = "\\\\.\\Global\\PID_" + std::to_string(pid);
-    
-    // Step 1 & 2: Try to get exclusive handle - should succeed if not debugged
+    // Step 1 & 2: Try to get exclusive handle to our own exe - should succeed if not debugged
     HANDLE hFile1 = CreateFileA(
-        filename.c_str(),
+        exePath,
         GENERIC_READ,
-        0, // No sharing
+        0, // No sharing - exclusive access
         NULL,
-        CREATE_ALWAYS,
+        OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
         NULL
     );
     
     if (hFile1 != INVALID_HANDLE_VALUE) {
-        MessageBoxA(NULL, "First CreateFile succeeded - Child NOT debugged", "Result 1", MB_OK);
+        MessageBoxA(NULL, "First CreateFile succeeded - NOT debugged", "Result 1", MB_OK);
+        CloseHandle(hFile1);
     } else {
-        MessageBoxA(NULL, "First CreateFile failed - Child DEBUGGED", "Result 1", MB_OK);
+        MessageBoxA(NULL, "First CreateFile failed - Already DEBUGGED", "Result 1", MB_OK);
     }
     
-    // Step 3: Attach debugger to child process
-    DebugActiveProcess(pid);
+    // Step 3: Try to attach debugger to ourselves
+    if (!DebugActiveProcess(pid)) {
+        MessageBoxA(NULL, "DebugActiveProcess failed (this is normal - can't debug yourself)", "Info", MB_OK);
+    } else {
+        MessageBoxA(NULL, "DebugActiveProcess succeeded (unusual!)", "Info", MB_OK);
+    }
     
     // Step 4 & 5: Try again - should fail if truly debugged, succeed if emulated/spoofed
     HANDLE hFile2 = CreateFileA(
-        filename.c_str(),
+        exePath,
         GENERIC_READ,
         0,
         NULL,
-        CREATE_ALWAYS,
+        OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
         NULL
     );
@@ -64,15 +52,5 @@ int main() {
         MessageBoxA(NULL, "Second CreateFile failed - Truly DEBUGGED", "Result 2", MB_OK);
     }
     
-    if (hFile1 != INVALID_HANDLE_VALUE) {
-        CloseHandle(hFile1);
-    }
-    
-    // Cleanup
-    TerminateProcess(pi.hProcess, 0);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    
     return 0;
 }
-    
