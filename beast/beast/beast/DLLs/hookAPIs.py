@@ -103,17 +103,27 @@ class CustomWinAPIs():
             pNames = ['dwProcessId']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             process = emuSimVals.getProcessByPid(pVals[0])
+            if pVals[0] == emuSimVals.getCurrentProcessId():
+                retVal = 0
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal) + " (Failed)"
+                emuSimVals.lastErrorCode = 5
+                logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
             process.setDebugState(True,emuSimVals.getCurrentProcessId())
             retVal = 1
+            regWriteEax(uc, em, retVal)
             retValStr = hex(retVal)
-            print(process.getName(), process.getProcessID(), process.getDebugState())
-            input()
+            
             logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
                           'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except:
             retVal = 0
             retValStr = hex(retVal) + " (Failed)"
+            regWriteEax(uc, em, retVal)
             logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
                           'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -771,32 +781,33 @@ class CustomWinAPIs():
         pTypes = ["LPCSTR", "DWORD", "DWORD", "LPSECURITY_ATTRIBUTES", "DWORD", "DWORD", "HANDLE"]
         pNames = ["lpFileName", "dwDesiredAccess", "dwShareMode", "lpSecurityAttributes", "dwCreationDistribution", "dwFlagsAndAttributes", "hTemplateFile"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        name = uc.read_string(pVals[0])
-        print(name)
-        input()
-        exists = emuSimVals.doesProcessNameExist(name)
-        if exists:
-            process = emuSimVals.getProcessByName(name)
-            debugged, debugger = process.getDebugState()
-            print("Alex Wood testing", debugged, debugger)
-            if debugged:
-                retVal = -1
-                retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
-                regWriteEax(uc,em,retVal)
-                print("Failed to access file with CreateFileA due to attached debugger")
-                emuSimVals.lastErrorCode = 32 #ERROR_SHARING_VIOLATION
-                logged_calls = ("CreateFileW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-            input()
-
+        try:
+            name = read_string(uc, pVals[0])
+            for name in emuSimVals.nameProcessDict:
+                print(name)
+            exists = emuSimVals.doesProcessNameExist(name)
+            if exists:
+                process = emuSimVals.getProcessByName(name)
+                debugged, debugger = process.getDebugState()
+                print("Alex Wood testing", debugged, debugger)
+                if debugged:
+                    retVal = -1
+                    retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
+                    regWriteEax(uc,em,retVal)
+                    print("Failed to access file with CreateFileA due to attached debugger")
+                    emuSimVals.lastErrorCode = 32 #ERROR_SHARING_VIOLATION
+                    logged_calls = ("CreateFileA", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+                    return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"Debug check failed: {e}")
         handle = Handle(HandleType.CreateFileA)
 
         pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.File.DesiredAccess)
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.beastode)
+        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.ShareMode)
         pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.CreationDistribution)
         pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.File.FlagsAndAttribute)
-
+    
+        
         if pVals[3] != 0x0:
             sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
             pVals[3] = makeStructVals(uc, sa, pVals[3])
@@ -817,19 +828,19 @@ class CustomWinAPIs():
         retVal = handle.value
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
-
         logged_calls = ("CreateFileA", hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
     #Alex Wood- needs testing
     def CreateFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwbeastode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
+        # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwShareMode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
         pTypes=['LPCWSTR', 'DWORD', 'DWORD', 'LPSECURITY_ATTRIBUTES', 'DWORD', 'DWORD', 'HANDLE']
         pNames= ["lpFileName", "dwDesiredAccess", "dwShareMode","lpSecurityAttributes", "dwCreationDistribution","dwFlagsAndAttributes", "hTemplateFile"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         
         filename = pVals[0]
+        name = read_unicode(uc,filename)
         exists = emuSimVals.doesProcessNameExist(name)
         if exists:
             process = getProcessByName(name)
@@ -846,7 +857,7 @@ class CustomWinAPIs():
         handle = Handle(HandleType.CreateFileW)
 
         pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.File.DesiredAccess)
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.beastode)
+        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.ShareMode)
         pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.CreationDistribution)
         pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.File.FlagsAndAttribute)
 
@@ -10767,14 +10778,14 @@ class CustomWinAPIs():
 
     def CreateFile2(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['LPCWSTR', 'DWORD', 'DWORD', 'DWORD', 'LPSCREATEFILE2_EXTENDED_PARAMETERS'] 
-        pNames = ['lpFileName', 'dwDesiredAccess', 'dwbeastode', 'dwCreationDistribution', 'pCreateExParams'] 
+        pNames = ['lpFileName', 'dwDesiredAccess', 'dwShareMode', 'dwCreationDistribution', 'pCreateExParams'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         
         fileName = read_unicode(uc, pVals[0])
         handle = Handle(HandleType.CreateFile2, name=fileName)
 
         pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.File.DesiredAccess)
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.beastode)
+        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.ShareMode)
         pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.File.CreationDistribution)
         # pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.FlagsAndAttribute)
 
