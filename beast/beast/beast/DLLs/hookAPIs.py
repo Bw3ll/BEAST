@@ -60,85 +60,85 @@ class CustomWinAPIs():
 
     ##########AW in progress ##############################################
 
-    def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        """
-        NTSTATUS NtQueryObject(
-            HANDLE Handle,
-            OBJECT_INFORMATION_CLASS ObjectInformationClass,
-            PVOID ObjectInformation,
-            ULONG ObjectInformationLength,
-            PULONG ReturnLength
-        );
-        """
-        try:
-            pTypes = ['HANDLE', 'OBJECT_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
-            pNames = ['Handle', 'ObjectInformationClass', 'ObjectInformation', 'ObjectInformationLength', 'ReturnLength']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
+    # def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    #     """
+    #     NTSTATUS NtQueryObject(
+    #         HANDLE Handle,
+    #         OBJECT_INFORMATION_CLASS ObjectInformationClass,
+    #         PVOID ObjectInformation,
+    #         ULONG ObjectInformationLength,
+    #         PULONG ReturnLength
+    #     );
+    #     """
+    #     try:
+    #         pTypes = ['HANDLE', 'OBJECT_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
+    #         pNames = ['Handle', 'ObjectInformationClass', 'ObjectInformation', 'ObjectInformationLength', 'ReturnLength']
+    #         pVals = makeArgVals(uc, em, esp, len(pTypes))
             
-            handle = pVals[0]
-            infoClass = pVals[1]
-            buffer = pVals[2]
-            bufferLength = pVals[3]
-            returnLength = pVals[4]
+    #         handle = pVals[0]
+    #         infoClass = pVals[1]
+    #         buffer = pVals[2]
+    #         bufferLength = pVals[3]
+    #         returnLength = pVals[4]
         
-            if infoClass == 3:  # ObjectTypesInformation
-                # Check if debugged
-                currentPID = emuSimVals.getProcessCurrentProcessId()
-                currentProcess = emuSimVals.getProcessByPid(currentPID)
-                debugged, _ = currentProcess.getDebugState()
+    #         if infoClass == 3:  # ObjectTypesInformation
+    #             # Check if debugged
+    #             currentPID = emuSimVals.getProcessCurrentProcessId()
+    #             currentProcess = emuSimVals.getProcessByPid(currentPID)
+    #             debugged, _ = currentProcess.getDebugState()
             
-                if buffer != 0 and bufferLength >= 0x1000:
-                    # Write a minimal fake structure
-                    # Just enough for the malware to find "DebugObject" with the right count
+    #             if buffer != 0 and bufferLength >= 0x1000:
+    #                 # Write a minimal fake structure
+    #                 # Just enough for the malware to find "DebugObject" with the right count
                     
-                    # At offset 0x200 (arbitrary), put the DebugObject info
-                    debugObjOffset = 0x200
+    #                 # At offset 0x200 (arbitrary), put the DebugObject info
+    #                 debugObjOffset = 0x200
                     
-                    # TotalNumberOfObjects - THE KEY VALUE
-                    totalObjects = 1 if debugged else 0
-                    uc.mem_write(buffer + debugObjOffset + 4, totalObjects.to_bytes(4, 'little'))
+    #                 # TotalNumberOfObjects - THE KEY VALUE
+    #                 totalObjects = 1 if debugged else 0
+    #                 uc.mem_write(buffer + debugObjOffset + 4, totalObjects.to_bytes(4, 'little'))
                     
-                    # TypeName string "DebugObject" at offset 0x250
-                    debugObjStr = "DebugObject\x00".encode('utf-16le')
-                    uc.mem_write(buffer + 0x250, debugObjStr)
+    #                 # TypeName string "DebugObject" at offset 0x250
+    #                 debugObjStr = "DebugObject\x00".encode('utf-16le')
+    #                 uc.mem_write(buffer + 0x250, debugObjStr)
                     
-                    # UNICODE_STRING pointing to it
-                    uc.mem_write(buffer + debugObjOffset + 8, len(debugObjStr).to_bytes(2, 'little'))  # Length
-                    uc.mem_write(buffer + debugObjOffset + 10, len(debugObjStr).to_bytes(2, 'little'))  # MaxLength
-                    uc.mem_write(buffer + debugObjOffset + 12, (buffer + 0x250).to_bytes(4, 'little'))  # Buffer ptr
+    #                 # UNICODE_STRING pointing to it
+    #                 uc.mem_write(buffer + debugObjOffset + 8, len(debugObjStr).to_bytes(2, 'little'))  # Length
+    #                 uc.mem_write(buffer + debugObjOffset + 10, len(debugObjStr).to_bytes(2, 'little'))  # MaxLength
+    #                 uc.mem_write(buffer + debugObjOffset + 12, (buffer + 0x250).to_bytes(4, 'little'))  # Buffer ptr
                     
-                    retVal = 0x0  # STATUS_SUCCESS
-                    totalSize = 0x1000
-                else:
-                    # Buffer too small
-                    retVal = 0xC0000023  # STATUS_BUFFER_TOO_SMALL
-                    totalSize = 0x1000
+    #                 retVal = 0x0  # STATUS_SUCCESS
+    #                 totalSize = 0x1000
+    #             else:
+    #                 # Buffer too small
+    #                 retVal = 0xC0000023  # STATUS_BUFFER_TOO_SMALL
+    #                 totalSize = 0x1000
                 
-                # Write return length
-                if returnLength != 0:
-                    uc.mem_write(returnLength, totalSize.to_bytes(4, 'little'))
-            else:
-                # Other info classes - just return success
-                retVal = 0x0
-                if returnLength != 0:
-                    uc.mem_write(returnLength, (0).to_bytes(4, 'little'))
+    #             # Write return length
+    #             if returnLength != 0:
+    #                 uc.mem_write(returnLength, totalSize.to_bytes(4, 'little'))
+    #         else:
+    #             # Other info classes - just return success
+    #             retVal = 0x0
+    #             if returnLength != 0:
+    #                 uc.mem_write(returnLength, (0).to_bytes(4, 'little'))
             
-            retValStr = hex(retVal)
-            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ObjectInformationClass)
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 4])
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("NtQueryObject", hex(callAddr), retValStr, 
-                          'NTSTATUS', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    #         retValStr = hex(retVal)
+    #         pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ObjectInformationClass)
+    #         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 4])
+    #         regWriteEax(uc, em, retVal)
+    #         logged_calls = ("NtQueryObject", hex(callAddr), retValStr, 
+    #                       'NTSTATUS', pVals, pTypes, pNames, False)
+    #         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
             
-        except Exception as e:
-            print(f"Error in NtQueryObject: {e}")
-            print(traceback.format_exc())
-            retVal = 0xC0000001  # STATUS_UNSUCCESSFUL
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("NtQueryObject", hex(callAddr), hex(retVal) + " (Error)", 
-                          'NTSTATUS', [], pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    #     except Exception as e:
+    #         print(f"Error in NtQueryObject: {e}")
+    #         print(traceback.format_exc())
+    #         retVal = 0xC0000001  # STATUS_UNSUCCESSFUL
+    #         regWriteEax(uc, em, retVal)
+    #         logged_calls = ("NtQueryObject", hex(callAddr), hex(retVal) + " (Error)", 
+    #                       'NTSTATUS', [], pTypes, pNames, False)
+    #         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
     def RtlCreateQueryDebugBuffer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
