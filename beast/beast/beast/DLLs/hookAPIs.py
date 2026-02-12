@@ -67,6 +67,8 @@ class CustomWinAPIs():
             # print ("GetProcAddress",name)
             hModule=int(pVals[0])
             runtimeAdd= getRuntimeAddressFunc(name, hModule, uc, em)
+            if runtimeAdd==0:
+                emuSimVals.setLastErrorCode(127)
             retVal=runtimeAdd
             # for api in export_dict:
             #     if export_dict[api][0].lower() == name.lower():
@@ -89,10 +91,13 @@ class CustomWinAPIs():
 
         pVals[1] = read_string(uc, pVals[1]) # Might Be Struct
 
-        for api in export_dict:
-            if export_dict[api][0].lower() == pVals[1].lower():
-                address = int(api, 16)
-
+        # for api in export_dict:
+        #     if export_dict[api][0].lower() == pVals[1].lower():
+        #         address = int(api, 16)
+        
+        hModule=int(pVals[0])
+        address= getRuntimeAddressFunc(pVals[1], hModule, uc, em)
+         
         try:
             uc.mem_write(pVals[3],pack('<I',address))
         except:
@@ -122,6 +127,7 @@ class CustomWinAPIs():
                 retVal = resolveModuleHandleFromMaps(uc, em, name)
             else:
                 retVal=0
+                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
             
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
@@ -146,6 +152,7 @@ class CustomWinAPIs():
                 retVal = resolveModuleHandleFromMaps(uc, em, name)
             else:
                 retVal=0
+                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
         retValStr=hex(retVal)
@@ -171,6 +178,7 @@ class CustomWinAPIs():
                     retVal = resolveModuleHandleFromMaps(uc, em, name)
                 else:
                     retVal=0
+                    emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
 
             pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.LoadLibrary.Flags)
 
@@ -205,6 +213,8 @@ class CustomWinAPIs():
                     retVal = resolveModuleHandleFromMaps(uc, em, name)
                 else:
                     retVal=0
+                    emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
+
             retValStr = hex(retVal)
             regWriteEax(uc,em,retVal)
             
@@ -230,6 +240,7 @@ class CustomWinAPIs():
                 moduleLoc = resolveModuleHandleFromMaps(uc, em, name)
             else:
                 moduleLoc=0
+                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
 
         # try:
         #     moduleLoc = allDllsDict[name]
@@ -1123,13 +1134,14 @@ class CustomWinAPIs():
     def LoadResource(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['HMODULE', 'HRSRC']
         pNames= ['hModule', 'hResInfo']
+        #todo If the function succeeds, the return value is a handle to the data associated with the resource.
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         # Might Need to Expand
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
-        retVal = 0x88888888
+        retVal = 0x88 # sim value until this is fixed
         retValStr=hex(retVal)
         regWriteEax(uc,em,retVal)     
 
@@ -1225,6 +1237,7 @@ class CustomWinAPIs():
     def LockResource(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['HGLOBAL']
         pNames= ['gResData']
+        #todo If the loaded resource is available, the return value is a pointer to the first byte of the resource; otherwise, it is NULL.
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         # Might Need to Expand
@@ -1246,7 +1259,7 @@ class CustomWinAPIs():
         # Might Need to Expand
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x88888888
+        retVal = 0x1
 
         retValStr='True'
         regWriteEax(uc,em,retVal)     
@@ -1262,7 +1275,7 @@ class CustomWinAPIs():
         # Might Need to Expand
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x88888888
+        retVal = 0x1
 
         retValStr='True'
         regWriteEax(uc,em,retVal)     
@@ -1294,7 +1307,7 @@ class CustomWinAPIs():
         # Might Need to Expand
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x88888888
+        retVal = 0x1
 
         retValStr='True'
         regWriteEax(uc,em,retVal)     
@@ -1310,7 +1323,7 @@ class CustomWinAPIs():
         # Might Need to Expand
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x88888888
+        retVal = 0x1
 
         retValStr='True'
         regWriteEax(uc,em,retVal)     
@@ -1373,7 +1386,7 @@ class CustomWinAPIs():
             regWriteEax(uc,em,retVal)             
             retValStr=hex(pid)
             print ("GetCurrentProcessId", retValStr)
-            logged_calls= ("GetCurrentProcessId", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            logged_calls= ("GetCurrentProcessId", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print("Error: ", e)
@@ -1428,6 +1441,7 @@ class CustomWinAPIs():
             print (e,traceback.format_exc())
 
     def FindResourceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #todo need handle to the resource
         pTypes= ['HMODULE', 'LPCSTR', 'LPCSTR']
         pNames= ['hModule', 'lpName', 'lpType']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -1451,7 +1465,7 @@ class CustomWinAPIs():
         # Might Need to Expand
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x88888888
+        retVal = 0x2
 
         retValStr='True'
         regWriteEax(uc,em,retVal)     
@@ -1467,7 +1481,7 @@ class CustomWinAPIs():
         # Might Need to Expand
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x88888888
+        retVal = 0x1
 
         retValStr='True'
         regWriteEax(uc,em,retVal)     
@@ -8836,12 +8850,207 @@ class CustomWinAPIs():
         logged_calls = ("CreateNamedPipeW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
         print ("CreateNamedPipeW")
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
+    def WideCharToMultiByte(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+        
+            pTypes = ['UINT', 'DWORD', 'LPCWSTR', 'int', 'LPSTR', 'int', 'LPCSTR', 'LPBOOL']
+            pNames = ['CodePage', 'dwFlags', 'lpWideCharStr', 'cchWideChar', 'lpMultiByteStr', 'cbMultiByte',
+                      'lpDefaultChar', 'lpUsedDefaultChar']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            cchWide = int(pVals[3]) & 0xFFFFFFFF
+            cbMulti = int(pVals[5]) & 0xFFFFFFFF
+            retVal = 0
+            ERROR_SUCCESS = 0
+            ERROR_INSUFFICIENT_BUFFER = 122
+            ERROR_INVALID_PARAMETER = 87
+            codepage = int(pVals[0])
+            src_ptr  = int(pVals[2])
+            cch      = int(pVals[3])
+            dst_ptr  = int(pVals[4])
+            cb_dst   = int(pVals[5])
+            def_ptr  = int(pVals[6])
+            used_ptr = int(pVals[7])
+
+            if src_ptr == 0:
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                retVal = 0
+            else:
+                enc = _codepage_to_python_enc(codepage)
+
+                # --- read wide input respecting cchWideChar ---
+                if cch == -1 or cch == 0xFFFFFFFF:
+                    w_bytes = read_utf16le_bytes_z(uc, src_ptr)
+                    s = w_bytes.decode("utf-16-le", errors="replace")
+                    include_nul = True
+                else:
+                    w_bytes = read_bytes(uc, src_ptr, max(0, cch) * 2)
+                    s = w_bytes.decode("utf-16-le", errors="replace")
+                    include_nul = False
+
+                # default char handling (simple)
+                default_char = b'?'  # Windows-ish default
+                if def_ptr != 0:
+                    default_char = read_bytes(uc, def_ptr, 1) or b'?'
+
+                # encode with replacement detection
+                used_default = False
+                out = bytearray()
+                for ch in s:
+                    try:
+                        out += ch.encode(enc)
+                    except Exception:
+                        out += default_char
+                        used_default = True
+
+                if include_nul:
+                    out += b"\x00"
+
+                required_bytes = len(out)
+
+                # size query
+                if cb_dst == 0 or dst_ptr == 0:
+                    retVal = required_bytes
+                else:
+                    if cb_dst < required_bytes:
+                        emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+                        retVal = 0
+                    else:
+                        uc.mem_write(dst_ptr, bytes(out))
+                        retVal = required_bytes
+
+                if used_ptr != 0:
+                    # BOOL in Win32 is 4 bytes
+                    uc.mem_write(used_ptr, (1 if used_default else 0).to_bytes(4, "little"))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,4,6])
+
+            # lpWideCharStr (LPCWSTR)
+            if cchWide == 0xFFFFFFFF:  # -1 => null-terminated input
+                try:
+                    pVals[2] = read_unicode(uc, int(pVals[2]))
+                except:
+                    pVals[2] = hex(int(pVals[2]))
+            else:
+                pVals = findCountedStringsParms(uc, pVals, {2: ('W', cchWide)})
+
+            # lpMultiByteStr (LPSTR) — only meaningful if caller asked for output
+            if int(pVals[4]) != 0 and cbMulti != 0:
+                showBytes = min(int(retVal), cbMulti) if int(retVal) else cbMulti
+                pVals = findCountedStringsParms(uc, pVals, {4: ('A', showBytes)})
+            else:
+                pVals[4] = hex(int(pVals[4]))
+
+            # lpDefaultChar (LPCSTR) — treat as 1 byte, not a null-terminated string
+            if int(pVals[6]) != 0:
+                pVals = findCountedStringsParms(uc, pVals, {6: ('A', 1)})
+            else:
+                pVals[6] = hex(int(pVals[6]))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("WideCharToMultiByte", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+            print ("WideCharToMultiByte", hex(retVal))
+            # input()
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("WideCharToMultiByte", e,traceback.format_exc())
+            input()
 
     def MultiByteToWideChar(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        
+        try:
+            pTypes = ['UINT', 'DWORD', 'LPCSTR', 'int', 'LPWSTR', 'int']
+            pNames = ['CodePage', 'dwFlags', 'lpMultiByteStr', 'cbMultiByte', 'lpWideCharStr', 'cchWideChar']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            ERROR_SUCCESS = 0
+            ERROR_INSUFFICIENT_BUFFER = 122
+            ERROR_INVALID_PARAMETER = 87
+            retVal = 0
+
+            codepage = int(pVals[0])
+            src_ptr  = int(pVals[2])
+            cb       = int(pVals[3])
+            dst_ptr  = int(pVals[4])
+            cch      = int(pVals[5])
+
+            if src_ptr == 0:
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER) #ERROR_MOD_NOT_FOUND  = 126
+
+                retVal = 0
+            else:
+                enc = _codepage_to_python_enc(codepage)
+
+                # --- read input bytes respecting cbMultiByte ---
+                if cb == -1 or cb == 0xFFFFFFFF:
+                    in_bytes = read_ansi_bytes_z(uc, src_ptr)
+                    include_nul = True
+                else:
+                    in_bytes = read_bytes(uc, src_ptr, max(0, cb))
+                    include_nul = False
+
+                # decode -> unicode string
+                s = in_bytes.decode(enc, errors="replace")
+
+                # encode to UTF-16LE bytes (Windows wide chars)
+                out_bytes = s.encode("utf-16-le")
+                if include_nul:
+                    out_bytes += b"\x00\x00"
+
+                required_wchars = len(out_bytes) // 2  # <-- key fix (WCHAR count)
+
+                # size query
+                if cch == 0 or dst_ptr == 0:
+                    retVal = required_wchars
+                else:
+                    if cch < required_wchars:
+                        emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+                        retVal = 0
+                    else:
+                        uc.mem_write(dst_ptr, out_bytes)
+                        emuSimVals.setLastErrorCode(ERROR_SUCCESS)
+                        retVal = required_wchars
+            
+            cbMulti = int(pVals[3]) & 0xFFFFFFFF
+            cchWide = int(pVals[5]) & 0xFFFFFFFF
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,4])
+          
+            # lpMultiByteStr (LPCSTR)
+            if cbMulti == 0xFFFFFFFF:  # -1 => null-terminated input
+                try:
+                    pVals[2] = read_string(uc, int(pVals[2]))
+                except:
+                    pVals[2] = hex(int(pVals[2]))
+            else:
+                pVals = findCountedStringsParms(uc, pVals, {2: ('A', cbMulti)})
+
+            # lpWideCharStr (LPWSTR) — only meaningful if caller asked for output
+            if int(pVals[4]) != 0 and cchWide != 0:
+                # IMPORTANT: this assumes your retVal is a WCHAR count (not bytes).
+                showWchars = min(int(retVal), cchWide) if int(retVal) else cchWide
+                # If your retVal is BYTES instead, use: showWchars = min(int(retVal)//2, cchWide)
+                pVals = findCountedStringsParms(uc, pVals, {4: ('W', showWchars)})
+            else:
+                pVals[4] = hex(int(pVals[4]))
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("MultiByteToWideChar", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+            print ("MultiByteToWideChar", hex(retVal))
+            # input()
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("MultiByteToWideChar",e,traceback.format_exc())
+            input()
+
+    def MultiByteToWideCharOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['UINT', 'DWORD', 'LPCSTR', 'int', 'LPWSTR', 'int']
         pNames = ['CodePage', 'dwFlags', 'lpMultiByteStr', 'cbMultiByte', 'lpWideCharStr', 'cchWideChar']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+        ERROR_SUCCESS = 0
+        ERROR_INSUFFICIENT_BUFFER = 122
+        ERROR_INVALID_PARAMETER = 87
         try:
             stringToConvert = read_string(uc, pVals[2])
             unicode = stringToConvert.encode('utf-16')[2:]
@@ -8861,7 +9070,7 @@ class CustomWinAPIs():
         logged_calls = ("MultiByteToWideChar", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def WideCharToMultiByte(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def WideCharToMultiByteOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['UINT', 'DWORD', 'LPCWSTR', 'int', 'LPSTR', 'int', 'LPCSTR', 'LPBOOL']
         pNames = ['CodePage', 'dwFlags', 'lpWideCharStr', 'cchWideChar', 'lpMultiByteStr', 'cbMultiByte',
                   'lpDefaultChar',
@@ -9783,6 +9992,7 @@ class CustomWinAPIs():
                 retVal = resolveModuleHandleFromMaps(uc, em, name)
             else:
                 retVal=0
+                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
@@ -9808,6 +10018,7 @@ class CustomWinAPIs():
                 retVal = resolveModuleHandleFromMaps(uc, em, name)
             else:
                 retVal=0
+                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
@@ -9832,6 +10043,7 @@ class CustomWinAPIs():
                 retVal = resolveModuleHandleFromMaps(uc, em, name)
             else:
                 retVal=0
+                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
 
         if getattr(em, "arch", 32) == 64:
             # 64-bit guest
@@ -9864,6 +10076,7 @@ class CustomWinAPIs():
                 retVal = resolveModuleHandleFromMaps(uc, em, name)
             else:
                 retVal=0
+                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
         if getattr(em, "arch", 32) == 64:
             # 64-bit guest
             uc.mem_write(pVals[2], pack('<Q', retVal))
@@ -9935,7 +10148,6 @@ class CustomWinAPIs():
                 try:
                     data = (s_to_write + "\x00").encode("utf-16le")
                     uc.mem_write(lpFilename, data)
-                    pVals[1]=lpFilename
                     # debug_read_wide_z(uc,lpFilename)
                     # debug_hexdump(uc, lpFilename)
                 except Exception as e:
@@ -9987,7 +10199,6 @@ class CustomWinAPIs():
                     # ANSI-like
                     data = (s_to_write + "\x00").encode("ascii", errors="replace")
                     uc.mem_write(lpFilename, data)
-                    pVals[1]=lpFilename
                 except Exception as e:
                     print("GetModuleFileNameA mem_write failed:", e)
                     print(traceback.format_exc())
@@ -11229,6 +11440,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetFileAttributesW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #todo fix values
         pTypes= ['LPCWSTR']
         pNames= ['lpFileName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -11589,7 +11801,7 @@ class CustomWinAPIs():
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
-        retVal = 0x88888888
+        retVal = 0
         retValStr= 'NERR_Success'
         regWriteEax(uc,em,retVal)     
 
@@ -11782,13 +11994,14 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def OpenThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #todo return value should be open handle to the sepcified thead!
         pTypes= ['DWORD', 'BOOL', 'DWORD']
         pNames= ['dwDesiredAccess', 'bInheritHandle', 'dwThreadId']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
-        retVal = 0x88888888
+        retVal = 0x0d  # sim  value until this is fixed
         retValStr= 'SUCCESS'
         regWriteEax(uc,em,retVal)     
 
@@ -11802,7 +12015,7 @@ class CustomWinAPIs():
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
-        retVal = 0x88888888
+        retVal = 0x4
         retValStr= hex(retVal)
         regWriteEax(uc,em,retVal)     
 
@@ -12004,7 +12217,7 @@ class CustomWinAPIs():
         logged_calls= ("AttachThreadInput", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def CallNextHookEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def xxCallNextHookEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['HHOOK', 'int', 'WPARAM', 'LPARAM']
         pNames= ['hhk', 'nCode', 'wParam', 'lParam']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -12368,7 +12581,7 @@ class CustomWinAPIs():
         pNames = ['dwErrCode']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        emuSimVals.lastErrorCode = pVals[0]
+        emuSimVals.setLastErrorCode(pVals[0])
 
         pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.ErrorCodes)
 
@@ -12377,6 +12590,7 @@ class CustomWinAPIs():
         retVal = 0
         retValStr = 'None'
         regWriteEax(uc,em,retVal)
+        # print ("SetLastError",retValStr, " but we set this value:  ", pVals[0] )
         logged_calls = ("SetLastError", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -12386,7 +12600,9 @@ class CustomWinAPIs():
         pNames = ['dwErrCode', 'dwType']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        emuSimVals.lastErrorCode = pVals[0]
+        # emuSimVals.lastErrorCode = pVals[0]
+        emuSimVals.setLastErrorCode(pVals[0])
+
 
         pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.ErrorCodes)
 
@@ -12399,20 +12615,21 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetLastError(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = []
-        pNames = []
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = []
+            pNames = []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        # retVal = emuSimVals.lastErrorCode
-        retVal = 0  # we are going to try to simulate success here
-
-        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("GetLastError", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            
+            retVal = emuSimVals.getLastErrorCode()
+            retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+            regWriteEax(uc,em,retVal)
+            # print ("getlasterror", retValStr)
+            logged_calls = ("GetLastError", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("GetLastError",e, traceback.format_exc())
 
     def GetFileTypeOLD(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # 'GetFileType': (1, ['HANDLE'], ['hFile'], 'DWORD'
@@ -13789,13 +14006,16 @@ class CustomWinAPIs():
             pNames = ['CodePage', 'lpCPInfo']
             pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
-            lpCPInfo = int(pVals[1])
 
             retVal = 1
+            codePage = int(pVals[0]) & 0xFFFFFFFF
+            lpCPInfo = int(pVals[1])
+
             if lpCPInfo != 0:
-                ci=newCPInfo()
-                disPlayVal = getCPInfo(uc, pVals[1], em)
-                pVals[1] = makeStructVals(uc, disPlayVal, pVals[1])
+                ci = writeCPInfo(uc, lpCPInfo, em, codePage=codePage)
+                pVals[1] = makeStructVals(uc, ci, lpCPInfo)
+
+
             # print ("GetCPINFO",pVals[1])
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])  # don't treat lpCPInfo as a string
 
@@ -13806,6 +14026,19 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print ("GetCPINFO",e,traceback.format_exc())
+
+    def AreFileApisANSI(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+        retVal=1
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+
+        logged_calls = ("AreFileApisANSI", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        print("AreFileApisANSI", retValStr)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetStringTypeW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -16317,6 +16550,35 @@ def findStringsParms(uc: Uc, pTypes: 'list[str]', pVals: 'list', skip: 'list[int
         i += 1
     return pTypes, pVals
 
+def findCountedStringsParms(uc: Uc, pVals: list, specs: dict[int, tuple[str, int]]):
+    """
+    Minimal counted-string formatter.
+
+    specs: { index: ('A', nbytes) or ('W', nwchars) }
+
+    - Reads exactly n units from guest memory (no NUL-termination logic)
+    - Strips trailing NULs for display only
+    - On failure, falls back to hex(pointer)
+    """
+    for idx, (kind, count) in specs.items():
+        addr = int(pVals[idx])
+
+        if addr == 0 or count <= 0:
+            pVals[idx] = hex(addr)
+            continue
+
+        try:
+            if kind.upper() == 'W':
+                raw = uc.mem_read(addr, count * 2)
+                pVals[idx] = raw.decode('utf-16-le', errors='replace').rstrip('\x00')
+            else:  # 'A'
+                raw = uc.mem_read(addr, count)
+                pVals[idx] = raw.rstrip(b'\x00').decode('latin-1', errors='replace')
+        except:
+            pVals[idx] = hex(addr)
+
+    return pVals
+
 def read_string(uc: Uc, address: int):
     ret = ""
     c = uc.mem_read(address, 1)[0]
@@ -16567,3 +16829,30 @@ def debug_read_wide_z(uc, addr: int, max_chars: int = 0x200) -> str:
         print(f"debug_read_wide_z failed at 0x{addr:08X}: {e}")
         print(traceback.format_exc())
         return ""
+def _codepage_to_python_enc(cp: int) -> str:
+    # good enough to start; expand later
+    if cp in (0, 1252, 0x4E4):   # CP_ACP / 1252
+        return "cp1252"
+    if cp == 65001:
+        return "utf-8"
+    return "latin-1"
+def read_bytes(uc: Uc, addr: int, size: int) -> bytes:
+    return bytes(uc.mem_read(addr, size))
+
+def read_ansi_bytes_z(uc: Uc, addr: int, max_len: int = 0x4000) -> bytes:
+    out = bytearray()
+    for i in range(max_len):
+        b = uc.mem_read(addr + i, 1)
+        if b == b'\x00':
+            break
+        out += b
+    return bytes(out)
+
+def read_utf16le_bytes_z(uc: Uc, addr: int, max_wchars: int = 0x4000) -> bytes:
+    out = bytearray()
+    for i in range(max_wchars):
+        w = uc.mem_read(addr + i*2, 2)
+        if w == b'\x00\x00':
+            break
+        out += w
+    return bytes(out)

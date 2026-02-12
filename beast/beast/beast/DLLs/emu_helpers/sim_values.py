@@ -31,6 +31,15 @@ class emulationSimulationValues:
         self.drive_letter = "C:"
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
 
+    def setLastErrorCode(self, code):
+        self.lastErrorCode = code
+
+    def getLastErrorCode(self):
+        return self.lastErrorCode
+
+    def clearLastErrorCode(self):
+        self.lastErrorCode = 0
+
     def getNextPID(self, pid: int = 0):
         if pid == 0:
             id = self.nextProcessID
@@ -141,4 +150,26 @@ print ("current process",  emuSimVals.nameProcessDict["current"].path)
 print ("st.peName",st.peName)
 # input()
 print(hex(emuSimVals.getProcessCurrentProcessId()))
+print(hex(emuSimVals.getProcessCurrentThreadId()))
+
+
+
+
+
+#2688 is explorer process ID
+name = st.peName
+path = st.fullPath
+
+print (name)
+print (path)
+
+input()
+
+emuSimVals.addNewProcess(st.peName,emuSimVals.currentProcess, emuSimVals.currentThread, 2688, path)  ## this is the current process
+print ("FROM sim_values:      current process",  hex(emuSimVals.nameProcessDict[name].processID))
+print ("current process",  emuSimVals.nameProcessDict[name].path)
+print ("st.peName",name)
+print("st.fullPath", path)
+# input()
+print(hex(emuSimVals.getCurrentProcessId()))
 print(hex(emuSimVals.getProcessCurrentThreadId()))

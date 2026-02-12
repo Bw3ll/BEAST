@@ -1,7 +1,6 @@
 import sys
 import os
 
-
 # Directory containing main.py  ->  C:\Github\BEAST
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
