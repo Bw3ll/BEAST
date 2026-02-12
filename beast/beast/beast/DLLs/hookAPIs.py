@@ -57,6 +57,414 @@ FakeProcess = 0xbadd0000
 
 
 class CustomWinAPIs():
+
+    ##########AW in progress ##############################################
+
+    def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        """
+        NTSTATUS NtQueryObject(
+            HANDLE Handle,
+            OBJECT_INFORMATION_CLASS ObjectInformationClass,
+            PVOID ObjectInformation,
+            ULONG ObjectInformationLength,
+            PULONG ReturnLength
+        );
+        """
+        try:
+            pTypes = ['HANDLE', 'OBJECT_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
+            pNames = ['Handle', 'ObjectInformationClass', 'ObjectInformation', 'ObjectInformationLength', 'ReturnLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            handle = pVals[0]
+            infoClass = pVals[1]
+            buffer = pVals[2]
+            bufferLength = pVals[3]
+            returnLength = pVals[4]
+        
+            if infoClass == 3:  # ObjectTypesInformation
+                # Check if debugged
+                currentPID = emuSimVals.getProcessCurrentProcessId()
+                currentProcess = emuSimVals.getProcessByPid(currentPID)
+                debugged, _ = currentProcess.getDebugState()
+            
+                if buffer != 0 and bufferLength >= 0x1000:
+                    # Write a minimal fake structure
+                    # Just enough for the malware to find "DebugObject" with the right count
+                    
+                    # At offset 0x200 (arbitrary), put the DebugObject info
+                    debugObjOffset = 0x200
+                    
+                    # TotalNumberOfObjects - THE KEY VALUE
+                    totalObjects = 1 if debugged else 0
+                    uc.mem_write(buffer + debugObjOffset + 4, totalObjects.to_bytes(4, 'little'))
+                    
+                    # TypeName string "DebugObject" at offset 0x250
+                    debugObjStr = "DebugObject\x00".encode('utf-16le')
+                    uc.mem_write(buffer + 0x250, debugObjStr)
+                    
+                    # UNICODE_STRING pointing to it
+                    uc.mem_write(buffer + debugObjOffset + 8, len(debugObjStr).to_bytes(2, 'little'))  # Length
+                    uc.mem_write(buffer + debugObjOffset + 10, len(debugObjStr).to_bytes(2, 'little'))  # MaxLength
+                    uc.mem_write(buffer + debugObjOffset + 12, (buffer + 0x250).to_bytes(4, 'little'))  # Buffer ptr
+                    
+                    retVal = 0x0  # STATUS_SUCCESS
+                    totalSize = 0x1000
+                else:
+                    # Buffer too small
+                    retVal = 0xC0000023  # STATUS_BUFFER_TOO_SMALL
+                    totalSize = 0x1000
+                
+                # Write return length
+                if returnLength != 0:
+                    uc.mem_write(returnLength, totalSize.to_bytes(4, 'little'))
+            else:
+                # Other info classes - just return success
+                retVal = 0x0
+                if returnLength != 0:
+                    uc.mem_write(returnLength, (0).to_bytes(4, 'little'))
+            
+            retValStr = hex(retVal)
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ObjectInformationClass)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 4])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtQueryObject", hex(callAddr), retValStr, 
+                          'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"Error in NtQueryObject: {e}")
+            print(traceback.format_exc())
+            retVal = 0xC0000001  # STATUS_UNSUCCESSFUL
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtQueryObject", hex(callAddr), hex(retVal) + " (Error)", 
+                          'NTSTATUS', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlCreateQueryDebugBuffer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        """
+        PRTL_DEBUG_INFORMATION RtlCreateQueryDebugBuffer(
+            IN ULONG Size,
+            IN BOOLEAN EventPair
+        );
+        """
+        try:
+            pTypes = ['ULONG', 'BOOLEAN']
+            pNames = ['Size', 'EventPair']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            requested_size = pVals[0]
+            event_pair = pVals[1] #unimplemented feature, unnecessary for emulation in modern day
+            debug_info,buffer_addr = writeDebugInformation(uc, eip, esp, export_dict, callAddr, requested_size, em)
+            retVal = buffer_addr
+            retValStr = hex(buffer_addr)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, retVal)
+
+            # # Track allocation
+            # if not hasattr(em, 'debug_buffers'):
+            #     em.debug_buffers = {}
+            # em.debug_buffers[buffer_addr] = buffer_size
+            
+            logged_calls = ("RtlCreateQueryDebugBuffer", hex(callAddr), retValStr,'PRTL_DEBUG_INFORMATION', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"Error in RtlCreateQueryDebugBuffer: {e}")
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("RtlCreateQueryDebugBuffer", hex(callAddr), 'NULL', 
+                          'PRTL_DEBUG_INFORMATION', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    #Alex Wood suggested improvements: consider possible points of failure. some complicated privilege
+    #stuff is hidden in the underlying logic here, the debugging process might need SE_DEBUG_NAME privilege for example
+    def DebugActiveProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        try:
+            pTypes = ['DWORD']
+            pNames = ['dwProcessId']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            process = emuSimVals.getProcessByPid(pVals[0])
+            if pVals[0] == emuSimVals.getCurrentProcessId():
+                retVal = 0
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal) + " (Failed)"
+                emuSimVals.lastErrorCode = 5
+                logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+            process.setDebugState(True,emuSimVals.getCurrentProcessId())
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+            
+            logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except:
+            retVal = 0
+            retValStr = hex(retVal) + " (Failed)"
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+        def DebugActiveProcessStop(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+            try:
+                pTypes = ['DWORD']
+                pNames = ['dwProcessId']
+                pVals = makeArgVals(uc, em, esp, len(pTypes))
+                process = getProcessByPid(pVals[0])
+                process.setDebugState(False, -1)
+                retVal = 1
+                retValStr = hex(retVal)
+                logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            except:
+                retVal = 0
+                retValStr = hex(retVal) + " (Failed)"
+                logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+
+    def RtlQueryProcessDebugInformation(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        """
+        NTSTATUS RtlQueryProcessDebugInformation(
+            IN ULONG ProcessId,
+            IN ULONG DebugInfoClassMask,
+            IN OUT PRTL_DEBUG_INFORMATION DebugBuffer
+        );
+        """
+        try:
+            print("RtlQueryProcessDebugInformation start")
+            input()
+            pTypes = ['ULONG', 'ULONG', 'PRTL_DEBUG_INFORMATION']
+            pNames = ['ProcessId', 'DebugInfoClassMask', 'DebugBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            process_id = pVals[0]
+            flags = pVals[1]
+            debug_buffer_addr = pVals[2]
+            
+            # NTSTATUS codes
+            STATUS_SUCCESS = 0x00000000
+            STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
+            STATUS_INVALID_PARAMETER = 0xC000000D
+            STATUS_ACCESS_VIOLATION = 0xC0000005
+            
+            # Query flags
+            RTL_DEBUG_QUERY_MODULES = 0x01
+            RTL_DEBUG_QUERY_BACKTRACES = 0x02
+            RTL_DEBUG_QUERY_HEAPS = 0x04
+            RTL_DEBUG_QUERY_HEAP_TAGS = 0x08
+            RTL_DEBUG_QUERY_HEAP_BLOCKS = 0x10
+            RTL_DEBUG_QUERY_LOCKS = 0x20
+            
+            if debug_buffer_addr == 0:
+                retVal = STATUS_INVALID_PARAMETER
+                retValStr = 'STATUS_INVALID_PARAMETER'
+            else:
+                # Read existing debug info structure
+                if getattr(em, "arch", 32) == 64:
+                    buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION64))
+                    debug_info = RTL_DEBUG_INFORMATION64.from_buffer_copy(buffer_data)
+                else:
+                    buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION32))
+                    debug_info = RTL_DEBUG_INFORMATION32.from_buffer_copy(buffer_data)
+                
+                debug_info.Flags = flags
+                
+                #Alex TODO: set up a system for different processes having different PEBs
+                # Handle heaps - get ProcessHeap from PEB
+                if flags & RTL_DEBUG_QUERY_HEAPS:
+                    # Get PEB address and read ProcessHeap
+                    # For x86: PEB at FS:[0x30], ProcessHeap at PEB+0x18
+                    try:
+                        if getattr(em, "arch", 32) == 64:
+                            peb_addr = 0x1101c000  
+                            process_heap_bytes = uc.mem_read(peb_addr + 0x30, 8)
+                            process_heap = int.from_bytes(process_heap_bytes, 'little')
+                        else:
+                            # x86 version 
+                            peb_addr = 0x11017000  
+                            process_heap_bytes = uc.mem_read(peb_addr + 0x18, 4)
+                            process_heap = int.from_bytes(process_heap_bytes, 'little')
+                        
+                        debug_info.ProcessHeap = process_heap
+                        debug_info.Heaps = process_heap
+                    except Exception as e:
+                        print(f"Error reading ProcessHeap: {e}")
+                        debug_info.ProcessHeap = 0
+                        debug_info.Heaps = 0
+                
+                # Write updated structure back
+                uc.mem_write(debug_buffer_addr, bytes(debug_info))
+                retVal = STATUS_SUCCESS
+                retValStr = 'STATUS_SUCCESS'
+                
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, retVal)
+                
+            logged_calls = ("RtlQueryProcessDebugInformation", hex(callAddr), retValStr, 
+                          'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"Error in RtlQueryProcessDebugInformation: {e}")
+            print(traceback.format_exc())
+            input()
+            retVal = 0xC0000001
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("RtlQueryProcessDebugInformation", hex(callAddr), 
+                          'STATUS_UNSUCCESSFUL', 'NTSTATUS', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlDestroyQueryDebugBuffer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        """
+        NTSTATUS RtlDestroyQueryDebugBuffer(
+            IN PRTL_DEBUG_INFORMATION DebugBuffer
+        );
+        """
+        try:
+            pTypes = ['PRTL_DEBUG_INFORMATION']
+            pNames = ['DebugBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            debug_buffer_addr = pVals[0]
+            
+            STATUS_SUCCESS = 0x00000000
+            STATUS_INVALID_PARAMETER = 0xC000000D
+            
+            if debug_buffer_addr == 0:
+                retVal = STATUS_INVALID_PARAMETER
+                retValStr = 'STATUS_INVALID_PARAMETER'
+            else:
+                if hasattr(em, 'debug_buffers') and debug_buffer_addr in em.debug_buffers:
+                    del em.debug_buffers[debug_buffer_addr]
+                
+                retVal = STATUS_SUCCESS
+                retValStr = 'STATUS_SUCCESS'
+            
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, retVal)
+            
+            print(f"RtlDestroyQueryDebugBuffer {hex(debug_buffer_addr)} {retValStr}")
+            
+            logged_calls = ("RtlDestroyQueryDebugBuffer", hex(callAddr), retValStr, 
+                          'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"Error in RtlDestroyQueryDebugBuffer: {e}")
+            print(traceback.format_exc())
+            retVal = 0xC0000001
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("RtlDestroyQueryDebugBuffer", hex(callAddr), 
+                          'STATUS_UNSUCCESSFUL', 'NTSTATUS', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    ###########################################################
+
+    def NTSetInformationThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'THREADINFOCLASS', 'PVOID', 'ULONG']
+            pNames = ['ThreadHandle', 'ThreadInformationClass','ThreadInformation','ThreadInformationLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            retVal = 0
+            retValStr = 'STATUS_SUCCESS'
+            regWriteEax(uc,em,retVal)
+            logged_calls = ("NTSetInformationThread", hex(callAddr), hex(retVal), 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e)
+            print(traceback.format_exc())
+
+
+
+    def CsrGetProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            if emuSimVals.nameProcessDict["Csrss.exe"] is None:
+                emuSimVals.addNewProcess("Csrss.exe")
+
+            retVal=emuSimVals.getProcessIDByName("Csrss.exe")
+            regWriteEax(uc,em,retVal)           
+
+            logged_calls = ("CSRGetProcessId", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e)
+            print(traceback.format_exc())
+
+    
+    def OutputDebugStringA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #in the modern day, this function does not set an error, but older OS did
+        #this is to catch someone targeting those systems and trying to see if they are in a debugger
+        pTypes = ['LPCSTR']
+        pNames = ['lpOutputString']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try: 
+            pid = emuSimVals.getCurrentProcessId()
+            process = emuSimVals.getProcessByPid(pid)
+            debugged, debugger = process.getDebugState()
+        except:
+            debugged = False
+            print("Could not find process by ID")
+        if debugged:
+            emuSimVals.lastErrorCode = 0
+        else:
+            emuSimVals.lastErrorCode = 1111 
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        retVal = 0
+        uc.reg_write(UC_X86_REG_EAX, retVal)
+        retValStr = "None"
+        logged_calls = ("OutputDebugStringA", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def OutputDebugStringW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #in the modern day, this function does not set an error, but older OS did
+        #this is to catch someone targeting those systems and trying to see if they are in a debugger
+        #TODO: check for windows version before setting error code
+        pTypes = ['LPWSTR']
+        pNames = ['lpOutputString']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try: 
+            pid = emuSimVals.getCurrentProcessId()
+            process = emuSimVals.getProcessByPid(pid)
+            debugged, debugger = process.getDebugState()
+        except:
+            debugged = False
+            print("Could not find process by ID")
+        if debugged:
+            emuSimVals.lastErrorCode = 0
+        else:
+            emuSimVals.lastErrorCode = 1111 
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        retVal = 0
+        uc.reg_write(UC_X86_REG_EAX, retVal)
+        retValStr = "None"
+        logged_calls = ("OutputDebugStringW", hex(callAddr), (retValStr), 'void',pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CSRGetProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #providing a dummy process ID that OpenProcess can recognize as blacklisted
+        retVal = 0x0000BEEF
+        uc.reg_write(UC_X86_REG_EAX, retVal)
+        logged_calls = ("CSRGetProcessId", hex(callAddr), hex(retVal), 'INT', False)
+        return logged_calls, stackCleanup(uc, em, esp)
+
+
+
     def GetProcAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HMODULE', 'LPCSTR']
@@ -464,17 +872,35 @@ class CustomWinAPIs():
 
     def CreateFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["LPCSTR", "DWORD", "DWORD", "LPSECURITY_ATTRIBUTES", "DWORD", "DWORD", "HANDLE"]
-        pNames = ["lpFileName", "dwDesiredAccess", "dwbeastode", "lpSecurityAttributes", "dwCreationDistribution", "dwFlagsAndAttributes", "hTemplateFile"]
+        pNames = ["lpFileName", "dwDesiredAccess", "dwShareMode", "lpSecurityAttributes", "dwCreationDistribution", "dwFlagsAndAttributes", "hTemplateFile"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
+        try:
+            name = read_string(uc, pVals[0])
+            for name in emuSimVals.nameProcessDict:
+                print(name)
+            exists = emuSimVals.doesProcessNameExist(name)
+            if exists:
+                process = emuSimVals.getProcessByName(name)
+                debugged, debugger = process.getDebugState()
+                print("Alex Wood testing", debugged, debugger)
+                if debugged:
+                    retVal = -1
+                    retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
+                    regWriteEax(uc,em,retVal)
+                    print("Failed to access file with CreateFileA due to attached debugger")
+                    emuSimVals.lastErrorCode = 32 #ERROR_SHARING_VIOLATION
+                    logged_calls = ("CreateFileA", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+                    return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"Debug check failed: {e}")
         handle = Handle(HandleType.CreateFileA)
 
         pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.File.DesiredAccess)
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.beastode)
+        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.ShareMode)
         pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.CreationDistribution)
         pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.File.FlagsAndAttribute)
-
+    
+        
         if pVals[3] != 0x0:
             sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
             pVals[3] = makeStructVals(uc, sa, pVals[3])
@@ -495,20 +921,36 @@ class CustomWinAPIs():
         retVal = handle.value
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
-
         logged_calls = ("CreateFileA", hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
+    #Alex Wood- needs testing
     def CreateFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwbeastode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
+        # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwShareMode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
         pTypes=['LPCWSTR', 'DWORD', 'DWORD', 'LPSECURITY_ATTRIBUTES', 'DWORD', 'DWORD', 'HANDLE']
-        pNames= ["lpFileName", "dwDesiredAccess", "dwbeastode","lpSecurityAttributes", "dwCreationDistribution","dwFlagsAndAttributes", "hTemplateFile"]
+        pNames= ["lpFileName", "dwDesiredAccess", "dwShareMode","lpSecurityAttributes", "dwCreationDistribution","dwFlagsAndAttributes", "hTemplateFile"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         
+        filename = pVals[0]
+        name = read_unicode(uc,filename)
+        exists = emuSimVals.doesProcessNameExist(name)
+        if exists:
+            process = getProcessByName(name)
+            debugged, debugger = process.getDebugState()
+            if debugged:
+                retVal = -1
+                retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
+                regWriteEax(uc,em,retVal)
+                print("Failed to access file with CreateFileW due to attached debugger")
+                emuSimVals.lastErrorCode = 32 #ERROR_SHARING_VIOLATION
+                logged_calls = ("CreateFileW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
         handle = Handle(HandleType.CreateFileW)
 
         pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.File.DesiredAccess)
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.beastode)
+        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.ShareMode)
         pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.CreationDistribution)
         pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.File.FlagsAndAttribute)
 
@@ -529,9 +971,6 @@ class CustomWinAPIs():
         path_list.append(handle.name)
         art.path_artifacts.append('\\'.join(path_list))
         art.file_artifacts.append(handle.name)
-
-
-
 
         retVal = handle.value
         retValStr = hex(retVal)
@@ -1361,6 +1800,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print (e,traceback.format_exc())
+
     def GetCurrentProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         print ("GetCurrentProcess")
         pTypes=  []
@@ -1381,7 +1821,7 @@ class CustomWinAPIs():
             pTypes=  []
             pNames= []
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            pid=emuSimVals.getProcessCurrentProcessId()
+            pid=emuSimVals.getCurrentProcessId()
             retVal=pid
             regWriteEax(uc,em,retVal)             
             retValStr=hex(pid)
@@ -2444,37 +2884,45 @@ class CustomWinAPIs():
 
         pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.ProcessCreation)
 
-        hProcess = Handle(HandleType.Process)
-        hThread = Handle(HandleType.Thread)
-        processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
-        processInfo.setValues(hProcess.value, hThread.value)
-        processInfo.writeToMemory(uc, pVals[9]) 
-        pVals[9] = makeStructVals(uc, processInfo, pVals[9])
+        ppid = emuSimVals.getCurrentProcessId()
+        name = pVals[0]
+        cmd = pVals[1]
+        if not pVals[0]:
+            name = cmd 
+        emuSimVals.addNewProcess(name, None, None, ppid)
+        input()
 
-        if pVals[2] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
-            pVals[2] = makeStructVals(uc, sa, pVals[2])
-        else:
-            hex(pVals[2])
+        # hProcess = Handle(HandleType.Process)
+        # hThread = Handle(HandleType.Thread)
+        # processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
+        # processInfo.setValues(hProcess.value, hThread.value)
+        # processInfo.writeToMemory(uc, pVals[9]) 
+        # pVals[9] = makeStructVals(uc, processInfo, pVals[9])
 
-        if pVals[3] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, sa, pVals[3])
-        else:
-            hex(pVals[3])
+        # if pVals[2] != 0x0:
+        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
+        #     pVals[2] = makeStructVals(uc, sa, pVals[2])
+        # else:
+        #     hex(pVals[2])
 
-        if pVals[8] != 0x0:
-            si = get_STARTUPINFOA(uc, pVals[8], em)
-            pVals[8] = makeStructVals(uc, si, pVals[8])
-        else:
-            hex(pVals[8])
+        # if pVals[3] != 0x0:
+        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
+        #     pVals[3] = makeStructVals(uc, sa, pVals[3])
+        # else:
+        #     hex(pVals[3])
+
+        # if pVals[8] != 0x0:
+        #     si = get_STARTUPINFOA(uc, pVals[8], em)
+        #     pVals[8] = makeStructVals(uc, si, pVals[8])
+        # else:
+        #     hex(pVals[8])
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3,5,8,9])
 
         retVal = 0x1
         retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
-
+        input()
         logged_calls = ("CreateProcessA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -9976,10 +10424,31 @@ class CustomWinAPIs():
         except Exception as e:
             print (e,traceback.format_exc())
 
+    def GetPhysicallyInstalledSystemMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes =['PULONGLONG'] 
+        pNames = ['TotalMemoryInKilobytes'] 
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        RAM = emuSimVals.RAM
+        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
+        if getattr(em, "arch", 32) == 64:
+            # 64-bit guest
+            uc.mem_write(pVals[0], pack('<Q', RAM))
+        else:
+            # 32-bit guest
+            uc.mem_write(pVals[0], pack('<I', RAM))
+        retVal = True
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)
+        address = pVals[0]
+        pVals[0] = hex(address) + " --> ("+ hex(RAM) +")"
+       
+        logged_calls= ("GetPhysicallyInstalledSystemMemory", hex(callAddr), (retValStr), 'BOOLEAN', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def GetModuleHandleA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['LPCSTR'] 
-        pNames = ['lpModuleName'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pNames = ['lpModuleName']
 
         # Expand Possibly Make Function Similary to Load Library Research First
 
@@ -10491,34 +10960,68 @@ class CustomWinAPIs():
         pTypes = []
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try: 
+            pid = emuSimVals.getCurrentProcessId()
+            process = emuSimVals.getProcessByPid(pid)
+            debugged, debugger = process.getDebugState()
+        except:
+            debugged = False
+            print("Could not find process by ID")
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0
-        retValStr = 'False'
+        if debugged:
+            retVal = 1
+            retValStr = 'True'
+        else:
+            retVal = 0
+            retValStr = 'False'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("IsDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CheckRemoteDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'PBOOL']
-        pNames = ['hProcess', 'pbDebuggerPresent']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
         try:
-            uc.mem_write(pVals[1], pack('<?',0))
-        except:
-            pass
+            pTypes = ['HANDLE', 'PBOOL']
+            pNames = ['hProcess', 'pbDebuggerPresent']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            try: 
+                pid = emuSimVals.getCurrentProcessId() # need to change this to use the handle (AW TODO)... handle -1 is current process
+                process = emuSimVals.getProcessByPid(pid)
+                debugged, debugger = process.getDebugState()
+            except:
+                debugged = False
+                print("Could not find process by ID")
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            if debugged:
+                try:
+                    uc.mem_write(pVals[1], pack('<?',1))
+                    retVal = 1
+                    retValStr = '0x1 (Success)'
+                except:
+                    retVal = 0
+                    emuSimVals.lastErrorCode = 87 #error for invalid pointers
+                    retValStr = '0x0 (Failed to access variable)'
+            else:
+                try:
+                    uc.mem_write(pVals[1], pack('<?',0))
+                    retVal = 1
+                    retValStr = "0x1 (Success)"
+                except:
+                    retVal = 0
+                    emuSimVals.lastErrorCode = 87 #error for invalid pointers
+                    retValStr = '0x0 (Failed to access variable)'
 
-        retVal = 0
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        logged_calls = ("CheckRemoteDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("CheckRemoteDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e)
+            print(traceback.format_exc())
 
     def SetClipboardData(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['UINT', 'HANDLE'] 
@@ -10568,14 +11071,14 @@ class CustomWinAPIs():
 
     def CreateFile2(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['LPCWSTR', 'DWORD', 'DWORD', 'DWORD', 'LPSCREATEFILE2_EXTENDED_PARAMETERS'] 
-        pNames = ['lpFileName', 'dwDesiredAccess', 'dwbeastode', 'dwCreationDistribution', 'pCreateExParams'] 
+        pNames = ['lpFileName', 'dwDesiredAccess', 'dwShareMode', 'dwCreationDistribution', 'pCreateExParams'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         
         fileName = read_unicode(uc, pVals[0])
         handle = Handle(HandleType.CreateFile2, name=fileName)
 
         pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.File.DesiredAccess)
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.beastode)
+        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.File.ShareMode)
         pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.File.CreationDistribution)
         # pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.FlagsAndAttribute)
 
@@ -12933,21 +13436,36 @@ class CustomWinAPIs():
 
     
     def OpenProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'OpenProcess': (3, ['DWORD', 'BOOL', 'DWORD'], ['dwDesiredAccess', 'bInheritHandle', 'dwProcessId'], 'HANDLE')
-        pTypes= ['DWORD', 'BOOL', 'DWORD']
-        pNames= ['dwDesiredAccess', 'bInheritHandle', 'dwProcessId']
+        pTypes = ['DWORD', 'BOOL', 'DWORD']
+        pNames = ['dwDesiredAccess', 'bInheritHandle', 'dwProcessId']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwDesiredAccess_ReverseLookUp = {65536: 'DELETE', 131072: 'READ_CONTROL', 1048576: 'SYNCHRONIZE', 262144: 'WRITE_DAC', 983040: 'STANDARD_RIGHTS_REQUIRED', 128:'PROCESS_CREATE_PROCESS', 2: 'PROCESS_CREATE_THREAD', 64:'PROCESS_DUP_HANDLE', 1024: 'PROCESS_QUERY_INFORMATION', 4096:'PROCESS_QUERY_LIMITED_INFORMATION', 512: 'PROCESS_SET_INFORMATION', 256: 'PROCESS_SET_QUOTA', 2048: 'PROCESS_SUSPEND_RESUME', 1: 'PROCESS_TERMINATE', 8: 'PROCESS_VM_OPERATION', 16: 'PROCESS_VM_READ', 32: 'PROCESS_VM_WRITE'}
-
+    
+        dwDesiredAccess_ReverseLookUp = {
+            65536: 'DELETE', 131072: 'READ_CONTROL', 1048576: 'SYNCHRONIZE', 
+            262144: 'WRITE_DAC', 983040: 'STANDARD_RIGHTS_REQUIRED', 
+            128: 'PROCESS_CREATE_PROCESS', 2: 'PROCESS_CREATE_THREAD', 
+            64: 'PROCESS_DUP_HANDLE', 1024: 'PROCESS_QUERY_INFORMATION', 
+            4096: 'PROCESS_QUERY_LIMITED_INFORMATION', 512: 'PROCESS_SET_INFORMATION', 
+            256: 'PROCESS_SET_QUOTA', 2048: 'PROCESS_SUSPEND_RESUME', 
+            1: 'PROCESS_TERMINATE', 8: 'PROCESS_VM_OPERATION', 
+            16: 'PROCESS_VM_READ', 32: 'PROCESS_VM_WRITE'
+        }
+    
+        dwProcessId = pVals[2]
         pVals[0] = getLookUpVal(pVals[0], dwDesiredAccess_ReverseLookUp)
+        process = emuSimVals.getProcessByPid(pVals[3])
+        procInfo = process.getProcessInfo()
+        if procInfo["name"] == "Csrss.exe":
+            retVal = 0
+        else:
+            retVal = FakeProcess # Should be changed to a handle to the process
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-
-        retVal = FakeProcess # Might Need Changed
+        
         retValStr=hex(retVal)
         regWriteEax(uc,em,retVal)     
 
         logged_calls= ("OpenProcess", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     
     def CreateEventA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -16719,6 +17237,31 @@ def regWriteEax(uc, em, value):
         uc.reg_write(UC_X86_REG_RAX, v & 0xFFFFFFFFFFFFFFFF)
     else:
         uc.reg_write(UC_X86_REG_EAX, v & 0xFFFFFFFF)
+
+def clearDebugRegs(uc, em):
+    """
+    Clear the registers to show there is no debugger present
+    """
+
+    if getattr(em, "arch", 32) == 64:
+        uc.reg_write(UC_X86_REG_DR0, 0x0000000000000000)
+        uc.reg_write(UC_X86_REG_DR1, 0x0000000000000000)
+        uc.reg_write(UC_X86_REG_DR2, 0x0000000000000000)
+        uc.reg_write(UC_X86_REG_DR3, 0x0000000000000000)
+        uc.reg_write(UC_X86_REG_DR4, 0x0000000000000000)
+        uc.reg_write(UC_X86_REG_DR5, 0x0000000000000000)
+        uc.reg_write(UC_X86_REG_DR6, 0x0000000000000000)
+        uc.reg_write(UC_X86_REG_DR7, 0x0000000000000000)
+    else:
+        uc.reg_write(UC_X86_REG_DR0, 0x00000000)
+        uc.reg_write(UC_X86_REG_DR1, 0x00000000)
+        uc.reg_write(UC_X86_REG_DR2, 0x00000000)
+        uc.reg_write(UC_X86_REG_DR3, 0x00000000)
+        uc.reg_write(UC_X86_REG_DR4, 0x00000000)
+        uc.reg_write(UC_X86_REG_DR5, 0x00000000)
+        uc.reg_write(UC_X86_REG_DR6, 0x00000000)
+        uc.reg_write(UC_X86_REG_DR7, 0x00000000)
+
 
 def doQueryPerformanceCounter(uc, lpLargeInteger):
     """

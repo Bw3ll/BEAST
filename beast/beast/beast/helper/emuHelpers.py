@@ -298,6 +298,8 @@ def read_unicode(uc, address):
     ret = ret.rstrip('\x00')
     return ret
 
+
+
 def giveRegs(uc, arch):
     instructLine = "\n\t>>> "
     if arch == 32:

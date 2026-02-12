@@ -15,6 +15,7 @@ import traceback
 import struct
 
 
+
 # Struct PROCESS_INFORMATION
 # Alias Names: _PROCESS_INFORMATION
 # Alias Pointer Names: *PPROCESS_INFORMATION, *LPPROCESS_INFORMATION
@@ -23,6 +24,406 @@ import struct
 
 SIGNED   = {C.c_int8, C.c_int16, C.c_int32, C.c_int64}
 UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
+
+
+
+############## START NTQueryObject Structures ########################
+# Define the OBJECT_INFORMATION_CLASS enum
+class OBJECT_INFORMATION_CLASS(C.c_uint32):
+    ObjectBasicInformation = 0
+    ObjectNameInformation = 1
+    ObjectTypeInformation = 2
+    ObjectTypesInformation = 3
+    ObjectHandleFlagInformation = 4
+    ObjectSessionInformation = 5
+
+# Structure for OBJECT_BASIC_INFORMATION
+class OBJECT_BASIC_INFORMATION(C.Structure):
+    _fields_ = [
+        ("Attributes", C.c_ulong),
+        ("GrantedAccess", DWORD),
+        ("HandleCount", ULONG),
+        ("PointerCount", ULONG),
+        ("PagedPoolCharge", ULONG),
+        ("NonPagedPoolCharge", ULONG),
+        ("Reserved", ULONG * 3),
+        ("NameInfoSize", ULONG),
+        ("TypeInfoSize", ULONG),
+        ("SecurityDescriptorSize", ULONG),
+        ("CreationTime", ULONGLONG)
+    ]
+
+# Structure for OBJECT_NAME_INFORMATION
+class UNICODE_STRING(C.Structure):
+    _fields_ = [
+        ("Length", USHORT),
+        ("MaximumLength", USHORT),
+        ("Buffer", C.c_wchar_p)
+    ]
+class OBJECT_NAME_INFORMATION(C.Structure):
+    _fields_ = [
+        ("Name", UNICODE_STRING)
+    ]
+############# END NTQueryObject Structures ####################
+
+
+
+
+############ HEAP Structs ######################
+class HEAP_ENTRY32(C.Structure):
+    _fields_ = [
+        ("Size",              C.c_uint16),
+        ("Flags",             C.c_uint8),
+        ("SmallTagIndex",     C.c_uint8),
+        ("PreviousSize",      C.c_uint16),
+        ("SegmentOffset",     C.c_uint8),
+        ("UnusedBytes",       C.c_uint8),
+    ]
+
+class HEAP_ENTRY64(C.Structure):
+    _fields_ = [
+        ("Size",              C.c_uint64),
+        ("Flags",             C.c_uint8),
+        ("SmallTagIndex",     C.c_uint8),
+        ("PreviousSize",      C.c_uint16),
+        ("SegmentOffset",     C.c_uint8),
+        ("UnusedBytes",       C.c_uint8),
+        ("LFHFlags",          C.c_uint8),
+        ("Padding",           C.c_uint8),
+    ]
+
+class LIST_ENTRY32(C.Structure):
+    _fields_ = [
+        ("Flink",    C.c_uint32),
+        ("Blink",    C.c_uint32),
+    ]
+
+class LIST_ENTRY64(C.Structure):
+    _fields_ = [
+        ("Flink",    C.c_uint64),
+        ("Blink",    C.c_uint64),
+    ]
+
+class HEAP32(C.Structure):
+    _fields_ = [
+        ("Entry",                           HEAP_ENTRY32),           # 0x00
+        ("SegmentSignature",                C.c_uint32),             # 0x08
+        ("SegmentFlags",                    C.c_uint32),             # 0x0C
+        ("SegmentListEntry",                LIST_ENTRY32),           # 0x10
+        ("Heap",                            C.c_uint32),             # 0x18
+        ("BaseAddress",                     C.c_uint32),             # 0x1C
+        ("NumberOfPages",                   C.c_uint32),             # 0x20
+        ("FirstEntry",                      C.c_uint32),             # 0x24
+        ("LastValidEntry",                  C.c_uint32),             # 0x28
+        ("NumberOfUnCommittedPages",        C.c_uint32),             # 0x2C
+        ("NumberOfUnCommittedRanges",       C.c_uint32),             # 0x30
+        ("SegmentAllocatorBackTraceIndex",  C.c_uint16),             # 0x34
+        ("Reserved",                        C.c_uint16),             # 0x36
+        ("UCRSegmentList",                  LIST_ENTRY32),           # 0x38
+        ("Flags",                           C.c_uint32),             # 0x40 *** HERE ***
+        ("ForceFlags",                      C.c_uint32),             # 0x44 *** HERE ***
+        ("CompatibilityFlags",              C.c_uint32),             # 0x48
+        ("EncodeFlagMask",                  C.c_uint32),             # 0x4C
+        ("Encoding",                        HEAP_ENTRY32),           # 0x50
+        ("PointerKey",                      C.c_uint32),             # 0x58
+        ("Interceptor",                     C.c_uint32),             # 0x5C
+        ("VirtualMemoryThreshold",          C.c_uint32),             # 0x60
+        ("Signature",                       C.c_uint32),             # 0x64
+        ("SegmentReserve",                  C.c_uint32),             # 0x68
+        ("SegmentCommit",                   C.c_uint32),             # 0x6C
+        ("DeCommitFreeBlockThreshold",      C.c_uint32),             # 0x70
+        ("DeCommitTotalFreeThreshold",      C.c_uint32),             # 0x74
+        ("TotalFreeSize",                   C.c_uint32),             # 0x78
+        ("MaximumAllocationSize",           C.c_uint32),             # 0x7C
+        ("ProcessHeapsListIndex",           C.c_uint16),             # 0x80
+        ("HeaderValidateLength",            C.c_uint16),             # 0x82
+        ("HeaderValidateCopy",              C.c_uint32),             # 0x84
+        ("NextAvailableTagIndex",           C.c_uint16),             # 0x88
+        ("MaximumTagIndex",                 C.c_uint16),             # 0x8A
+        ("TagEntries",                      C.c_uint32),             # 0x8C
+        ("UCRList",                         LIST_ENTRY32),           # 0x90
+        ("AlignRound",                      C.c_uint32),             # 0x98
+        ("AlignMask",                       C.c_uint32),             # 0x9C
+        ("VirtualAllocdBlocks",             LIST_ENTRY32),           # 0xA0
+        ("SegmentList",                     LIST_ENTRY32),           # 0xA8
+    ]
+
+class HEAP64(C.Structure):
+    _fields_ = [
+        ("Entry",                           HEAP_ENTRY64),           # 0x00
+        ("SegmentSignature",                C.c_uint32),             # 0x10
+        ("SegmentFlags",                    C.c_uint32),             # 0x14
+        ("SegmentListEntry",                LIST_ENTRY64),           # 0x18
+        ("Heap",                            C.c_uint64),             # 0x28
+        ("BaseAddress",                     C.c_uint64),             # 0x30
+        ("NumberOfPages",                   C.c_uint32),             # 0x38
+        ("Padding1",                        C.c_uint32),             # 0x3C
+        ("FirstEntry",                      C.c_uint64),             # 0x40
+        ("LastValidEntry",                  C.c_uint64),             # 0x48
+        ("NumberOfUnCommittedPages",        C.c_uint32),             # 0x50
+        ("NumberOfUnCommittedRanges",       C.c_uint32),             # 0x54
+        ("SegmentAllocatorBackTraceIndex",  C.c_uint16),             # 0x58
+        ("Reserved",                        C.c_uint16),             # 0x5A
+        ("Padding2",                        C.c_uint32),             # 0x5C
+        ("UCRSegmentList",                  LIST_ENTRY64),           # 0x60
+        ("Flags",                           C.c_uint32),             # 0x70 *** HERE ***
+        ("ForceFlags",                      C.c_uint32),             # 0x74 *** HERE ***
+        ("CompatibilityFlags",              C.c_uint32),             # 0x78
+        ("EncodeFlagMask",                  C.c_uint32),             # 0x7C
+        ("Encoding",                        HEAP_ENTRY64),           # 0x80
+        ("PointerKey",                      C.c_uint32),             # 0x90
+        ("Interceptor",                     C.c_uint32),             # 0x94
+        ("VirtualMemoryThreshold",          C.c_uint32),             # 0x98
+        ("Signature",                       C.c_uint32),             # 0x9C
+        ("SegmentReserve",                  C.c_uint64),             # 0xA0
+        ("SegmentCommit",                   C.c_uint64),             # 0xA8
+        ("DeCommitFreeBlockThreshold",      C.c_uint64),             # 0xB0
+        ("DeCommitTotalFreeThreshold",      C.c_uint64),             # 0xB8
+        ("TotalFreeSize",                   C.c_uint64),             # 0xC0
+        ("MaximumAllocationSize",           C.c_uint64),             # 0xC8
+        ("ProcessHeapsListIndex",           C.c_uint16),             # 0xD0
+        ("HeaderValidateLength",            C.c_uint16),             # 0xD2
+        ("Padding3",                        C.c_uint32),             # 0xD4
+        ("HeaderValidateCopy",              C.c_uint64),             # 0xD8
+        ("NextAvailableTagIndex",           C.c_uint16),             # 0xE0
+        ("MaximumTagIndex",                 C.c_uint16),             # 0xE2
+        ("Padding4",                        C.c_uint32),             # 0xE4
+        ("TagEntries",                      C.c_uint64),             # 0xE8
+        ("UCRList",                         LIST_ENTRY64),           # 0xF0
+        ("AlignRound",                      C.c_uint32),             # 0x100
+        ("AlignMask",                       C.c_uint32),             # 0x104
+        ("VirtualAllocdBlocks",             LIST_ENTRY64),           # 0x108
+        ("SegmentList",                     LIST_ENTRY64),           # 0x118
+    ]
+
+# ---- instantiate seeded object (arch from em) ----
+def newHeap(arch: int):
+    if arch == 64:
+        heap = HEAP64()
+        heap.Flags = 0x00000002       # HEAP_GROWABLE
+        heap.ForceFlags = 0x00000000  # No debugger
+        heap.Signature = 0xEEFFEEFF   # Common heap signature
+    else:
+        heap = HEAP32()
+        heap.Flags = 0x00000002       # HEAP_GROWABLE
+        heap.ForceFlags = 0x00000000  # No debugger
+        heap.Signature = 0xEEFFEEFF   # Common heap signature
+    return heap
+
+def writeHeap(uc, address: int, arch: int):
+    heap = newHeap(arch)
+    uc.mem_write(address, bytes(heap))
+    return heap
+
+def getHeap(uc, address: int, arch: int):
+    if arch == 64:
+        buf = uc.mem_read(address, C.sizeof(HEAP64))
+        return HEAP64.from_buffer_copy(buf)
+    else:
+        buf = uc.mem_read(address, C.sizeof(HEAP32))
+        return HEAP32.from_buffer_copy(buf)
+
+
+###############################################
+
+
+
+
+######################  START RTLDebugInformation #########################
+class RTL_DEBUG_INFORMATION32(C.Structure):
+    _fields_ = [
+        ("SectionHandleClient", C.c_uint32),
+        ("ViewBaseClient", C.c_uint32),
+        ("ViewBaseTarget", C.c_uint32),
+        ("ViewBaseDelta", C.c_uint32),
+        ("EventPairClient", C.c_uint32),
+        ("EventPairTarget", C.c_uint32),
+        ("TargetProcessId", C.c_uint32),
+        ("TargetThreadHandle", C.c_uint32),
+        ("Flags", C.c_ulong),
+        ("OffsetFree", C.c_uint32),
+        ("CommitSize", C.c_uint32),
+        ("ViewSize", C.c_uint32),
+        ("ViewBaseClientEx", C.c_uint32),
+        ("Backtraces", C.c_uint32),
+        ("Heaps", C.c_uint32),
+        ("Locks", C.c_uint32),
+        ("SpecificHeap", C.c_uint32),
+        ("TargetProcessHandle", C.c_uint32),
+        ("VerifierOptions", C.c_uint32),
+        ("ProcessHeap", C.c_uint32),
+        ("CriticalSectionHandle", C.c_uint32),
+        ("CriticalSectionOwnerThread", C.c_uint32),
+        ("Reserved", C.c_uint32 * 4),
+    ]
+
+class RTL_DEBUG_INFORMATION64(C.Structure):
+    _fields_ = [
+        ("SectionHandleClient", C.c_uint64),
+        ("ViewBaseClient", C.c_uint64),
+        ("ViewBaseTarget", C.c_uint64),
+        ("ViewBaseDelta", C.c_uint64),
+        ("EventPairClient", C.c_uint64),
+        ("EventPairTarget", C.c_uint64),
+        ("TargetProcessId", C.c_uint64),
+        ("TargetThreadHandle", C.c_uint64),
+        ("Flags", C.c_ulong),
+        ("OffsetFree", C.c_uint64),
+        ("CommitSize", C.c_uint64),
+        ("ViewSize", C.c_uint64),
+        ("ViewBaseClientEx", C.c_uint64),
+        ("Backtraces", C.c_uint64),
+        ("Heaps", C.c_uint64),
+        ("Locks", C.c_uint64),
+        ("SpecificHeap", C.c_uint64),
+        ("TargetProcessHandle", C.c_uint64),
+        ("VerifierOptions", C.c_uint64),
+        ("ProcessHeap", C.c_uint64),
+        ("CriticalSectionHandle", C.c_uint64),
+        ("CriticalSectionOwnerThread", C.c_uint64),
+        ("Reserved", C.c_uint64 * 4),
+    ]
+    
+def newDebugInformation(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: int, em):
+    # Default: 4MB (0x400 * 4096)
+    PAGE_SIZE = 0x1000
+    if requested_size == 0:
+        buffer_size = 0x400 * PAGE_SIZE
+    else:
+        buffer_size = requested_size
+            
+    # Align to page boundary
+    buffer_size = (buffer_size + 0xFFF) & ~0xFFF
+    
+    # Allocate memory
+    buffer_addr = _allocate_debug_memory(uc, em, buffer_size)
+            
+    if buffer_addr == 0:
+        return None, 0
+    
+    # Initialize structure
+    if getattr(em, "arch", 32) == 64:
+        debug_info = RTL_DEBUG_INFORMATION64()
+        struct_size = C.sizeof(RTL_DEBUG_INFORMATION64)
+    else:
+        debug_info = RTL_DEBUG_INFORMATION32()
+        struct_size = C.sizeof(RTL_DEBUG_INFORMATION32)
+        
+    debug_info.SectionHandleClient = 0
+    debug_info.ViewBaseClient = buffer_addr
+    debug_info.ViewBaseTarget = buffer_addr
+    debug_info.ViewBaseDelta = 0
+    debug_info.EventPairClient = 0
+    debug_info.EventPairTarget = 0
+    debug_info.TargetProcessId = 0
+    debug_info.TargetThreadHandle = 0
+    debug_info.Flags = 0
+    debug_info.OffsetFree = struct_size
+    debug_info.CommitSize = 0x1000
+    debug_info.ViewSize = buffer_size
+    debug_info.ViewBaseClientEx = buffer_addr
+    debug_info.Backtraces = 0
+    debug_info.Heaps = 0
+    debug_info.Locks = 0
+    debug_info.SpecificHeap = 0
+    debug_info.TargetProcessHandle = 0
+    debug_info.VerifierOptions = 0
+    debug_info.ProcessHeap = 0
+    debug_info.CriticalSectionHandle = 0
+    debug_info.CriticalSectionOwnerThread = 0
+    
+    return debug_info, buffer_addr
+
+def writeDebugInformation(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, requested_size: int, em):
+    debug_info, buffer_addr = newDebugInformation(uc, eip, esp, export_dict, callAddr, requested_size, em)
+    if buffer_addr != 0:
+        uc.mem_write(buffer_addr, bytes(debug_info))
+    return debug_info, buffer_addr
+
+def readDebugInformation32(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, debug_buffer_addr:int, em):
+    # Read existing buffer
+    buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION32))
+    debug_info = RTL_DEBUG_INFORMATION32.from_buffer_copy(buffer_data)
+    return buffer_data, debug_info
+
+def readDebugInformation64(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, debug_buffer_addr:int, em):
+    # Read existing buffer
+    buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION64))
+    debug_info = RTL_DEBUG_INFORMATION64.from_buffer_copy(buffer_data)
+    return buffer_data, debug_info
+
+def _allocate_debug_memory(uc: Uc, em, size: int):
+    """Allocate memory for debug buffer"""
+    aligned_size = (size + 0xFFF) & ~0xFFF
+    for test_addr in range(0x20000000, 0x30000000, 0x10000):
+        try:
+            uc.mem_map(test_addr, aligned_size)
+            return test_addr
+        except:
+            continue
+    return 0
+
+
+
+class RTL_HEAP_INFORMATION(C.Structure):
+    """Single heap information entry"""
+    _fields_ = [
+        ("BaseAddress", C.c_void_p),
+        ("Flags", C.c_ulong),                      
+        ("EntryOverhead", C.c_ushort),
+        ("CreatorBackTraceIndex", C.c_ushort),
+        ("BytesAllocated", C.c_size_t),
+        ("BytesCommitted", C.c_size_t),
+        ("NumberOfTags", C.c_ulong),
+        ("NumberOfEntries", C.c_ulong),
+        ("NumberOfPseudoTags", C.c_ulong),
+        ("PseudoTagGranularity", C.c_ulong),
+        ("Reserved", C.c_ulong * 5),
+        ("Tags", C.c_void_p),
+        ("Entries", C.c_void_p)
+    ]
+    
+
+
+class RTL_PROCESS_HEAPS(C.Structure):
+    """Container for all heaps in the process"""
+    _fields_ = [
+        ("NumberOfHeaps", ULONG),
+        ("Heaps", RTL_HEAP_INFORMATION * 1)  # Variable length
+    ]
+    
+
+
+class RTL_PROCESS_LOCK_INFORMATION(C.Structure):
+    """Information about a single lock"""
+    _fields_ = [
+        ("Address", C.c_void_p),
+        ("Type", C.c_ushort),
+        ("CreatorBackTraceIndex", C.c_ushort),
+        ("OwningThread", C.c_void_p),
+        ("LockCount", C.c_long),
+        ("ContentionCount", ULONG),
+        ("EntryCount", ULONG),
+        ("RecursionCount", C.c_long),
+        ("NumberOfWaitingShared", ULONG),
+        ("NumberOfWaitingExclusive", ULONG),
+    ]
+    
+
+
+class RTL_PROCESS_LOCKS(C.Structure):
+    """Container for all locks in the process"""
+    _fields_ = [
+        ("NumberOfLocks", ULONG),
+        ("Locks", RTL_PROCESS_LOCK_INFORMATION * 1)  # Variable length
+    ]
+    
+
+#################################  END EventPairHandles ############################################
+
+
+
+
 
 
 
@@ -1943,7 +2344,7 @@ def newCriticalSection(em,mySpin):
         cs.DebugInfo      = 0xFFFFFFFFFFFFFFFF
     else:
         cs = CRITICAL_SECTION32()
-        cs.DebugInfo      = 0xFFFFFFFF
+        cs.DebugInfo     = 0xFFFFFFFF
     cs.LockCount      = -1
     cs.RecursionCount = 0
     cs.OwningThread   = 0

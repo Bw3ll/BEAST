@@ -39,7 +39,7 @@ class generalPeInfo():
 			self.arch = 32
 			self.bits=False  # False = 32, True = 64
 
-
+#PEB indirectly editable
 class PEInfo:
 	def __init__(self): #, name):
 		"""Initializes the data."""
@@ -50,6 +50,7 @@ class PEInfo:
 		self.VirtualAdd = 0
 		self.imageBase = 0
 		self.vSize = 0
+		self.NTGlobalFlag = 0
 		self.SizeOfRawData = 0
 		self.isDLL=False
 		self.sections = []		  # list of section dicts (one per section in the PE)
@@ -3092,9 +3093,6 @@ def disasmInteractive(mu, start_va, is64=False, page_lines=35, scan_min=0x400):
 			fst, lst_end, cur_page = _page_forward(int(nxt))
 		except Exception:
 			print("[disasm] bad address; try e.g. 0x401000 or +0x20")
-
-
-
 
 def findEmuStart(genPeInfo1, peDict, verbose=True):
 	"""

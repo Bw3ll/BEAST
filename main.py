@@ -22,6 +22,9 @@ print("DEBUG beast file:", getattr(beast, "__file__", None))
 print("DEBUG beast path:", getattr(beast, "__path__", None))
 print("DEBUG sys.path[0:5]:", sys.path[:5])
 
+
+
+
 import argparse
 
 if __name__ == "__main__":

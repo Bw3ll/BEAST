@@ -2,6 +2,7 @@ from struct import pack, unpack
 import ctypes
 import os
 import pefile
+from .DLLs.emu_helpers.structures import *
 from pathlib import Path
 import json
 from .helper.moduleHelpers import *
@@ -59,6 +60,7 @@ class Win32Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x11017000
+        self.procheap_addr = 0x11017018
         self.tib_addr = 0x00000000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
@@ -69,6 +71,7 @@ class Win64Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x1101c000
+        self.procheap_addr = 0x1101c030
         self.tib_addr = 0x00000000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
@@ -199,18 +202,16 @@ def giveOsMajorMinorVersions():
 def allocateWinStructs32(mu, mods):
     print ("allocateWinStructs32")
     wa = Win32Addresses()
-
     # Put location of PEB at FS:30 and FS:18
-    mu.mem_write(wa.tib_addr+0x30, pack("<Q", wa.peb_addr))
-    mu.mem_write(wa.tib_addr+0x18, pack("<Q", wa.peb_addr))
+    mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
+    mu.mem_write(wa.tib_addr+0x18, pack("<I", wa.peb_addr))
     # Fastcall at FS:c0
-    mu.mem_write(wa.tib_addr+0xC0, pack("<Q", wa.fast_addr))
+    mu.mem_write(wa.tib_addr+0xC0, pack("<I", wa.fast_addr))
     mu.mem_write((wa.peb_addr-10), b'\x4a\x41\x43\x4f\x42\x41\x41\x41\x41\x42')
     mu.mem_write(wa.fast_addr, b'\xC3')
 
-
     # Create PEB data structure. Put pointer to ldr at offset 0xC
-    mu.mem_write(wa.peb_addr + 0xc, pack("<Q", wa.ldr_addr))
+    mu.mem_write(wa.peb_addr + 0xc, pack("<I", wa.ldr_addr))
     
     # Create PEB_LDR_DATA structure
     peb_ldr = PEB_LDR_DATA32(wa.ldr_addr, 0x24, 0x00000000, 0x00000000)
@@ -218,12 +219,20 @@ def allocateWinStructs32(mu, mods):
     # Put location of OSmajorversion (0xa4), OSMinorVersion(0xa8), OSBuild(0xac)
     # print ("special", em.winVersion, em.winSP)
     osMajor, osMinor, osBuild =giveOsMajorMinorVersions()
-    mu.mem_write(wa.peb_addr + 0xa4, pack("<Q", int(osMajor)))
-    mu.mem_write(wa.peb_addr + 0xa8, pack("<Q", int(osMinor)))
+    mu.mem_write(wa.peb_addr + 0xa4, pack("<I", int(osMajor)))
+    mu.mem_write(wa.peb_addr + 0xa8, pack("<I", int(osMinor)))
     try:
-        mu.mem_write(wa.peb_addr + 0xac, pack("<Q", int(osBuild,16)))
+        mu.mem_write(wa.peb_addr + 0xac, pack("<I", int(osBuild,16)))
     except:
-        mu.mem_write(wa.peb_addr + 0xac, pack("<Q", int(osBuild)))
+        mu.mem_write(wa.peb_addr + 0xac, pack("<i", int(osBuild)))
+
+    #Add NtGlobalFlags
+    mu.mem_write(wa.peb_addr+0x68, pack("<I", 0x00000000))
+
+    #Add heap flags
+    heapAddr = 0x00500000
+    writeHeap(mu, heapAddr, 32)
+    mu.mem_write(wa.peb_addr + 0x18, pack("<I", heapAddr))
 
     dlls_obj = []
 
@@ -258,11 +267,11 @@ def allocateWinStructs32(mu, mods):
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
 
+#Alex note to self this is where you can edit the PEB
 def allocateWinStructs64(mu, mods):
     wa = Win64Addresses()
-
     # Put location of PEB at GS:60
-    mu.mem_write(wa.tib_addr+0x60, pack("<i", wa.peb_addr))
+    mu.mem_write(wa.tib_addr+0x60, pack("<Q", wa.peb_addr))
 
     # Create PEB data structure. Put pointer to ldr at offset 0x18
     mu.mem_write(wa.peb_addr, b'\x00'*0x18 + pack("<Q", wa.ldr_addr))
@@ -274,13 +283,20 @@ def allocateWinStructs64(mu, mods):
     # Put location of OSmajorversion (0xa4), OSMinorVersion(0xa8), OSBuild(0xac)
     # print ("special", em.winVersion, em.winSP)
     osMajor, osMinor, osBuild =giveOsMajorMinorVersions()
-    mu.mem_write(wa.peb_addr + 0x118, pack("<Q", int(osMajor)))
-    mu.mem_write(wa.peb_addr + 0x11c, pack("<Q", int(osMinor)))
+    mu.mem_write(wa.peb_addr + 0x118, pack("<I", int(osMajor)))
+    mu.mem_write(wa.peb_addr + 0x11c, pack("<I", int(osMinor)))
     try:
-        mu.mem_write(wa.peb_addr + 0x120, pack("<Q", int(osBuild,16)))
+        mu.mem_write(wa.peb_addr + 0x120, pack("<I", int(osBuild,16)))
     except:
-        mu.mem_write(wa.peb_addr + 0x120, pack("<Q", int(osBuild)))
+        mu.mem_write(wa.peb_addr + 0x120, pack("<I", int(osBuild)))
 
+    #Add NtGlobalFlags
+    mu.mem_write(wa.peb_addr+0xBC, pack("<I", int(1)))
+
+    #Add heapflags
+    heapAddr = 0x00500000
+    writeHeap(mu, heapAddr, 64)
+    mu.mem_write(wa.procheap_addr, pack("<Q", heapAddr))
 
 
     dlls_obj = []
@@ -1348,6 +1364,7 @@ def beastLoadDll(name, genPeInfo1, mu ):
         pe = pefile.PE(path, fast_load=True)
         pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
 
+            #Alex you can edit PEB here too
     # ---- fill PEInfo (only existing methods/fields) ----
     info = PEInfo()
     info.setPeName(dllFile)

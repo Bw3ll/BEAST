@@ -11,6 +11,7 @@ class EMU(metaclass=Singleton):
         self.entryOffset = 0
         self.codeCoverage = True
         self.beginCoverage = False
+        self.pid = 223 
         self.timelessDebugging = False  # todo: bramwell
         # self.winVersion = "Windows 7" # "Windows 10" ## Should make these value config. 
         # self.winSP = "SP1" # "2004"

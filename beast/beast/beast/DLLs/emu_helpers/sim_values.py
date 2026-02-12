@@ -16,7 +16,6 @@ class emulationSimulationValues:
         self.currentProcess = 0x22
         self.currentThread = 0x109
 
-
         # Values From Config
         self.user_name = "administrator"
         self.computer_name = "Desktop-SHAREM"
@@ -30,6 +29,11 @@ class emulationSimulationValues:
         self.users = ["administrator"]
         self.drive_letter = "C:"
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
+        self.RAM = 0x7A1200
+        self.debuggers = []
+        self.numDebuggers = 0
+
+
 
     def setLastErrorCode(self, code):
         self.lastErrorCode = code
@@ -49,6 +53,18 @@ class emulationSimulationValues:
         self.processIDs.append(id)
         return id
 
+    def doesProcessIDExist(self, pid: int):
+        return pid in self.pIDProcessDict
+
+    def doesProcessNameExist(self, name:str):
+        return name in self.nameProcessDict
+
+    def getProcessList(self):
+        proclist = []
+        for process in self.pIDProcessDict.values():
+            proclist.append(process)
+        return proclist
+
     def getNextTID(self, tid: int = 0):
         if tid == 0:
             id = self.nextThreadID
@@ -58,45 +74,52 @@ class emulationSimulationValues:
         self.threadIDs.append(id)
         return id
 
-
-
-    def setCurrentProcess(self, processID: int = None, threadID: int = None, parentProcessID: int = None):
-        name="current"
+    def setCurrentProcess(self, name: str="current",processID: int = None, threadID: int = None, parentProcessID: int = None, path=None, permissions=None, debugged=False, debugger=-1):
+        isRealID = doesProcessIDExist(processID)
+        isRealName = doesProcessNameExist(name)
+        if isRealID:
+            self.currentProcess = processID
+            return
+        if isRealName:
+            process = getProcessByName(name)
+            self.currentProcess = process.getProcessID()
+            return
         if processID is None:
             processID = self.getNextPID()
         if threadID is None:
             threadID = self.getNextTID()
         self.currentProcess=processID
         self.currentThread=threadID
-        newProcess = Process_Info(name, processID, threadID, parentProcessID)
-        self.pIDProcessDict[processID] = newProcess
-        self.nameProcessDict[name] = newProcess
+        if processID not in self.processIDs:
+            newProcess = Process_Info(name, processID, threadID, parentProcessID, path, permissions, debugged, debugger)
+            self.pIDProcessDict[processID] = newProcess
+            self.nameProcessDict[name] = newProcess
+            self.processIDs.append(processID)
 
-    def addNewProcess(self, name: str, processID: int = None, threadID: int = None, parentProcessID: int = None):
+    #AW TODO: let's try and update these process methods once testing apis is done
+    def addNewProcess(self, name: str, processID: int = None, threadID: int = None, parentProcessID: int = None, path=None, permissions=None, debugged=False, debugger=-1):
         if processID is None:
             processID = self.getNextPID()
         if threadID is None:
             threadID = self.getNextTID()
-       
-        newProcess = Process_Info(name, processID, threadID, parentProcessID)
+        newProcess = Process_Info(name, processID, threadID, parentProcessID, path, permissions, debugged, debugger)
         self.pIDProcessDict[processID] = newProcess
         self.nameProcessDict[name] = newProcess
+        self.processIDs.append(processID)
 
     def getProcessByPid(self, index: int):
         return self.pIDProcessDict[index]
 
     def getProcessByName(self, name:str):
         return self.nameProcessDict[name]
-    def getProcessIDByName(self, name:str):
-        curP= self.nameProcessDict[name]
-        pid=curP.processID
-        return pid
-    def getProcessCurrentProcessId(self):
-        curP= self.pIDProcessDict[self.currentProcess]
-        pid=curP.processID
-        print ("getProcessCurrentID", pid)
 
+    def getProcessIDByName(self, name:str):
+        currProc= self.nameProcessDict[name]
+        pid=currProc.processID
         return pid
+
+    def getCurrentProcessId(self):
+        return self.currentProcess
         # return self.currentProcess 
 
     def getProcessCurrentThreadId(self):
@@ -106,15 +129,11 @@ class emulationSimulationValues:
         # print ("getProcessCurrentID")
         # return self.
 
-emuSimVals = emulationSimulationValues()
-
-nextProcessID = 0x400      # starting PID; pick whatever base you like
-usedThreadIDs = set()
-usedParentPIDs = set()
 
 
+#2688 is id of explorer.exe
 class Process_Info:
-    def __init__(self, name: str, processID=None, threadID: int=None, parentProcessID: int=None, path=None, permissions=None):
+    def __init__(self, name: str, processID=None, threadID: int=None, parentProcessID: int=2688, path='c:/temp/', permissions=None, debugged=False, debugger=-1):
 
         if name == None:
             self.name="UnknownProcess"
@@ -123,8 +142,9 @@ class Process_Info:
         self.processID = processID
         self.threadID = threadID
         self.parentProcessID = parentProcessID
-
-        self.path = 'c:/temp/' #future implementation
+        self.debugged = debugged
+        self.debugger = debugger
+        self.path = path #future implementation
         self.permissions = '' #future implementation
         # emuSimVals.processTable[self.pID] = self
 
@@ -134,6 +154,43 @@ class Process_Info:
     def setThreadID(self, threadID: int):
         self.threadID = threadID
 
+    def getProcessID(self):
+        return self.processID 
+
+    def getThreadID(self):
+        return self.threadID 
+
+    def setDebugState(self, debugState: bool, debuggerID: int):
+        try:
+            self.debugged = debugState
+            if debugState:
+                self.debugger = debuggerID
+            return 0
+        except:
+            return -1
+
+    def getDebugState(self):
+        return self.debugged, self.debugger
+
+    def getPPID(self):
+        return self.parentProcessID
+
+    def getName(self):
+        return self.name
+
+    def setName(self, name: str):
+        self.name = name
+
+    def setPath(self, path: str):
+        self.path = path
+
+    def getName(self):
+        return self.name
+
+    def getPath(self):
+        return self.path
+
+
     def getProcessInfo(self):
         info = {}
         info['name'] = self.name
@@ -142,29 +199,18 @@ class Process_Info:
         info['parentProcessID'] = self.parentProcessID
         info['path'] = self.path
         info['permissions'] = self.permissions
+        info['debugged'] = self.debugged
         return info
 
-emuSimVals.setCurrentProcess(0x24,0x109)  ## this is the current process
-print ("FROM sim_values:      current process",  hex(emuSimVals.nameProcessDict["current"].processID))
-print ("current process",  emuSimVals.nameProcessDict["current"].path)
-print ("st.peName",st.peName)
-# input()
-print(hex(emuSimVals.getProcessCurrentProcessId()))
-print(hex(emuSimVals.getProcessCurrentThreadId()))
 
+emuSimVals = emulationSimulationValues()
 
-
-
-
+nextProcessID = 0x400      # starting PID; pick whatever base you like
+usedThreadIDs = set()
+usedParentPIDs = set()
 #2688 is explorer process ID
 name = st.peName
 path = st.fullPath
-
-print (name)
-print (path)
-
-input()
-
 emuSimVals.addNewProcess(st.peName,emuSimVals.currentProcess, emuSimVals.currentThread, 2688, path)  ## this is the current process
 print ("FROM sim_values:      current process",  hex(emuSimVals.nameProcessDict[name].processID))
 print ("current process",  emuSimVals.nameProcessDict[name].path)
