@@ -147,6 +147,7 @@ class Process_Info:
         self.debugger = debugger
         self.path = path #future implementation
         self.permissions = '' #future implementation
+        self.seDebugPrivilege = False
         # emuSimVals.processTable[self.pID] = self
 
     def setProcessID(self, processID: int):
@@ -193,6 +194,11 @@ class Process_Info:
     def getPath(self):
         return self.path
 
+    def setSeDebugPrivilege(self, enabled: bool):
+        self.seDebugPrivilege = enabled
+        
+    def hasSeDebugPrivilege(self):
+        return self.seDebugPrivilege
 
     def getProcessInfo(self):
         info = {}
