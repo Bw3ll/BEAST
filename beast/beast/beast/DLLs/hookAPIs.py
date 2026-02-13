@@ -10447,29 +10447,34 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetModuleHandleA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['LPCSTR'] 
-        pNames = ['lpModuleName']
+        try:
+            pTypes =['LPCSTR'] 
+            pNames = ['lpModuleName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        # Expand Possibly Make Function Similary to Load Library Research First
+            # Expand Possibly Make Function Similary to Load Library Research First
 
-        name = read_string(uc, pVals[0])
+            name = read_string(uc, pVals[0])
 
-        retVal = resolveModuleHandleFromMaps(uc, em, name)
-        if retVal==0xbad:
-            succeed=loadModulePE(name,uc,em)
-            if succeed:
-                retVal = resolveModuleHandleFromMaps(uc, em, name)
-            else:
-                retVal=0
-                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
+            retVal = resolveModuleHandleFromMaps(uc, em, name)
+            if retVal==0xbad:
+                succeed=loadModulePE(name,uc,em)
+                if succeed:
+                    retVal = resolveModuleHandleFromMaps(uc, em, name)
+                else:
+                    retVal=0
+                    emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-       
-        logged_calls= ("GetModuleHandleA", hex(callAddr), (retValStr), 'HMODULE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+           
+            logged_calls= ("GetModuleHandleA", hex(callAddr), (retValStr), 'HMODULE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("GetModuleHandleA", e, traceback.format_exc())
+            # input()
 
     def GetModuleHandleW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
