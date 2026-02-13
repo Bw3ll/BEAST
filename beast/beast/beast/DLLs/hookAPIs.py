@@ -19429,37 +19429,16 @@ class CustomWinAPIs():
 
             #pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-            # Below is trying to get the structure to fill the buffer
-            # pVals[0] = getLookUpVal(pVals[0], GetLogicalProcessorInformation.SystemParametersInfo.Action)
-            #pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.SystemParametersInfo.Action)
-            # Fill the buffer
+            # Get the buffer and the pointer to the length value
             buffer = getPointerVal(uc, pVals[0])
             returnedLength = getPointerVal(uc, pVals[1])
 
             try:
-                # The buffer gets written to during the function call, but save the obj too to get its length
-                #processorInfo = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
                 length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
-                #processorInfo.writeToMemory(uc, buffer)
-                #uc.mem_write(buffer, pack(f'<{len(processorInfo)}s', processorInfo))
-                ##uc.mem_write(buffer, pack('<s', processorInfo))
-                #uc.mem_write(buffer, pack(f'<{len(memory)}s', memory))
                 uc.mem_write(returnedLength, pack('<Q', length))
-                #TODO: Figure out why Pvals seem flip flopped and debugging skips out at line 14736
             except Exception as e:
                 print("Error: ", e, traceback.format_exc())
 
-            # This is the ReturnedLength
-            #pVals[1] = len(pVals[0])
-
-            # TODO: Need to figure out how to implement an API that uses a buffer output like this
-            # Want to set the ReturnedLength equal to the length in bytes of the data returned
-
-            # The below return values are stand-ins for what will eventually be logic to set the params as outputs
-            # We will want to create a System_Logical_Processor_Information struct to instantiate with reasonable specs
-            # and return that in the Buffer provided (show more than 2 cores)
-            # May be able to examine previous API hook implementations that include a buffer param as a base for this
-            # ALSO, MAKE A SEPARATE BRANCH FOR THIS: DO NOT COMMIT THIS TO MAIN DIRECTLY
             retVal = 0x1
             retValStr = 'TRUE'
 
