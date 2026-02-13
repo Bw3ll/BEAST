@@ -13983,7 +13983,7 @@ class CustomWinAPIs():
         regWriteEax(uc,em,retVal)
         address = pVals[0]
         pVals[0] = hex(address) + " --> ("+ hex(RAM) +")"
-       
+
         logged_calls= ("GetPhysicallyInstalledSystemMemory", hex(callAddr), (retValStr), 'BOOLEAN', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
