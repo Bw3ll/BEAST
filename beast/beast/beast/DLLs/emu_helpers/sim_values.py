@@ -36,6 +36,15 @@ class emulationSimulationValues:
 
 
 
+    def setLastErrorCode(self, code):
+        self.lastErrorCode = code
+
+    def getLastErrorCode(self):
+        return self.lastErrorCode
+
+    def clearLastErrorCode(self):
+        self.lastErrorCode = 0
+
     def getNextPID(self, pid: int = 0):
         if pid == 0:
             id = self.nextProcessID

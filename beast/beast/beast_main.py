@@ -15139,7 +15139,7 @@ def preSyscalDiscovery(startingAddress, targetAddress, linesGoBack, caller=None)
 	global codeCoverageComplete
 	shellBytes=m[o].rawData2
 	silent=None
-	if not mBool[o].bPreSysDisDone:
+	if not mBool[o].bPreSysDisDone and not mBool[o].bSByInitDone:
 		clearDisassemblyBytesClass()
 	# print ("takeBytes:", hex(startingAddress))
 
@@ -15161,7 +15161,7 @@ def preSyscalDiscovery(startingAddress, targetAddress, linesGoBack, caller=None)
 
 	startingAddress=0
 	i=startingAddress
-	if not mBool[o].bPreSysDisDone:
+	if not mBool[o].bPreSysDisDone and not mBool[o].bSByInitDone:
 
 		for x in shellBytes:
 			sBy.offsets.append(i)
@@ -15256,6 +15256,57 @@ def preSyscalDiscovery(startingAddress, targetAddress, linesGoBack, caller=None)
 	return truth, tl1, tl2, l1,l2
 
 
+def initDisassemblyByteArrays(shellBytes, startingAddress=0, *, force=False):
+	global sBy, mBool, o, _sByInitDone
+
+	# --- check init flag (separate from bPreSysDisDone) ---
+	try:
+		alreadyDone = getattr(mBool[o], "bSByInitDone", False)
+	except Exception:
+		alreadyDone = _sByInitDone.get(o, False)
+
+	if alreadyDone and not force:
+		return False
+
+	# --- (re)initialize all arrays in one shot ---
+	n = len(shellBytes)
+
+	# If you want to preserve the old behavior, clear first
+	clearDisassemblyBytesClass()
+
+	sBy.offsets = list(range(startingAddress, startingAddress + n))
+	sBy.values = list(shellBytes)
+
+	# Defaults match your loop
+	sBy.bytesType = [True] * n					# True = instructions
+	# sBy.strings = [False] * n
+	# sBy.stringsStart = [0xFFFFFFFF] * n
+	# sBy.stringsValue = [""] * n
+	# sBy.pushStringEnd = [-1] * n
+	# sBy.pushStringValue = [""] * n
+	# sBy.boolPushString = [False] * n
+	# sBy.specialVal = [""] * n
+	# sBy.boolspecial = [False] * n
+	sBy.specialStart = [0] * n
+	sBy.specialEnd = [0] * n
+	# sBy.comments = [""] * n
+	# sBy.ApiTable = [False] * n
+	# sBy.ApiStart = [0xFFFFFFFD] * n
+	# sBy.ApiEnd = [0xFFFFFFFD] * n
+	# sBy.ApiValue = [""] * n
+	sBy.dataAccessed = [False] * n
+	sBy.dataAccessedSize = [None] * n
+
+	# ranges is cleared by clearDisassemblyBytesClass(); leave it that way unless you want per-byte defaults
+
+	# --- set init flag ---
+	try:
+		setattr(mBool[o], "bSByInitDone", True)
+	except Exception:
+		_sByInitDone[o] = True
+
+	return True
+
 
 codeCoverageComplete=False
 def takeBytes(shellBytes,startingAddress, silent=None, decoder=False):
@@ -15283,7 +15334,7 @@ def takeBytes(shellBytes,startingAddress, silent=None, decoder=False):
 		tooBig=True
 		print ("\n\t[*]Generating a simpler disassembly -- file size too big.")
 		# return "No disassembly produced", "No disassembly produced",""
-	if not mBool[o].bPreSysDisDone:
+	if not mBool[o].bPreSysDisDone and not mBool[o].bSByInitDone:
 		
 		# print ("takeBytes: still entering it???")
 		clearDisassemblyBytesClass()
@@ -19187,20 +19238,6 @@ def shellDisassemblyInit(shellArg, silent=None):
 	# binaryToText(rawBytes)
 
 
-
-def bramwellDisassembly():
-	global shellcode4
-	global filename
-	testing="shellcodes\\testing.txt"
-	print ("numargs" , numArgs)
-	if numArgs==1:
-		shellcode4='shellcode4.txt'
-		# filename=shellcode4
-	shellDisassemblyStart(filename)
-	# shellDisassemblyStart(shellcode4)
-
-
-
 def disPrintStyleMenu():
 
 	while True:
@@ -19676,17 +19713,6 @@ def disassembleToggles():
 		disToggleMenu(shellEntry,shellSizeLimit,mBool[o].bPreSysDisDone,  toggList) 
 		return
 		
-
-	
-
-def bramwellDisassembly2():
-	# global shellcode4
-	# global filename
-
-	global shellEntry
-	# print ("m[o].rawData2 a", len(m[o].rawData2))
-	# print (shellEntry)
-	shellDisassemblyInit(m[o].rawData2)  #shellcode data, start address
 
 def initSysCallSelect(): #Initialize our list of syscalls to print
 	global syscallSelection
@@ -20638,13 +20664,12 @@ def emulationSubmenu():
 		print(yel + " Beast>" + cya + "Emulator> " +res, end="")
 		choice = input()
 		if choice == "z":
-			startEmu(m[o].rawData2, emuObj.verbose)
-			emulation_txt_out(loggedList, logged_syscalls)
+			special()
+			# startEmu(m[o].rawData2, emuObj.verbose)
+			# emulation_txt_out(loggedList, logged_syscalls)
 			emuCheckDeobfSuccess()
-			pass # Initiate emulator
 		elif choice == "x":
 			return
-
 		if choice == "p":
 			under_dev_function()
 			if False:
@@ -21041,7 +21066,8 @@ def ui(): #UI menu loop
 					emulatorUI(emuObj, emulation_multiline, emulation_verbose)
 					emulationSubmenu()
 				else:
-					notAvailable()
+					emulatorUI(emuObj, emulation_multiline, emulation_verbose)
+					emulationSubmenu()
 
 
 			elif(re.match("^b$", userIN)):
@@ -21152,7 +21178,13 @@ def special():
 	global fullPath, PE_path
 	print ("special func:", fullPath,PE_path)
 	Extraction2()
-	startEmuPE(peDict[n].data, True,fullPath, PE_path)
+	print ("start sy")
+	print (len(sBy.bytesType))
+	initDisassemblyByteArrays(peDict[n].data, 0)
+	print (len(sBy.bytesType))
+
+	startEmuPE(peDict[n].data, True,fullPath, PE_path,n,sBy)
+
 	emulation_txt_out(loggedList, logged_syscalls)
 
 def discoverEmulation(maxLen=None):
@@ -25709,7 +25741,6 @@ def SharemMainResetGlobals():
 	#endregion Resetting Global End
 
 def BeastMain(parserNamespace: Namespace):
-
 	global shHash
 	global emuObj  
 	global patt
@@ -25846,7 +25877,6 @@ def BeastMain(parserNamespace: Namespace):
 
 		if yes == 2:
 			init2(filename)
-			# bramwellDisassembly2()   # Takes as input .txt file of shellcode	- also takes .bin (py sharem.py shellcode.bin raw) - note the raw keyword at the end!!!
 
 			print (len(m[o].rawData2))
 			# input()
@@ -25924,7 +25954,6 @@ def BeastMain(parserNamespace: Namespace):
 	# 	print (str(hex(listOffset[t])) + "\t" + e)
 	# 	t+=1
 
-	# bramwellDisassembly2()   #.bin file? maybe? not sure
 	# addComments()
 
 	# bramwellEncodeDecodeWork(filename)

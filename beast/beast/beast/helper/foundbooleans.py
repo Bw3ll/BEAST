@@ -16,6 +16,7 @@ class foundBooleans():
 		self.ignoreDisDiscovery=False
 		self.bAnaFindStrDone=False
 		self.bPreSysDisDone=False
+		self.bSByInitDone=False
 		self.disAnalysisDone=False
 		self.maxOpDisplay=8
 		self.btsV=3     # value/option for binary to string function. #3 is default - this is just to be used so users can change how disassembly is printed.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+from __future__ import annotations
 
 from __future__ import print_function
 from beast.beast.helper.variable import Variables
@@ -24,6 +25,8 @@ from .DLLs.emu_helpers.sharem_artifacts import Artifacts_regex
 from .peInfo import *
 import pefile
 from . import state as st
+from dataclasses import dataclass
+from typing import Iterable, Iterator
 
 
 import json
@@ -252,6 +255,8 @@ jmpInstructs = {}
 address_range = []
 
 traversedAdds = set()
+traversedAddsTotalSize = 0 
+
 coverageAdds = set()
 skipForCoverage=set()
 coverage_num = 1
@@ -532,6 +537,7 @@ def hook_mem_access(uc, access, address, size, value, user_data):
 
 showInstructions=False
 def hook_code(uc, address, size, user_data):
+    # print ("hook_code address", hex(address))
     global cleanBytes, verbose
     global outFile
     global stackFile
@@ -540,17 +546,19 @@ def hook_code(uc, address, size, user_data):
     global stopProcess
     global stopProcessCC
     global traversedAdds
+    global traversedAddsTotalSize
     global coverage_objects
     global em
     global bad_instruct_count
     global coverage_num
     global finalAddress
     global showInstructions
+    global n2
 
     debug=True
     debug=False
 
-    showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
+    # showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
     advancedShowInstructions=False
     # advancedShowInstructions=True
@@ -573,9 +581,11 @@ def hook_code(uc, address, size, user_data):
         cleanStackFlag = False
 
     addressF = address
+    # print ("addressF", hex(addressF),addressF)
+
     if stopProcess == True or stopProcessCC == True:
         uc.emu_stop()
-        print (red,"uc.emu_stop() 1",res) 
+        print (red,"uc.emu_stop() 1",res, hex(address), blu, "stopProcess", res, stopProcess, cya,"stopProcessCC",res, stopProcessCC) 
         if em.showCCDebugInfo:
             print (red+"\t[!] Forced stop"+res)
 
@@ -618,9 +628,10 @@ def hook_code(uc, address, size, user_data):
     bad_instruct = False
 
 
-    if 1==3: # temp comment out:
-        fRaw.addBytes(shells, addressF - CODE_ADDR, size)
-        finalOut = uc.mem_read(CODE_ADDR + em.entryOffset, codeLen)
+    if 1==1: # temp comment out:
+        # print ("address here", hex(address),address)
+        fRaw.addBytes(shells, address-peDict[n2].emBase, size)
+        finalOut = uc.mem_read(address, codeLen)
         fRaw.giveEnd(finalOut)
 
     if shells == b'\x00\x00':
@@ -744,8 +755,15 @@ def hook_code(uc, address, size, user_data):
                     elif em.StopExecutingAfterTraversed:
                         stackFile.write("\n***** Complete code coverage: already traversed " + hex(address) + " - stopping after next instruction.\n")
                 if em.StopExecutingAfterTraversed:
+                    print ("em.StopExecutingAfterTraversed")
                     stopProcessCC = True
-        traversedAdds.add(address)
+        if address not in traversedAdds:
+            # print ("before traversedAddsTotalSize\t",traversedAddsTotalSize)
+            
+            traversedAdds.add(address)
+            if size < 15:
+                traversedAddsTotalSize=traversedAddsTotalSize+size
+            # print ("\tafter traversedAddsTotalSize\t",traversedAddsTotalSize)
         if address in coverageAdds:
             for i, obj in enumerate(coverage_objects):
                 if obj.address == address:
@@ -1555,10 +1573,37 @@ def restartEmu(mu, mode, code):
         print(e)
         print(traceback.format_exc())
 
-def startEmuPE(data, vb,fullPath, PE_path):
+n2=None
+def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
     print ("startEmuPE")
+
+    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=1)
+    print ("totalPaddingZeros", totalPaddingZeros)
+
+    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=2)
+    print ("totalPaddingZeros", totalPaddingZeros)
+
+    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=3)
+    print ("totalPaddingZeros", totalPaddingZeros)
+
+    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=4)
+    print ("totalPaddingZeros", totalPaddingZeros)
+
+    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=5)
+    print ("totalPaddingZeros", totalPaddingZeros)
+
+
+
+    print ("totalPaddingZeros", totalPaddingZeros)
+    # exit()
+    fRaw.giveSize(data)
+
     global verbose
     global programCounter
+    global showInstructions
+    global n2
+
+    n2=n
     programCounter=0
     verbose = vb
     calculateAddressesSkipCCC()
@@ -1574,23 +1619,86 @@ def startEmuPE(data, vb,fullPath, PE_path):
         mu2 = test_i386PE(UC_MODE_64, data,fullPath, PE_path,ourEntryPoint)
     # print (red,"done startEmuPE",res)
     runs = 0
+
+
     while len(coverage_objects) > 0 and em.codeCoverage == True:
+        print ("em.codeCoverage",em.codeCoverage)
+        print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
+        print ("runs", runs)
+        showInstructions=True
         if em.arch == 32:
             restartEmu(mu, UC_MODE_32, data)
         elif em.arch == 64:
             restartEmu(mu2,UC_MODE_64, data)
 
-        if runs > 2:
+        if runs > 10000:
+            print ("breaking right here!!!")
             break
         runs += 1
 
+
+
+    # 1) Iterate runs without allocating a big list:
+    for start, length in iter_zero_runs(data, min_len=16):
+        print(f"zero run at offset {start:#x}, length={length}")
+
+    # 2) Just lengths:
+    lengths = zero_run_lengths(data, min_len=1)
+    # print ("lengths", lengths)
+    # 3) Stats:
+    stats = zero_run_stats(data, min_len=1)
+    print(stats)
+
+    # 4) Distribution:
+    hist = zero_run_histogram(data, min_len=1)
+
+
+    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=4)
+
+    print ("hist", hist)
+
+    print ("em.codeCoverage",em.codeCoverage)
+
     print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
     print(cya + "\t[*]" + res2 + " Emulation complete")
+
+
+    print ("traversedAdds", len(traversedAdds))
+    print ("data", len(data))
+    print (len(traversedAdds)/len(data))
+   
+    print ("traversedAddsTotalSize", traversedAddsTotalSize)
+
+    print ("true % ", len(traversedAdds))
+    print (len(data))
+    
+    print (traversedAddsTotalSize/len(data))
+    print ("with totalPaddingZeros",(traversedAddsTotalSize+totalPaddingZeros)/len(data))
+
 
     fRaw.merge2()
     fRaw.completed()
     fRaw.findAPIs()
 
+    print ("fRaw.status()",fRaw.status())
+
+    print(1,len(fRaw.bytesInst))
+    t=0
+    t2=0
+    for x in fRaw.bytesInst:
+
+        if x == None:
+            if sBy.bytesType[t2]==False:
+                print (t2,"\t", sBy.bytesType[t2])
+        if x != None:
+            if x!="INST":
+                print (x,"\t",fRaw.startEnd[t2])
+                if t>200:
+                    break
+                t=t+1
+        t2=t2+1
+    print ("done")
+    input()
     # outFile.close()
 
     # stackFile.close()
@@ -1642,3 +1750,79 @@ def haha():
 fRaw=sharDeobf()
 vars = Variables()
 em = vars.emu
+
+
+# Compile once (important for speed if you call it many times)
+_ZERO_RUN_RE = re.compile(b"\x00+")
+
+
+def iter_zero_runs(buf: bytes, *, min_len: int = 1) -> Iterator[tuple[int, int]]:
+    """
+    Yield (start_index, run_length) for each contiguous run of 0x00 bytes in `buf`.
+
+    - buf: bytes-like object containing raw data (e.g., an executable).
+    - min_len: only yield runs with length >= min_len.
+
+    This avoids Python-per-byte loops: scanning is done in C by the regex engine.
+    """
+    if min_len < 1:
+        raise ValueError("min_len must be >= 1")
+
+    for m in _ZERO_RUN_RE.finditer(buf):
+        start, end = m.span()
+        run_len = end - start
+        if run_len >= min_len:
+            yield start, run_len
+
+
+def zero_run_lengths(buf: bytes, *, min_len: int = 1) -> list[int]:
+    """Convenience: return just the lengths of each 0x00 run."""
+    return [length for _, length in iter_zero_runs(buf, min_len=min_len)]
+
+
+@dataclass(frozen=True)
+class ZeroRunStats:
+    runs: int
+    total_zero_bytes_in_runs: int
+    max_run: int
+
+
+def zero_run_stats(buf: bytes, *, min_len: int = 1) -> ZeroRunStats:
+    """
+    Summary stats for 0x00 runs (optionally filtered by min_len).
+    """
+    runs = 0
+    total = 0
+    max_run = 0
+
+    for _, n in iter_zero_runs(buf, min_len=min_len):
+        runs += 1
+        total += n
+        if n > max_run:
+            max_run = n
+
+    return ZeroRunStats(runs=runs, total_zero_bytes_in_runs=total, max_run=max_run)
+
+
+def zero_run_histogram(buf: bytes, *, min_len: int = 1) -> dict[int, int]:
+    """
+    Return {run_length: count_of_runs_with_that_length}.
+    Useful if you want to see the distribution of padding sizes.
+    """
+    hist: dict[int, int] = {}
+    for _, n in iter_zero_runs(buf, min_len=min_len):
+        hist[n] = hist.get(n, 0) + 1
+    return hist
+import re
+
+
+def countZeroBytesInRuns(buf: bytes, *, minRunLen: int = 4) -> int:
+    if minRunLen < 1:
+        raise ValueError("minRunLen must be >= 1")
+
+    total = 0
+    for m in _ZERO_RUN_RE.finditer(buf):
+        runLen = m.end() - m.start()
+        if runLen >= minRunLen:
+            total += runLen
+    return total

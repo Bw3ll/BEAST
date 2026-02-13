@@ -111,7 +111,7 @@ class sharDeobf:
 
 	# def addBytes(self, offset, instSize, values):
 	def addBytes(self, shells, address, size):
-		# print ("addBytes", shells, address, size)
+		# print ("\naddBytes", shells, "address",address, "size", size)
 		# print ("**")
 		# print (shells)
 		# print (hex(address))
@@ -127,9 +127,12 @@ class sharDeobf:
 			for each in shells:
 				try:
 					# print (hex(t), hex(int(each)))
+					# print ("t",t)
+					# print (len(self.rawFinal))
 					self.rawFinal[t]=each
 					self.startEnd[t]=(address, address+size, size)
 					self.bytesInst[t]="INST"
+					# print ("did an inst", hex(address))
 				except:
 
 					# print ("AddBytes - opps", hex(address), size)

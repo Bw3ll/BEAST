@@ -2437,23 +2437,25 @@ class CPINFO(C.Structure):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
-
 def newCPInfo(em=None, codePage=0):
-    """
-    Construct a CPINFO for a single-byte ANSI codepage.
+    # CP_ACP == 0
+    if codePage == 0:
+        codePage = getattr(em, "acp", 0x4e4)  # fallback to 1252 like your trace
 
-    Right now we treat all codepages as SBCS:
-      MaxCharSize = 1
-      DefaultChar = '?'
-      LeadByte[]  = all zeros
-    If you ever care about DBCS (e.g. 932), special-case it here.
-    """
     ci = CPINFO()
-    ci.MaxCharSize = 1
     ci.DefaultChar[0] = ord('?')
     ci.DefaultChar[1] = 0
-    for i in range(12):
-        ci.LeadByte[i] = 0
+
+    if codePage == 65001:  # CP_UTF8
+        ci.MaxCharSize = 4
+    elif codePage in (932, 936, 949, 950, 951, 1361):  # common DBCS
+        ci.MaxCharSize = 2
+        ci.LeadByte[0] = 0x81
+        ci.LeadByte[1] = 0xFE
+        # rest stays 0 (ctypes zero-inits)
+    else:
+        ci.MaxCharSize = 1
+
     return ci
 
 

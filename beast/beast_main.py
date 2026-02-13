@@ -21019,12 +21019,15 @@ def ui(): #UI menu loop
 				uiDiscover()
 
 			elif userIN[0:1] == "l":
+				print ("oh noo!!")
+				input()
 				if rawHex:
 					em.arch=shellBit
 					emulatorUI(emuObj, emulation_multiline, emulation_verbose)
 					emulationSubmenu()
 				else:
-					notAvailable()
+					emulatorUI(emuObj, emulation_multiline, emulation_verbose)
+					emulationSubmenu()
 
 
 			elif(re.match("^b$", userIN)):
