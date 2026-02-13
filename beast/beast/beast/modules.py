@@ -198,7 +198,26 @@ def giveOsMajorMinorVersions():
         # print ("windows 7", osMajor, osMinor, osBuild)
     return osMajor, osMinor, osBuild        
         
-    
+
+def setWinDebugState(mu, arch:int, debugged: bool):
+    #Update if the same offset regardless of arch
+    mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0)) #BeingDebugged
+    heapAddr = 0x00500000
+    setHeapDebugState(mu, heapAddr, arch, debugged) #HeapFlags
+
+    #Set up offsets for different archs
+    if arch == 32:
+        ntgf_offset = 0x68
+    else:
+        ntgf_offset = 0xBC
+
+    #Set values based on debug state
+    if debugged:
+        mu.mem_write(wa.peb_addr+ntgf_offset, pack("<I", 0x70)) #NTGlobalFlags
+    else:
+        mu.mem_write(wa.peb_addr+ntgf_offset, pack("<I", 0x0))
+            
+
 def allocateWinStructs32(mu, mods):
     print ("allocateWinStructs32")
     wa = Win32Addresses()
@@ -225,6 +244,9 @@ def allocateWinStructs32(mu, mods):
         mu.mem_write(wa.peb_addr + 0xac, pack("<I", int(osBuild,16)))
     except:
         mu.mem_write(wa.peb_addr + 0xac, pack("<i", int(osBuild)))
+
+    #Add BeingDebugged
+    mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0))
 
     #Add NtGlobalFlags
     mu.mem_write(wa.peb_addr+0x68, pack("<I", 0x00000000))
@@ -289,6 +311,9 @@ def allocateWinStructs64(mu, mods):
         mu.mem_write(wa.peb_addr + 0x120, pack("<I", int(osBuild,16)))
     except:
         mu.mem_write(wa.peb_addr + 0x120, pack("<I", int(osBuild)))
+
+    #Add BeingDebugged
+    mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0))
 
     #Add NtGlobalFlags
     mu.mem_write(wa.peb_addr+0xBC, pack("<I", int(1)))

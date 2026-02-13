@@ -215,6 +215,18 @@ def writeHeap(uc, address: int, arch: int):
     uc.mem_write(address, bytes(heap))
     return heap
 
+def setHeapDebugState(uc, address: int, arch: int, debugged: bool):
+    """Set the debug state of an existing heap at the given address"""
+    heap = getHeap(uc, address, arch)
+    
+    # Update flags based on debug state
+    heap.Flags = 0x50000062 if debugged else 0x00000002
+    heap.ForceFlags = 0x40000060 if debugged else 0x00000000
+    
+    # Write back to memory
+    uc.mem_write(address, bytes(heap))
+    return heap
+
 def getHeap(uc, address: int, arch: int):
     if arch == 64:
         buf = uc.mem_read(address, C.sizeof(HEAP64))

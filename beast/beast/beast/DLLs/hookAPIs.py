@@ -60,6 +60,185 @@ class CustomWinAPIs():
 
     ##########AW in progress ##############################################
 
+    def NtQuerySystemInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        """
+        NTSTATUS NtQuerySystemInformation(
+            ULONG SystemInformationClass,
+            PVOID SystemInformation,
+            ULONG SystemInformationLength,
+            PULONG ReturnLength
+        );
+        """
+        try:
+            pTypes = ['ULONG', 'PVOID', 'ULONG', 'PULONG']
+            pNames = ['SystemInformationClass', 'SystemInformation', 'SystemInformationLength', 'ReturnLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            systemInfoClass = pVals[0]
+            buffer = pVals[1]
+            bufferLength = pVals[2]
+            returnLength = pVals[3]
+            
+            retVal = 0x0  # STATUS_SUCCESS
+            
+            if systemInfoClass == 0x23:  # SystemKernelDebuggerInformation
+                # Check if debugged
+                currentPID = emuSimVals.getCurrentProcessId()
+                currentProcess = emuSimVals.getProcessByPid(currentPID)
+                debugged, _ = currentProcess.getDebugState()
+                
+                # SYSTEM_KERNEL_DEBUGGER_INFORMATION structure:
+                # BOOLEAN KdDebuggerEnabled (offset 0)
+                # BOOLEAN KdDebuggerNotPresent (offset 1)
+                
+                if debugged:
+                    # Kernel debugger present
+                    kdDebuggerEnabled = 1
+                    kdDebuggerNotPresent = 0  # 0 means debugger IS present
+                else:
+                    # No kernel debugger
+                    kdDebuggerEnabled = 0
+                    kdDebuggerNotPresent = 1  # 1 means debugger NOT present
+                
+                if buffer != 0 and bufferLength >= 2:
+                    uc.mem_write(buffer, kdDebuggerEnabled.to_bytes(1, byteorder='little'))
+                    uc.mem_write(buffer + 1, kdDebuggerNotPresent.to_bytes(1, byteorder='little'))
+                else:
+                    retVal = 0xC0000023  # STATUS_BUFFER_TOO_SMALL
+                
+                # Write return length
+                if returnLength != 0:
+                    uc.mem_write(returnLength, (2).to_bytes(4, byteorder='little'))
+            
+            else:
+                # Other system info classes - return generic success
+                if returnLength != 0:
+                    uc.mem_write(returnLength, (4).to_bytes(4, byteorder='little'))
+                retVal = 0x0
+            
+            retValStr = hex(retVal)
+            pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.SystemInformationClass)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtQuerySystemInformation", hex(callAddr), retValStr, 
+                          'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"Error in NtQuerySystemInformation: {e}")
+            print(traceback.format_exc())
+            retVal = 0xC0000001  # STATUS_UNSUCCESSFUL
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtQuerySystemInformation", hex(callAddr), hex(retVal) + " (Error)", 
+                          'NTSTATUS', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        """
+        NTSTATUS NtQueryInformationProcess(
+            HANDLE ProcessHandle,
+            PROCESSINFOCLASS ProcessInformationClass,
+            PVOID ProcessInformation,
+            ULONG ProcessInformationLength,
+            PULONG ReturnLength
+        );
+        """
+        try:
+            pTypes = ['HANDLE', 'PROCESSINFOCLASS', 'PVOID', 'ULONG', 'PULONG']
+            pNames = ['ProcessHandle', 'ProcessInformationClass', 'ProcessInformation', 'ProcessInformationLength', 'ReturnLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            processHandle = pVals[0]
+            processInfoClass = pVals[1]
+            buffer = pVals[2]
+            bufferLength = pVals[3]
+            returnLength = pVals[4]
+            
+            retVal = 0x0  # STATUS_SUCCESS
+            
+            if processInfoClass == 7:  # ProcessDebugPort
+                # Check if current process is debugged
+                currentPID = emuSimVals.getProcessCurrentProcessId()
+                currentProcess = emuSimVals.getProcessByPid(currentPID)
+                debugged, _ = currentProcess.getDebugState()
+                
+                # Write debug port value to buffer
+                if debugged:
+                    debugPort = 0xFFFFFFFF  # -1 indicates debugger present
+                else:
+                    debugPort = 0x0  # No debugger
+                
+                if buffer != 0 and bufferLength >= 4:
+                    uc.mem_write(buffer, debugPort.to_bytes(4, byteorder='little'))
+                else:
+                    retVal = 0xC0000023  # STATUS_BUFFER_TOO_SMALL
+                
+                # Write return length
+                if returnLength != 0:
+                    uc.mem_write(returnLength, (4).to_bytes(4, byteorder='little'))
+            
+            elif processInfoClass == 30:  # ProcessDebugFlags
+                # Returns 0 if debugged, 1 if not debugged (inverted from DebugPort!)
+                currentPID = emuSimVals.getProcessCurrentProcessId()
+                currentProcess = emuSimVals.getProcessByPid(currentPID)
+                debugged, _ = currentProcess.getDebugState()
+                
+                if debugged:
+                    debugFlags = 0x0  # 0 means debugger present
+                else:
+                    debugFlags = 0x1  # Non-zero means no debugger
+                
+                if buffer != 0 and bufferLength >= 4:
+                    uc.mem_write(buffer, debugFlags.to_bytes(4, byteorder='little'))
+                else:
+                    retVal = 0xC0000023  # STATUS_BUFFER_TOO_SMALL
+                
+                if returnLength != 0:
+                    uc.mem_write(returnLength, (4).to_bytes(4, byteorder='little'))
+            
+            elif processInfoClass == 31:  # ProcessDebugObjectHandle
+                # Returns a handle to the debug object if debugged, otherwise fails
+                currentPID = emuSimVals.getProcessCurrentProcessId()
+                currentProcess = emuSimVals.getProcessByPid(currentPID)
+                debugged, _ = currentProcess.getDebugState()
+                
+                if debugged:
+                    # Return a fake debug object handle
+                    debugObjectHandle = 0x1234
+                    if buffer != 0 and bufferLength >= 4:
+                        uc.mem_write(buffer, debugObjectHandle.to_bytes(4, byteorder='little'))
+                    retVal = 0x0  # STATUS_SUCCESS
+                else:
+                    # Not debugged - return error
+                    retVal = 0xC0000353  # STATUS_PORT_NOT_SET
+                
+                if returnLength != 0:
+                    uc.mem_write(returnLength, (4).to_bytes(4, byteorder='little'))
+            
+            else:
+                # Other process info classes - return generic success
+                if returnLength != 0:
+                    uc.mem_write(returnLength, (4).to_bytes(4, byteorder='little'))
+                retVal = 0x0
+            
+            retValStr = hex(retVal)
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ProcessInformationClass)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 4])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtQueryInformationProcess", hex(callAddr), retValStr, 
+                          'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"Error in NtQueryInformationProcess: {e}")
+            print(traceback.format_exc())
+            retVal = 0xC0000001  # STATUS_UNSUCCESSFUL
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtQueryInformationProcess", hex(callAddr), hex(retVal) + " (Error)", 
+                          'NTSTATUS', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
     #     """
     #     NTSTATUS NtQueryObject(
@@ -217,6 +396,14 @@ class CustomWinAPIs():
                 pNames = ['dwProcessId']
                 pVals = makeArgVals(uc, em, esp, len(pTypes))
                 process = getProcessByPid(pVals[0])
+                if pVals[0] == emuSimVals.getCurrentProcessId():
+                    retVal = 0
+                    regWriteEax(uc, em, retVal)
+                    retValStr = hex(retVal) + " (Failed)"
+                    emuSimVals.lastErrorCode = 5
+                    logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
+                              'BOOL', pVals, pTypes, pNames, False)
+                    return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
                 process.setDebugState(False, -1)
                 retVal = 1
                 retValStr = hex(retVal)
@@ -475,6 +662,7 @@ class CustomWinAPIs():
             # print ("GetProcAddress",name)
             hModule=int(pVals[0])
             runtimeAdd= getRuntimeAddressFunc(name, hModule, uc, em)
+            
             retVal=runtimeAdd
             # for api in export_dict:
             #     if export_dict[api][0].lower() == name.lower():
@@ -2876,7 +3064,7 @@ class CustomWinAPIs():
         if not pVals[0]:
             name = cmd 
         emuSimVals.addNewProcess(name, None, None, ppid)
-        input()
+        
 
         # hProcess = Handle(HandleType.Process)
         # hThread = Handle(HandleType.Thread)
@@ -2908,7 +3096,6 @@ class CustomWinAPIs():
         retVal = 0x1
         retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
-        input()
         logged_calls = ("CreateProcessA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 

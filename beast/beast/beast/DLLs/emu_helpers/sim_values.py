@@ -1,6 +1,7 @@
 import random
 from ... import state as st
 
+
 class emulationSimulationValues:
     def __init__(self):
         # Values Not From Config
@@ -29,7 +30,7 @@ class emulationSimulationValues:
         self.users = ["administrator"]
         self.drive_letter = "C:"
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
-        self.RAM = 0x7A1200
+        self.RAM = 0x7A1200 #8 GB
         self.debuggers = []
         self.numDebuggers = 0
 
@@ -156,6 +157,8 @@ class Process_Info:
             self.debugged = debugState
             if debugState:
                 self.debugger = debuggerID
+            from ...modules import setWinDebugState
+            setWinDebugState(em, em.arch, debugState)
             return 0
         except:
             return -1
