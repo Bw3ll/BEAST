@@ -60,6 +60,48 @@ class CustomWinAPIs():
 
     ##########AW in progress ##############################################
 
+
+
+    def AdjustTokenPrivileges(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'BOOL', 'PTOKEN_PRIVILEGES', 'DWORD', 'PTOKEN_PRIVILEGES', 'PDWORD']
+            pNames = ['TokenHandle', 'DisableAllPrivileges', 'NewState', 'BufferLength', 
+                      'PreviousState', 'ReturnLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            # Check if they're enabling SE_DEBUG_NAME (20)
+            newStatePtr = pVals[2]
+            if newStatePtr != 0:
+                # Read TOKEN_PRIVILEGES structure
+                # DWORD PrivilegeCount at offset 0
+                # LUID_AND_ATTRIBUTES array at offset 4
+                privilegeCount = int.from_bytes(uc.mem_read(newStatePtr, 4), 'little')
+                
+                for i in range(privilegeCount):
+                    offset = newStatePtr + 4 + (i * 12)  # Each LUID_AND_ATTRIBUTES is 12 bytes
+                    luidLow = int.from_bytes(uc.mem_read(offset, 4), 'little')
+                    attributes = int.from_bytes(uc.mem_read(offset + 8, 4), 'little')
+                    
+                    # SE_DEBUG_NAME has LUID 20
+                    if luidLow == 20 and (attributes & 0x2):  # SE_PRIVILEGE_ENABLED
+                        currentPID = emuSimVals.getProcessCurrentProcessId()
+                        currentProcess = emuSimVals.getProcessByPid(currentPID)
+                        currentProcess.setSeDebugPrivilege(True)
+                        print("SeDebugPrivilege ENABLED for current process")
+            
+            retVal = 1  # TRUE
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("AdjustTokenPrivileges", hex(callAddr), retValStr, 
+                          'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"Error in AdjustTokenPrivileges: {e}")
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            return ("AdjustTokenPrivileges", hex(callAddr), "0x0", 'BOOL', [], pTypes, pNames, False), stackCleanup(uc, em, esp, len(pTypes))
+
+
     def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         """
         NTSTATUS NtQueryObject(
