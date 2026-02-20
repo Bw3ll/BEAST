@@ -1909,7 +1909,7 @@ class CustomWinAPIs():
             ourStruc=getCriticalSection(uc, pVals[0], em)
             # print("ctypes",dump_ctypes_struct(ourStruc))
             # print(4,dumpStruct(ourStruc, wordSize=4))
-            # print(dumpStruct(ourStruc, wordSize=4))
+             #print(dumpStruct(ourStruc, wordSize=4))
             pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
             retVal = 0x1
 
@@ -2242,29 +2242,32 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateToolhelp32Snapshot(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['DWORD', 'DWORD']
-        pNames = ['dwFlags', 'th32ProcessID']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwFlagsReverseLookUp = {2147483648: 'TH32CS_INHERIT', 15: 'TH32CS_SNAPALL', 1: 'TH32CS_SNAPHEAPLIST',
-                                8: 'TH32CS_SNAPMODULE', 16: 'TH32CS_SNAPMODULE32', 2: 'TH32CS_SNAPPROCESS',
-                                4: 'TH32CS_SNAPTHREAD', 15: 'TH32CS_SNAPALL'}
+        try:
+            pTypes = ['DWORD', 'DWORD']
+            pNames = ['dwFlags', 'th32ProcessID']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            print("DEBUG: About to create System_SnapShot")
+            SnapShot = System_SnapShot(True, True, arch=em.arch)
+            print("DEBUG: System_SnapShot created successfully")
+            
+            handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot)
+            print(f"DEBUG: Handle created: {hex(handle.value)}")
+            
+            retVal = handle.value
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateToolhelp32Snapshot", hex(callAddr), hex(retVal), 'HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"CreateToolhelp32Snapshot EXCEPTION: {e}")
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0xFFFFFFFF)  # INVALID_HANDLE_VALUE
+            return ("CreateToolhelp32Snapshot", hex(callAddr), "FAILED", 'HANDLE', [], pTypes, pNames, False), \
+                   stackCleanup(uc, em, esp, len(pTypes))
 
-        SnapShot = System_SnapShot(True, True)
-        handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot)
-
-        pVals[0] = getLookUpVal(pVals[0], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateToolhelp32Snapshot", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def Process32First(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL Process32First([in] HANDLE hSnapshot,[in, out] LPPROCESSENTRY32 lppe);
         pTypes = ['HANDLE', 'LPPROCESSENTRY32']
         pNames = ['hSnapshot', 'lppe']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -2273,71 +2276,106 @@ class CustomWinAPIs():
         if pVals[0] in HandlesDict:
             handle = HandlesDict[pVals[0]]
             if handle.type != HandleType.CreateToolhelp32Snapshot:
-                handle.data = System_SnapShot(True, True)
+                handle.data = System_SnapShot(True, True, arch=em.arch)  # FIX: Add arch
                 handle.type = HandleType.CreateToolhelp32Snapshot
         else:
-            SnapShot = System_SnapShot(True, True)
+            SnapShot = System_SnapShot(True, True, arch=em.arch)  # FIX: Add arch
             handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot, handleValue=pVals[0])
 
         # Get First Process
+        process = None 
         if handle.data.processOffset in handle.data.processDict:
             process = handle.data.processDict[handle.data.processOffset]
-            process.writeToMemoryA(uc, pVals[1])
+            process.writeToMemory(uc, pVals[1])  
             retVal = 0x1
             retValStr = 'TRUE'
         else:
             retVal = 0x0
             retValStr = 'FALSE'
+            emuSimVals.lastErrorCode = 18  # ERROR_NO_MORE_FILES
         
-        pVals[1] = makeStructVals(uc, process, pVals[1])
         
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
+        if process is not None:
+            pVals[1] = makeStructVals(uc, process, pVals[1])
         
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("Process32First", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])  # FIX: Skip both params
+        
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("Process32First", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def Process32Next(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL Process32Next([in]  HANDLE hSnapshot,[out] LPPROCESSENTRY32 lppe);
-        pTypes = ['HANDLE', 'LPPROCESSENTRY32']
-        pNames = ['hSnapshot', 'lppe']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        # Get Handle
-        if pVals[0] in HandlesDict:
-            handle = HandlesDict[pVals[0]]
-            if handle.type != HandleType.CreateToolhelp32Snapshot:
-                handle.data = System_SnapShot(True, True)
-                handle.type = HandleType.CreateToolhelp32Snapshot
-        else:
-            SnapShot = System_SnapShot(True, True)
-            handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot, handleValue=pVals[0])
-
-        # Get Next Process
         try:
-            processList = list(handle.data.processDict)
-            handle.data.processOffset = processList[processList.index(handle.data.processOffset) + 1]
-        except:
-            handle.data.processOffset = None
-            pass
-
-        if handle.data.processOffset in handle.data.processDict:
-            process = handle.data.processDict[handle.data.processOffset]
-            process.writeToMemoryA(uc, pVals[1])
-            retVal = 0x1
-            retValStr = 'TRUE'
-        else:
-            retVal = 0x0
-            retValStr = 'FALSE'
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("Process32Next", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes = ['HANDLE', 'LPPROCESSENTRY32']
+            pNames = ['hSnapshot', 'lppe']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            print(f"DEBUG Process32Next: handle={hex(pVals[0])}")
+            
+            # Get Handle
+            if pVals[0] not in HandlesDict:
+                print(f"ERROR: Handle {hex(pVals[0])} not in HandlesDict")
+                regWriteEax(uc, em, 0)
+                emuSimVals.lastErrorCode = 6
+                logged_calls = ("Process32Next", hex(callAddr), "FALSE", 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+            handle = HandlesDict[pVals[0]]
+            print(f"DEBUG: Handle type={handle.type}")
+            
+            if handle.type != HandleType.CreateToolhelp32Snapshot:
+                print("ERROR: Wrong handle type, creating new snapshot")
+                handle.data = System_SnapShot(True, True, arch=em.arch)
+                handle.type = HandleType.CreateToolhelp32Snapshot
+            
+            # Get current state
+            print(f"DEBUG: Current processOffset={handle.data.processOffset}")
+            print(f"DEBUG: Process dict keys={list(handle.data.processDict.keys())}")
+            
+            # Advance to next process
+            try:
+                processList = list(handle.data.processDict.keys())
+                currentIndex = processList.index(handle.data.processOffset)
+                print(f"DEBUG: Current index={currentIndex}, total={len(processList)}")
+                
+                if currentIndex + 1 < len(processList):
+                    handle.data.processOffset = processList[currentIndex + 1]
+                    print(f"DEBUG: Advanced to {handle.data.processOffset}")
+                else:
+                    print("DEBUG: Reached end of list")
+                    handle.data.processOffset = None
+            except (ValueError, IndexError) as e:
+                print(f"ERROR: Exception advancing: {e}")
+                handle.data.processOffset = None
+            
+            # Write process entry
+            if handle.data.processOffset is not None and handle.data.processOffset in handle.data.processDict:
+                process = handle.data.processDict[handle.data.processOffset]
+                print(f"DEBUG: Writing process to memory")
+                process.writeToMemory(uc, pVals[1])
+                retVal = 0x1
+                retValStr = 'TRUE'
+            else:
+                print("DEBUG: No more processes")
+                emuSimVals.lastErrorCode = 18  # ERROR_NO_MORE_FILES
+                retVal = 0x0
+                retValStr = 'FALSE'
+            
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            regWriteEax(uc, em, retVal)
+            
+            print(f"DEBUG: Returning {retValStr}")
+            
+            logged_calls = ("Process32Next", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            
+        except Exception as e:
+            print(f"EXCEPTION in Process32Next: {e}")
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            input("Exception - press enter...")
+            logged_calls = ("Process32Next", hex(callAddr), "FALSE", 'BOOL', [], pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def Process32FirstW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL Process32FirstW([in] HANDLE hSnapshot,[in, out] LPPROCESSENTRY32W lppe);
@@ -2932,7 +2970,7 @@ class CustomWinAPIs():
         if not pVals[0]:
             name = cmd 
         emuSimVals.addNewProcess(name, None, None, ppid)
-        input()
+        
 
         # hProcess = Handle(HandleType.Process)
         # hThread = Handle(HandleType.Thread)
@@ -2964,7 +3002,7 @@ class CustomWinAPIs():
         retVal = 0x1
         retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
-        input()
+        
         logged_calls = ("CreateProcessA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 

@@ -25,7 +25,7 @@ int main() {
         (pNtQueryInformationProcess)GetProcAddress(hNtdll, "NtQueryInformationProcess");
     
     if (!NtQueryInformationProcess) {
-        MessageBoxA(NULL, "Failed to resolve NtQueryInformationProcess", "Error", MB_OK);
+        MessageBoxA(NULL, ("Failed to resolve NtQueryInformationProcess: " + pNtQueryInformationProcess.to_string()), "Error", MB_OK);
         return 1;
     }
     

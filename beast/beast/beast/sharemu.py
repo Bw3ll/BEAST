@@ -591,6 +591,9 @@ def hook_code(uc, address, size, user_data):
 
     em.maxCounter=400000
     programCounter += 1
+    em.programCounter+=1
+    #Alex Wood working on this
+    # em.simulatedtime += 1/cycles_per_ns
     if programCounter > em.maxCounter and em.maxCounter > 0:
         print(red + "\t[*] " +res2+" Exiting emulation because max counter of "  +gre +  str(em.maxCounter) + res2 + " reached.\n")
         print (red,"uc.emu_stop() 2",res) 
