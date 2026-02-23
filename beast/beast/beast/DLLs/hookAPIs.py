@@ -516,6 +516,8 @@ class CustomWinAPIs():
             name = read_string(uc, pVals[1])
             # print ("GetProcAddress",name)
             hModule=int(pVals[0])
+            print ("GetProcAddress",hex(hModule), name)
+
             runtimeAdd= getRuntimeAddressFunc(name, hModule, uc, em)
             if runtimeAdd==0:
                 emuSimVals.setLastErrorCode(127)
@@ -17256,36 +17258,48 @@ def resolveModuleHandleFromMaps(uc, em, name):
     return 0x0bad
 def getRuntimeAddressFunc(name, hmodule, uc, em):
     try:
-        base = int(hmodule)
-    except Exception:
-        base = 0
-    modEntry = maps.getByBase(base) if base else None
-    if modEntry:
-        modName = modEntry["name"]          # whatever was stored in maps.add(...)
-        modLower = modName.lower()
+        try:
+            base = int(hmodule)
+        except Exception:
+            base = 0
+        modEntry = maps.getByBase(base) if base else None
+        if modEntry:
+            modName = modEntry["name"]          # whatever was stored in maps.add(...)
+            modLower = modName.lower()
+            # 2) Build allowed dll keys (original/lowercase, with/without ".dll")
+            keys = []
+            if modLower.endswith(".dll"):
+                keys = [modLower, modName]
+            else:
+                keys = [modLower, modLower + ".dll", modName, modName + ".dll"]
+            # 3) Direct lookup by DLL then API name 
+            for k in keys:
+                # print (k)
+                dllDict = st.reverseExportsByName.get(k.lower())
+                if dllDict:
+                    # print ("yes, now looking for ", name)
+                    entry = dllDict.get(name)
+                    if entry==None and "ntdll" in k:
+                        name2 = "Zw"+name[2:]
+                        entry = dllDict.get(name2)
+                    # print ("entry0",entry)
+                    if entry:
+                        return int(modEntry["base"]) + int(entry["rva"])
+        entry = findApi(name)
+        # print ("entry1",entry)
+        if entry==None and "ntdll" in k:
+            name2 = "Zw"+name[2:]
+            entry = findApi(name2)
 
-        # 2) Build allowed dll keys (original/lowercase, with/without ".dll")
-        keys = []
-        if modLower.endswith(".dll"):
-            keys = [modLower, modName]
-        else:
-            keys = [modLower, modLower + ".dll", modName, modName + ".dll"]
-        # 3) Direct lookup by DLL then API name 
-        for k in keys:
-            # print (k)
-            dllDict = st.reverseExportsByName.get(k.lower())
-            if dllDict:
-                # print ("yes, now looking for ", name)
-                entry = dllDict.get(name)
-                if entry:
-                    return int(modEntry["base"]) + int(entry["rva"])
+        if entry and "va" in entry:
+            # print (2,int(entry["va"]))
+            return int(entry["va"])
 
-    entry = findApi(name)
-    if entry and "va" in entry:
-        # print (2,int(entry["va"]))
-        return int(entry["va"])
+        return 0
+    except Exception as e:
 
-    return 0
+        print (e, traceback.format_exc())
+        input()
 
 def doGetSystemTimeAsFileTime(uc, lpFileTime):
     # Compute FILETIME value for current UTC
