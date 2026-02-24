@@ -17256,7 +17256,7 @@ def resolveModuleHandleFromMaps(uc, em, name):
         return handle.value
     # print ("return 0xbad")
     return 0x0bad
-def getRuntimeAddressFunc(name, hmodule, uc, em):
+def getRuntimeAddressFunc(name, hmodule, uc, em): #test
     try:
         try:
             base = int(hmodule)

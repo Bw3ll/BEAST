@@ -23,7 +23,6 @@ from .sharem_debugger import *
 from .DLLs.emu_helpers.sharem_artifacts import Artifacts_regex
 #from .sharem_artifacts import *
 from .peInfo import *
-import pefile
 from . import state as st
 from dataclasses import dataclass
 from typing import Iterable, Iterator
@@ -434,13 +433,22 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None):
         logCall(funcName, funcInfo)
         # print ("funcName", funcName)
     except:
+
         try:
-            print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
-            hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
-        except Exception as e:
-            print(e)
-            print(traceback.format_exc())
-            print("\n\tHook failed at " + str(funcAddress) + ".")
+            if funcName.startswith("Nt"):
+                funcName2="Zw" + funcName[2:]
+            elif funcName.startswith("Zw"):
+                funcName2="Nt" + funcName[2:]
+            funcInfo, cleanBytes = getattr(WinAPI, funcName2)(uc, eip, esp, st.liveExportDict, addr, em)
+            logCall(funcName2, funcInfo)
+        except:
+            try:
+                print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
+                hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
+            except Exception as e:
+                print(e)
+                print(traceback.format_exc())
+                print("\n\tHook failed at " + str(funcAddress) + ".")
 
     retVal=uc.reg_read(UC_X86_REG_EAX)
     print (cya,"\treturn val in EAX:", yel, hex(retVal),res)
@@ -492,7 +500,8 @@ def hook_mem_access(uc, access, address, size, value, user_data):
     if access == UC_MEM_WRITE:
         # print(">>> Memory is being WRITE at 0x%x, data size = %u, data value = 0x%x" \
         #         %(address, size, value))
-        if address > 0x12000000 and address <0x12990070:
+        # if address > 0x12000000 and address <0x12990070:
+        if 1==1:
 
             if address in bAddWrite:
                 bAddWriteTwice.add(address)
@@ -500,7 +509,7 @@ def hook_mem_access(uc, access, address, size, value, user_data):
             elif address in bAddWriteTwice:
                 # print (red+"doing thrice1!!!!!"+res)
                 bAddWriteThriceTuple.add(address)
-                bAddWriteThrice.address((address, size))
+                bAddWriteThrice.add((address, size))
             else:
                 bAddWriteTuple.add((address, size))
                 bAddWrite.add(address)
@@ -520,7 +529,8 @@ def hook_mem_access(uc, access, address, size, value, user_data):
     else:   # READ
         # print(">>> Memory is being READ at 0x%x, data size = %u" \
                 # %(address, size))
-        if address > 0x12000000 and address <0x12990070:
+        # if address > 0x12000000 and address <0x12990070:
+        if 1==1:
 
             if address in bAddRead:
                 bAddReadTwice.add(address)
@@ -528,7 +538,7 @@ def hook_mem_access(uc, access, address, size, value, user_data):
             elif address in bAddReadTwice:
                 # print (red+"doing thrice!!!!!"+res)
                 bAddReadThriceTuple.add(address)
-                bAddReadThrice.address((address, size))
+                bAddReadThrice.add((address, size))
             else:
                 bAddRead.add(address)
                 bAddReadTuple.add((address, size))
@@ -951,7 +961,8 @@ def cleanStack(uc, numBytes, debug=False):
 def findDict(funcAddress, funcName, dll=None,debug=False):
     if dll==None:
         dll= dllNameFromVA(maps, funcAddress)
-
+    # print ("findDict", dll)
+    # print ("funcAddress",hex(funcAddress))
     # print ("finddict dll", funcName, dll)
     try:
         global cleanBytes
@@ -977,6 +988,7 @@ def findDict(funcAddress, funcName, dll=None,debug=False):
                 foundAlready=True
         if not foundAlready:
             logged_dlls.append(dll)
+        # debug=True
 
         if funcName in dict6:
             if debug:
@@ -1024,8 +1036,8 @@ def findDict(funcAddress, funcName, dll=None,debug=False):
             dictName=out[1]
             return signature,dictName, dll
     
-        print(red,funcName + " from "  + dll + " was not found in dictionaries.",res)
-        return "none", "none", dll
+        # print(red,funcName + " from "  + dll + " was not found in dictionaries.",res)
+        return None,None, dll
     except Exception as e:
         print("Oh no!!!", yel,e,red,traceback.format_exc(),res)
 
@@ -1097,6 +1109,7 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
         tried_names = [funcName]       
         dn = str(dllName).lower()
 
+        # print ("dn",dn)
         if "ntdll" in dn:
             if funcName.startswith("Nt"):
                 tried_names.append("Zw" + funcName[2:])
@@ -1112,6 +1125,7 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
         apiDict = None
         dictName = "none"
         dll = dllName
+        # print ("tried_names",tried_names)
         for name in tried_names:
             apiDict, dictName, dll = findDict(funcAddress, name, dllName, debug)
             if apiDict != None:
@@ -1123,7 +1137,7 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
             # print ("funcName2",funcName)
 
             apiDict, dictName, dll = findDict(funcAddress, funcName, "ws2_32", debug)
-            bprint("", apiDict, dictName, dll)
+            # bprint("", apiDict, dictName, dll)
 
         # print ("dictName",dictName)
         paramVals = getParams(uc, esp, apiDict, dictName)
@@ -1140,7 +1154,7 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
         except:
             dictR1 = {}
         retVal, retValStr = findRetVal(funcName, dictR1)
-        bprint("returnVal", funcName, retVal)
+        # bprint("returnVal", funcName, retVal)
         uc.reg_write(UC_X86_REG_EAX, retVal)
 
         # retValStr = getRetVal(retVal)
@@ -1525,11 +1539,6 @@ def showTravAdds():
         myOut+=hex(each) + gre+", "+whi
     print (myOut)
 
-def showPercentTrav():
-    #Find the total size of the file code section, compare to size of traversedAdds
-    pass
-
-
 def restartEmu(mu, mode, code):
     global cs
     global codeLen
@@ -1657,6 +1666,11 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
 
 
     totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=4)
+
+
+
+    if fRaw.status():
+        findDataBytesEmu(data)   # or a PE-specialized version (see steps below)
 
     print ("hist", hist)
 
