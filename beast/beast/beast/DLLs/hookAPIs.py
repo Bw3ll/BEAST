@@ -125,7 +125,7 @@ class CustomWinAPIs():
         
             if infoClass == 3:  # ObjectTypesInformation
                 # Check if debugged
-                currentPID = emuSimVals.getProcessCurrentProcessId()
+                currentPID = emuSimVals.getCurrentProcessId()
                 currentProcess = emuSimVals.getProcessByPid(currentPID)
                 debugged, _ = currentProcess.getDebugState()
             
@@ -227,15 +227,21 @@ class CustomWinAPIs():
             pNames = ['dwProcessId']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             process = emuSimVals.getProcessByPid(pVals[0])
-            if pVals[0] == emuSimVals.getCurrentProcessId():
-                retVal = 0
-                regWriteEax(uc, em, retVal)
-                retValStr = hex(retVal) + " (Failed)"
-                emuSimVals.lastErrorCode = 5
-                logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
-                          'BOOL', pVals, pTypes, pNames, False)
-                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-            
+            # In the future, we need to distinguish between current process and child processes
+            # a child process can debug the current process, so judging based on current process is wrong
+            # basically, a child shouldnt be able to debug itself, so we need to have a variable that updates
+            # whenever a process (child or otherwise) is called, that shows who called it
+            # then check if the process that most recently called an API matches the dwprocessID
+            # if pVals[0] == emuSimVals.getCurrentProcessId():
+            #     retVal = 0
+            #     regWriteEax(uc, em, retVal)
+            #     retValStr = hex(retVal) + " (Failed)"
+            #     emuSimVals.lastErrorCode = 5
+            #     logged_calls = ("DebugActiveProcess", hex(callAddr), retValStr, 
+            #               'BOOL', pVals, pTypes, pNames, False)
+            #     return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            if pVals[0]==emuSimVals.getCurrentProcessId() and emuSimVals.seDebugPrivilege == False:
+                emuSimVals.seDebugPrivilege=True
             process.setDebugState(True,emuSimVals.getCurrentProcessId())
             retVal = 1
             regWriteEax(uc, em, retVal)
@@ -260,6 +266,8 @@ class CustomWinAPIs():
                 pVals = makeArgVals(uc, em, esp, len(pTypes))
                 process = getProcessByPid(pVals[0])
                 process.setDebugState(False, -1)
+                if pVals[0] == emuSimVals.getCurrentProcessId() and emuSimVals.seDebugPrivilege == True:
+                    emuSimVals.seDebugPrivilege = False
                 retVal = 1
                 retValStr = hex(retVal)
                 logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
@@ -411,7 +419,7 @@ class CustomWinAPIs():
                           'STATUS_UNSUCCESSFUL', 'NTSTATUS', [], pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    ###########################################################
+    
 
     def NTSetInformationThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -436,7 +444,7 @@ class CustomWinAPIs():
             pNames = []
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             
-            if emuSimVals.nameProcessDict["Csrss.exe"] is None:
+            if "Csrss.exe" not in emuSimVals.nameProcessDict:
                 emuSimVals.addNewProcess("Csrss.exe")
 
             retVal=emuSimVals.getProcessIDByName("Csrss.exe")
@@ -505,7 +513,7 @@ class CustomWinAPIs():
         logged_calls = ("CSRGetProcessId", hex(callAddr), hex(retVal), 'INT', False)
         return logged_calls, stackCleanup(uc, em, esp)
 
-
+    ###########################################################
 
     def GetProcAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -13537,13 +13545,16 @@ class CustomWinAPIs():
             1: 'PROCESS_TERMINATE', 8: 'PROCESS_VM_OPERATION', 
             16: 'PROCESS_VM_READ', 32: 'PROCESS_VM_WRITE'
         }
-    
+        
         dwProcessId = pVals[2]
         pVals[0] = getLookUpVal(pVals[0], dwDesiredAccess_ReverseLookUp)
-        process = emuSimVals.getProcessByPid(pVals[3])
+        process = emuSimVals.getProcessByPid(pVals[2])
         procInfo = process.getProcessInfo()
         if procInfo["name"] == "Csrss.exe":
-            retVal = 0
+            if emuSimVals.seDebugPrivilege:
+                retVal = Handle(HandleType.Process, name="Csrss.exe")
+            else:
+                retVal = 0
         else:
             retVal = FakeProcess # Should be changed to a handle to the process
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])

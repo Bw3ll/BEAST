@@ -16,6 +16,7 @@ class emulationSimulationValues:
         self.nameProcessDict = {}
         self.currentProcess = 0x22
         self.currentThread = 0x109
+        self.seDebugPrivilege = 0
 
         # Values From Config
         self.user_name = "administrator"
