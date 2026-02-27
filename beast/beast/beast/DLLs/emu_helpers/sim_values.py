@@ -163,13 +163,13 @@ class Process_Info:
     def getThreadID(self):
         return self.threadID 
 
-    def setDebugState(self, debugState: bool, debuggerID: int):
+    def setDebugState(self, uc, arch, debugState: bool, debuggerID: int):
         try:
             self.debugged = debugState
             if debugState:
                 self.debugger = debuggerID
             from ...modules import setWinDebugState
-            setWinDebugState(em, em.arch, debugState)
+            setWinDebugState(uc, arch, debugState)
             return 0
         except:
             return -1

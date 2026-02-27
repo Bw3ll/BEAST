@@ -28,42 +28,184 @@ UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
 
 
 ############## START NTQueryObject Structures ########################
-# Define the OBJECT_INFORMATION_CLASS enum
-class OBJECT_INFORMATION_CLASS(C.c_uint32):
-    ObjectBasicInformation = 0
-    ObjectNameInformation = 1
-    ObjectTypeInformation = 2
-    ObjectTypesInformation = 3
-    ObjectHandleFlagInformation = 4
-    ObjectSessionInformation = 5
-
-# Structure for OBJECT_BASIC_INFORMATION
-class OBJECT_BASIC_INFORMATION(C.Structure):
+class UNICODE_STRING32(C.Structure):
     _fields_ = [
-        ("Attributes", C.c_ulong),
-        ("GrantedAccess", DWORD),
-        ("HandleCount", ULONG),
-        ("PointerCount", ULONG),
-        ("PagedPoolCharge", ULONG),
-        ("NonPagedPoolCharge", ULONG),
-        ("Reserved", ULONG * 3),
-        ("NameInfoSize", ULONG),
-        ("TypeInfoSize", ULONG),
-        ("SecurityDescriptorSize", ULONG),
-        ("CreationTime", ULONGLONG)
+        ("Length", C.c_uint16),
+        ("MaximumLength", C.c_uint16),
+        ("Buffer", C.c_uint32),  # Pointer to wide string
     ]
 
-# Structure for OBJECT_NAME_INFORMATION
-class UNICODE_STRING(C.Structure):
+class UNICODE_STRING64(C.Structure):
     _fields_ = [
-        ("Length", USHORT),
-        ("MaximumLength", USHORT),
-        ("Buffer", C.c_wchar_p)
+        ("Length", C.c_uint16),
+        ("MaximumLength", C.c_uint16),
+        ("Padding", C.c_uint32),
+        ("Buffer", C.c_uint64),  # Pointer to wide string
     ]
-class OBJECT_NAME_INFORMATION(C.Structure):
+
+class GENERIC_MAPPING(C.Structure):
     _fields_ = [
-        ("Name", UNICODE_STRING)
+        ("GenericRead", C.c_uint32),
+        ("GenericWrite", C.c_uint32),
+        ("GenericExecute", C.c_uint32),
+        ("GenericAll", C.c_uint32),
     ]
+
+class OBJECT_TYPE_INFORMATION32(C.Structure):
+    _fields_ = [
+        ("TypeName", UNICODE_STRING32),           # 0x00
+        ("TotalNumberOfObjects", C.c_uint32),     # 0x08
+        ("TotalNumberOfHandles", C.c_uint32),     # 0x0C
+        ("TotalNumberOfPages", C.c_uint32),       # 0x10
+        ("TotalNumberOfBytes", C.c_uint32),       # 0x14
+        ("HighWaterNumberOfObjects", C.c_uint32), # 0x18
+        ("HighWaterNumberOfHandles", C.c_uint32), # 0x1C
+        ("HighWaterNumberOfPages", C.c_uint32),   # 0x20
+        ("HighWaterNumberOfBytes", C.c_uint32),   # 0x24
+        ("InvalidAttributes", C.c_uint32),        # 0x28
+        ("GenericMapping", GENERIC_MAPPING),      # 0x2C
+        ("ValidAccessMask", C.c_uint32),          # 0x3C
+        ("SecurityRequired", C.c_uint8),          # 0x40
+        ("MaintainHandleCount", C.c_uint8),       # 0x41
+        ("TypeIndex", C.c_uint8),                 # 0x42
+        ("ReservedByte", C.c_uint8),              # 0x43
+        ("PoolType", C.c_uint32),                 # 0x44
+        ("DefaultPagedPoolCharge", C.c_uint32),   # 0x48
+        ("DefaultNonPagedPoolCharge", C.c_uint32),# 0x4C
+    ]
+
+class OBJECT_TYPE_INFORMATION64(C.Structure):
+    _fields_ = [
+        ("TypeName", UNICODE_STRING64),           # 0x00
+        ("TotalNumberOfObjects", C.c_uint32),     # 0x10
+        ("TotalNumberOfHandles", C.c_uint32),     # 0x14
+        ("TotalNumberOfPages", C.c_uint32),       # 0x18
+        ("TotalNumberOfBytes", C.c_uint32),       # 0x1C
+        ("HighWaterNumberOfObjects", C.c_uint32), # 0x20
+        ("HighWaterNumberOfHandles", C.c_uint32), # 0x24
+        ("HighWaterNumberOfPages", C.c_uint32),   # 0x28
+        ("HighWaterNumberOfBytes", C.c_uint32),   # 0x2C
+        ("InvalidAttributes", C.c_uint32),        # 0x30
+        ("GenericMapping", GENERIC_MAPPING),      # 0x34
+        ("ValidAccessMask", C.c_uint32),          # 0x44
+        ("SecurityRequired", C.c_uint8),          # 0x48
+        ("MaintainHandleCount", C.c_uint8),       # 0x49
+        ("TypeIndex", C.c_uint8),                 # 0x4A
+        ("ReservedByte", C.c_uint8),              # 0x4B
+        ("PoolType", C.c_uint32),                 # 0x4C
+        ("DefaultPagedPoolCharge", C.c_uint32),   # 0x50
+        ("DefaultNonPagedPoolCharge", C.c_uint32),# 0x54
+    ]
+
+class OBJECT_TYPES_INFORMATION(C.Structure):
+    _fields_ = [
+        ("NumberOfTypes", C.c_uint32),
+        # Followed by array of OBJECT_TYPE_INFORMATION
+    ]
+
+# Helper functions
+def makeObjectTypeInformation(typeName: str, totalObjects: int, arch: int):
+    """Create an OBJECT_TYPE_INFORMATION structure"""
+    if arch == 64:
+        typeInfo = OBJECT_TYPE_INFORMATION64()
+    else:
+        typeInfo = OBJECT_TYPE_INFORMATION32()
+    
+    # Set counts
+    typeInfo.TotalNumberOfObjects = totalObjects
+    typeInfo.TotalNumberOfHandles = 0
+    typeInfo.TotalNumberOfPages = 0
+    typeInfo.TotalNumberOfBytes = 0
+    typeInfo.HighWaterNumberOfObjects = totalObjects
+    typeInfo.HighWaterNumberOfHandles = 0
+    typeInfo.HighWaterNumberOfPages = 0
+    typeInfo.HighWaterNumberOfBytes = 0
+    typeInfo.InvalidAttributes = 0
+    typeInfo.ValidAccessMask = 0x1F0FFF  # STANDARD_RIGHTS_ALL
+    typeInfo.SecurityRequired = 0
+    typeInfo.MaintainHandleCount = 0
+    typeInfo.TypeIndex = 0
+    typeInfo.ReservedByte = 0
+    typeInfo.PoolType = 0  # NonPagedPool
+    typeInfo.DefaultPagedPoolCharge = 0
+    typeInfo.DefaultNonPagedPoolCharge = 0
+    
+    # TypeName will be filled in separately when writing to memory
+    return typeInfo
+
+def writeObjectTypesInformation(uc: Uc, buffer: int, debugged: bool, arch: int):
+    """
+    Write OBJECT_TYPES_INFORMATION structure with multiple object types.
+    The strings are placed within the same buffer so pointers are valid.
+    Returns the total size written.
+    """
+    from ctypes import sizeof
+    
+    is64 = (arch == 64)
+    
+    # Define the types we'll create
+    typeInfos = [
+        ("File", 100),
+        ("Process", 50),
+        ("DebugObject", 1 if debugged else 0),
+    ]
+    
+    # Write header: NumberOfTypes
+    numTypes = len(typeInfos)
+    uc.mem_write(buffer, numTypes.to_bytes(4, 'little'))
+    uc.mem_write(buffer + 4, (0).to_bytes(4, 'little'))  # Reserved[1]
+    uc.mem_write(buffer + 8, (0).to_bytes(4, 'little')) #Reserved[2]
+    
+    print(f"DEBUG: Writing {numTypes} object types at 0x{buffer:x}")
+    
+    # Calculate layout
+    header_size = 12
+    if is64:
+        type_struct_size = sizeof(OBJECT_TYPE_INFORMATION64)
+    else:
+        type_struct_size = sizeof(OBJECT_TYPE_INFORMATION32)
+    
+    # Structures start immediately after header
+    structs_start = buffer + header_size
+    structs_size = type_struct_size * numTypes
+    
+    # Strings start after all structures, aligned
+    strings_start = structs_start + structs_size
+    strings_start = (strings_start + 15) & ~15  # Align to 16 bytes
+    
+    print(f"DEBUG: Structs at 0x{structs_start:x}, Strings at 0x{strings_start:x}")
+    
+    current_struct_offset = structs_start
+    current_string_offset = strings_start
+    
+    for idx, (typeName, totalObjects) in enumerate(typeInfos):
+        print(f"DEBUG: Type #{idx}: '{typeName}' with {totalObjects} objects")
+        
+        # Create the structure
+        typeInfo = makeObjectTypeInformation(typeName, totalObjects, arch)
+        
+        # Write the string to the buffer FIRST
+        nameBytes = typeName.encode('utf-16le') + b'\x00\x00'
+        uc.mem_write(current_string_offset, nameBytes)
+        print(f"DEBUG:   String at 0x{current_string_offset:x} (within buffer)")
+        
+        # Set up UNICODE_STRING to point to the string IN THE BUFFER
+        typeInfo.TypeName.Length = len(nameBytes) - 2
+        typeInfo.TypeName.MaximumLength = len(nameBytes)
+        typeInfo.TypeName.Buffer = current_string_offset  # Pointer is within buffer!
+        
+        # Write the structure
+        uc.mem_write(current_struct_offset, bytes(typeInfo))
+        print(f"DEBUG:   Struct at 0x{current_struct_offset:x}, points to string at 0x{current_string_offset:x}")
+        
+        # Move to next positions
+        current_struct_offset += type_struct_size
+        current_string_offset += len(nameBytes)
+        current_string_offset = (current_string_offset + 7) & ~7  # Align strings to 8 bytes
+    
+    total_size = current_string_offset - buffer
+    print(f"DEBUG: Total size: {total_size} bytes")
+    return total_size
 ############# END NTQueryObject Structures ####################
 
 
@@ -218,7 +360,6 @@ def writeHeap(uc, address: int, arch: int):
 def setHeapDebugState(uc, address: int, arch: int, debugged: bool):
     """Set the debug state of an existing heap at the given address"""
     heap = getHeap(uc, address, arch)
-    
     # Update flags based on debug state
     heap.Flags = 0x50000062 if debugged else 0x00000002
     heap.ForceFlags = 0x40000060 if debugged else 0x00000000
@@ -232,11 +373,80 @@ def getHeap(uc, address: int, arch: int):
         buf = uc.mem_read(address, C.sizeof(HEAP64))
         return HEAP64.from_buffer_copy(buf)
     else:
+        try:
+            uc.mem_read(address, 4)
+        except Exception as e:
+            print(e)
         buf = uc.mem_read(address, C.sizeof(HEAP32))
         return HEAP32.from_buffer_copy(buf)
 
 
 ###############################################
+
+
+######################## START NTQueryInformationProcess#####################
+class PROCESS_BASIC_INFORMATION32(C.Structure):
+    _fields_ = [
+        ("ExitStatus",                   C.c_uint32),  # 0x00  NTSTATUS
+        ("PebBaseAddress",               C.c_uint32),  # 0x04  PPEB
+        ("AffinityMask",                 C.c_uint32),  # 0x08  ULONG_PTR
+        ("BasePriority",                 C.c_int32),   # 0x0C  KPRIORITY (LONG)
+        ("UniqueProcessId",              C.c_uint32),  # 0x10  ULONG_PTR
+        ("InheritedFromUniqueProcessId", C.c_uint32),  # 0x14  ULONG_PTR
+    ]
+
+class PROCESS_BASIC_INFORMATION64(C.Structure):
+    _fields_ = [
+        ("ExitStatus",                   C.c_uint32),  # 0x00  NTSTATUS
+        ("Padding0",                     C.c_uint32),  # 0x04
+        ("PebBaseAddress",               C.c_uint64),  # 0x08  PPEB
+        ("AffinityMask",                 C.c_uint64),  # 0x10  ULONG_PTR
+        ("BasePriority",                 C.c_int32),   # 0x18  KPRIORITY (LONG)
+        ("Padding1",                     C.c_uint32),  # 0x1C
+        ("UniqueProcessId",              C.c_uint64),  # 0x20  ULONG_PTR
+        ("InheritedFromUniqueProcessId", C.c_uint64),  # 0x28  ULONG_PTR
+    ]
+
+
+def writeProcessBasicInformation(uc: Uc, buffer: int, bufferLength: int,
+                                  debugged: bool, arch: int,
+                                  pebAddress: int, pid: int,
+                                  parentPid: int = 0) -> int:
+    """
+    Write PROCESS_BASIC_INFORMATION into the emulated buffer.
+    Returns the number of bytes needed (whether or not the write succeeded),
+    so the caller can always pass it straight to ReturnLength.
+    """
+    from ctypes import sizeof
+
+    if arch == 64:
+        pbi    = PROCESS_BASIC_INFORMATION64()
+        needed = sizeof(PROCESS_BASIC_INFORMATION64)
+    else:
+        pbi    = PROCESS_BASIC_INFORMATION32()
+        needed = sizeof(PROCESS_BASIC_INFORMATION32)
+
+    print(f"DEBUG: writeProcessBasicInformation at 0x{buffer:x}, arch={arch}, "
+          f"debugged={debugged}, peb=0x{pebAddress:x}, pid={pid}, parentPid={parentPid}")
+
+    if buffer == 0 or bufferLength < needed:
+        print(f"DEBUG:   Buffer too small: have {bufferLength}, need {needed}")
+        return needed
+
+    pbi.ExitStatus                   = 259   # STILL_ACTIVE
+    pbi.PebBaseAddress               = pebAddress
+    pbi.AffinityMask                 = 0
+    pbi.BasePriority                 = 8     # NORMAL_BASE_PRIORITY
+    pbi.UniqueProcessId              = pid
+    pbi.InheritedFromUniqueProcessId = parentPid
+
+    uc.mem_write(buffer, bytes(pbi))
+    print(f"DEBUG:   Wrote {needed} bytes: ExitStatus=0x{pbi.ExitStatus:X}, "
+          f"PebBaseAddress=0x{pbi.PebBaseAddress:X}, Pid={pbi.UniqueProcessId}, "
+          f"ParentPid={pbi.InheritedFromUniqueProcessId}")
+
+    return needed
+
 
 
 

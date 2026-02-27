@@ -6545,6 +6545,18 @@ class ReverseLookUps:
         }
 
 
+    class ObjectInformationClass:
+        lookups = {
+            0: "ObjectBasicInformation",
+            1: "ObjectNameInformation",
+            2: "ObjectTypeInformation",
+            3: "ObjectTypesInformation",
+            4: "ObjectHandleFlagInformation",
+            5: "ObjectSessionInformation",
+            6: "ObjectSessionObjectInformation",
+        }
+
+
     class ProcessInformationClass:
         lookups = {
             0: "ProcessBasicInformation",

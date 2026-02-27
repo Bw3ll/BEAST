@@ -199,12 +199,15 @@ def giveOsMajorMinorVersions():
     return osMajor, osMinor, osBuild        
         
 
-def setWinDebugState(mu, arch:int, debugged: bool):
-    #Update if the same offset regardless of arch
-    mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0)) #BeingDebugged
-    heapAddr = 0x00500000
-    setHeapDebugState(mu, heapAddr, arch, debugged) #HeapFlags
 
+def getPEBAddr(arch:int):
+    return 0x11017000 if arch==32 else 0x1101c000
+
+
+def setWinDebugState(mu: Uc, arch:int, debugged: bool):
+    #Update if the same offset regardless of arch
+    heapAddr = 0x00500000
+    setHeapDebugState(mu, 0x00500000, arch, debugged) #HeapFlags
     #Set up offsets for different archs
     if arch == 32:
         ntgf_offset = 0x68
@@ -214,12 +217,13 @@ def setWinDebugState(mu, arch:int, debugged: bool):
     #Set values based on debug state
     if debugged:
         mu.mem_write(wa.peb_addr+ntgf_offset, pack("<I", 0x70)) #NTGlobalFlags
+        mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x1)) #BeingDebugged
     else:
         mu.mem_write(wa.peb_addr+ntgf_offset, pack("<I", 0x0))
+        mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0)) #BeingDebugged
             
 
 def allocateWinStructs32(mu, mods):
-    print ("allocateWinStructs32")
     wa = Win32Addresses()
     # Put location of PEB at FS:30 and FS:18
     mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
@@ -278,6 +282,7 @@ def allocateWinStructs32(mu, mods):
     dlls_obj[4].allocate(mu, dlls_obj[5].ILO_entry, dlls_obj[3].ILO_entry, dlls_obj[5].IMO_entry, dlls_obj[3].IMO_entry, dlls_obj[5].IIO_entry, dlls_obj[2].IIO_entry)
 
 
+
     # Allocate the rest of the LDR records
     for i in range(5, len(dlls_obj)):
         currentDLL = dlls_obj[i]
@@ -322,8 +327,6 @@ def allocateWinStructs64(mu, mods):
     heapAddr = 0x00500000
     writeHeap(mu, heapAddr, 64)
     mu.mem_write(wa.procheap_addr, pack("<Q", heapAddr))
-
-
     dlls_obj = []
 
     dlls_obj.append(LDR_Module64(mu, wa, wa.ldr_prog_addr, wa.process_base, wa.process_base, 0x00000000, "C:\\shellcode.exe", "shellcode.exe"))

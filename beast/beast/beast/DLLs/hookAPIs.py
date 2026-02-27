@@ -101,15 +101,6 @@ class CustomWinAPIs():
 
 
     def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        """
-        NTSTATUS NtQueryObject(
-            HANDLE Handle,
-            OBJECT_INFORMATION_CLASS ObjectInformationClass,
-            PVOID ObjectInformation,
-            ULONG ObjectInformationLength,
-            PULONG ReturnLength
-        );
-        """
         try:
             pTypes = ['HANDLE', 'OBJECT_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
             pNames = ['Handle', 'ObjectInformationClass', 'ObjectInformation', 'ObjectInformationLength', 'ReturnLength']
@@ -128,43 +119,22 @@ class CustomWinAPIs():
                 debugged, _ = currentProcess.getDebugState()
             
                 if buffer != 0 and bufferLength >= 0x1000:
-                    # Write a minimal fake structure
-                    # Just enough for the malware to find "DebugObject" with the right count
-                    
-                    # At offset 0x200 (arbitrary), put the DebugObject info
-                    debugObjOffset = 0x200
-                    
-                    # TotalNumberOfObjects - THE KEY VALUE
-                    totalObjects = 1 if debugged else 0
-                    uc.mem_write(buffer + debugObjOffset + 4, totalObjects.to_bytes(4, 'little'))
-                    
-                    # TypeName string "DebugObject" at offset 0x250
-                    debugObjStr = "DebugObject\x00".encode('utf-16le')
-                    uc.mem_write(buffer + 0x250, debugObjStr)
-                    
-                    # UNICODE_STRING pointing to it
-                    uc.mem_write(buffer + debugObjOffset + 8, len(debugObjStr).to_bytes(2, 'little'))  # Length
-                    uc.mem_write(buffer + debugObjOffset + 10, len(debugObjStr).to_bytes(2, 'little'))  # MaxLength
-                    uc.mem_write(buffer + debugObjOffset + 12, (buffer + 0x250).to_bytes(4, 'little'))  # Buffer ptr
-                    
+                    # Write the complete structure
+                    totalSize = writeObjectTypesInformation(uc, buffer, debugged, em.arch)
                     retVal = 0x0  # STATUS_SUCCESS
-                    totalSize = 0x1000
                 else:
-                    # Buffer too small
                     retVal = 0xC0000023  # STATUS_BUFFER_TOO_SMALL
                     totalSize = 0x1000
                 
-                # Write return length
                 if returnLength != 0:
                     uc.mem_write(returnLength, totalSize.to_bytes(4, 'little'))
             else:
-                # Other info classes - just return success
                 retVal = 0x0
                 if returnLength != 0:
                     uc.mem_write(returnLength, (0).to_bytes(4, 'little'))
             
             retValStr = hex(retVal)
-            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ObjectInformationClass)
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ObjectInformationClass.lookups)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 4])
             regWriteEax(uc, em, retVal)
             logged_calls = ("NtQueryObject", hex(callAddr), retValStr, 
@@ -172,7 +142,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
             
         except Exception as e:
-            print(e)
+            print(f"NtQueryObject EXCEPTION: {e}")
             print(traceback.format_exc())
 
 
@@ -231,7 +201,7 @@ class CustomWinAPIs():
             #     return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
             if pVals[0]==emuSimVals.getCurrentProcessId() and emuSimVals.seDebugPrivilege == False:
                 emuSimVals.seDebugPrivilege=True
-            process.setDebugState(True,emuSimVals.getCurrentProcessId())
+            process.setDebugState(uc,em.arch,True,emuSimVals.getCurrentProcessId())
             retVal = 1
             regWriteEax(uc, em, retVal)
             retValStr = hex(retVal)
@@ -244,13 +214,13 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
 
-    def DebugActiveProcessStop(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+    def DebugActiveProcessStop(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
         try:
             pTypes = ['DWORD']
             pNames = ['dwProcessId']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             process = getProcessByPid(pVals[0])
-            process.setDebugState(False, -1)
+            process.setDebugState(uc,em.arch,False,pVals[0])
             if pVals[0] == emuSimVals.getCurrentProcessId() and emuSimVals.seDebugPrivilege == True:
                 emuSimVals.seDebugPrivilege = False
             retVal = 1
@@ -264,17 +234,8 @@ class CustomWinAPIs():
 
 
 
-    def RtlQueryProcessDebugInformation(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+    def RtlQueryProcessDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            """
-            NTSTATUS RtlQueryProcessDebugInformation(
-                IN ULONG ProcessId,
-                IN ULONG DebugInfoClassMask,
-                IN OUT PRTL_DEBUG_INFORMATION DebugBuffer
-            );
-            """
-            print("RtlQueryProcessDebugInformation start")
-            input()
             pTypes = ['ULONG', 'ULONG', 'PRTL_DEBUG_INFORMATION']
             pNames = ['ProcessId', 'DebugInfoClassMask', 'DebugBuffer']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -285,9 +246,7 @@ class CustomWinAPIs():
             
             # NTSTATUS codes
             STATUS_SUCCESS = 0x00000000
-            STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
             STATUS_INVALID_PARAMETER = 0xC000000D
-            STATUS_ACCESS_VIOLATION = 0xC0000005
             
             # Query flags
             RTL_DEBUG_QUERY_MODULES = 0x01
@@ -297,51 +256,90 @@ class CustomWinAPIs():
             RTL_DEBUG_QUERY_HEAP_BLOCKS = 0x10
             RTL_DEBUG_QUERY_LOCKS = 0x20
             
+            print(f"RtlQueryProcessDebugInformation: PID={process_id}, flags=0x{flags:x}, buffer=0x{debug_buffer_addr:x}")
+            
             if debug_buffer_addr == 0:
                 retVal = STATUS_INVALID_PARAMETER
                 retValStr = 'STATUS_INVALID_PARAMETER'
+                regWriteEax(uc, em, retVal)
             else:
-                # Read existing debug info structure
-                if getattr(em, "arch", 32) == 64:
-                    buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION64))
-                    debug_info = RTL_DEBUG_INFORMATION64.from_buffer_copy(buffer_data)
-                else:
-                    buffer_data = uc.mem_read(debug_buffer_addr, C.sizeof(RTL_DEBUG_INFORMATION32))
-                    debug_info = RTL_DEBUG_INFORMATION32.from_buffer_copy(buffer_data)
+                # Check if this is a buffer we created, or one they allocated
+                try:
+                    # Try to read as RTL_DEBUG_INFORMATION structure
+                    if getattr(em, "arch", 32) == 64:
+                        struct_size = C.sizeof(RTL_DEBUG_INFORMATION64)
+                        buffer_data = uc.mem_read(debug_buffer_addr, struct_size)
+                        debug_info = RTL_DEBUG_INFORMATION64.from_buffer_copy(buffer_data)
+                    else:
+                        struct_size = C.sizeof(RTL_DEBUG_INFORMATION32)
+                        buffer_data = uc.mem_read(debug_buffer_addr, struct_size)
+                        debug_info = RTL_DEBUG_INFORMATION32.from_buffer_copy(buffer_data)
+                    
+                    print(f"Read existing debug_info: ViewBaseClient=0x{debug_info.ViewBaseClient:x}")
+                    
+                    # If ViewBaseClient is 0, this is a fresh buffer - initialize it
+                    if debug_info.ViewBaseClient == 0:
+                        debug_info.ViewBaseClient = debug_buffer_addr
+                        debug_info.ViewBaseTarget = debug_buffer_addr
+                        debug_info.ViewSize = 0x10000  # Assume 64KB buffer
+                        debug_info.OffsetFree = struct_size
+                        debug_info.CommitSize = 0x1000
+                        
+                except Exception as e:
+                    print(f"Error reading debug buffer: {e}")
+                    retVal = STATUS_INVALID_PARAMETER
+                    retValStr = 'STATUS_INVALID_PARAMETER'
+                    regWriteEax(uc, em, retVal)
+                    logged_calls = ("RtlQueryProcessDebugInformation", hex(callAddr), retValStr, 
+                                  'NTSTATUS', pVals, pTypes, pNames, False)
+                    return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
                 
+                # Update based on flags
                 debug_info.Flags = flags
+                debug_info.TargetProcessId = process_id
                 
-                #Alex TODO: set up a system for different processes having different PEBs, when we add child processes
-                # Handle heaps - get ProcessHeap from PEB
                 if flags & RTL_DEBUG_QUERY_HEAPS:
-                    # Get PEB address and read ProcessHeap
-                    # For x86: PEB at FS:[0x30], ProcessHeap at PEB+0x18
+                    # Get the process heap address
                     try:
                         if getattr(em, "arch", 32) == 64:
                             peb_addr = 0x1101c000  
                             process_heap_bytes = uc.mem_read(peb_addr + 0x30, 8)
                             process_heap = int.from_bytes(process_heap_bytes, 'little')
                         else:
-                            # x86 version 
                             peb_addr = 0x11017000  
                             process_heap_bytes = uc.mem_read(peb_addr + 0x18, 4)
                             process_heap = int.from_bytes(process_heap_bytes, 'little')
                         
+                        print(f"ProcessHeap at 0x{process_heap:x}")
+                        
+                        # Set pointers - in real Windows, these would point to complex heap structures
+                        # For emulation, just point to the heap base
                         debug_info.ProcessHeap = process_heap
                         debug_info.Heaps = process_heap
+                        
                     except Exception as e:
                         print(f"Error reading ProcessHeap: {e}")
                         debug_info.ProcessHeap = 0
                         debug_info.Heaps = 0
                 
+                if flags & RTL_DEBUG_QUERY_MODULES:
+                    # Would fill in module information here
+                    debug_info.Backtraces = 0
+                
+                if flags & RTL_DEBUG_QUERY_LOCKS:
+                    # Would fill in lock information here  
+                    debug_info.Locks = 0
+                
                 # Write updated structure back
                 uc.mem_write(debug_buffer_addr, bytes(debug_info))
+                print(f"Wrote debug_info back, Heaps=0x{debug_info.Heaps:x}")
+                
                 retVal = STATUS_SUCCESS
                 retValStr = 'STATUS_SUCCESS'
-                
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            regWriteEax(uc, em, retVal)
-                
+                regWriteEax(uc, em, retVal)
+            
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2])
+            
             logged_calls = ("RtlQueryProcessDebugInformation", hex(callAddr), retValStr, 
                           'NTSTATUS', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -486,7 +484,104 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
 
-    
+    def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'PROCESSINFOCLASS', 'PVOID', 'ULONG', 'PULONG']
+            pNames = ['ProcessHandle', 'ProcessInformationClass', 'ProcessInformation',
+                      'ProcessInformationLength', 'ReturnLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            handle        = pVals[0]
+            infoClass     = pVals[1]
+            buffer        = pVals[2]
+            bufferLength  = pVals[3]
+            pReturnLength = pVals[4]
+
+            from ..modules import getPEBAddr
+            currentPID     = emuSimVals.getCurrentProcessId()
+            currentProcess = emuSimVals.getProcessByPid(currentPID)
+            debugged, _    = currentProcess.getDebugState()
+            parentPID      = currentProcess.getPPID()
+            peb_addr       = getPEBAddr(em.arch)
+
+            ptr_size = 8 if em.arch == 64 else 4
+
+            def write_ptr(addr: int, value: int):
+                uc.mem_write(addr, value.to_bytes(ptr_size, 'little'))
+
+            def write_dword(addr: int, value: int):
+                uc.mem_write(addr, value.to_bytes(4, 'little'))
+
+            def set_return_length(n: int):
+                if pReturnLength != 0:
+                    write_dword(pReturnLength, n)
+
+            STATUS_SUCCESS           = 0x00000000
+            STATUS_INFO_LEN_MISMATCH = 0xC0000004
+            STATUS_PORT_NOT_SET      = 0xC0000353
+            STATUS_NOT_IMPLEMENTED   = 0xC0000002
+
+            retVal = STATUS_SUCCESS
+
+            # ── ProcessBasicInformation (0) ────────────────────────────────────────
+            if infoClass == 0:
+                needed = writeProcessBasicInformation(
+                    uc, buffer, bufferLength,
+                    debugged, em.arch,
+                    peb_addr, currentPID, parentPID
+                )
+                set_return_length(needed)
+                if buffer == 0 or bufferLength < needed:
+                    retVal = STATUS_INFO_LEN_MISMATCH
+
+            # ── ProcessDebugPort (7) ───────────────────────────────────────────────
+            elif infoClass == 7:
+                needed = ptr_size
+                set_return_length(needed)
+                if buffer == 0 or bufferLength < needed:
+                    retVal = STATUS_INFO_LEN_MISMATCH
+                else:
+                    port_val = (2 ** (ptr_size * 8)) - 1 if debugged else 0
+                    write_ptr(buffer, port_val)
+
+            # ── ProcessDebugObjectHandle (30) ─────────────────────────────────────
+            elif infoClass == 30:
+                needed = ptr_size
+                set_return_length(needed)
+                if buffer == 0 or bufferLength < needed:
+                    retVal = STATUS_INFO_LEN_MISMATCH
+                elif debugged:
+                    write_ptr(buffer, 0xDEB00004)
+                    retVal = STATUS_SUCCESS
+                else:
+                    write_ptr(buffer, 0)
+                    retVal = STATUS_PORT_NOT_SET
+
+            # ── ProcessDebugFlags (31) ────────────────────────────────────────────
+            elif infoClass == 31:
+                needed = 4
+                set_return_length(needed)
+                if buffer == 0 or bufferLength < needed:
+                    retVal = STATUS_INFO_LEN_MISMATCH
+                else:
+                    write_dword(buffer, 0 if debugged else 1)
+
+            # ── Unimplemented ─────────────────────────────────────────────────────
+            else:
+                set_return_length(0)
+                retVal = STATUS_NOT_IMPLEMENTED
+
+            retValStr = hex(retVal)
+            pVals[1]  = getLookUpVal(pVals[1], ReverseLookUps.ProcessInformationClass.lookups)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 4])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtQueryInformationProcess", hex(callAddr), retValStr,
+                            'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"NtQueryInformationProcess EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     ###########################################################
 
