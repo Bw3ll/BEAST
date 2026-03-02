@@ -100,6 +100,35 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
 
+    def RtlQueryProcessHeapInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PRTL_PROCESS_HEAPS']
+            pNames = ['HeapInformation']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+            from ..modules import getPEBAddr, getHeapAddr
+            heapInfo = pVals[0]
+
+            STATUS_SUCCESS          = 0x00000000
+            STATUS_ACCESS_VIOLATION = 0xC0000005
+            heapaddr = getHeapAddr(uc, em.arch)
+            if heapInfo == 0:
+                retVal = STATUS_ACCESS_VIOLATION
+            else:
+                writeRTLProcessHeaps(uc, heapInfo, em.arch,heapaddr)
+                retVal = STATUS_SUCCESS
+
+            retValStr = hex(retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("RtlQueryProcessHeapInformation", hex(callAddr), retValStr,
+                            'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"RtlQueryProcessHeapInformation EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
     def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'OBJECT_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
@@ -1927,7 +1956,7 @@ class CustomWinAPIs():
         print ("GetCurrentProcess")
         pTypes=  []
         pNames= []
-        retVal= 0xffffffff
+        retVal= 0xffffffff #pseudo-process handle -1, behaves specially
         if em.arch==32:
             regWriteEax(uc,em,retVal)     
         else:

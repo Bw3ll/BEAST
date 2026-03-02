@@ -366,6 +366,8 @@ def setHeapDebugState(uc, address: int, arch: int, debugged: bool):
     
     # Write back to memory
     uc.mem_write(address, bytes(heap))
+    print(f"DEBUG: sanity check heap at 0x{address:x}: Flags=0x{heap.Flags:x}, ForceFlags=0x{heap.ForceFlags:x}, Signature=0x{heap.Signature:x}")
+
     return heap
 
 def getHeap(uc, address: int, arch: int):
@@ -380,8 +382,173 @@ def getHeap(uc, address: int, arch: int):
         buf = uc.mem_read(address, C.sizeof(HEAP32))
         return HEAP32.from_buffer_copy(buf)
 
+def getRTLHeapInfo(uc, heap_address: int, arch: int) -> tuple:
+    """
+    Read a live heap from emulated memory and extract the fields needed
+    to populate an RTL_HEAP_INFORMATION entry.
+    Returns (base_address, flags, bytes_allocated, bytes_committed).
+    """
+    heap = getHeap(uc, heap_address, arch)
+    base      = heap_address
+    flags     = heap.Flags
+    allocated = heap.TotalFreeSize   # best available approximation from HEAP struct
+    committed = heap.NumberOfPages * 0x1000
+    return base, flags, allocated, committed
 
 ###############################################
+
+
+# ============================================================
+# RTL_HEAP_INFORMATION / RTL_PROCESS_HEAPS
+# Alias Names: _RTL_HEAP_INFORMATION, _RTL_PROCESS_HEAPS
+# Alias Pointer Names: *PRTL_HEAP_INFORMATION, *PRTL_PROCESS_HEAPS
+# ============================================================
+
+class RTL_HEAP_INFORMATION32(C.Structure):
+    _fields_ = [
+        ("BaseAddress",               C.c_uint32),   # 0x00
+        ("Flags",                     C.c_uint32),   # 0x04
+        ("EntryOverhead",             C.c_uint16),   # 0x08
+        ("CreatorBackTraceIndex",     C.c_uint16),   # 0x0A
+        ("BytesAllocated",            C.c_uint32),   # 0x0C
+        ("BytesCommitted",            C.c_uint32),   # 0x10
+        ("NumberOfTags",              C.c_uint32),   # 0x14
+        ("NumberOfEntries",           C.c_uint32),   # 0x18
+        ("NumberOfPseudoTags",        C.c_uint32),   # 0x1C
+        ("PseudoTagGranularity",      C.c_uint32),   # 0x20
+        ("Reserved",                  C.c_uint32 * 5), # 0x24
+        ("Tags",                      C.c_uint32),   # 0x38
+        ("Entries",                   C.c_uint32),   # 0x3C
+    ]                                                # 0x40 total
+
+class RTL_HEAP_INFORMATION64(C.Structure):
+    _fields_ = [
+        ("BaseAddress",               C.c_uint64),   # 0x00
+        ("Flags",                     C.c_uint32),   # 0x08
+        ("EntryOverhead",             C.c_uint16),   # 0x0C
+        ("CreatorBackTraceIndex",     C.c_uint16),   # 0x0E
+        ("BytesAllocated",            C.c_uint64),   # 0x10
+        ("BytesCommitted",            C.c_uint64),   # 0x18
+        ("NumberOfTags",              C.c_uint32),   # 0x20
+        ("NumberOfEntries",           C.c_uint32),   # 0x24
+        ("NumberOfPseudoTags",        C.c_uint32),   # 0x28
+        ("PseudoTagGranularity",      C.c_uint32),   # 0x2C
+        ("Reserved",                  C.c_uint32 * 5), # 0x30
+        ("Padding",                   C.c_uint32),   # 0x44
+        ("Tags",                      C.c_uint64),   # 0x48
+        ("Entries",                   C.c_uint64),   # 0x50
+    ]                                                # 0x58 total
+
+class RTL_PROCESS_HEAPS32(C.Structure):
+    _fields_ = [
+        ("NumberOfHeaps",             C.c_uint32),              # 0x00
+        ("Reserved",                  C.c_uint32),              # 0x04
+        ("Heaps",                     RTL_HEAP_INFORMATION32 * 8), # 0x08
+    ]
+
+class RTL_PROCESS_HEAPS64(C.Structure):
+    _fields_ = [
+        ("NumberOfHeaps",             C.c_uint32),              # 0x00
+        ("Reserved",                  C.c_uint32),              # 0x04
+        ("Heaps",                     RTL_HEAP_INFORMATION64 * 8), # 0x08
+    ]
+
+
+def getRTLHeapInfo(uc, heap_address: int, arch: int) -> tuple:
+    """
+    Read a live heap from emulated memory and extract the fields needed
+    to populate an RTL_HEAP_INFORMATION entry.
+    Returns (base_address, flags, bytes_allocated, bytes_committed).
+    """
+    heap      = getHeap(uc, heap_address, arch)
+    print(f"DEBUG: sanity check heap at 0x{heap_address:x}: Flags=0x{heap.Flags:x}, ForceFlags=0x{heap.ForceFlags:x}, Signature=0x{heap.Signature:x}")
+    base      = heap_address
+    flags     = heap.Flags
+    allocated = heap.TotalFreeSize
+    committed = heap.NumberOfPages * 0x1000
+    return base, flags, allocated, committed
+
+
+def writeRTLProcessHeaps(uc: Uc, buffer: int, arch: int,
+                          heap_address: int) -> int:
+    """
+    Write an RTL_PROCESS_HEAPS structure into the emulated buffer.
+    First entry is always the PEB process heap (read via getHeap) since
+    that is the one Windows sets debug flags on and the one malware checks.
+    Subsequent entries come from HeapsDict for accuracy.
+    Returns the number of bytes written.
+    """
+    from beast.beast.DLLs.emu_helpers.heap import HeapsDict
+
+    is64 = (arch == 64)
+
+    # ── Collect all heap entries ───────────────────────────────────────────────
+    # Process heap is always first - this is the one with debug flags
+    proc_base, proc_flags, proc_allocated, proc_committed = getRTLHeapInfo(
+        uc, heap_address, arch)
+
+    print(f"DEBUG: writeRTLProcessHeaps at 0x{buffer:x}, arch={arch}, "
+          f"process_heap=0x{proc_base:x}, flags=0x{proc_flags:x}")
+
+    # Build list of (base, flags, allocated, committed) for all heaps
+    # Process heap first, then any additional heaps from HeapsDict
+    heap_entries = [(proc_base, proc_flags, proc_allocated, proc_committed)]
+
+    for handle, heap_obj in HeapsDict.items():
+        if heap_obj.baseAddress == heap_address:
+            continue  # already added as process heap
+        additional_allocated = heap_obj.usedSize
+        additional_committed = heap_obj.availableSize
+        heap_entries.append((
+            heap_obj.baseAddress,
+            0x00000002,           # HEAP_GROWABLE, no debug flags on secondary heaps
+            additional_allocated,
+            additional_committed,
+        ))
+
+    num_heaps = min(len(heap_entries), 8)  # RTL_PROCESS_HEAPS holds up to 8
+
+    if is64:
+        proc_heaps = RTL_PROCESS_HEAPS64()
+        needed     = sizeof(RTL_PROCESS_HEAPS64)
+    else:
+        proc_heaps = RTL_PROCESS_HEAPS32()
+        needed     = sizeof(RTL_PROCESS_HEAPS32)
+
+    proc_heaps.NumberOfHeaps = num_heaps
+    proc_heaps.Reserved      = 0
+
+    for i, (base, flags, allocated, committed) in enumerate(heap_entries[:8]):
+        if is64:
+            entry = RTL_HEAP_INFORMATION64()
+        else:
+            entry = RTL_HEAP_INFORMATION32()
+
+        entry.BaseAddress           = base
+        entry.Flags                 = flags
+        entry.EntryOverhead         = 8
+        entry.CreatorBackTraceIndex = 0
+        entry.BytesAllocated        = allocated
+        entry.BytesCommitted        = committed
+        entry.NumberOfTags          = 0
+        entry.NumberOfEntries       = 0
+        entry.NumberOfPseudoTags    = 0
+        entry.PseudoTagGranularity  = 0
+        entry.Tags                  = 0
+        entry.Entries               = 0
+
+        proc_heaps.Heaps[i] = entry
+        print(f"DEBUG:   Heap[{i}]: base=0x{base:x}, flags=0x{flags:x}, "
+              f"allocated=0x{allocated:x}, committed=0x{committed:x}")
+
+    uc.mem_write(buffer, bytes(proc_heaps))
+    print(f"DEBUG:   Wrote {needed} bytes, {num_heaps} heap(s)")
+    return needed
+
+#=====================================================================
+
+
+
 
 
 ######################## START NTQueryInformationProcess#####################

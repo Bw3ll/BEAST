@@ -203,6 +203,11 @@ def giveOsMajorMinorVersions():
 def getPEBAddr(arch:int):
     return 0x11017000 if arch==32 else 0x1101c000
 
+def getHeapAddr(uc, arch: int) -> int:
+    ptr_size    = 8 if arch == 64 else 4
+    ptr_address = 0x11017018 if arch == 32 else 0x1101c030
+    raw         = bytes(uc.mem_read(ptr_address, ptr_size))
+    return int.from_bytes(raw, 'little')
 
 def setWinDebugState(mu: Uc, arch:int, debugged: bool):
     #Update if the same offset regardless of arch
