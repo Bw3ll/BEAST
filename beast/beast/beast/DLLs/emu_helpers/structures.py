@@ -27,6 +27,72 @@ UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
 
 
 
+#############################TIME STRUCTURES################################################
+
+class SYSTEMTIME(C.Structure):
+    _fields_ = [
+        ("wYear",         C.c_uint16),  # 0x00
+        ("wMonth",        C.c_uint16),  # 0x02  1=January, 12=December
+        ("wDayOfWeek",    C.c_uint16),  # 0x04  0=Sunday, 6=Saturday
+        ("wDay",          C.c_uint16),  # 0x06
+        ("wHour",         C.c_uint16),  # 0x08
+        ("wMinute",       C.c_uint16),  # 0x0A
+        ("wSecond",       C.c_uint16),  # 0x0C
+        ("wMilliseconds", C.c_uint16),  # 0x0E
+    ]                                   # 0x10 total
+
+
+def systemTimeFromNs(timeNs: int) -> SYSTEMTIME:
+    """
+    Convert a nanosecond timestamp (Windows epoch, Jan 1 1601)
+    to a SYSTEMTIME structure.
+    Uses em.currentDateTime() convention of subtracting WINDOWS_EPOCH_OFFSET_NS
+    to get a Unix timestamp for localtime conversion.
+    """
+    import time as _time
+
+    unix_ns  = timeNs - WINDOWS_EPOCH_OFFSET_NS
+    unix_sec = unix_ns / 1_000_000_000
+    ms       = (unix_ns % 1_000_000_000) // 1_000_000
+
+    t = _time.localtime(unix_sec)
+
+    st = SYSTEMTIME()
+    st.wYear         = t.tm_year
+    st.wMonth        = t.tm_mon
+    st.wDayOfWeek    = (t.tm_wday + 1) % 7  # Python: 0=Mon, Windows: 0=Sun
+    st.wDay          = t.tm_mday
+    st.wHour         = t.tm_hour
+    st.wMinute       = t.tm_min
+    st.wSecond       = t.tm_sec
+    st.wMilliseconds = ms
+
+    return st
+
+
+def writeSystemTime(uc: Uc, buffer: int, timeNs: int):
+    """
+    Write a SYSTEMTIME structure into emulated memory.
+    timeNs is nanoseconds since Windows epoch (Jan 1 1601).
+    """
+    from ctypes import sizeof
+
+    st = systemTimeFromNs(timeNs)
+    uc.mem_write(buffer, bytes(st))
+
+    print(f"DEBUG: writeSystemTime at 0x{buffer:x}: "
+          f"{st.wYear}-{st.wMonth:02d}-{st.wDay:02d} "
+          f"{st.wHour:02d}:{st.wMinute:02d}:{st.wSecond:02d}.{st.wMilliseconds:03d} "
+          f"DoW={st.wDayOfWeek}")
+
+    return sizeof(SYSTEMTIME)
+
+
+############################################################################################
+
+
+
+
 ############## START NTQueryObject Structures ########################
 class UNICODE_STRING32(C.Structure):
     _fields_ = [

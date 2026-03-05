@@ -230,9 +230,9 @@ def setWinDebugState(mu: Uc, arch:int, debugged: bool):
 
 def allocateWinStructs32(mu, mods):
     wa = Win32Addresses()
-    # Put location of PEB at FS:30 and FS:18
+    # Put location of PEB at FS:30 and TIB at FS:18
     mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
-    mu.mem_write(wa.tib_addr+0x18, pack("<I", wa.peb_addr))
+    mu.mem_write(wa.tib_addr+0x18, pack("<I", wa.tib_addr))
     # Fastcall at FS:c0
     mu.mem_write(wa.tib_addr+0xC0, pack("<I", wa.fast_addr))
     mu.mem_write((wa.peb_addr-10), b'\x4a\x41\x43\x4f\x42\x41\x41\x41\x41\x42')
@@ -304,6 +304,7 @@ def allocateWinStructs64(mu, mods):
     wa = Win64Addresses()
     # Put location of PEB at GS:60
     mu.mem_write(wa.tib_addr+0x60, pack("<Q", wa.peb_addr))
+    mu.mem_write(wa.tib_addr+0x30, pack("<Q", wa.tib_addr))
 
     # Create PEB data structure. Put pointer to ldr at offset 0x18
     mu.mem_write(wa.peb_addr, b'\x00'*0x18 + pack("<Q", wa.ldr_addr))

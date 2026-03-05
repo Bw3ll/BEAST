@@ -61,43 +61,42 @@ class CustomWinAPIs():
     ##########AW in progress ##############################################
 
 
-
-    def AdjustTokenPrivileges(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = ['HANDLE', 'BOOL', 'PTOKEN_PRIVILEGES', 'DWORD', 'PTOKEN_PRIVILEGES', 'PDWORD']
-            pNames = ['TokenHandle', 'DisableAllPrivileges', 'NewState', 'BufferLength', 
-                      'PreviousState', 'ReturnLength']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
+    # def AdjustTokenPrivileges(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    #     try:
+    #         pTypes = ['HANDLE', 'BOOL', 'PTOKEN_PRIVILEGES', 'DWORD', 'PTOKEN_PRIVILEGES', 'PDWORD']
+    #         pNames = ['TokenHandle', 'DisableAllPrivileges', 'NewState', 'BufferLength', 
+    #                   'PreviousState', 'ReturnLength']
+    #         pVals = makeArgVals(uc, em, esp, len(pTypes))
             
-            # Check if they're enabling SE_DEBUG_NAME (20)
-            newStatePtr = pVals[2]
-            if newStatePtr != 0:
-                # Read TOKEN_PRIVILEGES structure
-                # DWORD PrivilegeCount at offset 0
-                # LUID_AND_ATTRIBUTES array at offset 4
-                privilegeCount = int.from_bytes(uc.mem_read(newStatePtr, 4), 'little')
+    #         # Check if they're enabling SE_DEBUG_NAME (20)
+    #         newStatePtr = pVals[2]
+    #         if newStatePtr != 0:
+    #             # Read TOKEN_PRIVILEGES structure
+    #             # DWORD PrivilegeCount at offset 0
+    #             # LUID_AND_ATTRIBUTES array at offset 4
+    #             privilegeCount = int.from_bytes(uc.mem_read(newStatePtr, 4), 'little')
                 
-                for i in range(privilegeCount):
-                    offset = newStatePtr + 4 + (i * 12)  # Each LUID_AND_ATTRIBUTES is 12 bytes
-                    luidLow = int.from_bytes(uc.mem_read(offset, 4), 'little')
-                    attributes = int.from_bytes(uc.mem_read(offset + 8, 4), 'little')
+    #             for i in range(privilegeCount):
+    #                 offset = newStatePtr + 4 + (i * 12)  # Each LUID_AND_ATTRIBUTES is 12 bytes
+    #                 luidLow = int.from_bytes(uc.mem_read(offset, 4), 'little')
+    #                 attributes = int.from_bytes(uc.mem_read(offset + 8, 4), 'little')
                     
-                    # SE_DEBUG_NAME has LUID 20
-                    if luidLow == 20 and (attributes & 0x2):  # SE_PRIVILEGE_ENABLED
-                        currentPID = emuSimVals.getProcessCurrentProcessId()
-                        currentProcess = emuSimVals.getProcessByPid(currentPID)
-                        currentProcess.setSeDebugPrivilege(True)
-                        print("SeDebugPrivilege ENABLED for current process")
+    #                 # SE_DEBUG_NAME has LUID 20
+    #                 if luidLow == 20 and (attributes & 0x2):  # SE_PRIVILEGE_ENABLED
+    #                     currentPID = emuSimVals.getProcessCurrentProcessId()
+    #                     currentProcess = emuSimVals.getProcessByPid(currentPID)
+    #                     currentProcess.setSeDebugPrivilege(True)
+    #                     print("SeDebugPrivilege ENABLED for current process")
             
-            retVal = 1  # TRUE
-            retValStr = hex(retVal)
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("AdjustTokenPrivileges", hex(callAddr), retValStr, 
-                          'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(e)
-            print(traceback.format_exc())
+    #         retVal = 1  # TRUE
+    #         retValStr = hex(retVal)
+    #         regWriteEax(uc, em, retVal)
+    #         logged_calls = ("AdjustTokenPrivileges", hex(callAddr), retValStr, 
+    #                       'BOOL', pVals, pTypes, pNames, False)
+    #         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    #     except Exception as e:
+    #         print(e)
+    #         print(traceback.format_exc())
 
 
     def RtlQueryProcessHeapInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -10098,10 +10097,11 @@ class CustomWinAPIs():
         pTypes = ['LPSYSTEMTIME']
         pNames = ['lpSystemTime']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
+        WINDOWS_EPOCH_OFFSET_NS = 11_644_473_600_000_000_000
+
         if pVals[0] != 0x0:
             timeVal = get_SYSTEMTIME(uc, pVals[0], em)
-            timeVal.setTime(True,conr.simulatedValues_system_time_since_epoch)
+            timeVal.setTime(True, (em.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS) / 1_000_000_000)
             timeVal.writeToMemory(uc, pVals[0])
             pVals[0] = makeStructVals(uc, timeVal, pVals[0])
         else:
@@ -10122,10 +10122,10 @@ class CustomWinAPIs():
         pTypes = ['LPSYSTEMTIME']
         pNames = ['lpSystemTime']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        WINDOWS_EPOCH_OFFSET_NS = 11_644_473_600_000_000_000
         if pVals[0] != 0x0:
             timeVal = get_SYSTEMTIME(uc, pVals[0], em)
-            timeVal.setTime(False, conr.simulatedValues_system_time_since_epoch)
+            timeVal.setTime(False, (em.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS) / 1_000_000_000)
             timeVal.writeToMemory(uc, pVals[0])
             pVals[0] = makeStructVals(uc, timeVal, pVals[0])
         else:
@@ -10147,7 +10147,7 @@ class CustomWinAPIs():
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retVal = conr.simulatedValues_system_uptime_minutes * 60 * 1000
+        retVal = em.currentTimeTicks()
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
 
@@ -10161,7 +10161,7 @@ class CustomWinAPIs():
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retVal = conr.simulatedValues_system_uptime_minutes * 60 * 1000
+        retVal = em.currentTimeTicks()
         if retVal > int(49.7 * 24 * 60 * 60 * 1000): # Max Value aprox 49.7 days
             retVal = int(49.7 * 24 * 60 * 60 * 1000)
         retValStr = hex(retVal)
@@ -10177,7 +10177,7 @@ class CustomWinAPIs():
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retVal = conr.simulatedValues_system_uptime_minutes * 60 * 1000
+        retVal = em.currentTimeTicks()
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
 
@@ -10191,17 +10191,7 @@ class CustomWinAPIs():
             pNames = ['lpPerformanceCount']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            # if pVals[0] != 0x0:
-            #     pc = get_LARGE_INTEGER(uc, pVals[0], em)
-            #     pc.QuadPart = perf_counter_ns()
-            #     pc.writeToMemory(uc,pVals[0])
-            #     pVals[0] = makeStructVals(uc,pc,pVals[0])
-            # else:
-            #     pVals[0] = hex(pVals[0])
-
-            # pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-
-            val=doQueryPerformanceCounter(uc, pVals[0])
+            val=doQueryPerformanceCounter(uc, em, pVals[0])
             pVals[0]=hex(pVals[0])+": " + hex(val) + " ("+str(val)+")"
             retVal = 0x1
             retValStr = 'TRUE'
@@ -10241,6 +10231,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print ("QueryPerformanceFrequency",e,traceback.format_exc())
+    
     def GetUserNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL GetUserNameA([out] LPSTR lpBuffer,[in, out] LPDWORD pcbBuffer);
         pTypes = ['LPSTR', 'LPDWORD']
@@ -10350,10 +10341,12 @@ class CustomWinAPIs():
 
     def Sleep(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # 'Sleep': (1, ['DWORD'], ['dwMilliseconds'], 'thunk void')
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
         pTypes = ['DWORD']
         pNames = ['dwMilliseconds']
-
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        nanosecs = pVals[0]*1000000
+        em.emuSleep(nanosecs)
+        print("Sleep time in nanoseconds: ",em.sleep_time)
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
         retVal = 0
@@ -17428,11 +17421,6 @@ def doGetSystemTimeAsFileTime(uc, lpFileTime):
     uc.mem_write(lpFileTime, data)
     return data
 
-# Fake performance frequency: 10 MHz (10,000,000 ticks per second)
-QPC_FREQ = 10_000_000
-
-# Start the counter as if the system has been up for ~1 hour
-_qpcTicks = QPC_FREQ * 60 * 60  # ~3_600 * 10_000_000 = 36_000_000_000
 
 def regWriteEax(uc, em, value):
     """
@@ -17472,29 +17460,9 @@ def clearDebugRegs(uc, em):
         uc.reg_write(UC_X86_REG_DR7, 0x00000000)
 
 
-def doQueryPerformanceCounter(uc, lpLargeInteger):
-    """
-    Write a 64-bit performance counter value to the guest address lpLargeInteger
-    (LARGE_INTEGER*), and return the 64-bit tick value as an int.
-    - uc: Unicorn instance
-    - lpLargeInteger: guest address (int) where LARGE_INTEGER lives
-    """
-    global _qpcTicks
-
-    # Advance the counter a bit to keep it monotonically increasing
-    # Here we just add 1 ms worth of ticks each call.
-    _qpcTicks += QPC_FREQ // 1000  # +10,000 ticks
-
-    value = _qpcTicks
-
-    # Split into low/high 32-bit parts
-    low = value & 0xFFFFFFFF
-    high = (value >> 32) & 0xFFFFFFFF
-
-    # Write as LARGE_INTEGER (low DWORD then high DWORD, little-endian)
-    data = low.to_bytes(4, "little") + high.to_bytes(4, "little")
-    uc.mem_write(lpLargeInteger, data)
-
+def doQueryPerformanceCounter(uc,em, lpLargeInteger):
+    value = em.currentTimeQPC()
+    uc.mem_write(lpLargeInteger, value.to_bytes(8, 'little'))
     return value
 
 def read_unicode_extended(uc: Uc, address: int): # Able to read more utf-16 chars

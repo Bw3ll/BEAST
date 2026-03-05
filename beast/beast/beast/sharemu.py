@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Iterable, Iterator
 
 
+
 import json
 import re
 import os
@@ -291,6 +292,13 @@ whi = '\u001b[37m'
 res = '\u001b[0m'
 res2 = '\u001b[0m'
 
+
+
+
+
+
+
+
 def loadDlls(mu,fullPath=None, PE_path=None):
     global reverseExports
     global forwarders
@@ -547,7 +555,6 @@ def hook_mem_access(uc, access, address, size, value, user_data):
 
 showInstructions=False
 def hook_code(uc, address, size, user_data):
-    # print ("hook_code address", hex(address))
     global cleanBytes, verbose
     global outFile
     global stackFile
@@ -640,6 +647,32 @@ def hook_code(uc, address, size, user_data):
     t = 0
     bad_instruct = False
 
+    shell_hex = shells.hex()
+    if shell_hex.startswith('0f31'):        # RDTSC - 2 bytes
+        tsc = em.currentTimeRDTSC()
+        uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
+        uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
+        uc.reg_write(UC_X86_REG_EIP, address + 2)
+        eax_check = uc.reg_read(UC_X86_REG_EAX)
+        edx_check = uc.reg_read(UC_X86_REG_EDX)
+        print(f"\t[RDTSC] TSC={tsc} wrote EAX=0x{tsc & 0xFFFFFFFF:x} EDX=0x{(tsc>>32) & 0xFFFFFFFF:x}")
+        print(f"\t[RDTSC] verify EAX=0x{eax_check:x} EDX=0x{edx_check:x}")
+        print(f"\t[RDTSC] TSC={tsc}")
+
+    elif shell_hex.startswith('0f01f9'):    # RDTSCP - 3 bytes
+        tsc = em.currentTimeRDTSC()
+        uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
+        uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
+        uc.reg_write(UC_X86_REG_ECX, 0)
+        uc.reg_write(UC_X86_REG_EIP, address + 3)
+        print(f"\t[RDTSCP] TSC={tsc} ECX=0x0")
+
+    elif shell_hex.startswith('0f33'):      # RDPMC - 2 bytes
+        tsc = em.currentTimeRDTSC()
+        uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
+        uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
+        uc.reg_write(UC_X86_REG_EIP, address + 2)
+        print(f"\t[RDPMC] TSC={tsc}")
 
     if 1==1: # temp comment out:
         # print ("address here", hex(address),address)
@@ -835,8 +868,6 @@ def hook_code(uc, address, size, user_data):
     # If parameters were used in the function, we need to clean the stack
     if address == EXTRA_ADDR:
         cleanStackFlag = True
-
-
 
 def hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, syscallID):
     try:
@@ -1451,6 +1482,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint):
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
         mu.hook_add(UC_HOOK_CODE, hook_code)
+        mu.hook_add(UC_HOOK_INSN,  hook_rdpmc,  user_data=em, arg1=UC_X86_INS_RDPMC)
 
         # mu.hook_add(UC_ERR_FETCH_UNMAPPED, hook_mem_access2)
 
