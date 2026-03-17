@@ -17012,28 +17012,64 @@ class CustomWinSysCalls():
         logged_calls = ["NtClose", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
-    def NtQuerySystemTime(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+    def NtQuerySystemTime(self, uc, eip, esp, callAddr, em):
         pTypes = ['PLARGE_INTEGER']
         pNames = ['SystemTime']
-        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-        
+        pVals  = self.makeArgVals(uc, em, esp, len(pTypes))
+
         if pVals[0] != 0x0:
             li = get_LARGE_INTEGER(uc, pVals[0], em)
-            timeEpoch = time_ns() # Might Need to Check
-            li.QuadPart = timeEpoch
+            li.QuadPart = em.currentFileTime()
             li.writeToMemory(uc, pVals[0])
             pVals[0] = makeStructVals(uc, li, pVals[0])
+            retVal = 0x00000000  # STATUS_SUCCESS
         else:
             pVals[0] = hex(pVals[0])
+            retVal = 0xC0000005  # STATUS_ACCESS_VIOLATION
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-    
-        retVal = 0
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
+        regWriteEax(uc, em, retVal)
         logged_calls = ["NtQuerySystemTime", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
+
+    def FileTimeToSystemTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        print("Made it to filetimetosystemtime")
+        input()
+        try:
+            pTypes = ['FILETIME*', 'SYSTEMTIME*']
+            pNames = ['lpFileTime', 'lpSystemTime']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpFileTime   = pVals[0]
+            lpSystemTime = pVals[1]
+
+            if lpFileTime == 0 or lpSystemTime == 0:
+                retVal = 0
+            else:
+                # Read FILETIME - two DWORDs (low, high)
+                raw      = bytes(uc.mem_read(lpFileTime, 8))
+                ft_low   = int.from_bytes(raw[0:4], 'little')
+                ft_high  = int.from_bytes(raw[4:8], 'little')
+                ft       = (ft_high << 32) | ft_low
+
+                # Convert to nanoseconds then write SYSTEMTIME
+                # ft is in 100ns intervals since Jan 1 1601
+                ft_ns = ft * 100
+                writeSystemTime(uc, lpSystemTime, ft_ns)
+
+                retVal = 1
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("FileTimeToSystemTime", hex(callAddr), retValStr,
+                            'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"FileTimeToSystemTime EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def NtQueryPerformanceCounter(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['PLARGE_INTEGER', 'PLARGE_INTEGER']
@@ -17042,26 +17078,24 @@ class CustomWinSysCalls():
 
         if pVals[0] != 0x0:
             pc = get_LARGE_INTEGER(uc, pVals[0], em)
-            pc.QuadPart = perf_counter_ns()
-            pc.writeToMemory(uc,pVals[0])
-            pVals[0] = makeStructVals(uc,pc,pVals[0])
+            pc.QuadPart = em.currentTimeQPC()   # uptime ticks at 10MHz
+            pc.writeToMemory(uc, pVals[0])
+            pVals[0] = makeStructVals(uc, pc, pVals[0])
         else:
             pVals[0] = hex(pVals[0])
 
         if pVals[1] != 0x0:
             freq = get_LARGE_INTEGER(uc, pVals[1], em)
-            freq.QuadPart = 10000
-            freq.writeToMemory(uc,pVals[1])
-            pVals[1] = makeStructVals(uc,freq,pVals[1])
+            freq.QuadPart = 10_000_000          # 10MHz - matches QueryPerformanceFrequency
+            freq.writeToMemory(uc, pVals[1])
+            pVals[1] = makeStructVals(uc, freq, pVals[1])
         else:
             pVals[1] = hex(pVals[1])
-        
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0,1])
-    
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
         retVal = 0
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
+        regWriteEax(uc, em, retVal)
         logged_calls = ["NtQueryPerformanceCounter", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
