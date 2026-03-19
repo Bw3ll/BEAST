@@ -27,6 +27,443 @@ UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
 
 
 
+
+
+
+
+################## EXCEPTION HANDLING STRUCTURES ##########################################
+
+# ============================================================
+# M128A
+# ============================================================
+class M128A(C.Structure):
+    _fields_ = [
+        ("Low",  C.c_uint64),   # 0x00
+        ("High", C.c_int64),    # 0x08
+    ]                           # 0x10 total
+
+
+# ============================================================
+# NEON128 - same layout as M128A, needed for CONTEXT64 union
+# ============================================================
+class NEON128(C.Structure):
+    _fields_ = [
+        ("Low",  C.c_uint64),   # 0x00
+        ("High", C.c_uint64),   # 0x08
+    ]                           # 0x10 total
+
+
+# ============================================================
+# FLOATING_SAVE_AREA - needed by CONTEXT32
+# ============================================================
+class FLOATING_SAVE_AREA(C.Structure):
+    _fields_ = [
+        ("ControlWord",   C.c_uint32),      # 0x00
+        ("StatusWord",    C.c_uint32),      # 0x04
+        ("TagWord",       C.c_uint32),      # 0x08
+        ("ErrorOffset",   C.c_uint32),      # 0x0C
+        ("ErrorSelector", C.c_uint32),      # 0x10
+        ("DataOffset",    C.c_uint32),      # 0x14
+        ("DataSelector",  C.c_uint32),      # 0x18
+        ("RegisterArea",  C.c_uint8 * 80),  # 0x1C
+        ("Cr0NpxState",   C.c_uint32),      # 0x6C
+    ]                                       # 0x70 total
+
+
+# ============================================================
+# XMM_SAVE_AREA32 - needed by CONTEXT64 union
+# ============================================================
+class XMM_SAVE_AREA32(C.Structure):
+    _fields_ = [
+        ("ControlWord",    C.c_uint16),        # 0x00
+        ("StatusWord",     C.c_uint16),        # 0x02
+        ("TagWord",        C.c_uint8),         # 0x04
+        ("Reserved1",      C.c_uint8),         # 0x05
+        ("ErrorOpcode",    C.c_uint16),        # 0x06
+        ("ErrorOffset",    C.c_uint32),        # 0x08
+        ("ErrorSelector",  C.c_uint16),        # 0x0C
+        ("Reserved2",      C.c_uint16),        # 0x0E
+        ("DataOffset",     C.c_uint32),        # 0x10
+        ("DataSelector",   C.c_uint16),        # 0x14
+        ("Reserved3",      C.c_uint16),        # 0x16
+        ("MxCsr",          C.c_uint32),        # 0x18
+        ("MxCsr_Mask",     C.c_uint32),        # 0x1C
+        ("FloatRegisters", M128A * 8),         # 0x20
+        ("XmmRegisters",   M128A * 16),        # 0xA0
+        ("Reserved4",      C.c_uint8 * 96),    # 0x1A0
+    ]                                          # 0x200 total = 512 bytes
+
+
+# ============================================================
+# CONTEXT64 float/vector union
+# ============================================================
+class CONTEXT64_FLT_UNION(C.Union):
+    _fields_ = [
+        ("FltSave", XMM_SAVE_AREA32),           # 0x200 bytes
+        ("Q",       NEON128 * 16),              # 0x200 bytes
+        ("D",       C.c_uint64 * 32),           # 0x200 bytes
+        ("S",       C.c_uint32 * 128),          # 0x200 bytes (SDK header says 32, correct is 128)
+    ]                                           # 0x200 total
+
+
+# ============================================================
+# EXCEPTION_RECORD
+# Alias Names: _EXCEPTION_RECORD
+# Alias Pointer Names: *PEXCEPTION_RECORD
+# ============================================================
+class EXCEPTION_RECORD:
+    class EXCEPTION_RECORD32(C.Structure):
+        _fields_ = [
+            ("ExceptionCode",        C.c_uint32),       # 0x00
+            ("ExceptionFlags",       C.c_uint32),       # 0x04
+            ("ExceptionRecord",      C.c_uint32),       # 0x08 ptr to nested, 0 if none
+            ("ExceptionAddress",     C.c_uint32),       # 0x0C
+            ("NumberParameters",     C.c_uint32),       # 0x10
+            ("ExceptionInformation", C.c_uint32 * 15),  # 0x14 EXCEPTION_MAXIMUM_PARAMETERS=15
+        ]                                               # 0x50 total
+
+    class EXCEPTION_RECORD64(C.Structure):
+        _fields_ = [
+            ("ExceptionCode",        C.c_uint32),       # 0x00
+            ("ExceptionFlags",       C.c_uint32),       # 0x04
+            ("ExceptionRecord",      C.c_uint64),       # 0x08 ptr to nested
+            ("ExceptionAddress",     C.c_uint64),       # 0x10
+            ("NumberParameters",     C.c_uint32),       # 0x18
+            ("unusedAlignment",      C.c_uint32),       # 0x1C
+            ("ExceptionInformation", C.c_uint64 * 15),  # 0x20
+        ]                                               # 0x98 total
+
+
+# ============================================================
+# EXCEPTION_REGISTRATION (SEH chain node, 32-bit only)
+# Alias Names: _EXCEPTION_REGISTRATION_RECORD
+# ============================================================
+class EXCEPTION_REGISTRATION:
+    class EXCEPTION_REGISTRATION32(C.Structure):
+        _fields_ = [
+            ("Next",    C.c_uint32),    # 0x00  0xFFFFFFFF = end of chain
+            ("Handler", C.c_uint32),    # 0x04
+        ]                               # 0x08 total
+
+    class EXCEPTION_REGISTRATION64(C.Structure):
+        _fields_ = [
+            ("Next",    C.c_uint64),    # 0x00  0xFFFFFFFFFFFFFFFF = end of chain
+            ("Handler", C.c_uint64),    # 0x08
+        ]                               # 0x10 total
+
+
+# ============================================================
+# EXCEPTION_POINTERS
+# Alias Names: _EXCEPTION_POINTERS
+# Alias Pointer Names: *PEXCEPTION_POINTERS
+# ============================================================
+class EXCEPTION_POINTERS:
+    class EXCEPTION_POINTERS32(C.Structure):
+        _fields_ = [
+            ("ExceptionRecord", C.c_uint32),    # 0x00
+            ("ContextRecord",   C.c_uint32),    # 0x04
+        ]                                       # 0x08 total
+
+    class EXCEPTION_POINTERS64(C.Structure):
+        _fields_ = [
+            ("ExceptionRecord", C.c_uint64),    # 0x00
+            ("ContextRecord",   C.c_uint64),    # 0x08
+        ]                                       # 0x10 total
+
+
+# ============================================================
+# CONTEXT
+# Alias Names: _CONTEXT
+# Alias Pointer Names: *PCONTEXT
+# ============================================================
+class CONTEXT:
+    class CONTEXT32(C.Structure):
+        _fields_ = [
+            ("ContextFlags",      C.c_uint32),          # 0x00  0x10007 = CONTEXT_FULL
+            # Debug registers
+            ("Dr0",               C.c_uint32),          # 0x04
+            ("Dr1",               C.c_uint32),          # 0x08
+            ("Dr2",               C.c_uint32),          # 0x0C
+            ("Dr3",               C.c_uint32),          # 0x10
+            ("Dr6",               C.c_uint32),          # 0x14
+            ("Dr7",               C.c_uint32),          # 0x18
+            # Floating point
+            ("FloatSave",         FLOATING_SAVE_AREA),  # 0x1C
+            # Segment registers
+            ("SegGs",             C.c_uint32),          # 0x8C
+            ("SegFs",             C.c_uint32),          # 0x90
+            ("SegEs",             C.c_uint32),          # 0x94
+            ("SegDs",             C.c_uint32),          # 0x98
+            # General purpose
+            ("Edi",               C.c_uint32),          # 0x9C
+            ("Esi",               C.c_uint32),          # 0xA0
+            ("Ebx",               C.c_uint32),          # 0xA4
+            ("Edx",               C.c_uint32),          # 0xA8
+            ("Ecx",               C.c_uint32),          # 0xAC
+            ("Eax",               C.c_uint32),          # 0xB0
+            # Control
+            ("Ebp",               C.c_uint32),          # 0xB4
+            ("Eip",               C.c_uint32),          # 0xB8
+            ("SegCs",             C.c_uint32),          # 0xBC
+            ("EFlags",            C.c_uint32),          # 0xC0
+            ("Esp",               C.c_uint32),          # 0xC4
+            ("SegSs",             C.c_uint32),          # 0xC8
+            # Extended registers (XMM etc)
+            ("ExtendedRegisters", C.c_uint8 * 512),     # 0xCC
+        ]                                               # 0x2CC total = 716 bytes
+
+    class CONTEXT64(C.Structure):
+        _fields_ = [
+            # Home space
+            ("P1Home",               C.c_uint64),           # 0x00
+            ("P2Home",               C.c_uint64),           # 0x08
+            ("P3Home",               C.c_uint64),           # 0x10
+            ("P4Home",               C.c_uint64),           # 0x18
+            ("P5Home",               C.c_uint64),           # 0x20
+            ("P6Home",               C.c_uint64),           # 0x28
+            # Control
+            ("ContextFlags",         C.c_uint32),           # 0x30
+            ("MxCsr",                C.c_uint32),           # 0x34
+            # Segment registers
+            ("SegCs",                C.c_uint16),           # 0x38
+            ("SegDs",                C.c_uint16),           # 0x3A
+            ("SegEs",                C.c_uint16),           # 0x3C
+            ("SegFs",                C.c_uint16),           # 0x3E
+            ("SegGs",                C.c_uint16),           # 0x40
+            ("SegSs",                C.c_uint16),           # 0x42
+            ("EFlags",               C.c_uint32),           # 0x44
+            # Debug registers
+            ("Dr0",                  C.c_uint64),           # 0x48
+            ("Dr1",                  C.c_uint64),           # 0x50
+            ("Dr2",                  C.c_uint64),           # 0x58
+            ("Dr3",                  C.c_uint64),           # 0x60
+            ("Dr6",                  C.c_uint64),           # 0x68
+            ("Dr7",                  C.c_uint64),           # 0x70
+            # General purpose
+            ("Rax",                  C.c_uint64),           # 0x78
+            ("Rcx",                  C.c_uint64),           # 0x80
+            ("Rdx",                  C.c_uint64),           # 0x88
+            ("Rbx",                  C.c_uint64),           # 0x90
+            ("Rsp",                  C.c_uint64),           # 0x98
+            ("Rbp",                  C.c_uint64),           # 0xA0
+            ("Rsi",                  C.c_uint64),           # 0xA8
+            ("Rdi",                  C.c_uint64),           # 0xB0
+            ("R8",                   C.c_uint64),           # 0xB8
+            ("R9",                   C.c_uint64),           # 0xC0
+            ("R10",                  C.c_uint64),           # 0xC8
+            ("R11",                  C.c_uint64),           # 0xD0
+            ("R12",                  C.c_uint64),           # 0xD8
+            ("R13",                  C.c_uint64),           # 0xE0
+            ("R14",                  C.c_uint64),           # 0xE8
+            ("R15",                  C.c_uint64),           # 0xF0
+            ("Rip",                  C.c_uint64),           # 0xF8
+            # Float/vector union
+            ("FltSave",              CONTEXT64_FLT_UNION),  # 0x100 (512 bytes)
+            # Vector registers
+            ("VectorRegister",       M128A * 26),           # 0x300
+            ("VectorControl",        C.c_uint64),           # 0x4A0
+            # Debug control
+            ("DebugControl",         C.c_uint64),           # 0x4A8
+            ("LastBranchToRip",      C.c_uint64),           # 0x4B0
+            ("LastBranchFromRip",    C.c_uint64),           # 0x4B8
+            ("LastExceptionToRip",   C.c_uint64),           # 0x4C0
+            ("LastExceptionFromRip", C.c_uint64),           # 0x4C8
+        ]                                                    # 0x4D0 total = 1232 bytes
+
+
+# ============================================================
+# Helpers
+# ============================================================
+def snapshotContext(uc, arch: int):
+    """Snapshot current Unicorn register state into a CONTEXT structure."""
+    if arch == 32:
+        ctx              = CONTEXT.CONTEXT32()
+        ctx.ContextFlags = 0x10007      # CONTEXT_FULL
+        ctx.Eax          = uc.reg_read(UC_X86_REG_EAX)
+        ctx.Ebx          = uc.reg_read(UC_X86_REG_EBX)
+        ctx.Ecx          = uc.reg_read(UC_X86_REG_ECX)
+        ctx.Edx          = uc.reg_read(UC_X86_REG_EDX)
+        ctx.Esi          = uc.reg_read(UC_X86_REG_ESI)
+        ctx.Edi          = uc.reg_read(UC_X86_REG_EDI)
+        ctx.Esp          = uc.reg_read(UC_X86_REG_ESP)
+        ctx.Ebp          = uc.reg_read(UC_X86_REG_EBP)
+        ctx.Eip          = uc.reg_read(UC_X86_REG_EIP)
+        ctx.EFlags       = uc.reg_read(UC_X86_REG_EFLAGS)
+        ctx.SegCs        = uc.reg_read(UC_X86_REG_CS)
+        ctx.SegDs        = uc.reg_read(UC_X86_REG_DS)
+        ctx.SegEs        = uc.reg_read(UC_X86_REG_ES)
+        ctx.SegFs        = uc.reg_read(UC_X86_REG_FS)
+        ctx.SegGs        = uc.reg_read(UC_X86_REG_GS)
+        ctx.SegSs        = uc.reg_read(UC_X86_REG_SS)
+        ctx.Dr0          = uc.reg_read(UC_X86_REG_DR0)
+        ctx.Dr1          = uc.reg_read(UC_X86_REG_DR1)
+        ctx.Dr2          = uc.reg_read(UC_X86_REG_DR2)
+        ctx.Dr3          = uc.reg_read(UC_X86_REG_DR3)
+        ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
+        ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
+        return ctx
+    else:
+        ctx              = CONTEXT.CONTEXT64()
+        ctx.ContextFlags = 0x10007
+        ctx.Rax          = uc.reg_read(UC_X86_REG_RAX)
+        ctx.Rbx          = uc.reg_read(UC_X86_REG_RBX)
+        ctx.Rcx          = uc.reg_read(UC_X86_REG_RCX)
+        ctx.Rdx          = uc.reg_read(UC_X86_REG_RDX)
+        ctx.Rsi          = uc.reg_read(UC_X86_REG_RSI)
+        ctx.Rdi          = uc.reg_read(UC_X86_REG_RDI)
+        ctx.Rsp          = uc.reg_read(UC_X86_REG_RSP)
+        ctx.Rbp          = uc.reg_read(UC_X86_REG_RBP)
+        ctx.R8           = uc.reg_read(UC_X86_REG_R8)
+        ctx.R9           = uc.reg_read(UC_X86_REG_R9)
+        ctx.R10          = uc.reg_read(UC_X86_REG_R10)
+        ctx.R11          = uc.reg_read(UC_X86_REG_R11)
+        ctx.R12          = uc.reg_read(UC_X86_REG_R12)
+        ctx.R13          = uc.reg_read(UC_X86_REG_R13)
+        ctx.R14          = uc.reg_read(UC_X86_REG_R14)
+        ctx.R15          = uc.reg_read(UC_X86_REG_R15)
+        ctx.Rip          = uc.reg_read(UC_X86_REG_RIP)
+        ctx.EFlags       = uc.reg_read(UC_X86_REG_EFLAGS)
+        ctx.SegCs        = uc.reg_read(UC_X86_REG_CS)
+        ctx.SegDs        = uc.reg_read(UC_X86_REG_DS)
+        ctx.SegEs        = uc.reg_read(UC_X86_REG_ES)
+        ctx.SegFs        = uc.reg_read(UC_X86_REG_FS)
+        ctx.SegGs        = uc.reg_read(UC_X86_REG_GS)
+        ctx.SegSs        = uc.reg_read(UC_X86_REG_SS)
+        ctx.Dr0          = uc.reg_read(UC_X86_REG_DR0)
+        ctx.Dr1          = uc.reg_read(UC_X86_REG_DR1)
+        ctx.Dr2          = uc.reg_read(UC_X86_REG_DR2)
+        ctx.Dr3          = uc.reg_read(UC_X86_REG_DR3)
+        ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
+        ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
+        ctx.MxCsr        = uc.reg_read(UC_X86_REG_MXCSR)
+        return ctx
+
+
+def restoreContext(uc, ctx, arch: int):
+    """Restore Unicorn register state from a CONTEXT structure."""
+    if arch == 32:
+        uc.reg_write(UC_X86_REG_EAX,    ctx.Eax)
+        uc.reg_write(UC_X86_REG_EBX,    ctx.Ebx)
+        uc.reg_write(UC_X86_REG_ECX,    ctx.Ecx)
+        uc.reg_write(UC_X86_REG_EDX,    ctx.Edx)
+        uc.reg_write(UC_X86_REG_ESI,    ctx.Esi)
+        uc.reg_write(UC_X86_REG_EDI,    ctx.Edi)
+        uc.reg_write(UC_X86_REG_ESP,    ctx.Esp)
+        uc.reg_write(UC_X86_REG_EBP,    ctx.Ebp)
+        uc.reg_write(UC_X86_REG_EIP,    ctx.Eip)
+        uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
+        uc.reg_write(UC_X86_REG_CS,     ctx.SegCs)
+        uc.reg_write(UC_X86_REG_DS,     ctx.SegDs)
+        uc.reg_write(UC_X86_REG_ES,     ctx.SegEs)
+        uc.reg_write(UC_X86_REG_FS,     ctx.SegFs)
+        uc.reg_write(UC_X86_REG_GS,     ctx.SegGs)
+        uc.reg_write(UC_X86_REG_SS,     ctx.SegSs)
+    else:
+        uc.reg_write(UC_X86_REG_RAX,    ctx.Rax)
+        uc.reg_write(UC_X86_REG_RBX,    ctx.Rbx)
+        uc.reg_write(UC_X86_REG_RCX,    ctx.Rcx)
+        uc.reg_write(UC_X86_REG_RDX,    ctx.Rdx)
+        uc.reg_write(UC_X86_REG_RSI,    ctx.Rsi)
+        uc.reg_write(UC_X86_REG_RDI,    ctx.Rdi)
+        uc.reg_write(UC_X86_REG_RSP,    ctx.Rsp)
+        uc.reg_write(UC_X86_REG_RBP,    ctx.Rbp)
+        uc.reg_write(UC_X86_REG_R8,     ctx.R8)
+        uc.reg_write(UC_X86_REG_R9,     ctx.R9)
+        uc.reg_write(UC_X86_REG_R10,    ctx.R10)
+        uc.reg_write(UC_X86_REG_R11,    ctx.R11)
+        uc.reg_write(UC_X86_REG_R12,    ctx.R12)
+        uc.reg_write(UC_X86_REG_R13,    ctx.R13)
+        uc.reg_write(UC_X86_REG_R14,    ctx.R14)
+        uc.reg_write(UC_X86_REG_R15,    ctx.R15)
+        uc.reg_write(UC_X86_REG_RIP,    ctx.Rip)
+        uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
+        uc.reg_write(UC_X86_REG_CS,     ctx.SegCs)
+        uc.reg_write(UC_X86_REG_DS,     ctx.SegDs)
+        uc.reg_write(UC_X86_REG_ES,     ctx.SegEs)
+        uc.reg_write(UC_X86_REG_FS,     ctx.SegFs)
+        uc.reg_write(UC_X86_REG_GS,     ctx.SegGs)
+        uc.reg_write(UC_X86_REG_SS,     ctx.SegSs)
+
+
+def writeContext(uc, address: int, arch: int) -> int:
+    """Snapshot registers and write CONTEXT to emulated memory. Returns address written."""
+    ctx = snapshotContext(uc, arch)
+    uc.mem_write(address, bytes(ctx))
+    return address
+
+
+def readContext(uc, address: int, arch: int):
+    """Read CONTEXT from emulated memory."""
+    if arch == 32:
+        buf = uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT32))
+        return CONTEXT.CONTEXT32.from_buffer_copy(buf)
+    else:
+        buf = uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT64))
+        return CONTEXT.CONTEXT64.from_buffer_copy(buf)
+
+def getSEHChainHead(uc, arch: int) -> int:
+    """
+    Read fs:[0] to get the head of the SEH chain.
+    fs:[0] is at tib_addr + 0x00 (first field of NT_TIB).
+    Returns the address of the first EXCEPTION_REGISTRATION node,
+    or 0xFFFFFFFF if the chain is empty.
+    """
+    from beast.beast.DLLs.emu_helpers.modules import getTIBAddr
+    tib  = getTIBAddr(arch)
+    ptr_size = 4 if arch == 32 else 8
+    raw  = bytes(uc.mem_read(tib, ptr_size))
+    return int.from_bytes(raw, 'little')
+
+
+def setSEHChainHead(uc, arch: int, address: int):
+    """
+    Write fs:[0] to update the head of the SEH chain.
+    Called when malware installs or removes a handler.
+    """
+    from beast.beast.DLLs.emu_helpers.modules import getTIBAddr
+    tib      = getTIBAddr(arch)
+    ptr_size = 4 if arch == 32 else 8
+    uc.mem_write(tib, address.to_bytes(ptr_size, 'little'))
+
+def dumpSEHChain(uc, arch: int):
+    """
+    Walk and print the full SEH chain for debugging.
+    """
+    end_sentinel = 0xFFFFFFFF if arch == 32 else 0xFFFFFFFFFFFFFFFF
+    head = getSEHChainHead(uc, arch)
+    print(f"SEH Chain (fs:[0] = 0x{head:x}):")
+    current = head
+    depth   = 0
+    while current != end_sentinel and current != 0 and depth < 32:
+        try:
+            reg = readExceptionRegistration(uc, current, arch)
+            print(f"  [{depth}] address=0x{current:x} handler=0x{reg.Handler:x} next=0x{reg.Next:x}")
+            current = reg.Next
+            depth  += 1
+        except Exception as e:
+            print(f"  [{depth}] failed to read at 0x{current:x}: {e}")
+            break
+    if depth == 32:
+        print("  [!] chain depth limit reached - possible corruption")
+
+###########################################################################################
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #############################TIME STRUCTURES################################################
 
 class SYSTEMTIME(C.Structure):

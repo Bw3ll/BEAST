@@ -198,7 +198,8 @@ def giveOsMajorMinorVersions():
         # print ("windows 7", osMajor, osMinor, osBuild)
     return osMajor, osMinor, osBuild        
         
-
+def getTIBAddr(arch:int):
+    return 0x00000000 if arch==32 else 0x00000000
 
 def getPEBAddr(arch:int):
     return 0x11017000 if arch==32 else 0x1101c000
