@@ -1,5 +1,6 @@
 import random
 from ... import state as st
+# from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
 
 class emulationSimulationValues:
     def __init__(self):
@@ -202,9 +203,131 @@ class Process_Info:
         info['debugged'] = self.debugged
         return info
 
+class WindowSimulation:
+    openWindows = None
+    instance = None
+
+    def __init__(self):
+        from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
+
+        #self.openWindows = {Handle(HandleType.HWND, name='Notepad'): [Handle(HandleType.HWND, name='Notepad')]}
+
+        if self.openWindows is None:
+            self.openWindows = {
+                # Window(Handle(HandleType.HWND, name='Notepad'), className="Notepad", windowTitle="Untitled - Notepad"): []
+                Window(Handle(HandleType.HWND, name='Notepad'), className="Notepad", windowTitle="Untitled - Notepad"):
+                    [Window(Handle(HandleType.HWND, name='NotepadChild'), className="NotepadChild", windowTitle="Child - Notepad")]
+
+            }
+
+        # avoidWindows =[(description, lpClassName, lpWindowName)]
+        self.avoidWindows = {"OllyDbg": ("OLLYDBG", None), "x64dbg": ( None, "x64dbg"), "x32dbg": (None, "x32dbg")}
+
+    # @classmethod
+    # def get_instance(cls, value=None):
+    #     if cls.openWindows is None:
+    #         cls.openWindows = cls()
+    #     return cls.openWindows
+
+    def __new__(cls):
+        if cls.instance is None:
+            cls.instance = super().__new__(cls)
+        return cls.instance
+
+
+    def getCurrentOpenWindows(self):
+        return self.openWindows
+
+    def addOpenTopLevelWindow(self, hWnd, className, windowTitle):
+        self.openWindows.update({Window(hWnd, className, windowTitle): []})
+        return
+
+    def addOpenChildWindow(self, parentWindowClassName, hWnd, className, windowTitle):
+        # Currently supports adding child windows to top level windows
+        parentWindow = self.searchOpenWindows(className=parentWindowClassName)
+        if parentWindow:
+            self.openWindows.update({parentWindow: [Window(hWnd, className, windowTitle)]})
+            return True
+        else:
+            return False
+
+    def searchOpenWindows(self, hWnd=None, className=None, windowTitle=None):
+        # Currently only searches the top level windows
+        # Make the inputs lowercase for case-insensitive searching
+        if hWnd:
+            for window in self.openWindows:
+                try:
+                    if window.hWnd == hWnd or window.hWnd.value == hWnd:
+                        return window
+                except AttributeError:
+                    return None
+        elif className:
+            className = className.casefold()
+            for window in self.openWindows:
+                try:
+                    if window.className.casefold() == className:
+                        return window
+                except AttributeError:
+                    return None
+        elif windowTitle:
+            windowTitle = windowTitle.casefold()
+            for window in self.openWindows:
+                try:
+                    if window.windowTitle.casefold() == windowTitle:
+                        return window
+                except AttributeError:
+                    return None
+        else:
+            return None
+
+    def searchOpenWindowsOfParent(self, parentWindow, hWnd=None, className=None, windowTitle=None):
+        # Currently only searches the top level windows
+
+
+        # Make the inputs lowercase for case-insensitive searching
+        #className = className.casefold()
+        if hWnd:
+            for window in self.openWindows[parentWindow]:
+                try:
+                    if window.hWnd == hWnd:
+                        return window
+                except AttributeError:
+                    return None
+        elif className:
+            className = className.casefold()
+            for window in self.openWindows[parentWindow]:
+                try:
+                    if window.className.casefold() == className:
+                        return window
+                except AttributeError:
+                    return None
+        elif windowTitle:
+            windowTitle = windowTitle.casefold()
+            for window in self.openWindows[parentWindow]:
+                try:
+                    if window.windowTitle.casefold() == windowTitle:
+                        return window
+                except AttributeError:
+                    return None
+            return None
+        else:
+            return None
+
+    def removeOpenWindow(self, hWnd):
+        del self.openWindows[hWnd]
+        return
+
+def makeWindowSimulation():
+    windowSim = WindowSimulation()
+    return windowSim
+
+class Window:
+    def __init__(self, handle, className, windowTitle):
+        self.hWnd = handle
+        self.className = className
+        self.windowTitle = windowTitle
 
 emuSimVals = emulationSimulationValues()
-
 nextProcessID = 0x400      # starting PID; pick whatever base you like
 usedThreadIDs = set()
 usedParentPIDs = set()
