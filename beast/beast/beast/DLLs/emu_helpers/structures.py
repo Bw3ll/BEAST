@@ -5157,6 +5157,11 @@ def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
         objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=1, count=15) # NUMA Node
         objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=3, count=1) # ProcessorPackage
 
+        # print(dumpStruct(info, wordSize=4))
+        # print("RETURNED LENGTH IS: " + str(objLength))
+
+
+
         return objLength
     else:
         info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64()
@@ -5181,6 +5186,10 @@ def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
         objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=8) # ProcessorCore
         objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=1, count=15) # NUMA Node
         objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=3, count=1) # ProcessorPackage
+
+
+        #print(dumpStruct(info, wordSize=8))
+        #print(dump_ctypes_struct(info))
 
         return objLength
 
@@ -5424,6 +5433,24 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
             except Exception as e:
                 pass
             return objLength
+
+
+
+class WNDCLASSA:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        style: UINT
+        #lpfnWndProc: WNDPROC
+        cbClsExtra: INT
+        cbWndExtra: INT
+        #hInstance: HINSTANCE
+        #hIcon: HICON
+        #hCursor: HCURSOR
+        #hbrBackground: HBRUSH
+        #lpszMenuName: LPCSTR
+        #lpszClassName: LPCSTR
+
+
 
 #------------------------------------------------------------------------
 

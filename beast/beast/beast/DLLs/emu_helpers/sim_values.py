@@ -3,6 +3,7 @@ from enum import IntEnum, IntFlag
 #import beast.beast.DLLs.emu_helpers.handles as handles
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
 from ... import state as st
+# from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
 
 #2688 is id of explorer.exe
 class Process_Info:
@@ -28,10 +29,10 @@ class Process_Info:
         self.threadID = threadID
 
     def getProcessID(self):
-        return self.processID 
+        return self.processID
 
     def getThreadID(self):
-        return self.threadID 
+        return self.threadID
 
     def setDebugState(self, uc, arch, debugState: bool, debuggerID: int):
         try:
@@ -67,7 +68,7 @@ class Process_Info:
 
     def setSeDebugPrivilege(self, enabled: bool):
         self.seDebugPrivilege = enabled
-        
+
     def hasSeDebugPrivilege(self):
         return self.seDebugPrivilege
 
@@ -153,7 +154,7 @@ class Service_Info:
                  controlsAccepted: ServiceAcceptedControls = 0x6FFF, win32ExitCode: int = 0, specificExitCode: int = 0, checkpoint: int = 0, waitHint: int = 0, flags: ServiceFlags = 0, group: str = "",
                  processName: str = 'svchost.exe', pid: int = None, tid: int = None, parentPID: int = None, path='C:\\Windows\\System32\\svchost.exe', permissions = None,
                  debugged = False, debugger = -1):
-        
+
         self.type = type
         self.state = state
         self.controlsAccepted = controlsAccepted
@@ -191,7 +192,7 @@ class emulationSimulationValues:
         self.lastErrorCode = 0x0
         self.nextProcessID = 421
         self.nextThreadID = 200
-        self.processIDs = [] 
+        self.processIDs = []
         self.threadIDs = []
         self.pIDProcessDict = {}
         self.nameProcessDict = {}
@@ -316,9 +317,9 @@ class emulationSimulationValues:
             processID = self.getNextPID()
         if threadID is None:
             threadID = self.getNextTID()
-        
+
         newProcess = Process_Info(name, processID, threadID, parentProcessID, path, permissions, debugged, debugger)
-        
+
         self.registerProcess(newProcess)
 
     def registerProcess(self, process: Process_Info):
@@ -330,7 +331,7 @@ class emulationSimulationValues:
             process.setProcessID(self.getNextPID())
         if process.getThreadID() is None:
             process.setThreadID(self.getNextTID())
-        
+
         #print(f"registering process:\n - name = {process.getName()}\n - pid = {hex(process.getProcessID())}\n - tid = {hex(process.getThreadID())}\n - parent pid = {hex(process.getPPID())}\n - path = {process.getPath()}\n - debugged = {process.getDebugState()[0]}\n - debugger = {process.getDebugState()[1]}")
 
         self.pIDProcessDict[process.processID] = process
@@ -380,7 +381,7 @@ class emulationSimulationValues:
                 regkey.setValue(type, value, name)
             elif name in regkey.values:
                 regkey.deleteValue(name)
-        
+
         setValueIfNot(RegValueTypes.REG_MULTI_SZ, "DependOnGroup", service.groupDependencies, [])
         setValueIfNot(RegValueTypes.REG_MULTI_SZ, "DependOnService", service.serviceDependencies, [])
         setValueIfNot(RegValueTypes.REG_SZ, "Description", service.description, '')
@@ -394,7 +395,7 @@ class emulationSimulationValues:
         # TODO: Tag
         setValueIfNot(RegValueTypes.REG_DWORD, "Type", service.type, None)
         ...
-    
+
     def registerService(self, service: Service_Info, logging=True) -> Handle:
         'Registers a service in the simulation values and assigns it a unique handle. This is used to keep track of services and their associated information, such as their process, state, and accepted controls.'
 
@@ -422,13 +423,154 @@ class emulationSimulationValues:
                 newProcess = heir
             else:
                 raise Exception("Invalid type in process hierarchy: {}".format(type(heir)))
-                   
+
             if newProcess.getPPID() is None:
                 newProcess.parentProcessID = parentPID
             self.registerProcess(newProcess)
 
             if isinstance(heir, ProcessAncestry):
                 self.registerProcessesAndServices(heir.children, newProcess.getProcessID(), logging)
+
+    def setSeDebugPrivilege(self, enabled: bool):
+        self.seDebugPrivilege = enabled
+        
+    def hasSeDebugPrivilege(self):
+        return self.seDebugPrivilege
+
+    def getProcessInfo(self):
+        info = {}
+        info['name'] = self.name
+        info['processID'] = self.processID
+        info['threadID'] = self.threadID
+        info['parentProcessID'] = self.parentProcessID
+        info['path'] = self.path
+        info['permissions'] = self.permissions
+        info['debugged'] = self.debugged
+        return info
+
+class WindowSimulation:
+    openWindows = None
+    instance = None
+
+    def __init__(self):
+        from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
+
+        #self.openWindows = {Handle(HandleType.HWND, name='Notepad'): [Handle(HandleType.HWND, name='Notepad')]}
+
+        if self.openWindows is None:
+            self.openWindows = {
+                # Window(Handle(HandleType.HWND, name='Notepad'), className="Notepad", windowTitle="Untitled - Notepad"): []
+                Window(Handle(HandleType.HWND, name='Notepad'), className="Notepad", windowTitle="Untitled - Notepad"):
+                    [Window(Handle(HandleType.HWND, name='NotepadChild'), className="NotepadChild", windowTitle="Child - Notepad")]
+
+            }
+
+        # avoidWindows =[(description, lpClassName, lpWindowName)]
+        self.avoidWindows = {"OllyDbg": ("OLLYDBG", None), "x64dbg": ( None, "x64dbg"), "x32dbg": (None, "x32dbg")}
+
+    # @classmethod
+    # def get_instance(cls, value=None):
+    #     if cls.openWindows is None:
+    #         cls.openWindows = cls()
+    #     return cls.openWindows
+
+    def __new__(cls):
+        if cls.instance is None:
+            cls.instance = super().__new__(cls)
+        return cls.instance
+
+
+    def getCurrentOpenWindows(self):
+        return self.openWindows
+
+    def addOpenTopLevelWindow(self, hWnd, className, windowTitle):
+        self.openWindows.update({Window(hWnd, className, windowTitle): []})
+        return
+
+    def addOpenChildWindow(self, parentWindowClassName, hWnd, className, windowTitle):
+        # Currently supports adding child windows to top level windows
+        parentWindow = self.searchOpenWindows(className=parentWindowClassName)
+        if parentWindow:
+            self.openWindows.update({parentWindow: [Window(hWnd, className, windowTitle)]})
+            return True
+        else:
+            return False
+
+    def searchOpenWindows(self, hWnd=None, className=None, windowTitle=None):
+        # Currently only searches the top level windows
+        # Make the inputs lowercase for case-insensitive searching
+        if hWnd:
+            for window in self.openWindows:
+                try:
+                    if window.hWnd == hWnd or window.hWnd.value == hWnd:
+                        return window
+                except AttributeError:
+                    return None
+        elif className:
+            className = className.casefold()
+            for window in self.openWindows:
+                try:
+                    if window.className.casefold() == className:
+                        return window
+                except AttributeError:
+                    return None
+        elif windowTitle:
+            windowTitle = windowTitle.casefold()
+            for window in self.openWindows:
+                try:
+                    if window.windowTitle.casefold() == windowTitle:
+                        return window
+                except AttributeError:
+                    return None
+        else:
+            return None
+
+    def searchOpenWindowsOfParent(self, parentWindow, hWnd=None, className=None, windowTitle=None):
+        # Currently only searches the top level windows
+
+
+        # Make the inputs lowercase for case-insensitive searching
+        #className = className.casefold()
+        if hWnd:
+            for window in self.openWindows[parentWindow]:
+                try:
+                    if window.hWnd == hWnd:
+                        return window
+                except AttributeError:
+                    return None
+        elif className:
+            className = className.casefold()
+            for window in self.openWindows[parentWindow]:
+                try:
+                    if window.className.casefold() == className:
+                        return window
+                except AttributeError:
+                    return None
+        elif windowTitle:
+            windowTitle = windowTitle.casefold()
+            for window in self.openWindows[parentWindow]:
+                try:
+                    if window.windowTitle.casefold() == windowTitle:
+                        return window
+                except AttributeError:
+                    return None
+            return None
+        else:
+            return None
+
+    def removeOpenWindow(self, hWnd):
+        del self.openWindows[hWnd]
+        return
+
+def makeWindowSimulation():
+    windowSim = WindowSimulation()
+    return windowSim
+
+class Window:
+    def __init__(self, handle, className, windowTitle):
+        self.hWnd = handle
+        self.className = className
+        self.windowTitle = windowTitle
 
 emuSimVals = emulationSimulationValues()
 
