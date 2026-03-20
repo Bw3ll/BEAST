@@ -6479,6 +6479,24 @@ class MONITORINFO:
             return self
 
 
+
+
+class WNDCLASSA:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        style: UINT
+        #lpfnWndProc: WNDPROC
+        cbClsExtra: INT
+        cbWndExtra: INT
+        #hInstance: HINSTANCE
+        #hIcon: HICON
+        #hCursor: HCURSOR
+        #hbrBackground: HBRUSH
+        #lpszMenuName: LPCSTR
+        #lpszClassName: LPCSTR
+
+
+
 #------------------------------------------------------------------------
 
 # Struct DISPLAY_DEVICEA

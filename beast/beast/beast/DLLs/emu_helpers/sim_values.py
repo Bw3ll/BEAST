@@ -433,7 +433,7 @@ class emulationSimulationValues:
 
     def setSeDebugPrivilege(self, enabled: bool):
         self.seDebugPrivilege = enabled
-        
+
     def hasSeDebugPrivilege(self):
         return self.seDebugPrivilege
 
