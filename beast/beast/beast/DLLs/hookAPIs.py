@@ -243,7 +243,7 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
 
-def DebugActiveProcessStop(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+    def DebugActiveProcessStop(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
         try:
             pTypes = ['DWORD']
             pNames = ['dwProcessId']
