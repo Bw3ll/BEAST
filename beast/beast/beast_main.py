@@ -253,12 +253,14 @@ sBy=None
 sh=None
 IATs = None
 
+
 syscallRawHexOverride = False
 heavRawHexOverride = False
 fstenvRawHexOverride = False
 
 emuSyscallSelection = SYSCALL_BOOL_DICT
 emuSyscallCode = ""
+unhooked_time = 0
 
 
 
@@ -369,7 +371,7 @@ def CliParser(args: Namespace):
 
 
 # 	args = parser.parse_args()
-
+	
 	if args.r or args.r64 or args.r32:
 		if args.r:
 			file2Check = args.r

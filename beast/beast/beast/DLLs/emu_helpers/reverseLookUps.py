@@ -6544,6 +6544,32 @@ class ReverseLookUps:
             524288: "XP1_SAN_SUPPORT_SDP",
         }
 
+
+    class ObjectInformationClass:
+        lookups = {
+            0: "ObjectBasicInformation",
+            1: "ObjectNameInformation",
+            2: "ObjectTypeInformation",
+            3: "ObjectTypesInformation",
+            4: "ObjectHandleFlagInformation",
+            5: "ObjectSessionInformation",
+            6: "ObjectSessionObjectInformation",
+        }
+
+
+    class ProcessInformationClass:
+        lookups = {
+            0: "ProcessBasicInformation",
+            7: "ProcessDebugPort",
+            30: "ProcessDebugFlags", 
+            31: "ProcessDebugObjectHandle",
+        }
+
+    class SystemInformationClass:
+        lookups = {
+            0x23: "SystemKernelDebuggerInformation",
+        }
+
     class Net:
         Scope = {
             0x00000001: "RESOURCE_CONNECTED",

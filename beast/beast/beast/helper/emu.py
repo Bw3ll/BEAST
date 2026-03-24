@@ -30,6 +30,8 @@ class EMU(metaclass=Singleton):
         self.includeJmpInCC=False
         self.excludeJmpCallCoverage=False
         self.showCCDebugInfo=False
+        self.programCounter=0
+        self.simulatedtime=0
 
 
 class emulationOptions(metaclass=Singleton):

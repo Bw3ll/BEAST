@@ -1,6 +1,7 @@
 import random
 from ... import state as st
 
+
 class emulationSimulationValues:
     def __init__(self):
         # Values Not From Config
@@ -15,6 +16,7 @@ class emulationSimulationValues:
         self.nameProcessDict = {}
         self.currentProcess = 0x22
         self.currentThread = 0x109
+        self.seDebugPrivilege = 0
 
         # Values From Config
         self.user_name = "administrator"
@@ -29,7 +31,7 @@ class emulationSimulationValues:
         self.users = ["administrator"]
         self.drive_letter = "C:"
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
-        self.RAM = 0x7A1200
+        self.RAM = 0x7A1200 #8 GB
         self.debuggers = []
         self.numDebuggers = 0
 
@@ -146,6 +148,7 @@ class Process_Info:
         self.debugger = debugger
         self.path = path #future implementation
         self.permissions = '' #future implementation
+        self.seDebugPrivilege = False
         # emuSimVals.processTable[self.pID] = self
 
     def setProcessID(self, processID: int):
@@ -160,11 +163,13 @@ class Process_Info:
     def getThreadID(self):
         return self.threadID 
 
-    def setDebugState(self, debugState: bool, debuggerID: int):
+    def setDebugState(self, uc, arch, debugState: bool, debuggerID: int):
         try:
             self.debugged = debugState
             if debugState:
                 self.debugger = debuggerID
+            from ...modules import setWinDebugState
+            setWinDebugState(uc, arch, debugState)
             return 0
         except:
             return -1
@@ -190,6 +195,11 @@ class Process_Info:
     def getPath(self):
         return self.path
 
+    def setSeDebugPrivilege(self, enabled: bool):
+        self.seDebugPrivilege = enabled
+        
+    def hasSeDebugPrivilege(self):
+        return self.seDebugPrivilege
 
     def getProcessInfo(self):
         info = {}
