@@ -10402,7 +10402,9 @@ class CustomWinAPIs():
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        handle = Handle(HandleType.HWND, name='ForegroundWindow')
+        windowSim = makeWindowSimulation()
+        foregroundWindow = windowSim.getForegroundWindow()
+        handle = foregroundWindow.hWnd
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
