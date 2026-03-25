@@ -206,6 +206,7 @@ class Process_Info:
 class WindowSimulation:
     openWindows = None
     instance = None
+    foregroundWindow = None
 
     def __init__(self):
         from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
@@ -219,6 +220,7 @@ class WindowSimulation:
                     [Window(Handle(HandleType.HWND, name='NotepadChild'), className="NotepadChild", windowTitle="Child - Notepad")]
 
             }
+            self.setForegroundWindow(self.searchOpenWindows(className="Notepad"))
 
         # avoidWindows =[(description, lpClassName, lpWindowName)]
         self.avoidWindows = {"OllyDbg": ("OLLYDBG", None), "x64dbg": ( None, "x64dbg"), "x32dbg": (None, "x32dbg")}
@@ -234,6 +236,12 @@ class WindowSimulation:
             cls.instance = super().__new__(cls)
         return cls.instance
 
+    def setForegroundWindow(self, window):
+        self.foregroundWindow = window
+        return
+
+    def getForegroundWindow(self):
+        return self.foregroundWindow
 
     def getCurrentOpenWindows(self):
         return self.openWindows
