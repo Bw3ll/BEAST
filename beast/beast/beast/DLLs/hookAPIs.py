@@ -15972,6 +15972,67 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
+    def GetDeviceCaps(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HDC", "int"]
+        pNames = ["hdc", "index"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        deviceCapsValues = {
+            "0x0": 1000,  # DRIVERVERSION - driver version number
+            "0x2": 2,  # TECHNOLOGY - 2 = display device
+            "0x4": 345,  # HORZSIZE - physical width in mm
+            "0x6": 194,  # VERTSIZE - physical height in mm
+            "0x8": 1920,  # HORZRES - horizontal resolution in pixels
+            "0xa": 1080,  # VERTRES - vertical resolution in pixels
+            "0xc": 32,  # BITSPIXEL - bits per pixel (32-bit color)
+            "0xe": 1,  # PLANES - number of color planes
+            "0x10": 0,  # NUMBRUSHES - number of device brushes
+            "0x12": 0,  # NUMPENS - number of device pens
+            "0x14": 0,  # NUMFONTS - number of device fonts
+            "0x18": 16777216,  # NUMCOLORS - number of colors (2^24 for 32-bit)
+            "0x28": 1,  # ASPECTX - relative width of pixel
+            "0x2a": 1,  # ASPECTY - relative height of pixel
+            "0x2c": 1,  # ASPECTXY - diagonal relative to pixel
+            "0x26": 38,  # RASTERCAPS - raster capabilities
+            "0x1c": 0,  # CURVECAPS - curve capabilities
+            "0x1e": 0,  # LINECAPS - line capabilities
+            "0x20": 0,  # POLYGONALCAPS - polygon capabilities
+            "0x22": 0,  # TEXTCAPS - text capabilities
+            "0x58": 96,  # LOGPIXELSX - logical pixels per inch (X)
+            "0x5a": 96,  # LOGPIXELSY - logical pixels per inch (Y)
+            "0x68": 256,  # SIZEPALETTE - palette size
+            "0x6a": 20,  # NUMRESERVED - reserved palette entries
+            "0x6c": 24,  # COLORRES - color resolution
+            "0x6e": 345,  # PHYSICALWIDTH - physical width in tenths of mm
+            "0x6f": 194,  # PHYSICALHEIGHT - physical height in tenths of mm
+            "0x70": 0,  # PHYSICALOFFSETX - printable area offset X
+            "0x71": 0,  # PHYSICALOFFSETY - printable area offset Y
+            "0x72": 100,  # SCALINGFACTORX - scaling factor X
+            "0x73": 100,  # SCALINGFACTORY - scaling factor Y
+            "0x74": 60,  # VREFRESH - vertical refresh rate in Hz
+            "0x77": 0,  # BLTALIGNMENT - blt alignment
+            "0x78": 3,  # SHADEBLENDCAPS - shading and blending capabilities
+            "0x79": 0,  # COLORMGMTCAPS - color management capabilities
+        }
+
+        index = pVals[1]
+        try:
+            if deviceCapsValues[index]:
+                retVal = deviceCapsValues[index]
+            else:
+                retVal = 0
+        except:
+            retVal = 0
+
+        retValStr = str(retVal)
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("GetDeviceCaps", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
