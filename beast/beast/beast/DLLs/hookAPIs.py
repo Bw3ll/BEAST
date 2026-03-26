@@ -19826,6 +19826,125 @@ class CustomWinAPIs():
         except Exception as e:
             print("Error: ", e, traceback.format_exc())
 
+    def GetSystemMetrics(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["int"]
+        pNames = ["nIndex"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        systemMetrics = {
+            "0x0": 1920,  # SM_CXSCREEN
+            "0x1": 1080,  # SM_CYSCREEN
+            "0x2": 17,  # SM_CXVSCROLL
+            "0x3": 17,  # SM_CYHSCROLL
+            "0x4": 31,  # SM_CYCAPTION
+            "0x5": 1,  # SM_CXBORDER
+            "0x6": 1,  # SM_CYBORDER
+            "0x7": 3,  # SM_CXDLGFRAME
+            "0x8": 3,  # SM_CYDLGFRAME
+            "0x9": 17,  # SM_CYVTHUMB
+            "0xa": 17,  # SM_CXHTHUMB
+            "0xb": 32,  # SM_CXICON
+            "0xc": 32,  # SM_CYICON
+            "0xd": 32,  # SM_CXCURSOR
+            "0xe": 32,  # SM_CYCURSOR
+            "0xf": 30,  # SM_CYMENU
+            "0x10": 1920,  # SM_CXFULLSCREEN
+            "0x11": 1049,  # SM_CYFULLSCREEN
+            "0x12": 0,  # SM_CYKANJIWINDOW
+            "0x13": 1,  # SM_MOUSEPRESENT
+            "0x14": 17,  # SM_CYVSCROLL
+            "0x15": 17,  # SM_CXHSCROLL
+            "0x16": 0,  # SM_DEBUG
+            "0x17": 0,  # SM_SWAPBUTTON
+            "0x1c": 112,  # SM_CXMIN
+            "0x1d": 27,  # SM_CYMIN
+            "0x1e": 31,  # SM_CXSIZE
+            "0x1f": 31,  # SM_CYSIZE
+            "0x20": 4,  # SM_CXSIZEFRAME
+            "0x21": 4,  # SM_CYSIZEFRAME
+            "0x22": 112,  # SM_CXMINTRACK
+            "0x23": 27,  # SM_CYMINTRACK
+            "0x24": 4,  # SM_CXDOUBLECLK
+            "0x25": 4,  # SM_CYDOUBLECLK
+            "0x26": 93,  # SM_CXICONSPACING
+            "0x27": 93,  # SM_CYICONSPACING
+            "0x28": 0,  # SM_MENUDROPALIGNMENT
+            "0x29": 0,  # SM_PENWINDOWS
+            "0x2a": 1,  # SM_DBCSENABLED
+            "0x2b": 3,  # SM_CMOUSEBUTTONS
+            "0x2c": 0,  # SM_SECURE
+            "0x2d": 2,  # SM_CXEDGE
+            "0x2e": 2,  # SM_CYEDGE
+            "0x2f": 160,  # SM_CXMINSPACING
+            "0x30": 160,  # SM_CYMINSPACING
+            "0x31": 16,  # SM_CXSMICON
+            "0x32": 16,  # SM_CYSMICON
+            "0x33": 20,  # SM_CYSMCAPTION
+            "0x34": 27,  # SM_CXSMSIZE
+            "0x35": 27,  # SM_CYSMSIZE
+            "0x36": 18,  # SM_CXMENUSIZE
+            "0x37": 18,  # SM_CYMENUSIZE
+            "0x38": 0,  # SM_ARRANGE
+            "0x39": 160,  # SM_CXMINIMIZED
+            "0x3a": 31,  # SM_CYMINIMIZED
+            "0x3b": 1920,  # SM_CXMAXTRACK
+            "0x3c": 1080,  # SM_CYMAXTRACK
+            "0x3d": 1920,  # SM_CXMAXIMIZED
+            "0x3e": 1049,  # SM_CYMAXIMIZED
+            "0x3f": 1,  # SM_NETWORK
+            "0x43": 0,  # SM_CLEANBOOT
+            "0x44": 4,  # SM_CXDRAG
+            "0x45": 4,  # SM_CYDRAG
+            "0x46": 0,  # SM_SHOWSOUNDS
+            "0x47": 13,  # SM_CXMENUCHECK
+            "0x48": 13,  # SM_CYMENUCHECK
+            "0x49": 0,  # SM_SLOWMACHINE
+            "0x4a": 0,  # SM_MIDEASTENABLED
+            "0x4b": 1,  # SM_MOUSEWHEELPRESENT
+            "0x4c": 0,  # SM_XVIRTUALSCREEN
+            "0x4d": 0,  # SM_YVIRTUALSCREEN
+            "0x4e": 1920,  # SM_CXVIRTUALSCREEN
+            "0x4f": 1080,  # SM_CYVIRTUALSCREEN
+            "0x50": 1,  # SM_CMONITORS
+            "0x51": 1,  # SM_SAMEDISPLAYFORMAT
+            "0x52": 1,  # SM_IMMENABLED
+            "0x53": 1,  # SM_CXFOCUSBORDER
+            "0x54": 1,  # SM_CYFOCUSBORDER
+            "0x56": 0,  # SM_TABLETPC
+            "0x57": 0,  # SM_MEDIACENTER
+            "0x58": 0,  # SM_STARTER
+            "0x59": 0,  # SM_SERVERR2
+            "0x5b": 0,  # SM_MOUSEHORIZONTALWHEELPRESENT
+            "0x5c": 3,  # SM_CXPADDEDBORDER
+            "0x5e": 0,  # SM_DIGITIZER
+            "0x5f": 10,  # SM_MAXIMUMTOUCHES
+            "0x1000": 0,  # SM_REMOTESESSION
+            "0x2000": 0,  # SM_SHUTTINGDOWN
+            "0x2001": 0,  # SM_REMOTECONTROL
+            "0x2003": 1,  # SM_CONVERTIBLESLATEMODE
+            "0x2004": 0,  # SM_SYSTEMDOCKED
+        }
+
+        nIndex = pVals[0]
+
+        try:
+            if systemMetrics[nIndex]:
+                retVal = systemMetrics[nIndex]
+            else:
+                retVal = 0
+        except:
+            retVal = 0
+
+
+        retValStr = str(retVal)
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("GetSystemMetrics", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
     # Place Other Function Above Here
 
 
