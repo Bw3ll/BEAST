@@ -20006,6 +20006,40 @@ class CustomWinAPIs():
         logged_calls = ("GetDeviceCaps", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetMonitorInfoA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HMONITOR", "LPMONITORINFO"]
+        pNames = ["hMonitor", "lpmi"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpmiBuffer = getPointerVal(uc, pVals[1])
+        getMonitorInfo(uc, lpmiBuffer, em)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        retVal = 1
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("GetMonitorInfoA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetMonitorInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HMONITOR", "LPMONITORINFO"]
+        pNames = ["hMonitor", "lpmi"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpmiBuffer = getPointerVal(uc, pVals[1])
+        getMonitorInfo(uc, lpmiBuffer, em)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        retVal = 1
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("GetMonitorInfoW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 

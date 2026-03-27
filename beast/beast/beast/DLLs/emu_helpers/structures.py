@@ -5452,6 +5452,65 @@ class WNDCLASSA:
 
 
 
+def getMonitorInfo(uc: Uc, address: int, em: EMU):
+    if em.arch == 32:
+        monitorInfo = MONITORINFO.ARCH32.initialize()
+    else:
+        monitorInfo = MONITORINFO.ARCH64.initialize()
+    monitorInfo.writeToMemory(uc, address)
+
+
+class RECT:
+    corner1 : LONG
+    corner2 : LONG
+    corner3 : LONG
+    corner4 : LONG
+
+    def __init__(self, c1, c2, c3, c4):
+        self.corner1 = LONG(c1)
+        self.corner2 = LONG(c2)
+        self.corner3 = LONG(c3)
+        self.corner4 = LONG(c4)
+
+
+class MONITORINFO:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = []
+        lookUps = {}
+        cbSize : DWORD
+        # rcMonitor : RECT
+        # rcWork : RECT
+        dwFlags : DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(0, 0, 1920, 1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = []
+        lookUps = {}
+        cbSize: DWORD
+        # rcMonitor: RECT
+        # rcWork: RECT
+        dwFlags: DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(c1=0, c2=0, c3=1920, c4=1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+
 #------------------------------------------------------------------------
 
 # Struct DISPLAY_DEVICEA
