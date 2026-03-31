@@ -289,12 +289,6 @@ def snapshotContext(uc, arch: int):
         ctx.Ebp          = uc.reg_read(UC_X86_REG_EBP)
         ctx.Eip          = uc.reg_read(UC_X86_REG_EIP)
         ctx.EFlags       = uc.reg_read(UC_X86_REG_EFLAGS)
-        ctx.SegCs        = uc.reg_read(UC_X86_REG_CS)
-        ctx.SegDs        = uc.reg_read(UC_X86_REG_DS)
-        ctx.SegEs        = uc.reg_read(UC_X86_REG_ES)
-        ctx.SegFs        = uc.reg_read(UC_X86_REG_FS)
-        ctx.SegGs        = uc.reg_read(UC_X86_REG_GS)
-        ctx.SegSs        = uc.reg_read(UC_X86_REG_SS)
         ctx.Dr0          = uc.reg_read(UC_X86_REG_DR0)
         ctx.Dr1          = uc.reg_read(UC_X86_REG_DR1)
         ctx.Dr2          = uc.reg_read(UC_X86_REG_DR2)
@@ -323,12 +317,6 @@ def snapshotContext(uc, arch: int):
         ctx.R15          = uc.reg_read(UC_X86_REG_R15)
         ctx.Rip          = uc.reg_read(UC_X86_REG_RIP)
         ctx.EFlags       = uc.reg_read(UC_X86_REG_EFLAGS)
-        ctx.SegCs        = uc.reg_read(UC_X86_REG_CS)
-        ctx.SegDs        = uc.reg_read(UC_X86_REG_DS)
-        ctx.SegEs        = uc.reg_read(UC_X86_REG_ES)
-        ctx.SegFs        = uc.reg_read(UC_X86_REG_FS)
-        ctx.SegGs        = uc.reg_read(UC_X86_REG_GS)
-        ctx.SegSs        = uc.reg_read(UC_X86_REG_SS)
         ctx.Dr0          = uc.reg_read(UC_X86_REG_DR0)
         ctx.Dr1          = uc.reg_read(UC_X86_REG_DR1)
         ctx.Dr2          = uc.reg_read(UC_X86_REG_DR2)
@@ -352,12 +340,6 @@ def restoreContext(uc, ctx, arch: int):
         uc.reg_write(UC_X86_REG_EBP,    ctx.Ebp)
         uc.reg_write(UC_X86_REG_EIP,    ctx.Eip)
         uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
-        uc.reg_write(UC_X86_REG_CS,     ctx.SegCs)
-        uc.reg_write(UC_X86_REG_DS,     ctx.SegDs)
-        uc.reg_write(UC_X86_REG_ES,     ctx.SegEs)
-        uc.reg_write(UC_X86_REG_FS,     ctx.SegFs)
-        uc.reg_write(UC_X86_REG_GS,     ctx.SegGs)
-        uc.reg_write(UC_X86_REG_SS,     ctx.SegSs)
     else:
         uc.reg_write(UC_X86_REG_RAX,    ctx.Rax)
         uc.reg_write(UC_X86_REG_RBX,    ctx.Rbx)
@@ -377,12 +359,6 @@ def restoreContext(uc, ctx, arch: int):
         uc.reg_write(UC_X86_REG_R15,    ctx.R15)
         uc.reg_write(UC_X86_REG_RIP,    ctx.Rip)
         uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
-        uc.reg_write(UC_X86_REG_CS,     ctx.SegCs)
-        uc.reg_write(UC_X86_REG_DS,     ctx.SegDs)
-        uc.reg_write(UC_X86_REG_ES,     ctx.SegEs)
-        uc.reg_write(UC_X86_REG_FS,     ctx.SegFs)
-        uc.reg_write(UC_X86_REG_GS,     ctx.SegGs)
-        uc.reg_write(UC_X86_REG_SS,     ctx.SegSs)
 
 
 def writeContext(uc, address: int, arch: int) -> int:
@@ -408,7 +384,7 @@ def getSEHChainHead(uc, arch: int) -> int:
     Returns the address of the first EXCEPTION_REGISTRATION node,
     or 0xFFFFFFFF if the chain is empty.
     """
-    from beast.beast.DLLs.emu_helpers.modules import getTIBAddr
+    from beast.beast.modules import getTIBAddr
     tib  = getTIBAddr(arch)
     ptr_size = 4 if arch == 32 else 8
     raw  = bytes(uc.mem_read(tib, ptr_size))
@@ -420,7 +396,7 @@ def setSEHChainHead(uc, arch: int, address: int):
     Write fs:[0] to update the head of the SEH chain.
     Called when malware installs or removes a handler.
     """
-    from beast.beast.DLLs.emu_helpers.modules import getTIBAddr
+    from beast.beast.modules import getTIBAddr
     tib      = getTIBAddr(arch)
     ptr_size = 4 if arch == 32 else 8
     uc.mem_write(tib, address.to_bytes(ptr_size, 'little'))
@@ -446,6 +422,111 @@ def dumpSEHChain(uc, arch: int):
     if depth == 32:
         print("  [!] chain depth limit reached - possible corruption")
 
+def writeExceptionRecord(uc, address: int, arch: int,
+                          exception_code: int,
+                          exception_flags: int,
+                          exception_address: int,
+                          exception_record_ptr: int = 0,
+                          number_parameters: int = 0,
+                          exception_information: list = None) -> int:
+    """Write EXCEPTION_RECORD to emulated memory. Returns bytes written."""
+    if arch == 32:
+        rec                      = EXCEPTION_RECORD.EXCEPTION_RECORD32()
+        rec.ExceptionCode        = exception_code
+        rec.ExceptionFlags       = exception_flags
+        rec.ExceptionRecord      = exception_record_ptr
+        rec.ExceptionAddress     = exception_address
+        rec.NumberParameters     = number_parameters
+        if exception_information:
+            for i, val in enumerate(exception_information[:15]):
+                rec.ExceptionInformation[i] = val
+        uc.mem_write(address, bytes(rec))
+        return C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32)
+    else:
+        rec                      = EXCEPTION_RECORD.EXCEPTION_RECORD64()
+        rec.ExceptionCode        = exception_code
+        rec.ExceptionFlags       = exception_flags
+        rec.ExceptionRecord      = exception_record_ptr
+        rec.ExceptionAddress     = exception_address
+        rec.NumberParameters     = number_parameters
+        if exception_information:
+            for i, val in enumerate(exception_information[:15]):
+                rec.ExceptionInformation[i] = val
+        uc.mem_write(address, bytes(rec))
+        return C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64)
+
+
+def readExceptionRecord(uc, address: int, arch: int):
+    """Read EXCEPTION_RECORD from emulated memory."""
+    if arch == 32:
+        buf = uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
+        return EXCEPTION_RECORD.EXCEPTION_RECORD32.from_buffer_copy(buf)
+    else:
+        buf = uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64))
+        return EXCEPTION_RECORD.EXCEPTION_RECORD64.from_buffer_copy(buf)
+
+
+def writeExceptionPointers(uc, address: int, arch: int,
+                            exception_record_ptr: int,
+                            context_ptr: int) -> int:
+    """Write EXCEPTION_POINTERS to emulated memory. Returns bytes written."""
+    if arch == 32:
+        ptrs                 = EXCEPTION_POINTERS.EXCEPTION_POINTERS32()
+        ptrs.ExceptionRecord = exception_record_ptr
+        ptrs.ContextRecord   = context_ptr
+        uc.mem_write(address, bytes(ptrs))
+        return C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32)
+    else:
+        ptrs                 = EXCEPTION_POINTERS.EXCEPTION_POINTERS64()
+        ptrs.ExceptionRecord = exception_record_ptr
+        ptrs.ContextRecord   = context_ptr
+        uc.mem_write(address, bytes(ptrs))
+        return C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64)
+
+
+def readExceptionPointers(uc, address: int, arch: int):
+    """Read EXCEPTION_POINTERS from emulated memory."""
+    if arch == 32:
+        buf = uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32))
+        return EXCEPTION_POINTERS.EXCEPTION_POINTERS32.from_buffer_copy(buf)
+    else:
+        buf = uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64))
+        return EXCEPTION_POINTERS.EXCEPTION_POINTERS64.from_buffer_copy(buf)
+
+
+def writeExceptionRegistration(uc, address: int, arch: int,
+                                next_ptr: int,
+                                handler_ptr: int) -> int:
+    """
+    Write EXCEPTION_REGISTRATION node to emulated memory.
+    next_ptr = 0xFFFFFFFF (32-bit) or 0xFFFFFFFFFFFFFFFF (64-bit) for end of chain.
+    Returns bytes written.
+    """
+    if arch == 32:
+        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32()
+        reg.Next    = next_ptr
+        reg.Handler = handler_ptr
+        uc.mem_write(address, bytes(reg))
+        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)
+    else:
+        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64()
+        reg.Next    = next_ptr
+        reg.Handler = handler_ptr
+        uc.mem_write(address, bytes(reg))
+        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)
+
+
+def readExceptionRegistration(uc, address: int, arch: int):
+    """
+    Read EXCEPTION_REGISTRATION node from emulated memory.
+    Used to walk the SEH chain.
+    """
+    if arch == 32:
+        buf = uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32))
+        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32.from_buffer_copy(buf)
+    else:
+        buf = uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64))
+        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64.from_buffer_copy(buf)
 ###########################################################################################
 
 

@@ -9,10 +9,9 @@ class emulationSimulationValues:
         self.lastErrorCode = 0x0
         self.nextProcessID = 421
         self.nextThreadID = 200
-        self.processIDs = [] # Figure Out How To Track ProcessIDs
+        self.processIDs = [] 
         self.threadIDs = []
-        self.processTable = {}
-        self.pIDProcessDict ={}
+        self.pIDProcessDict = {}
         self.nameProcessDict = {}
         self.currentProcess = 0x22
         self.currentThread = 0x109
@@ -112,6 +111,7 @@ class emulationSimulationValues:
     def getProcessByPid(self, index: int):
         return self.pIDProcessDict[index]
 
+
     def getProcessByName(self, name:str):
         return self.nameProcessDict[name]
 
@@ -149,7 +149,6 @@ class Process_Info:
         self.path = path #future implementation
         self.permissions = '' #future implementation
         self.seDebugPrivilege = False
-        # emuSimVals.processTable[self.pID] = self
 
     def setProcessID(self, processID: int):
         self.processID = processID

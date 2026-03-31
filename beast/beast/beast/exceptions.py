@@ -1,106 +1,146 @@
+import ctypes as C
+import traceback
+from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_ESP, UC_X86_REG_EBX, \
+                               UC_X86_REG_EAX, UC_X86_REG_EFLAGS
+from beast.beast.DLLs.emu_helpers.structures import (
+    EXCEPTION_RECORD, EXCEPTION_REGISTRATION, EXCEPTION_POINTERS, CONTEXT,
+    writeExceptionRecord, readExceptionRecord,
+    writeExceptionRegistration, readExceptionRegistration,
+    writeExceptionPointers, readExceptionPointers,
+    writeContext, readContext,
+    snapshotContext, restoreContext,
+    getSEHChainHead, setSEHChainHead, dumpSEHChain
+)
+
 # ============================================================
 # SEH constants
 # ============================================================
-SEH_RETURN_ADDR              = 0x00DEAD00   # sentinel - must be mapped with RET
-EXCEPTION_CONTINUE_EXECUTION = 0            # handler handled it, resume
-EXCEPTION_CONTINUE_SEARCH    = 1            # handler didn't handle it, try next
-SEH_CHAIN_END_32             = 0xFFFFFFFF
-SEH_CHAIN_END_64             = 0xFFFFFFFFFFFFFFFF
+SEH_RETURN_ADDR               = 0x00DEAD00
+EXCEPTION_CONTINUE_EXECUTION  = 0
+EXCEPTION_CONTINUE_SEARCH     = 1
+SEH_CHAIN_END_32              = 0xFFFFFFFF
 
 # Exception codes
+STATUS_GUARD_PAGE_VIOLATION   = 0x80000001
+STATUS_DATATYPE_MISALIGNMENT  = 0X80000002
 STATUS_BREAKPOINT             = 0x80000003
 STATUS_SINGLE_STEP            = 0x80000004
+STATUS_NONCONTINUABLE_EXCEPTION = 0XC0000025
+
 STATUS_ACCESS_VIOLATION       = 0xC0000005
-STATUS_GUARD_PAGE_VIOLATION   = 0x80000001
+STATUS_INVALID_HANDLE         = 0xC0000008
 STATUS_ILLEGAL_INSTRUCTION    = 0xC000001D
-STATUS_INTEGER_DIVIDE_BY_ZERO = 0xC0000094
+STATUS_ARRAY_BOUNDS_EXCEEDED  = 0XC000008C
+STATUS_FLOAT_DIVIDE_BY_ZERO   = 0XC000008E
+STATUS_FLOAT_INVALID_OPERATION = 0XC0000090
+STATUS_INTEGER_DIVIDE_BY_ZERO   = 0XC0000094
+
+STATUS_FLOAT_OVERFLOW         = 0XC0000091
+STATUS_INTEGER_OVERFLOW       = 0XC0000095
+STATUS_FLOAT_UNDERFLOW        = 0XC0000093
 STATUS_STACK_OVERFLOW         = 0xC00000FD
 
 
 # ============================================================
 # SEH memory allocation helper
-# uses availMem from emuSimVals like heap allocations
 # ============================================================
 def _seh_alloc(uc, size: int) -> int:
-    """Allocate a page-aligned block in emulated memory for SEH structures."""
-    from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
-    PAGE_SIZE   = 0x1000
-    mapped_size = (size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
-    address     = emuSimVals.availMem
-    uc.mem_map(address, mapped_size)
-    emuSimVals.availMem += mapped_size
-    return address
+    try:
+        from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
+        PAGE_SIZE   = 0x1000
+        mapped_size = (size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
+        address     = emuSimVals.availMem
+        uc.mem_map(address, mapped_size)
+        emuSimVals.availMem += mapped_size
+        return address
+    except Exception as e:
+        print(f"[SEH] _seh_alloc failed for size {size}: {e}")
+        return 0
 
 
-# ============================================================
-# dispatch_seh
-# Called when an exception occurs - sets up structures and
-# redirects EIP to the first SEH handler
-# ============================================================
+def initSEH(mu):
+    """Map sentinel RET byte. Safe to call multiple times."""
+    try:
+        mu.mem_read(SEH_RETURN_ADDR, 1)
+        print(f"[SEH] sentinel already mapped at 0x{SEH_RETURN_ADDR:x}")
+    except:
+        try:
+            mu.mem_write(SEH_RETURN_ADDR, b'\xC3')
+            print(f"[SEH] sentinel written at 0x{SEH_RETURN_ADDR:x}")
+        except Exception as e:
+            print(f"[SEH] failed to initialize sentinel: {e}")
+
+
+# ============ #
+# dispatch_seh #
+# ============ #
 def dispatch_seh(uc, em, except_code: int, except_address: int = 0,
                  exception_information: list = None) -> bool:
     """
-    Dispatch an exception through the SEH chain.
+    Called when an exception occurs.
+    Snapshots state, allocates structures, redirects EIP to first handler.
     Returns True if a handler was found and EIP redirected.
-    Returns False if no handler found (caller should check unhandled filter).
     """
     if em.arch != 32:
-        print(f"[SEH] 64-bit SEH dispatch not yet implemented "
-              f"(code=0x{except_code:x} addr=0x{except_address:x})")
+        print(f"[SEH] 64-bit not yet implemented (code=0x{except_code:x})")
         return False
 
     try:
-        print(f"[SEH] dispatch_seh: code=0x{except_code:x} "
-              f"addr=0x{except_address:x}")
+        print(f"[SEH] dispatch_seh: code=0x{except_code:x} addr=0x{except_address:x}")
 
-        # ── 1. Save exception state ───────────────────────────────────────────
-        em.seh_prev_pc         = except_address if except_address else \
-                                 uc.reg_read(UC_X86_REG_EIP)
-        em.seh_exception_code  = except_code
+        # ── 1. Record exception info ──────────────────────────────────────────
+        em.seh_exception_code = except_code
+        em.seh_prev_pc        = except_address  # EIP of faulting instruction
 
-        # ── 2. Read SEH chain head from fs:[0] ────────────────────────────────
+        # ── 2. Snapshot registers NOW before touching stack ───────────────────
+        #       This captures the true pre-exception ESP/EIP
+        ctx = snapshotContext(uc, em.arch)
+        # For INT3: Unicorn's EIP in hook_interrupt already points past the
+        # instruction, so we correct the snapshot EIP to the faulting address
+        ctx.Eip = except_address
+        # Save original ESP separately so we can always restore it correctly
+        em.seh_saved_esp = ctx.Esp
+
+        # ── 3. Read SEH chain head from fs:[0] ────────────────────────────────
         head = getSEHChainHead(uc, em.arch)
         print(f"[SEH] chain head: 0x{head:x}")
 
         if head == SEH_CHAIN_END_32 or head == 0:
-            print("[SEH] chain empty - falling back to UnhandledExceptionFilter")
-            return _dispatch_unhandled(uc, em, except_code,
-                                       em.seh_prev_pc, exception_information)
+            print("[SEH] chain empty - trying UnhandledExceptionFilter")
+            return _dispatch_unhandled(uc, em, ctx, except_code,
+                                       except_address, exception_information)
 
-        # ── 3. Read first EXCEPTION_REGISTRATION node ─────────────────────────
-        reg = readExceptionRegistration(uc, head, em.arch)
-        print(f"[SEH] first handler: 0x{reg.Handler:x} next: 0x{reg.Next:x}")
-
-        # ── 4. Allocate memory for structures ─────────────────────────────────
+        # ── 4. Allocate structures ────────────────────────────────────────────
         p_record  = _seh_alloc(uc, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
         p_context = _seh_alloc(uc, C.sizeof(CONTEXT.CONTEXT32))
         p_ptrs    = _seh_alloc(uc, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32))
 
-        # store on em so continue_seh can access them
+        if not all([p_record, p_context, p_ptrs]):
+            print("[SEH] allocation failed")
+            return False
+
         em.seh_record_address  = p_record
         em.seh_context_address = p_context
         em.seh_ptrs_address    = p_ptrs
         em.seh_current_frame   = head
 
-        # ── 5. Write EXCEPTION_RECORD ─────────────────────────────────────────
+        # ── 5. Write structures ───────────────────────────────────────────────
         writeExceptionRecord(uc, p_record, em.arch,
-                             exception_code         = except_code,
-                             exception_flags        = 0,
-                             exception_address      = em.seh_prev_pc,
-                             exception_record_ptr   = 0,
-                             number_parameters      = len(exception_information)
-                                                      if exception_information else 0,
-                             exception_information  = exception_information)
+                             exception_code        = except_code,
+                             exception_flags       = 0,
+                             exception_address     = except_address,
+                             exception_record_ptr  = 0,
+                             number_parameters     = len(exception_information)
+                                                     if exception_information else 0,
+                             exception_information = exception_information)
 
-        # ── 6. Snapshot and write CONTEXT ─────────────────────────────────────
-        ctx     = snapshotContext(uc, em.arch)
-        ctx.Eip = em.seh_prev_pc
+        # Write the pre-exception context (with corrected EIP)
         uc.mem_write(p_context, bytes(ctx))
-
-        # ── 7. Write EXCEPTION_POINTERS (for UnhandledExceptionFilter path) ───
         writeExceptionPointers(uc, p_ptrs, em.arch, p_record, p_context)
 
-        # ── 8. Set up stack and redirect EIP to handler ───────────────────────
+        # ── 6. Read first handler and redirect EIP ────────────────────────────
+        reg = readExceptionRegistration(uc, head, em.arch)
+        print(f"[SEH] first handler: 0x{reg.Handler:x}  next: 0x{reg.Next:x}")
         _call_seh_handler(uc, em, reg.Handler, p_record, head, p_context)
         return True
 
@@ -110,60 +150,72 @@ def dispatch_seh(uc, em, except_code: int, except_address: int = 0,
         return False
 
 
+# ============================================================
+# _call_seh_handler
+# ============================================================
 def _call_seh_handler(uc, em, handler: int, p_record: int,
                       frame: int, p_context: int):
     """
-    Set up the stack and redirect EIP to an SEH handler.
-    Handler signature:
+    Push handler args onto the stack and redirect EIP.
+    Handler signature (cdecl):
         EXCEPTION_DISPOSITION handler(
-            EXCEPTION_RECORD* record,
-            void*             frame,
-            CONTEXT*          context,
-            void*             dispatcher
+            EXCEPTION_RECORD* record,   +0x04
+            void*             frame,    +0x08
+            CONTEXT*          context,  +0x0C
+            void*             dispatcher +0x10
         )
+    Stack on entry to handler (top to bottom):
+        [ESP+00] = SEH_RETURN_ADDR  (sentinel return)
+        [ESP+04] = p_record
+        [ESP+08] = frame
+        [ESP+0C] = p_context
+        [ESP+10] = 0 (dispatcher)
     """
     esp = uc.reg_read(UC_X86_REG_ESP)
 
-    # push args right to left then sentinel return address
     def push(val):
         nonlocal esp
         esp -= 4
         uc.mem_write(esp, val.to_bytes(4, 'little'))
 
-    push(0)             # dispatcher (always 0)
-    push(p_context)     # context
-    push(frame)         # frame - address of EXCEPTION_REGISTRATION node
-    push(p_record)      # record
-    push(SEH_RETURN_ADDR)  # sentinel return address
+    push(0)              # dispatcher
+    push(p_context)      # context*
+    push(frame)          # frame (EXCEPTION_REGISTRATION*)
+    push(p_record)       # record*
+    push(SEH_RETURN_ADDR)  # return address → sentinel RET
 
     uc.reg_write(UC_X86_REG_ESP, esp)
     uc.reg_write(UC_X86_REG_EIP, handler)
+    uc.reg_write(UC_X86_REG_EBX, 0xFFFFFFFF)  # matches Windows behavior
 
-    # EBX clobber - observed Windows behavior during SEH dispatch
-    uc.reg_write(UC_X86_REG_EBX, 0xFFFFFFFF)
-
-    print(f"[SEH] redirecting EIP to handler 0x{handler:x} "
-          f"esp=0x{esp:x}")
+    print(f"[SEH] → handler 0x{handler:x}  esp=0x{esp:x}")
 
 
-def _dispatch_unhandled(uc, em, except_code: int,
+# ============================================================
+# _dispatch_unhandled
+# ============================================================
+def _dispatch_unhandled(uc, em, ctx, except_code: int,
                          except_address: int,
                          exception_information: list = None) -> bool:
     """
-    Fall through to UnhandledExceptionFilter if registered.
+    Call UnhandledExceptionFilter(EXCEPTION_POINTERS*).
+    ctx is the pre-exception CONTEXT (already corrected EIP, original ESP).
     """
     if em.unhandled_exception_filter == 0:
         print("[SEH] no UnhandledExceptionFilter registered - stopping")
         return False
 
-    print(f"[SEH] calling UnhandledExceptionFilter at "
-          f"0x{em.unhandled_exception_filter:x}")
+    print(f"[SEH] → UnhandledExceptionFilter at 0x{em.unhandled_exception_filter:x}")
 
-    # allocate if not already done
+    # Allocate structures if not already done
     if em.seh_record_address == 0:
         p_record  = _seh_alloc(uc, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
         p_context = _seh_alloc(uc, C.sizeof(CONTEXT.CONTEXT32))
         p_ptrs    = _seh_alloc(uc, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32))
+
+        if not all([p_record, p_context, p_ptrs]):
+            print("[SEH] allocation failed in _dispatch_unhandled")
+            return False
 
         em.seh_record_address  = p_record
         em.seh_context_address = p_context
@@ -178,12 +230,12 @@ def _dispatch_unhandled(uc, em, except_code: int,
                                                      if exception_information else 0,
                              exception_information = exception_information)
 
-        ctx     = snapshotContext(uc, em.arch)
-        ctx.Eip = except_address
-        uc.mem_write(p_context, bytes(ctx))
-        writeExceptionPointers(uc, p_ptrs, em.arch, p_record, p_context)
+        writeExceptionPointers(uc, p_ptrs, em.arch, p_record, em.seh_context_address)
 
-    # UnhandledExceptionFilter takes EXCEPTION_POINTERS*
+    # Always write a fresh context with the correct pre-exception state
+    uc.mem_write(em.seh_context_address, bytes(ctx))
+
+    # Push EXCEPTION_POINTERS* and sentinel return address
     esp = uc.reg_read(UC_X86_REG_ESP)
 
     def push(val):
@@ -206,9 +258,8 @@ def _dispatch_unhandled(uc, em, except_code: int,
 # ============================================================
 def continue_seh(uc, em):
     """
-    Called when an SEH handler returns (EIP == SEH_RETURN_ADDR).
-    Reads EAX return value and either resumes execution or
-    walks to the next handler in the chain.
+    Called when an SEH handler returns via the sentinel.
+    Reads EAX and either resumes execution or walks to next handler.
     """
     if em.arch != 32:
         print("[SEH] 64-bit continue_seh not yet implemented")
@@ -216,42 +267,64 @@ def continue_seh(uc, em):
 
     try:
         ret_val = uc.reg_read(UC_X86_REG_EAX)
-        print(f"[SEH] continue_seh: ret_val={ret_val} "
-              f"current_frame=0x{em.seh_current_frame:x}")
+        print(f"[SEH] continue_seh: ret_val=0x{ret_val:x}  "
+              f"frame=0x{em.seh_current_frame:x}  "
+              f"prev_pc=0x{em.seh_prev_pc:x}  "
+              f"saved_esp=0x{em.seh_saved_esp:x}")
 
-        if ret_val == EXCEPTION_CONTINUE_EXECUTION:
-            # ── Handler handled it - restore context and resume ───────────────
-            print("[SEH] ExceptionContinueExecution - restoring context")
+        if ret_val == EXCEPTION_CONTINUE_EXECUTION or ret_val == 0xFFFFFFFF:
+            # ── Restore pre-exception state and resume ────────────────────────
+            print("[SEH] ExceptionContinueExecution")
             ctx = readContext(uc, em.seh_context_address, em.arch)
+
+            # EIP in the context was set to the faulting instruction address.
+            # For INT3 we need to advance past it (+1). For all other exceptions
+            # the context EIP is already where we want to resume.
+            if em.seh_exception_code == STATUS_BREAKPOINT:
+                try:
+                    instr = bytes(uc.mem_read(em.seh_prev_pc, 2))
+                except:
+                    instr = b''
+
+                if instr == b'\xcd\x2d':
+                    # INT2D - 2 bytes + Windows skips 1 extra byte after it
+                    #Note: Should add one extra if being debugged
+                    ctx.Eip = em.seh_prev_pc + 2
+                else:
+                    # INT3 - 1 byte
+                    ctx.Eip = em.seh_prev_pc + 1
+            elif em.seh_exception_code == STATUS_SINGLE_STEP:
+                ctx.Eip = em.seh_prev_pc   # TF already cleared, resume same spot
+            else:
+                ctx.Eip = em.seh_prev_pc +1
+
+            # Always restore ESP to what it was before we touched it
+            ctx.Esp = em.seh_saved_esp
+
+            print(f"[SEH] restoring: EIP=0x{ctx.Eip:x}  ESP=0x{ctx.Esp:x}")
             restoreContext(uc, ctx, em.arch)
 
-            # advance past the faulting instruction
-            # INT3 is 1 byte, INT2D is 2 bytes, others vary
-            # use saved prev_pc + instruction size
-            resume_eip = _get_resume_eip(em)
-            uc.reg_write(UC_X86_REG_EIP, resume_eip)
-            print(f"[SEH] resuming at 0x{resume_eip:x}")
-
-            # clear SEH state
+            # Signal the emulation loop to restart from the restored EIP
+            em.seh_prev_pc = ctx.Eip
             _clear_seh_state(em)
 
         elif ret_val == EXCEPTION_CONTINUE_SEARCH:
-            # ── Handler didn't handle it - walk to next ───────────────────────
+            # ── Walk to next frame ────────────────────────────────────────────
             print("[SEH] ExceptionContinueSearch - walking chain")
-
-            reg  = readExceptionRegistration(uc, em.seh_current_frame, em.arch)
+            reg        = readExceptionRegistration(uc, em.seh_current_frame, em.arch)
             next_frame = reg.Next
 
             if next_frame == SEH_CHAIN_END_32 or next_frame == 0:
-                # chain exhausted
-                print("[SEH] chain exhausted")
-                _dispatch_unhandled(uc, em, em.seh_exception_code,
-                                    em.seh_prev_pc)
+                print("[SEH] chain exhausted - trying UnhandledExceptionFilter")
+                # Reconstruct the pre-exception context for the filter
+                ctx = readContext(uc, em.seh_context_address, em.arch)
+                ctx.Esp = em.seh_saved_esp
+                _dispatch_unhandled(uc, em, ctx,
+                                    em.seh_exception_code, em.seh_prev_pc)
             else:
-                # move to next handler
                 em.seh_current_frame = next_frame
                 next_reg = readExceptionRegistration(uc, next_frame, em.arch)
-                print(f"[SEH] next handler: 0x{next_reg.Handler:x} "
+                print(f"[SEH] next handler: 0x{next_reg.Handler:x}  "
                       f"next: 0x{next_reg.Next:x}")
                 _call_seh_handler(uc, em, next_reg.Handler,
                                   em.seh_record_address,
@@ -266,71 +339,55 @@ def continue_seh(uc, em):
         print(traceback.format_exc())
 
 
-def _get_resume_eip(em) -> int:
-    """
-    Calculate the EIP to resume at after ExceptionContinueExecution.
-    Advances past the faulting instruction based on exception code.
-    """
-    if em.seh_exception_code == STATUS_BREAKPOINT:
-        return em.seh_prev_pc + 1   # INT3 is 1 byte (0xCC)
-    elif em.seh_exception_code == STATUS_SINGLE_STEP:
-        return em.seh_prev_pc       # trap flag - resume at same instruction
-    else:
-        return em.seh_prev_pc + 1   # default - advance 1 byte
-
-
+# ============================================================
+# _clear_seh_state
+# ============================================================
 def _clear_seh_state(em):
-    """Reset SEH state on em after exception is fully handled."""
-    em.seh_prev_pc         = 0
+    """Reset all SEH tracking fields after exception is fully handled."""
     em.seh_exception_code  = 0
     em.seh_context_address = 0
     em.seh_record_address  = 0
     em.seh_ptrs_address    = 0
     em.seh_current_frame   = 0
+    em.seh_saved_esp       = 0
+    # NOTE: seh_prev_pc is intentionally NOT cleared here.
+    # The emulation loop uses it as the restart signal and clears it itself.
 
 
 # ============================================================
 # hook_interrupt
-# UC_HOOK_INTR callback - catches INT3, INT2D, trap flag
 # ============================================================
 def hook_interrupt(uc, intnum, user_data):
-    """
-    Called by Unicorn on software interrupts.
-    Handles INT3 (3), INT2D (0x2D), and single step (1).
-    """
+    """UC_HOOK_INTR callback - handles INT3, INT2D, single step."""
     em = user_data
-    print(f"[SEH] hook_interrupt: intnum=0x{intnum:x} "
-          f"EIP=0x{uc.reg_read(UC_X86_REG_EIP):x}")
+    eip = uc.reg_read(UC_X86_REG_EIP)
+    print(f"[SEH] hook_interrupt: intnum=0x{intnum:x}  EIP=0x{eip:x}")
 
     if intnum == 3:
-        # INT3 - deliberate breakpoint
-        prev_pc = uc.reg_read(UC_X86_REG_EIP) - 1  # EIP points past INT3
+        # Unicorn EIP points to the byte AFTER INT3 when hook fires.
+        # Subtract 1 to get the address of the INT3 itself, which is
+        # what Windows puts in ExceptionAddress and what we resume past.
         dispatch_seh(uc, em,
                      except_code    = STATUS_BREAKPOINT,
-                     except_address = prev_pc)
+                     except_address = eip - 1)
 
     elif intnum == 0x2d:
-        # INT2D - used by some anti-debug techniques
-        # on real Windows EIP advances by 1 after INT2D
-        prev_pc = uc.reg_read(UC_X86_REG_EIP) - 2  # INT2D is 2 bytes (CD 2D)
+        # INT2D is 2 bytes (CD 2D), EIP points past both
         dispatch_seh(uc, em,
                      except_code    = STATUS_BREAKPOINT,
-                     except_address = prev_pc)
+                     except_address = eip - 2)
 
     elif intnum == 1:
-        # Single step exception - trap flag was set
-        prev_pc = uc.reg_read(UC_X86_REG_EIP)
-        # clear trap flag so it doesn't keep firing
+        # Single step - clear trap flag, resume at current EIP
         eflags = uc.reg_read(UC_X86_REG_EFLAGS)
-        eflags &= ~0x100  # clear TF bit
+        eflags &= ~0x100
         uc.reg_write(UC_X86_REG_EFLAGS, eflags)
         dispatch_seh(uc, em,
                      except_code    = STATUS_SINGLE_STEP,
-                     except_address = prev_pc)
+                     except_address = eip)
 
     elif intnum == 0x29:
-        # __fastfail - Windows 8+ fast failure mechanism
-        # ECX contains failure code - just log and continue
+        from unicorn.x86_const import UC_X86_REG_ECX
         ecx = uc.reg_read(UC_X86_REG_ECX)
         print(f"[SEH] __fastfail: code=0x{ecx:x} - ignoring")
 

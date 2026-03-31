@@ -1967,7 +1967,6 @@ class CustomWinAPIs():
 
     def GetCurrentProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            global processTable
             pTypes=  []
             pNames= []
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -3123,31 +3122,39 @@ class CustomWinAPIs():
 
         pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.ProcessCreation)
 
-        hProcess = Handle(HandleType.Process)
-        hThread = Handle(HandleType.Thread)
-        processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
-        processInfo.setValues(hProcess.value, hThread.value)
-        processInfo.writeToMemory(uc, pVals[9])
 
-        pVals[9] = makeStructVals(uc, processInfo, pVals[9])
+        ppid = emuSimVals.getCurrentProcessId()
+        name = pVals[0]
+        cmd = pVals[1]
+        if not pVals[0]:
+            name = cmd 
+        emuSimVals.addNewProcess(name, None, None, ppid)
 
-        if pVals[2] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
-            pVals[2] = makeStructVals(uc, sa, pVals[2])
-        else:
-            hex(pVals[2])
+        # hProcess = Handle(HandleType.Process)
+        # hThread = Handle(HandleType.Thread)
+        # processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
+        # processInfo.setValues(hProcess.value, hThread.value)
+        # processInfo.writeToMemory(uc, pVals[9])
 
-        if pVals[3] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, sa, pVals[3])
-        else:
-            hex(pVals[3])
+        # pVals[9] = makeStructVals(uc, processInfo, pVals[9])
 
-        if pVals[8] != 0x0:
-            si = get_STARTUPINFOW(uc, pVals[8], em)
-            pVals[8] = makeStructVals(uc, si, pVals[8])
-        else:
-            hex(pVals[8])
+        # if pVals[2] != 0x0:
+        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
+        #     pVals[2] = makeStructVals(uc, sa, pVals[2])
+        # else:
+        #     hex(pVals[2])
+
+        # if pVals[3] != 0x0:
+        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
+        #     pVals[3] = makeStructVals(uc, sa, pVals[3])
+        # else:
+        #     hex(pVals[3])
+
+        # if pVals[8] != 0x0:
+        #     si = get_STARTUPINFOW(uc, pVals[8], em)
+        #     pVals[8] = makeStructVals(uc, si, pVals[8])
+        # else:
+        #     hex(pVals[8])
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3,5,8,9])
 
@@ -10400,9 +10407,13 @@ class CustomWinAPIs():
 
         if handle in HandlesDict:
             HandlesDict.pop(handle)
-
-        retVal = 0x1
-        retValStr = 'TRUE'
+            retVal = 0x1
+            retValStr = 'TRUE'
+        else:
+            retVal = 0x0
+            retValStr = 'FALSE'
+            emuSimVals.setLastErrorCode(0x6) #ERROR_INVALID_HANDLE
+        
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("CloseHandle", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
@@ -10748,29 +10759,27 @@ class CustomWinAPIs():
 
     def SetUnhandledExceptionFilter(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter);
             pTypes = ['LPTOP_LEVEL_EXCEPTION_FILTER']
             pNames = ['lpTopLevelExceptionFilter']
             pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
-            # raw pointer value (guest VA of the filter, or 0)
-            newFilter = int(pVals[0]) & 0xFFFFFFFF
+            newFilter  = int(pVals[0]) & 0xFFFFFFFF
+            prevFilter = em.unhandled_exception_filter  # from em.__init__
+            em.unhandled_exception_filter = newFilter
 
-            # get previous filter from state (default: 0 = none)
-            prevFilter = getattr(st, "unhandledExceptionFilter", 0)
-            setattr(st, "unhandledExceptionFilter", newFilter)
+            print(f"SetUnhandledExceptionFilter: new=0x{newFilter:x} "
+                  f"prev=0x{prevFilter:x}")
 
-            # pretty-print args for logging
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-            # return previous filter
             regWriteEax(uc, em, prevFilter)
-            retValStr = hex(prevFilter)
-            # print ("SetUnhandledExceptionFilter",retValStr)
-            logged_calls = ("SetUnhandledExceptionFilter", hex(callAddr), retValStr, 'LPTOP_LEVEL_EXCEPTION_FILTER', pVals, pTypes, pNames, False)
+            retValStr    = hex(prevFilter)
+            logged_calls = ("SetUnhandledExceptionFilter", hex(callAddr), retValStr,
+                            'LPTOP_LEVEL_EXCEPTION_FILTER', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
         except Exception as e:
             print("SetUnhandledExceptionFilter", e, traceback.format_exc())
+        
     def GetModuleFileNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             # print ("GetModuleFileNameW")

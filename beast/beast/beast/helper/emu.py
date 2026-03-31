@@ -26,11 +26,25 @@ class EMU(metaclass=Singleton):
         self.includeJmpInCC = False
         self.excludeJmpCallCoverage = False
         self.showCCDebugInfo = False
+
+        #Time Trackers
         self.programCounter = 0
         self.clock_speed = 2_400_000_000          # 2.4 GHz
         self.boot_offset_ns = 45 * 60 * 1_000_000_000  # system appears to have been up 45 mins before emulation started
         self.start_time     = time.time_ns() + WINDOWS_EPOCH_OFFSET_NS - self.boot_offset_ns
         self.sleep_time     = 0
+
+        #Exception Trackers
+        self.seh_prev_pc              = 0
+        self.seh_exception_code       = 0
+        self.seh_context_address      = 0
+        self.seh_record_address       = 0
+        self.seh_ptrs_address         = 0
+        self.seh_current_frame        = 0
+        self.seh_saved_esp = 0
+        self.unhandled_exception_filter = 0
+        
+
 
     def currentTimeNs(self) -> int:
         """Emulated time in nanoseconds since Windows epoch (Jan 1 1601)."""
@@ -77,7 +91,7 @@ class EMU(metaclass=Singleton):
 class emulationOptions(metaclass=Singleton):
     def __init__(self):
         self.verbose = False
-        self.maxEmuInstr = 500000
+        self.maxEmuInstr = 10000000
         self.cpuArch = 32
         self.breakLoop = True
         self.timeless_debugging_stack = False
