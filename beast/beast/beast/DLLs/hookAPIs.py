@@ -15713,6 +15713,42 @@ class CustomWinAPIs():
         except Exception as e:
             print("Error: ", e, traceback.format_exc())
 
+    def GetLogicalProcessorInformationEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LOGICAL_PROCESSOR_RELATIONSHIP','PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX', 'PDWORD']
+            pNames = ['RelationshipType', 'Buffer', 'ReturnedLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            #pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            # Get the buffer and the pointer to the length value
+            buffer = getPointerVal(uc, pVals[0])
+            returnedLength = getPointerVal(uc, pVals[1])
+
+            try:
+                length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
+                uc.mem_write(returnedLength, pack('<Q', length))
+            except Exception as e:
+                print("Error: ", e, traceback.format_exc())
+
+            # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
+            # get this buffer error and the length needed to make a buffer and call the API again
+            if pVals[1] == 0:
+                retVal = 0x0
+                retValStr = "ERROR_INSUFFICIENT_BUFFER"
+                emuSimVals.lastErrorCode = 122
+
+            else:
+                retVal = 0x1
+                retValStr = 'TRUE'
+
+            uc.reg_write(UC_X86_REG_EAX, retVal)
+
+            logged_calls= ("GetLogicalProcessorInformationEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("Error: ", e, traceback.format_exc())
+
     def FindWindowA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['LPCSTR', 'LPCSTR']
