@@ -19437,12 +19437,6 @@ class CustomWinAPIs():
             buffer = getPointerVal(uc, pVals[0])
             returnedLength = getPointerVal(uc, pVals[1])
 
-            try:
-                length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
-                uc.mem_write(returnedLength, pack('<Q', length))
-            except Exception as e:
-                print("Error: ", e, traceback.format_exc())
-
             # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
             # get this buffer error and the length needed to make a buffer and call the API again
             if pVals[0] == 0:
@@ -19451,6 +19445,11 @@ class CustomWinAPIs():
                 emuSimVals.lastErrorCode = 122
 
             else:
+                try:
+                    length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
+                    uc.mem_write(returnedLength, pack('<Q', length))
+                except Exception as e:
+                    print("Error: ", e, traceback.format_exc())
                 retVal = 0x1
                 retValStr = 'TRUE'
 
@@ -19473,12 +19472,6 @@ class CustomWinAPIs():
             buffer = getPointerVal(uc, pVals[0])
             returnedLength = getPointerVal(uc, pVals[1])
 
-            try:
-                length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
-                uc.mem_write(returnedLength, pack('<Q', length))
-            except Exception as e:
-                print("Error: ", e, traceback.format_exc())
-
             # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
             # get this buffer error and the length needed to make a buffer and call the API again
             if pVals[1] == 0:
@@ -19487,6 +19480,11 @@ class CustomWinAPIs():
                 emuSimVals.lastErrorCode = 122
 
             else:
+                try:
+                    length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
+                    uc.mem_write(returnedLength, pack('<Q', length))
+                except Exception as e:
+                    print("Error: ", e, traceback.format_exc())
                 retVal = 0x1
                 retValStr = 'TRUE'
 
@@ -20075,7 +20073,139 @@ class CustomWinAPIs():
 
         logged_calls = ("GetMonitorInfoW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
+    def GetAdaptersAddresses(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["ULONG", "ULONG", "PVOID", "PIP_ADAPTER_ADDRESSES", "PULONG"]
+        pNames = ["Family", "Flags", "Reserved", "AdapterAddresses", "SizePointer"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+        # FINISH IMPLEMENTING THIS BY CONTINUING TO BUILD THE LINKED LIST STRUCTURE
+        # Family value determines whether to return IPv4, IPv6, or both
+        family = pVals[0]
+        if family == 0:
+            # return IPv4 and IPv6 addresses associated with adapters with IPv4 and IPv6 enabled
+            pass
+        if family == 2:
+            # return only IPv4 addresses associated with adapters with IPv4 enabled
+            pass
+        if family == 23:
+            # return only IPv6 addresses associated with adapters with IPv6 enabled
+            pass
+
+        # Get the buffer and the pointer to the length value
+        buffer = getPointerVal(uc, pVals[0])
+        returnedLength = getPointerVal(uc, pVals[1])
+
+
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
+        # get this buffer error and the length needed to make a buffer and call the API again
+        if pVals[3] == 0:
+            retVal = 0x7A
+            retValStr = "ERROR_BUFFER_OVERFLOW"
+            emuSimVals.lastErrorCode = 122
+        else:
+            retVal = 0x0
+            retValStr = 'NO_ERROR'
+            emuSimVals.lastErrorCode = 0
+
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("GetAdaptersAddresses", hex(callAddr), (retValStr), 'ULONG', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def ZwQuerySystemInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls = self.NtQuerySystemInformation(uc, eip, esp, export_dict, callAddr, em)
+        pTypes = ["SYSTEM_INFORMATION_CLASS", "PVOID", "ULONG", "PULONG"]
+        pNames = ["SystemInformationClass", "SystemInformation", "SystemInformationLength", "ReturnLength"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def NtQuerySystemInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["SYSTEM_INFORMATION_CLASS", "PVOID", "ULONG", "PULONG"]
+        pNames = ["SystemInformationClass", "SystemInformation", "SystemInformationLength", "ReturnLength"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Get the buffer and the pointer to the length value
+        buffer = getPointerVal(uc, pVals[1])
+        returnedLength = getPointerVal(uc, pVals[3])
+
+        # Get the type, an enum, of information requested
+        # There are many available enum values this could be; we only support some
+        infoClass = pVals[0]
+
+        systemInfoLength = pVals[2]
+        lengthCheck = True
+        if systemInfoLength == 0:
+            # This must be the first call of the two-call pattern
+            lengthCheck = False
+        #if systemInfoLength == 0x2C:   # Must be SystemBasicInformation
+
+
+        # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
+        # get this buffer error and the length needed to make a buffer and call the API again
+        if lengthCheck == False:
+            retVal = 0xC0000004
+            retValStr = "STATUS_INFO_LENGTH_MISMATCH"
+            emuSimVals.lastErrorCode = 0xC0000004
+        else:
+            # Get the requested info and write it into the provided buffer, but only if the buffer is big enough
+            retLength = get_QUERYSYSTEMINFORMATION(uc, buffer, systemInfoLength, infoClass, em)
+            uc.mem_write(returnedLength, pack('<Q', retLength))
+            retVal = 0x0
+            retValStr = 'STATUS_SUCCESS'
+
+        uc.reg_write(UC_X86_REG_EAX, retVal)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        logged_calls = ("NtQuerySystemInformation", hex(callAddr), (retValStr), 'NTSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def EnumDisplaySettingsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "DWORD", "DEVMODEA"]
+        pNames = ["lpszDeviceName", "iModeNum", "*lpDevMode"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        if pVals[0] != 0:
+            deviceName = read_string(uc, pVals[0])
+        else:
+            deviceName = ""
+        iModeNum = pVals[1]    # If we want higher fidelity,
+        # Get the provided DevMode instance address
+        devModeTarget = getPointerVal(uc, pVals[2])
+
+        get_DisplaySettingsA(uc, devModeTarget, deviceName, em)
+
+        retVal = 1
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("EnumDisplaySettingsA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def EnumDisplaySettingsW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "DWORD", "DEVMODEW"]
+        pNames = ["lpszDeviceName", "iModeNum", "*lpDevMode"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        if pVals[0] != 0:
+            deviceName = read_unicode(uc, pVals[0])
+        else:
+            deviceName = ""
+        iModeNum = pVals[1]    # If we want higher fidelity, add in support for different iModNums
+        # Get the provided DevMode instance address
+        devModeTarget = getPointerVal(uc, pVals[2])
+
+        get_DisplaySettingsW(uc, devModeTarget, deviceName, em)
+
+        retVal = 1
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("EnumDisplaySettingsW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     # Place Other Function Above Here
 
 
