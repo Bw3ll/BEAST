@@ -4224,6 +4224,308 @@ def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc: Uc, address: int, em: EMU):
         return objLength
 
 
+class IpAdapterAddresses:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        pass
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        pass
+
+
+class SystemBasicInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        reserved: ULONG
+        timerResolution: ULONG
+        pageSize: ULONG
+        numberOfPhysicalPages: ULONG
+        lowestPhysicalPageNumber: ULONG
+        highestPhysicalPageNumber: ULONG
+        allocationGranularity: ULONG
+        minimumUserModeAddress: ULONG_PTR_32BIT
+        maximumUserModeAddress : ULONG_PTR_32BIT
+        #activeProcessorsAffinityMask : KAFFINITY = ULONGPTR32BIT + WORD + WORD + WORD + WORD?
+        numberOfProcessors : CHAR
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        reserved: ULONG
+        timerResolution: ULONG
+        pageSize: ULONG
+        numberOfPhysicalPages: ULONG
+        lowestPhysicalPageNumber: ULONG
+        highestPhysicalPageNumber: ULONG
+        allocationGranularity: ULONG
+        minimumUserModeAddress: ULONG_PTR_64BIT
+        maximumUserModeAddress: ULONG_PTR_64BIT
+        # activeProcessorsAffinityMask : KAFFINITY
+        numberOfProcessors: CHAR
+
+class SystemKernelDebuggerInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        KernelDebuggerEnabled : BOOL
+        KernelDebuggerNotPresent : BOOL
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        KernelDebuggerEnabled : BOOL
+        KernelDebuggerNotPresent : BOOL
+
+def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, systemClass: int, em: EMU, ):
+    if systemClass == 0: # Querying for SystemBasicInformation
+        if em.arch == 32:
+            basicInfo = SystemBasicInformation.ARCH32
+            basicInfo.reserved = 0                          # Always 0
+            basicInfo.timerResolution = 156250              # ~15.625ms
+            basicInfo.pageSize = 0x1000                     # 4KB pages
+            basicInfo.numberOfPhysicalPages = 0x100000      # ~4GB RAM
+            basicInfo.lowestPhysicalPageNumber = 0x0        # Start at page 0
+            basicInfo.highestPhysicalPageNumber = 0xfffff   # Last physical page
+            basicInfo.allocationGranularity = 0x1000        # 4KB allocation granularity
+            basicInfo.minimumUserModeAddress = 0x10000      # 64KB minimum user address
+            basicInfo.maximumUserModeAddress = 0x7ffeffff   # ~2GB user-mode ceiling
+            basicInfo.activeProcessorsAffinityMask = 0x0F   # 4 active processors
+            basicInfo.numberOfProcessors = 4                # 4 processors
+            # Entire structure should be 0x2C (44) bytes on 32-bit Windows
+            returnLength = 0x2C
+
+        if em.arch == 64:
+            basicInfo = SystemBasicInformation.ARCH64
+            basicInfo.reserved = 0  # Always 0
+            basicInfo.timerResolution = 156250  # ~15.625ms
+            basicInfo.pageSize = 0x1000  # 4KB pages
+            basicInfo.numberOfPhysicalPages = 0x100000  # ~4GB RAM
+            basicInfo.lowestPhysicalPageNumber = 0x0  # Start at page 0
+            basicInfo.highestPhysicalPageNumber = 0xfffff  # Last physical page
+            basicInfo.allocationGranularity = 0x1000  # 4KB allocation granularity
+            basicInfo.minimumUserModeAddress = 0x10000  # 64KB minimum user address
+            basicInfo.maximumUserModeAddress = 0x7ffeffff  # ~2GB user-mode ceiling
+            basicInfo.activeProcessorsAffinityMask = 0x0F  # 4 active processors
+            basicInfo.numberOfProcessors = 4  # 4 processors
+            # Entire structure should be 0x2C (44) bytes on 32-bit Windows
+            returnLength = 0x2C     # Ensure that 64 bit version is the same length
+
+        if systemInfoLength <= returnLength:
+            # Provided buffer should be big enough, so write our struct to it
+            uc.mem_write(address, pack('<Q', basicInfo.reserved))
+            uc.mem_write(address, pack('<Q', basicInfo.timerResolution))
+            uc.mem_write(address, pack('<Q', basicInfo.pageSize))
+            uc.mem_write(address, pack('<Q', basicInfo.numberOfPhysicalPages))
+            uc.mem_write(address, pack('<Q', basicInfo.lowestPhysicalPageNumber))
+            uc.mem_write(address, pack('<Q', basicInfo.highestPhysicalPageNumber))
+            uc.mem_write(address, pack('<Q', basicInfo.allocationGranularity))
+            uc.mem_write(address, pack('<Q', basicInfo.minimumUserModeAddress))
+            uc.mem_write(address, pack('<Q', basicInfo.maximumUserModeAddress))
+            uc.mem_write(address, pack('<Q', basicInfo.activeProcessorsAffinityMask))
+            uc.mem_write(address, pack('<Q', basicInfo.numberOfProcessors))
+        return returnLength
+
+    if systemClass == 0x23:
+        if em.arch == 32:
+            debuggerInfo = SystemKernelDebuggerInformation.ARCH32
+            debuggerInfo.KernelDebuggerEnabled = 0
+            debuggerInfo.KernelDebuggerNotPresent = 1
+        if em.arch == 64:
+            debuggerInfo = SystemKernelDebuggerInformation.ARCH64
+            debuggerInfo.KernelDebuggerEnabled = 0
+            debuggerInfo.KernelDebuggerNotPresent = 1
+        returnLength = 0x02
+        if systemInfoLength <= returnLength:
+            uc.mem_write(address, pack('<Q', debuggerInfo.KernelDebuggerNotPresent))
+            uc.mem_write(address, pack('<Q', debuggerInfo.KernelDebuggerEnabled))
+        return returnLength
+
+
+    return 0
+
+class DevModeA:
+    dmDeviceName : BYTE * 32   # Uses CHAR
+    dmSize : WORD
+    dmPelsWidth : DWORD
+    dmPelsHeight : DWORD
+    dmBitsPerPel : DWORD
+    dmDisplayFrequency : DWORD
+    dmDisplayOrientation : DWORD
+    dmFields : DWORD
+
+class DevModeW:
+    dmDeviceName: BYTE * 64     # Uses WCHAR instead of CHAR
+    dmSize: WORD
+    dmPelsWidth: DWORD
+    dmPelsHeight: DWORD
+    dmBitsPerPel: DWORD
+    dmDisplayFrequency: DWORD
+    dmDisplayOrientation: DWORD
+    dmFields: DWORD
+    # These structures should all be 220 bytes long on both 32 and 64 bit architectures
+    # DevModeW may be different from 220 bytes since it uses WChar for the strings instead;
+    # The byte array for DevModeA is 32 bytes long, while DevModeW is 64 bytes long
+
+def get_DisplaySettingsA(uc: Uc, address: int, deviceName, em: EMU):
+
+    devInfo = DevModeA
+
+    # Based on the iModeNum, make an instance of one out of three monitor options
+    if deviceName == "DISPLAY1" or deviceName == "":
+        devInfo.dmDeviceName = "DISPLAY1"
+        devInfo.dmSize = 220
+        devInfo.dmPelsWidth = 1920
+        devInfo.dmPelsHeight = 1080
+        devInfo.dmBitsPerPel = 32
+        devInfo.dmDisplayFrequency = 144
+        devInfo.dmDisplayOrientation = 0
+    if deviceName == "DISPLAY2" :
+        devInfo.dmDeviceName = "DISPLAY2"
+        devInfo.dmSize = 220
+        devInfo.dmPelsWidth = 2560
+        devInfo.dmPelsHeight = 1440
+        devInfo.dmBitsPerPel = 24
+        devInfo.dmDisplayFrequency = 60
+        devInfo.dmDisplayOrientation = 1
+    if deviceName == "DISPLAY3":
+        devInfo.dmDeviceName = "DISPLAY3"
+        devInfo.dmSize = 220
+        devInfo.dmPelsWidth = 1280
+        devInfo.dmPelsHeight = 720
+        devInfo.dmBitsPerPel = 16
+        devInfo.dmDisplayFrequency = 75
+        devInfo.dmDisplayOrientation = 0
+
+    # OR for mask   #WIDTH      HEIGHT   BITSPER     FREQ      ORIENTATION
+    fieldsBitmask = 0x80000 | 0x100000 | 0x40000 |0x400000 | 0x80
+    # Should be 0x5C0080
+    devInfo.dmFields = fieldsBitmask
+    # Now, write all that new info back to the buffer provided
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmPanningHeight
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmPanningWidth
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmReserved2
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmReserved1
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmDitherType
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmMediaType
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmICMIntent
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmICMMethod
+    uc.mem_write(address, pack('<l', devInfo.dmDisplayFrequency))
+    uc.mem_write(address, pack('<l', 0x00000000))       #Union struct
+    uc.mem_write(address, pack('<l', devInfo.dmPelsHeight))
+    uc.mem_write(address, pack('<l', devInfo.dmPelsWidth))
+    uc.mem_write(address, pack('<l', devInfo.dmBitsPerPel))
+    uc.mem_write(address, pack('<l', devInfo.dmFields))
+    uc.mem_write(address, pack('<h', 0x0060))   # dmLogPixels
+    uc.mem_write(address, pack('<32s', "Letter\0".encode(encoding="cp1252")))
+    uc.mem_write(address, pack('<h', 0x0000))   # dmCollate
+    uc.mem_write(address, pack('<h', 0x0000))   # dmTTOption
+    uc.mem_write(address, pack('<h', 0x0000))   # dmYResolution
+    uc.mem_write(address, pack('<h', 0x0001))   # dmDuplex
+    uc.mem_write(address, pack('<h', 0x0001))   # dmColor
+    uc.mem_write(address, pack('<l', 0x0000))   # dmDisplayFixedOutput
+    uc.mem_write(address, pack('<l', devInfo.dmDisplayOrientation))
+    uc.mem_write(address, pack('<8B', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))       # dmPosition
+    uc.mem_write(address, pack('<l', devInfo.dmFields))
+    uc.mem_write(address, pack('<h', 0x0C00))   # dmDriverExtra
+    uc.mem_write(address, pack('<h', devInfo.dmSize))   # Should be 0x9C = 156
+    uc.mem_write(address, pack('<h', 0x0C00))   # dmDriverVersion
+    uc.mem_write(address, pack('<h', 0x0110))   # dmSpecVersion
+
+    uc.mem_write(address, pack('<32s', devInfo.dmDeviceName.encode(encoding="cp1252")))
+    return
+
+def get_DisplaySettingsW(uc: Uc, address: int, deviceName, em: EMU):
+
+    devInfo = DevModeW
+
+    # Based on the iModeNum, make an instance of one out of three monitor options
+    if deviceName == "DISPLAY1" or deviceName == "":
+        devInfo.dmDeviceName = "DISPLAY1"
+        devInfo.dmSize = 220
+        devInfo.dmPelsWidth = 1920
+        devInfo.dmPelsHeight = 1080
+        devInfo.dmBitsPerPel = 32
+        devInfo.dmDisplayFrequency = 144
+        devInfo.dmDisplayOrientation = 0
+    if deviceName == "DISPLAY2":
+        devInfo.dmDeviceName = "DISPLAY2"
+        devInfo.dmSize = 220
+        devInfo.dmPelsWidth = 2560
+        devInfo.dmPelsHeight = 1440
+        devInfo.dmBitsPerPel = 24
+        devInfo.dmDisplayFrequency = 60
+        devInfo.dmDisplayOrientation = 1
+    if deviceName == "DISPLAY3":
+        devInfo.dmDeviceName = "DISPLAY3"
+        devInfo.dmSize = 220
+        devInfo.dmPelsWidth = 1280
+        devInfo.dmPelsHeight = 720
+        devInfo.dmBitsPerPel = 16
+        devInfo.dmDisplayFrequency = 75
+        devInfo.dmDisplayOrientation = 0
+
+    # OR for mask   #WIDTH      HEIGHT   BITSPER     FREQ      ORIENTATION
+    fieldsBitmask = 0x80000 | 0x100000 | 0x40000 | 0x400000 | 0x80
+    # Should be 0x5C0080
+    devInfo.dmFields = fieldsBitmask
+    # Now, write all that new info back to the buffer provided
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmPanningHeight
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmPanningWidth
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmReserved2
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmReserved1
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmDitherType
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmMediaType
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmICMIntent
+    uc.mem_write(address, pack('<l', 0x00000000))   # dmICMMethod
+    uc.mem_write(address, pack('<l', devInfo.dmDisplayFrequency))
+    uc.mem_write(address, pack('<l', 0x00000000))       #Union struct
+    uc.mem_write(address, pack('<l', devInfo.dmPelsHeight))
+    uc.mem_write(address, pack('<l', devInfo.dmPelsWidth))
+    uc.mem_write(address, pack('<l', devInfo.dmBitsPerPel))
+    uc.mem_write(address, pack('<l', devInfo.dmFields))
+    uc.mem_write(address, pack('<h', 0x0060))   # dmLogPixels
+    uc.mem_write(address, pack('<64s', "Letter\0".encode(encoding="utf-8")))
+    uc.mem_write(address, pack('<h', 0x0000))   # dmCollate
+    uc.mem_write(address, pack('<h', 0x0000))   # dmTTOption
+    uc.mem_write(address, pack('<h', 0x0000))   # dmYResolution
+    uc.mem_write(address, pack('<h', 0x0001))   # dmDuplex
+    uc.mem_write(address, pack('<h', 0x0001))   # dmColor
+    uc.mem_write(address, pack('<l', 0x0000))   # dmDisplayFixedOutput
+    uc.mem_write(address, pack('<l', devInfo.dmDisplayOrientation))
+    uc.mem_write(address, pack('<8B', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))       # dmPosition
+    uc.mem_write(address, pack('<l', devInfo.dmFields))
+    uc.mem_write(address, pack('<h', 0x0C00))   # dmDriverExtra
+    uc.mem_write(address, pack('<h', devInfo.dmSize))   # Should be 0x9C = 156
+    uc.mem_write(address, pack('<h', 0x0C00))   # dmDriverVersion
+    uc.mem_write(address, pack('<h', 0x0110))   # dmSpecVersion
+    uc.mem_write(address, pack('<64s', devInfo.dmDeviceName.encode(encoding="utf-8")))
+    return
+
+    # Primary Monitor (User-Modified)
+#     DEVMODE primary = {
+#     .dmDeviceName = "DISPLAY1",  // or your actual display friendly name
+#     .dmSize = sizeof(DEVMODE),
+#     .dmPelsWidth = 1920,
+#     .dmPelsHeight = 1080,
+#     .dmBitsPerPel = 32,
+#     .dmDisplayFrequency = 144,
+#     .dmDisplayOrientation = DMDO_DEFAULT,
+#     .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
+# };
+
+# Secondary Monitor (Rotated)
+# DEVMODE secondary = {
+#     .dmDeviceName = "DISPLAY2",
+#     .dmSize = sizeof(DEVMODE),
+#     .dmPelsWidth = 2560,
+#     .dmPelsHeight = 1440,
+#     .dmBitsPerPel = 24,
+#     .dmDisplayFrequency = 60,
+#     .dmDisplayOrientation = DMDO_90,
+#     .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
+# };
+
+# Tertiary Monitor (Legacy Resolution)
+# DEVMODE tertiary = {
+#     .dmDeviceName = "DISPLAY3",
+#     .dmSize = sizeof(DEVMODE),
+#     .dmPelsWidth = 1280,
+#     .dmPelsHeight = 720,
+#     .dmBitsPerPel = 16,
+#     .dmDisplayFrequency = 75,
+#     .dmDisplayOrientation = DMDO_DEFAULT,
+#     .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
+# };
 
 class WNDCLASSA:
 
