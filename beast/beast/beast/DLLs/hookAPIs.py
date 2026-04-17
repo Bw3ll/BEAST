@@ -16458,6 +16458,27 @@ class CustomWinAPIs():
         regWriteEax(uc, em, retVal)
         logged_calls = ("EnumDisplaySettingsW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def NetGetJoinInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "LPWSTR", "PNETSETUP_JOIN_STATUS"]
+        pNames = ["lpServer", "*lpNameBuffer", "BufferType"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        nameBuffer = getPointerVal(uc, pVals[1])
+        # netName = "sales.corp.local".encode(encoding="utf-8")
+        netName = emuSimVals.getNetBiosName().encode(encoding="utf-8")
+        uc.mem_write(nameBuffer, pack('<%ds' % len(netName), netName))
+        emuSimVals.lastErrorCode = 0x00000000
+
+        pVals[2] = 3
+
+        retVal = 0
+        # retValStr = hex(retVal)
+        retValStr = "NERR_Success"
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("NetGetJoinInformation", hex(callAddr), (retValStr), 'NET_API_STATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
