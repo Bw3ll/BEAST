@@ -202,6 +202,7 @@ class emulationSimulationValues:
 
         # Values From Config
         self.user_name = "administrator"
+        self.netBiosName = "sharem.corp.local"
         self.computer_name = "Desktop-SHAREM"
         self.temp_file_prefix = "SHAREM"
         self.default_registry_value = "(SHAREM Default Value)"
@@ -254,6 +255,11 @@ class emulationSimulationValues:
             b'WSMT': "57534d54280000000165414c41534b4141204d204920000009200701414d49201300010007000000",
             b'BGRT': "424752543800000001b4414c41534b4141204d204920000009200701414d492013000100010000001840036f00000000f302000003010000"
         }
+    def getUserName(self):
+        return self.user_name
+
+    def getNetBiosName(self):
+        return self.netBiosName
 
     def setLastErrorCode(self, code):
         self.lastErrorCode = code
