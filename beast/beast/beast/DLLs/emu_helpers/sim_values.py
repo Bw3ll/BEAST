@@ -19,6 +19,7 @@ class emulationSimulationValues:
 
         # Values From Config
         self.user_name = "administrator"
+        self.netBiosName = "sharem.corp.local"
         self.computer_name = "Desktop-SHAREM"
         self.temp_file_prefix = "SHAREM"
         self.default_registry_value = "(SHAREM Default Value)"
@@ -29,12 +30,17 @@ class emulationSimulationValues:
         self.clipboard_data = "https://beast.com/login/#"
         self.users = ["administrator"]
         self.drive_letter = "C:"
-        self.start_directory = "C:\\users\\adminitsrator\\desktop"
+        self.start_directory = "C:\\users\\administrator\\desktop"
         self.RAM = 0x7A1200
         self.debuggers = []
         self.numDebuggers = 0
 
 
+    def getUserName(self):
+        return self.user_name
+
+    def getNetBiosName(self):
+        return self.netBiosName
 
     def setLastErrorCode(self, code):
         self.lastErrorCode = code
