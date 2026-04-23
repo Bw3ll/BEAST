@@ -1415,6 +1415,8 @@ def beastLoadDll(name, genPeInfo1, mu ):
     info.setMagic(int(pe.OPTIONAL_HEADER.Magic))
     info.setSystem(True)
 
+
+
     for s in pe.sections:
         secName = (s.Name or b"").split(b"\x00", 1)[0].decode(errors="ignore")
         secDict = {
@@ -1428,6 +1430,7 @@ def beastLoadDll(name, genPeInfo1, mu ):
         }
         info.add_section(secDict)
 
+    info.extract_cookie_from_load_config()
     # ---- choose base (no side effects) then register mapping ----
     # base, size = maps.chooseBase(info)
     # info.emBase = int(base)

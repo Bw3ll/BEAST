@@ -527,6 +527,25 @@ def readExceptionRegistration(uc, address: int, arch: int):
     else:
         buf = uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64))
         return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64.from_buffer_copy(buf)
+
+
+
+
+class SCOPETABLE_ENTRY(C.Structure):
+    _fields_ = [
+        ("EnclosingLevel", C.c_int32),   # 0x00
+        ("FilterFunc",     C.c_uint32),  # 0x04
+        ("HandlerFunc",    C.c_uint32),  # 0x08
+    ]                                    # 0x0C total
+
+
+def readScopeEntry(uc, scope_ptr: int, index: int) -> 'SCOPETABLE_ENTRY':
+    """Read _SCOPETABLE_ENTRY[index] from emulated memory."""
+    entry_addr = scope_ptr + index * C.sizeof(SCOPETABLE_ENTRY)
+    buf        = bytes(uc.mem_read(entry_addr, C.sizeof(SCOPETABLE_ENTRY)))
+    return SCOPETABLE_ENTRY.from_buffer_copy(buf)
+
+
 ###########################################################################################
 
 

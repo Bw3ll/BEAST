@@ -1466,7 +1466,6 @@ def Extraction2():
 		peDict[n].setEntryPoint(myPE.OPTIONAL_HEADER.AddressOfEntryPoint)
 		peDict[n].sections = []		  # reset just in case
 		peDict[n].sections_by_name = {}
-
 		# iterate all sections and store full metadata per section
 		for s in myPE.sections:
 			try:
@@ -1509,6 +1508,7 @@ def Extraction2():
 
 			# register into PEInfo
 			peDict[n].add_section(sec_dict)
+			#peDict[n].extract_cookie_from_load_config()
 
 		# Backwards-compatible: pick a 'primary' code section
 		# Prefer .text/.code, else first section

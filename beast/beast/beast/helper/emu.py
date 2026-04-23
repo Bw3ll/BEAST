@@ -43,6 +43,20 @@ class EMU(metaclass=Singleton):
         self.seh_current_frame        = 0
         self.seh_saved_esp = 0
         self.unhandled_exception_filter = 0
+
+        # _except_handler3 walk state
+        self.seh_eh3_frame     = 0   # address of the EH3 EXCEPTION_REGISTRATION frame
+        self.seh_eh3_scope_ptr = 0   # VA of the SCOPETABLE array
+        self.seh_eh3_saved_ebp = 0   # saved EBP of the guarded function (frame+0x10)
+        self.seh_eh3_try_level = 0   # scope index currently being evaluated
+        self.seh_eh3_p_ptrs    = 0   # cached EXCEPTION_POINTERS* for this dispatch
+        self.seh_eh3_p_record  = 0   # cached EXCEPTION_RECORD*
+        self.seh_eh3_p_context = 0   # cached CONTEXT*
+        self.seh_eh3_in_filter = False  # True while a filter function is executing
+        self.seh_unwind_queue      = []
+        self.seh_unwind_ret_eax    = 0
+        self.seh_unwind_real_ret   = 0
+        self.seh_in_unwind_finally = False
         
 
 

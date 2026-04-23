@@ -10,7 +10,7 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 from .helper.moduleHelpers import *
 from .modules import *
 from . import state as st
-
+from . import exceptions as exp
 
 platformType = platform.uname()[0]
 
@@ -86,6 +86,21 @@ class PEInfo:
 		self.tls = None		# {"present":bool, "raw_rva":int, "raw_size":int, "zerofill":int,
 							#  "index_rva":int, "callbacks_rva":int, "callbacks":[int], "characteristics":int}
 
+	def extract_cookie_from_load_config(self):
+	    try:
+	        pe = self.pe
+
+	        if hasattr(pe, "DIRECTORY_ENTRY_LOAD_CONFIG"):
+	            lcd = pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct
+	            cookie_va = getattr(lcd, "SecurityCookie", 0)
+
+	            if cookie_va:
+	                print(f"[PE] Security cookie VA: {hex(cookie_va)}")
+	                exp.eh4cookieaddr = cookie_va
+	                input()
+
+	    except Exception as e:
+	        print(f"[PE] Load config cookie read failed: {e}")
 
 
 	def add_section(self, sec_dict):

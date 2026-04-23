@@ -60,43 +60,96 @@ class CustomWinAPIs():
 
     ##########AW in progress ##############################################
 
+    def RtlUnwind(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # void RtlUnwind(
+            #     PVOID             TargetFrame,     // EXCEPTION_REGISTRATION* to unwind to
+            #     PVOID             TargetIp,        // ignored on x86
+            #     PEXCEPTION_RECORD ExceptionRecord, // may be NULL
+            #     PVOID             ReturnValue      // placed in EAX on completion
+            # );
+            pTypes = ['PVOID', 'PVOID', 'PEXCEPTION_RECORD', 'PVOID']
+            pNames = ['TargetFrame', 'TargetIp', 'ExceptionRecord', 'ReturnValue']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
-    # def AdjustTokenPrivileges(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-    #     try:
-    #         pTypes = ['HANDLE', 'BOOL', 'PTOKEN_PRIVILEGES', 'DWORD', 'PTOKEN_PRIVILEGES', 'PDWORD']
-    #         pNames = ['TokenHandle', 'DisableAllPrivileges', 'NewState', 'BufferLength', 
-    #                   'PreviousState', 'ReturnLength']
-    #         pVals = makeArgVals(uc, em, esp, len(pTypes))
+            target_frame = pVals[0]
+            # pVals[1] = TargetIp — documented as ignored on x86, we skip it
+            p_exc_record = pVals[2]
+            return_value = pVals[3]
+
+            print(f"[SEH] RtlUnwind: target_frame=0x{target_frame:x}  "
+                  f"exc_record=0x{p_exc_record:x}  "
+                  f"return_value=0x{return_value:x}")
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3])
+            logged_calls = ("RtlUnwind", hex(callAddr), hex(target_frame),
+                            'void', pVals, pTypes, pNames, False)
+            cleanup = stackCleanup(uc, em, esp, len(pTypes))
+
+            from beast.beast.exceptions import _rtl_unwind_chain
+            _rtl_unwind_chain(uc, em, target_frame, p_exc_record, return_value, esp)
+
+            return logged_calls, cleanup
+
+        except Exception as e:
+            print(f"RtlUnwind EXCEPTION: {e}")
+            print(traceback.format_exc())
+    
+
+    def RaiseException(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # void RaiseException(
+            #     DWORD           dwExceptionCode,
+            #     DWORD           dwExceptionFlags,
+            #     DWORD           nNumberOfArguments,
+            #     const ULONG_PTR *lpArguments
+            # );
+            pTypes = ['DWORD', 'DWORD', 'DWORD', 'const ULONG_PTR*']
+            pNames = ['dwExceptionCode', 'dwExceptionFlags', 
+                      'nNumberOfArguments', 'lpArguments']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            except_code   = pVals[0]
+            except_flags  = pVals[1]
+            n_args        = pVals[2]
+            p_args        = pVals[3]
+
+            # read exception information array if present
+            exception_information = []
+            if p_args != 0 and n_args > 0:
+                n = min(n_args, 15)  # EXCEPTION_MAXIMUM_PARAMETERS = 15
+                try:
+                    for i in range(n):
+                        raw = bytes(uc.mem_read(p_args + (i * 4), 4))
+                        exception_information.append(
+                            int.from_bytes(raw, 'little'))
+                except Exception as e:
+                    print(f"RaiseException: failed to read arguments: {e}")
+
+            print(f"RaiseException: code=0x{except_code:x} "
+                  f"flags=0x{except_flags:x} "
+                  f"nargs={n_args} info={exception_information}")
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
+
+            # log before dispatching since dispatch changes EIP
+            logged_calls = ("RaiseException", hex(callAddr), hex(except_code),
+                            'void', pVals, pTypes, pNames, False)
+            cleanup = stackCleanup(uc, em, esp, len(pTypes))
+            ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), 'little')
             
-    #         # Check if they're enabling SE_DEBUG_NAME (20)
-    #         newStatePtr = pVals[2]
-    #         if newStatePtr != 0:
-    #             # Read TOKEN_PRIVILEGES structure
-    #             # DWORD PrivilegeCount at offset 0
-    #             # LUID_AND_ATTRIBUTES array at offset 4
-    #             privilegeCount = int.from_bytes(uc.mem_read(newStatePtr, 4), 'little')
-                
-    #             for i in range(privilegeCount):
-    #                 offset = newStatePtr + 4 + (i * 12)  # Each LUID_AND_ATTRIBUTES is 12 bytes
-    #                 luidLow = int.from_bytes(uc.mem_read(offset, 4), 'little')
-    #                 attributes = int.from_bytes(uc.mem_read(offset + 8, 4), 'little')
-                    
-    #                 # SE_DEBUG_NAME has LUID 20
-    #                 if luidLow == 20 and (attributes & 0x2):  # SE_PRIVILEGE_ENABLED
-    #                     currentPID = emuSimVals.getProcessCurrentProcessId()
-    #                     currentProcess = emuSimVals.getProcessByPid(currentPID)
-    #                     currentProcess.setSeDebugPrivilege(True)
-    #                     print("SeDebugPrivilege ENABLED for current process")
-            
-    #         retVal = 1  # TRUE
-    #         retValStr = hex(retVal)
-    #         regWriteEax(uc, em, retVal)
-    #         logged_calls = ("AdjustTokenPrivileges", hex(callAddr), retValStr, 
-    #                       'BOOL', pVals, pTypes, pNames, False)
-    #         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-    #     except Exception as e:
-    #         print(e)
-    #         print(traceback.format_exc())
+            # dispatch through SEH chain
+            from beast.beast.exceptions import dispatch_seh
+            dispatch_seh(uc, em,
+                         except_code          = except_code,
+                         except_address       = ret_addr,
+                         exception_information = exception_information
+                         if exception_information else None)
+
+            return logged_calls, cleanup
+        except Exception as e:
+            print(f"RaiseException EXCEPTION: {e}")
+            print(traceback.format_exc())
 
 
     def RtlQueryProcessHeapInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):

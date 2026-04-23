@@ -35,6 +35,7 @@ import os
 import colorama
 import traceback
 
+
 finalAddress=0
 # from sharemuDeob import *
 
@@ -576,8 +577,26 @@ def hook_code(uc, address, size, user_data):
     global n2
     debug=True
     debug=False
+
+    
+    if exp.cached_security_cookie is None and exp.eh4cookieaddr is not None:
+        print("cached cookie: ", exp.cached_security_cookie)
+        print("addr:", exp.eh4cookieaddr)
+        if exp.eh4cookieaddr != 0:
+            try:
+                if em.arch == 32:
+                    data = uc.mem_read(exp.eh4cookieaddr, 4)
+                    exp.cached_security_cookie = struct.unpack("<I", data)[0]
+                    print("Security Cookie Value:", hex(exp.cached_security_cookie))
+            except Exception as e:
+                print("[SEH] Failed to read security cookie:", e)
+    
+
     if address == exp.SEH_RETURN_ADDR:
         exp.continue_seh(uc, em)
+        return
+    elif address == exp.UNWIND_RETURN_ADDR:
+        exp.continue_unwind(uc, em)
         return
 
     # showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
