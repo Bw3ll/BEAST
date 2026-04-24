@@ -1,6 +1,8 @@
 import ctypes
 from ctypes import LittleEndianStructure, sizeof
 from struct import pack, unpack
+from datetime import datetime, timedelta, timezone
+from random import randint
 from time import gmtime, localtime, time_ns
 from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
 from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
@@ -4266,6 +4268,97 @@ class SystemKernelDebuggerInformation:
         KernelDebuggerEnabled : BOOL
         KernelDebuggerNotPresent : BOOL
 
+class SystemCodeIntegrityInformation:
+    length : ULONG
+    codeIntegrityOptions : ULONG
+
+class SystemProcessInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        nextEntryOffset : ULONG
+        numberOfThreads : ULONG
+        readTransferCount : LARGE_INTEGER
+        spareLi1 : LARGE_INTEGER
+        workingSetPrivateSize : LARGE_INTEGER
+        writeTransferCount : LARGE_INTEGER
+        spareLi2 : LARGE_INTEGER
+        hardFaultCount : ULONG
+        numberOfThreadsHighWatermark : ULONG
+        otherTransferCount : LARGE_INTEGER
+        spareLi3 : LARGE_INTEGER
+        cycleTime : ULONGLONG
+        createTime : LARGE_INTEGER
+        userTime : LARGE_INTEGER
+        kernelTime : LARGE_INTEGER
+        imageName : UNICODE_STRING32
+        basePriority : LONG
+        uniqueProcessId: PVOID_32BIT
+        inheritedFromUniqueProcessId : PVOID_32BIT
+        readOperationCount : ULONG
+        spareUl1 : ULONG
+        handleCount : ULONG
+        writeOperationCount : ULONG
+        spareUl2 : ULONG
+        sessionId : ULONG
+        otherOperationCount : ULONG
+        spareUl3 : ULONG
+        uniqueProcessKey : ULONG_PTR_32BIT
+        peakVirtualSize : ULONG_PTR_32BIT
+        virtualSize : ULONG_PTR_32BIT
+        pageFaultCount : ULONG
+        peakWorkingSetSize : ULONG_PTR_32BIT
+        workingSetSize : ULONG_PTR_32BIT
+        quotaPeakPagedPoolUsage : ULONG_PTR_32BIT
+        quotaPagedPoolUsage : ULONG_PTR_32BIT
+        quotaPeakNonPagedPoolUsage : ULONG_PTR_32BIT
+        quotaNonPagedPoolUsage : ULONG_PTR_32BIT
+        pagefileUsage : ULONG_PTR_32BIT
+        peakPagefileUsage : ULONG_PTR_32BIT
+        privatePageCount : ULONG_PTR_32BIT
+        readOperationCountLI : LARGE_INTEGER
+        writeOperationCountLI : LARGE_INTEGER
+        otherOperationCountLI : LARGE_INTEGER
+        readTransferCountLI : LARGE_INTEGER
+        writeTransferCountLI : LARGE_INTEGER
+        otherTransferCountLI : LARGE_INTEGER
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        nextEntryOffset : ULONG
+        numberOfThreads : ULONG
+        spareLi1 : LARGE_INTEGER
+        workingSetPrivateSize : LARGE_INTEGER
+        spareLi2 : LARGE_INTEGER
+        hardFaultCount : ULONG
+        # CONTINUE
+
+class SystemTimeOfDayInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        bootTime : LARGE_INTEGER
+        currentTime : LARGE_INTEGER
+        timeZoneBias : LARGE_INTEGER
+        timeZoneId : ULONG
+        reserved : ULONG
+        bootTimeBias : ULONGLONG
+        sleepTimeBias : ULONGLONG
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        bootTime : LARGE_INTEGER
+        currentTime : LARGE_INTEGER
+        timeZoneBias : LARGE_INTEGER
+        timeZoneId : ULONG
+        reserved : ULONG
+        bootTimeBias : ULONGLONG
+        sleepTimeBias : ULONGLONG
+
+
+def datetime_to_filetime(dt):
+    # This function takes time formatted like the output of datetime.now(timezone.utc) and makes it Windows filetime
+    # Windows epoch starts Jan 1, 1601.
+    # Python epoch is Jan 1, 1970.
+    # The difference is 11,644,473,600 seconds.
+    EPOCH_AS_FILETIME = 116444736000000000
+    HUNDRED_NS_INTERVALS = 10000000
+
+    return int(dt.timestamp() * HUNDRED_NS_INTERVALS) + EPOCH_AS_FILETIME
+
 def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, systemClass: int, em: EMU, ):
     if systemClass == 0: # Querying for SystemBasicInformation
         if em.arch == 32:
@@ -4315,7 +4408,7 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
             uc.mem_write(address, pack('<Q', basicInfo.numberOfProcessors))
         return returnLength
 
-    if systemClass == 0x23:
+    if systemClass == 0x23:     # Querying for SystemKernelDebuggerInformation
         if em.arch == 32:
             debuggerInfo = SystemKernelDebuggerInformation.ARCH32
             debuggerInfo.KernelDebuggerEnabled = 0
@@ -4330,7 +4423,73 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
             uc.mem_write(address, pack('<Q', debuggerInfo.KernelDebuggerEnabled))
         return returnLength
 
+    if systemClass == 0x67:     # Querying for SystemCodeIntegrityInformation
+        codeIntegrity = SystemCodeIntegrityInformation
+        codeIntegrity.length = 8
+        codeIntegrity.codeIntegrityOptions = 0x02
+        returnLength = 0x08
+        if systemInfoLength <= returnLength:
+            uc.mem_write(address, pack('<L', codeIntegrity.codeIntegrityOptions))
+            uc.mem_write(address, pack('<L', codeIntegrity.length))
+        return returnLength
 
+    if systemClass == 0x03:     # Querying for SYSTEM_TIMEOFDAY_INFORMATION
+        if em.arch == 32:
+            timeOfDayInfo = SystemTimeOfDayInformation.ARCH32
+            timeOfDayInfo.reserved = 0
+            # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
+            current_utc = datetime.now(timezone.utc)
+            # Set boot time to a random amount of time ago, up to a day ago
+            #boot_utc = current_utc - timedelta(hours=7, minutes=12, seconds=22)
+            boot_utc = current_utc - timedelta(hours=randint(0, 23), minutes=randint(0, 59), seconds=randint(0,59))
+
+
+            timeOfDayInfo.bootTime.QuadPart = datetime_to_filetime(boot_utc)
+            timeOfDayInfo.currentTime.QuadPart = datetime_to_filetime(current_utc)
+
+            # TimeZoneBias: 300 minutes for CDT (UTC-5)
+            # 300 * 60 seconds * 10,000,000 intervals
+            timeOfDayInfo.timeZoneBias.QuadPart = 300 * 60 * 10_000_000
+            timeOfDayInfo.timeZoneId = 2 # Daylight savings
+            timeOfDayInfo.sleepTimeBias = 12 * 60 * 10_000_000  # 12 * 60 seconds * 10,000,000 intervals
+
+            returnLength = 0x30
+            if systemInfoLength <= returnLength:
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.sleepTimeBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTimeBias))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.reserved))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.timeZoneId))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.timeZoneBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.currentTime))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
+            return returnLength
+
+        if em.arch == 64:
+            timeOfDayInfo = SystemTimeOfDayInformation.ARCH64
+            # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
+            current_utc = datetime.now(timezone.utc)
+            # Set boot time to a random amount of time ago, up to a day ago
+            boot_utc = current_utc - timedelta(hours=randint(0, 23), minutes=randint(0, 59), seconds=randint(0,59))
+
+            timeOfDayInfo.bootTime.QuadPart = datetime_to_filetime(boot_utc)
+            timeOfDayInfo.currentTime.QuadPart = datetime_to_filetime(current_utc)
+
+            # TimeZoneBias: 300 minutes for CDT (UTC-5)
+            # 300 * 60 seconds * 10,000,000 intervals
+            timeOfDayInfo.timeZoneBias.QuadPart = 300 * 60 * 10_000_000
+            timeOfDayInfo.timeZoneId = 2  # Daylight savings
+            timeOfDayInfo.sleepTimeBias = 12 * 60 * 10_000_000  # 12 * 60 seconds * 10,000,000 intervals
+
+            returnLength = 0x30
+            if systemInfoLength <= returnLength:
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.sleepTimeBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTimeBias))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.reserved))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.timeZoneId))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.timeZoneBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.currentTime))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
+            return returnLength
     return 0
 
 class DevModeA:
