@@ -4359,6 +4359,34 @@ def datetime_to_filetime(dt):
 
     return int(dt.timestamp() * HUNDRED_NS_INTERVALS) + EPOCH_AS_FILETIME
 
+class SystemBigPoolEntry:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        virtualAddress : PVOID_32BIT
+        sizeInBytes : SIZE_T_32BIT
+        tag : CHAR * 4
+        nonPaged : BOOL
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        virtualAddress : PVOID_64BIT
+        sizeInBytes : SIZE_T_64BIT
+        tag : CHAR * 4
+        nonPaged : BOOL
+
+class SystemBigPoolInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        count : ULONG
+        allocatedInfo : SystemBigPoolEntry
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        count : ULONG
+        allocatedInfo : SystemBigPoolEntry
+
+        def __init__(self):
+            self.count = 0
+            self.allocatedInfo = []
+        def addEntry(self, virtualAddress, sizeInBytes, tag, nonPaged):
+            self.count += 1
+            self.allocatedInfo = []
+
+
 def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, systemClass: int, em: EMU, ):
     if systemClass == 0: # Querying for SystemBasicInformation
         if em.arch == 32:
@@ -4366,14 +4394,14 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
             basicInfo.reserved = 0                          # Always 0
             basicInfo.timerResolution = 156250              # ~15.625ms
             basicInfo.pageSize = 0x1000                     # 4KB pages
-            basicInfo.numberOfPhysicalPages = 0x100000      # ~4GB RAM
-            basicInfo.lowestPhysicalPageNumber = 0x0        # Start at page 0
-            basicInfo.highestPhysicalPageNumber = 0xfffff   # Last physical page
-            basicInfo.allocationGranularity = 0x1000        # 4KB allocation granularity
-            basicInfo.minimumUserModeAddress = 0x10000      # 64KB minimum user address
-            basicInfo.maximumUserModeAddress = 0x7ffeffff   # ~2GB user-mode ceiling
-            basicInfo.activeProcessorsAffinityMask = 0x0F   # 4 active processors
-            basicInfo.numberOfProcessors = 4                # 4 processors
+            basicInfo.numberOfPhysicalPages = 0x3FD000      # Sim ~16GB RAM with 4,194,304 pages, but some should be hardware reserved, so report 4,182,016 pages
+            basicInfo.lowestPhysicalPageNumber = 0x1        # Start at page 1
+            basicInfo.highestPhysicalPageNumber = basicInfo.numberOfPhysicalPages   # Last physical page
+            basicInfo.allocationGranularity = 0x10000       # 64KB allocation granularity
+            basicInfo.minimumUserModeAddress = 0x0000000000010000      # 64KB minimum user address
+            basicInfo.maximumUserModeAddress = 0x00007FFFFFFEFFFF   # ~2GB user-mode ceiling
+            basicInfo.activeProcessorsAffinityMask = 0xFF   # 8 active processors
+            basicInfo.numberOfProcessors = 8                # 8 processors
             # Entire structure should be 0x2C (44) bytes on 32-bit Windows
             returnLength = 0x2C
 
@@ -4382,15 +4410,16 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
             basicInfo.reserved = 0  # Always 0
             basicInfo.timerResolution = 156250  # ~15.625ms
             basicInfo.pageSize = 0x1000  # 4KB pages
-            basicInfo.numberOfPhysicalPages = 0x100000  # ~4GB RAM
-            basicInfo.lowestPhysicalPageNumber = 0x0  # Start at page 0
-            basicInfo.highestPhysicalPageNumber = 0xfffff  # Last physical page
-            basicInfo.allocationGranularity = 0x1000  # 4KB allocation granularity
-            basicInfo.minimumUserModeAddress = 0x10000  # 64KB minimum user address
-            basicInfo.maximumUserModeAddress = 0x7ffeffff  # ~2GB user-mode ceiling
-            basicInfo.activeProcessorsAffinityMask = 0x0F  # 4 active processors
-            basicInfo.numberOfProcessors = 4  # 4 processors
-            # Entire structure should be 0x2C (44) bytes on 32-bit Windows
+            # Check sim_values.py for defaults for these
+            basicInfo.numberOfPhysicalPages = 0x3FD000      # Sim ~16GB RAM with 4,194,304 pages, but some should be hardware reserved, so report 4,182,016 pages
+            basicInfo.lowestPhysicalPageNumber = 0x1        # Start at page 1
+            basicInfo.highestPhysicalPageNumber = basicInfo.numberOfPhysicalPages   # Last physical page
+            basicInfo.allocationGranularity = 0x10000       # 64KB allocation granularity
+            basicInfo.minimumUserModeAddress = 0x0000000000010000      # 64KB minimum user address
+            basicInfo.maximumUserModeAddress = 0x00007FFFFFFEFFFF   # ~2GB user-mode ceiling
+            basicInfo.activeProcessorsAffinityMask = 0xFF   # 8 active processors
+            basicInfo.numberOfProcessors = 8                # 8 processors
+            # Entire structure should be 0x2C (44) bytes on 64-bit Windows
             returnLength = 0x2C     # Ensure that 64 bit version is the same length
 
         if systemInfoLength <= returnLength:
@@ -4441,6 +4470,7 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
             current_utc = datetime.now(timezone.utc)
             # Set boot time to a random amount of time ago, up to a day ago
             #boot_utc = current_utc - timedelta(hours=7, minutes=12, seconds=22)
+            # can check emu.py for internal emulated clock info
             boot_utc = current_utc - timedelta(hours=randint(0, 23), minutes=randint(0, 59), seconds=randint(0,59))
 
 
@@ -4490,6 +4520,11 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
                 uc.mem_write(address, pack('<Q', timeOfDayInfo.currentTime))
                 uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
             return returnLength
+
+        if systemClass == 0x42:     # Querying for SystemBigPool
+            if em.arch == 32:
+                bigPoolInfo = SystemBigPoolInformation.ARCH32
+
     return 0
 
 class DevModeA:
