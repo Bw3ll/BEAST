@@ -709,13 +709,21 @@ def getJmpFlag(mnemonic):
         return "sf"
     elif re.match("^(ja)|(jnbe)", mnemonic, re.M|re.I):
         return "cz"
+    elif re.match("^(jecxz)|(jcxz)", mnemonic, re.M|re.I):
+        return "cxz"
+    elif re.match("^(loop)$", mnemonic, re.M|re.I):
+        return "loop"
+    elif re.match("^(loope)|(loopz)", mnemonic, re.M|re.I):
+        return "loopz"
+    elif re.match("^(loopne)|(loopnz)", mnemonic, re.M|re.I):
+        return "loopnz"
     else:
         return ""
 
 
 def controlFlow(uc, mnemonic, op_str):
     # print ("cf", mnemonic, op_str)
-    controlFlow = re.match("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jczz)|(jecxz)|(jmp)|(jns)|(call)|(syscall))", mnemonic, re.M|re.I)
+    controlFlow = re.match("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", mnemonic, re.M|re.I)
 
     which=0
     address = -1
@@ -757,7 +765,9 @@ def controlFlow(uc, mnemonic, op_str):
             callback.v=iter(regs)
             address = int(re.sub('([er][abcdsipx]+|r[8910234]+)', callback, op_str))
             which=2
-        elif re.match('0x[(0-9)|(a-f)]+', op_str):
+        # elif re.match('0x[(0-9)|(a-f)]+', op_str):
+        elif re.match(r"^0x[0-9a-fA-F]+$", op_str):
+
             address = int(op_str, 16)
             which=3
 
@@ -778,9 +788,11 @@ def retEnding(uc, mnemonic):
     else:
         return False
 
-def boolFollowJump(jmpFlag, jmpType, eflags):
+def boolFollowJump(jmpFlag, jmpType, eflags, uc=None):
+    # from unicorn import reg_read
+
     # print ("boolFollowJump jmpFlag", jmpFlag, "jmpType", jmpType )
-    
+    myEcx=uc.reg_read(UC_X86_REG_ECX)
     # ZF Flag
     if jmpFlag == "zf":
         zf = getBit(eflags, 6)
@@ -840,9 +852,9 @@ def boolFollowJump(jmpFlag, jmpType, eflags):
 
         else:
             if jmpType == 'jb' or jmpType == 'jnae' or jmpType == 'jc':
-                return True
+                return False # was True
             else:
-                return False
+                return True # was False
 
     elif jmpFlag == "of":
         of = getBit(eflags, 11)
@@ -891,16 +903,65 @@ def boolFollowJump(jmpFlag, jmpType, eflags):
         zf = getBit(eflags, 6)
 
         if cf == 0 and zf == 0:
-            if jmpType == 'ja' and jmpType == 'jnbe':
+            if jmpType == 'ja' or jmpType == 'jnbe':
                 return False
             else:
                 return True
         else:
-            if jmpType == 'ja' and jmpType == 'jnbe':
+            if jmpType == 'ja' or jmpType == 'jnbe':
                 return True
             else:
                 return False
+    elif jmpFlag == "cxz":
+        if uc is None:
+            return True
 
+        if jmpType == "jecxz":
+            if  myEcx == 0:
+                return False
+            else:
+                return True
+
+        elif jmpType == "jcxz":
+            if (myEcx & 0xFFFF) == 0:
+                return False
+            else:
+                return True
+
+    elif jmpFlag == "loop":
+        if uc is None:
+            return True
+
+        ecxVal = (myEcx - 1) & 0xFFFFFFFF
+        if ecxVal != 0:
+            return False
+        else:
+            return True
+
+    elif jmpFlag == "loopz":
+        if uc is None:
+            return True
+
+        ecxVal = (myEcx - 1) & 0xFFFFFFFF
+        zf = getBit(eflags, 6)
+
+        if ecxVal != 0 and zf == 1:
+            return False
+        else:
+            return True
+
+    elif jmpFlag == "loopnz":
+        if uc is None:
+            return True
+
+        ecxVal = (myEcx - 1) & 0xFFFFFFFF
+        zf = getBit(eflags, 6)
+
+        if ecxVal != 0 and zf == 0:
+            return False
+        else:
+            return True
+    return True
 def bprint(*args):
     brDebugging2=False
     if brDebugging2:

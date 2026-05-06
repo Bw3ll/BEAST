@@ -72,7 +72,10 @@ class EMU():        #### see EMU note below
         self.arch = 32
         self.debug = False
         self.breakOutOfLoops = True
-        self.maxLoop = 50000  # to break out of loops
+        self.maxLoop = 10000  # to break out of loops
+        self.useBreakOutLifetimeLimit = True
+        self.breakLoopLifetimeLimit = 10000
+        self.maxMultiplier =4
         self.entryOffset = 0
         self.codeCoverage = True
         self.beginCoverage = False
@@ -80,6 +83,7 @@ class EMU():        #### see EMU note below
         self.timeless_debugging_stack = False
         self.winVersion = "Windows 10"
         self.winSP = "2004"
+
         ############### NOTE: This is not the class any more - the actual EMU class is now in helper/emu.py - this is left here as a placeholder for anyone that needs to add or modify this and is confused.
 
 
@@ -255,9 +259,13 @@ logged_dlls = []
 paramValues = []
 network_activity = {}
 jmpInstructs = {}
+JmpInstructLast = {}
+jmpInstructsLifetime ={}
 address_range = []
 
 traversedAdds = set()
+traversedAddsDict = {}
+
 traversedAddsTotalSize = 0 
 
 coverageAdds = set()
@@ -359,7 +367,101 @@ def calculateAddressesSkipCCC():
                 skipForCoverage.add(address)
                 address=address+1
 
-def breakLoop(uc, jmpFlag, jmpType, op_str, addr, size):
+def breakLoop(uc, jmpFlag, jmpType, op_str, addr, size, jumpAddr=-1, maxBkLim=None,Lifetime=False):
+    print (gre,"breakLoop",yel, jmpType,cya, hex(addr), res)
+    try:    
+        global maps
+        eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+        jmpLoc = addr + size
+        takeJump = False
+
+        # Figure out what the jump would do right now
+        if jmpType == "jmp":
+            # print (mag,"jmp",res, cya,hex(addr),res)
+            takeJump = True
+
+        elif jmpType == "jecxz":
+            # print (mag,"jmp",res)
+            takeJump = (uc.reg_read(UC_X86_REG_ECX) == 0)
+
+        elif jmpType == "jcxz":
+            # print (mag,"jcxz",res)
+            takeJump = ((uc.reg_read(UC_X86_REG_ECX) & 0xFFFF) == 0)
+
+        elif jmpType == "loop":
+            # print (mag,"loop",res)
+            ecxVal = (uc.reg_read(UC_X86_REG_ECX) - 1) & 0xFFFFFFFF
+            takeJump = (ecxVal != 0)
+
+        elif jmpType == "loope" or jmpType == "loopz":
+            # print (mag,"loope",res)
+            ecxVal = (uc.reg_read(UC_X86_REG_ECX) - 1) & 0xFFFFFFFF
+            zf = getBit(eflags, 6)
+            takeJump = (ecxVal != 0 and zf == 1)
+
+        elif jmpType == "loopne" or jmpType == "loopnz":
+            # print (mag,"loopne",res)
+            ecxVal = (uc.reg_read(UC_X86_REG_ECX) - 1) & 0xFFFFFFFF
+            zf = getBit(eflags, 6)
+            takeJump = (ecxVal != 0 and zf == 0)
+
+        elif jmpFlag != "":
+            # print (mag,"elif jmpFlag != "":",yel, jmpFlag,red, jmpType, res)
+            # boolFollowJump() in your code really means "fall through?"
+            takeJump = (boolFollowJump(jmpFlag, jmpType, eflags,uc) == False)
+
+        # break out by forcing the OPPOSITE of the current behavior
+        if takeJump:
+            # was going to jump -> force fall-through
+            jmpLoc = addr + size
+        else:
+            # was going to fall through -> force the jump target
+            if jumpAddr != -1 and maps.containsAddr(jumpAddr):
+                jmpLoc = jumpAddr
+            else:
+                # fallback to old parsing style, but validate against maps instead of "0x12"
+                tryLoc = -1
+
+                try:
+                    tryLoc = int(op_str, 16)
+                except:
+                    try:
+                        if "0x" in op_str:
+                            print (yel,"SIGNED",gre)
+                            tryLoc = addr + signedNegHexTo(op_str)
+                        else:
+                            tryLoc = addr + int(op_str)
+                    except:
+                        try:
+                            tryLoc = addr + int(op_str, 16)
+                        except:
+                            tryLoc = -1
+
+                if tryLoc != -1:# and maps.containsAddr(tryLoc):
+                    jmpLoc = tryLoc
+                else:
+                    jmpLoc = addr + size
+
+        uc.reg_write(UC_X86_REG_EIP, jmpLoc)
+        if not Lifetime:
+            print(cya + "\t[*] " + res2 + "Breaking out of a loop at " + gre + hex(addr) + res2 +
+                  " - going to " + red + hex(jmpLoc) + res2 + ". Reached " + hex(maxBkLim)+".")
+            print (blu,"jmpType",res,jmpType, blu,"address",res,hex(addr),gre, "jumpAddr",res, hex(jumpAddr))
+            if verbose:
+                outFile.write("***** Breaking out of a loop at " + hex(addr) + " - going to " + hex(jmpLoc) + ".Reached " + hex(maxBkLim)+".\n")
+        else:
+            print(cya + "\t[*] " + res2 + "Breaking out of a loop at " + gre + hex(addr) + yel +
+                  "(lifetime limit) " +res+"- going to " + red + hex(jmpLoc) + res2 + ". Reached " + hex(maxBkLim)+".")
+            print (blu,"jmpType",res,jmpType, blu,"address",res,hex(addr),gre, "jumpAddr",res, hex(jumpAddr))
+            if verbose:
+                outFile.write("***** Breaking out of a loop at " + hex(addr) + "(lifetime limit) - going to " + hex(jmpLoc) + ".Reached " + hex(maxBkLim)+".\n")
+            
+
+    except Exception as e:
+        print (e, traceback.format_exc())
+
+
+def breakLoopOld(uc, jmpFlag, jmpType, op_str, addr, size):
     eflags = uc.reg_read(UC_X86_REG_EFLAGS)
     # print ("eflags", eflags)
     jmpLoc=0
@@ -457,6 +559,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None):
                 funcName2="Zw" + funcName[2:]
             elif funcName.startswith("Zw"):
                 funcName2="Nt" + funcName[2:]
+            # print ("we are trying", funcName2)
             funcInfo, cleanBytes = getattr(WinAPI, funcName2)(uc, eip, esp, st.liveExportDict, addr, em)
             logCall(funcName2, funcInfo)
         except:
@@ -497,21 +600,6 @@ bAddWriteThrice=set()
 
 bReadListTuple=[]
 bWriteListTuple=[]
-
-
-
-def hook_mem_access2(uc, address, size, user_data):
-    global stackFile
-    stackFile.write( "[ mem_access2: bad " + hex(address) +"] ")
-    # print( "[ mem_access2: bad " + hex(address) +"] ")
-
-
-def hook_mem_access3(uc, access, address, size, value=0, user_data=None):
-    # print ("access", access, "address", hex(address), "size", size)
-
-    global stackFile
-    stackFile.write( "[ mem_access2: bad " + hex(address) +"] ")
-
 
 def hook_mem_access(uc, access, address, size, value, user_data):
     # print ("hook mem access!!!!!!!!!!!!!")
@@ -574,7 +662,9 @@ def hook_code(uc, address, size, user_data):
     global stopProcess
     global stopProcessCC
     global traversedAdds
+    global traversedAddsDict
     global traversedAddsTotalSize
+
     global coverage_objects
     global em
     global bad_instruct_count
@@ -582,6 +672,7 @@ def hook_code(uc, address, size, user_data):
     global finalAddress
     global showInstructions
     global n2
+
     debug=True
     debug=False
 
@@ -645,7 +736,7 @@ def hook_code(uc, address, size, user_data):
         if em.showCCDebugInfo:
             print (red+"\t[!] Forced stop"+res)
 
-    em.maxCounter=4000000
+    em.maxCounter=400000
     programCounter += 1
     em.programCounter+=1
     #Alex Wood working on this
@@ -757,6 +848,7 @@ def hook_code(uc, address, size, user_data):
 
     jumpAddr = controlFlow(uc, mnemonic, op_str)
 
+    #THIS WILL NEED TO BE CHANGED LATER FOR PE FILES
     if (jumpAddr < CODE_ADDR or jumpAddr > MOD_HIGH) and jumpAddr != -1:
         for add in address_range:
             rangeLow = add[0]
@@ -769,17 +861,49 @@ def hook_code(uc, address, size, user_data):
 
     # If jmp instruction, increment jmp counter to track for infinite loop and track in code coverage
     jmpFlag = getJmpFlag(mnemonic)
-    if jmpFlag != "":
-        if address not in jmpInstructs:
-            jmpInstructs[address] = 1
-        else:
-            jmpInstructs[address] += 1
+    # if jmpFlag != "":
+        # if address not in jmpInstructs:            #old way
+        #     jmpInstructs[address] = 1
+        # else:
+        #     jmpInstructs[address] += 1
 
-        if jmpInstructs[address] >= em.maxLoop and em.breakOutOfLoops:
-            breakLoop(uc, jmpFlag, mnemonic, op_str, address, len(shells))
-            jmpInstructs[address] = 0
+        # if jmpInstructs[address] >= em.maxLoop and em.breakOutOfLoops:
+        #     breakLoop(uc, jmpFlag, mnemonic, op_str, address, len(shells))
+        #     jmpInstructs[address] = 0
 
         # track for code coverage
+        
+    if jmpFlag != "" or mnemonic == "jmp" or mnemonic == "jecxz" or mnemonic == "jcxz" or mnemonic == "loop" or mnemonic == "loope" or mnemonic == "loopz" or mnemonic == "loopne" or mnemonic == "loopnz":
+        # em.maxLoop = 30
+        if em.breakOutOfLoops:
+            if address not in jmpInstructs:
+                jmpInstructs[address] = 1
+            else:
+                jmpInstructs[address] += 1
+            
+            if jmpInstructs[address] >= em.maxLoop:
+                breakLoop(uc, jmpFlag, mnemonic, op_str, address, size, jumpAddr, jmpInstructs[address])
+                jmpInstructs[address] = 0
+            # if em.useBreakOutLifetimeLimit:
+            #     if address in JmpInstructLast:
+            #         if programCounter - JmpInstructLast[address] >= em.breakLoopLifetimeLimit:
+            #             print ("RESETTING lifetime limit")
+            #             jmpInstructsLifetime[address] = 0
+            #             jmpInstructs[address] = 1
+            #     if address not in jmpInstructsLifetime:
+            #         jmpInstructsLifetime[address] = 1
+            #     else:
+            #         jmpInstructsLifetime[address] += 1
+
+            #     JmpInstructLast[address] = programCounter
+
+            #     if jmpInstructsLifetime[address] >= (em.maxLoop * em.maxMultiplier):
+            #         breakLoop(uc, jmpFlag, mnemonic, op_str, address, size, jumpAddr, jmpInstructsLifetime[address], True)
+            #         jmpInstructs[address] = 0
+            # else:
+            #     if address in jmpInstructs:
+            #         jmpInstructs[address] = 0
+        ###Code Coverage stuff
         if address not in traversedAdds and em.codeCoverage == True:
             # cvg = Coverage(uc, address)
             # coverage_num += 1
@@ -853,8 +977,11 @@ def hook_code(uc, address, size, user_data):
             # print ("before traversedAddsTotalSize\t",traversedAddsTotalSize)
             
             traversedAdds.add(address)
+            # print ("traversedAdds",traversedAdds)
             if size < 15:
                 traversedAddsTotalSize=traversedAddsTotalSize+size
+                traversedAddsDict[address]=size
+
             # print ("\tafter traversedAddsTotalSize\t",traversedAddsTotalSize)
         if address in coverageAdds:
             for i, obj in enumerate(coverage_objects):
@@ -1047,6 +1174,8 @@ def findDict(funcAddress, funcName, dll=None,debug=False):
             entry = st.liveExportDict.get(funcAddress)
             dllName = entry["dllName"]
             dll = dllName[0:-4]
+            print ("dll check", dll, dllName)
+            input()
         paramVals = []
 
         dict4 = tryDictLocate('dict4', dll)
@@ -1425,9 +1554,11 @@ def test_i386(mode, code):
             cs = Cs(CS_ARCH_X86, CS_MODE_64)
             allocateWinStructs64(mu, mods)
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
-        mu.hook_add(UC_HOOK_MEM_READ,  hook_mem_access)
-        mu.hook_add(UC_HOOK_CODE,      hook_code)
-        mu.hook_add(UC_HOOK_INTR,      exp.hook_interrupt, user_data=em)
+        mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
+        mu.hook_add(UC_HOOK_CODE, hook_code)
+
+        # mu.hook_add(UC_ERR_FETCH_UNMAPPED, hook_mem_access2)
+
         if len(coverage_objects) > 0:
             startLoc = coverage_objects[0].address
             coverage_objects[0].dump_saved_info(mu)
@@ -1486,8 +1617,8 @@ def test_i386(mode, code):
     findArtifacts()
     return mu
 
-def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
-    print("test_i386PE", hex(ourEntryPoint))
+def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint):
+    print ("test_i386PE", hex(ourEntryPoint))
     global artifacts2
     global outFile
     global stackFile
@@ -1495,11 +1626,11 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
     global codeLen
     global address_range
     global finalAddress
-    global em
-    arch = 0
-    mu = Uc(UC_ARCH_X86, mode)                         
-    startLoc = CODE_ADDR + em.entryOffset
+    arch=0
+    mu = Uc(UC_ARCH_X86, mode)
 
+    startLoc=CODE_ADDR + em.entryOffset    
+    
     try:
         codeLen = len(code)
         try:
@@ -1525,9 +1656,11 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
             cs = Cs(CS_ARCH_X86, CS_MODE_64)
             allocateWinStructs64(mu, mods)
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
-        mu.hook_add(UC_HOOK_MEM_READ,  hook_mem_access)
-        mu.hook_add(UC_HOOK_CODE,      hook_code)
-        mu.hook_add(UC_HOOK_INTR,      exp.hook_interrupt, user_data=em)
+        mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
+        mu.hook_add(UC_HOOK_CODE, hook_code)
+
+        # mu.hook_add(UC_ERR_FETCH_UNMAPPED, hook_mem_access2)
+
         if len(coverage_objects) > 0:
             startLoc = coverage_objects[0].address
             coverage_objects[0].dump_saved_info(mu)
@@ -1538,88 +1671,36 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
         print(e)
         print(traceback.format_exc())
 
-    disasmInteractive(mu, ourEntryPoint, False, 30, 100)
+    # disasmChunk(mu, ourEntryPoint, 30, False)
+    
 
-    # ── emulation loop with SEH restart support ───────────────────────────────
-    currentStart = ourEntryPoint
-    while True:
-        try:
-            if em.seh_prev_pc != 0:
-                currentStart = em.seh_prev_pc
-                em.seh_prev_pc = 0
-                readable = bytes(mu.mem_read(eip,8))
-                print(readable)
-                mu.emu_start(currentStart, CODE_ADDR + len(code))
-                print(f"[SEH] resuming emulation from 0x{currentStart:x}")
-                continue
-            mu.emu_start(currentStart, CODE_ADDR + len(code))
-            break  # completed normally
-        except UcError as e:
-            if e.errno == UC_ERR_EXCEPTION:
-                eip = mu.reg_read(UC_X86_REG_EIP)
-                print(f"[SEH] UC_ERR_EXCEPTION at 0x{eip:x} - attempting dispatch")
-                try:
-                    instr = bytes(mu.mem_read(eip, 1))
-                except:
-                    instr = b''
+    disasmInteractive(mu, ourEntryPoint, False,30,100)
+    # exit()
+    try:
+        # Start the emulation
+        # mu.emu_start(startLoc, (CODE_ADDR + em.entryOffset) + len(code))
 
-                if instr == b'\xcc':        # INT3
-                    except_code = exp.STATUS_BREAKPOINT
-                elif instr == b'\xf4':      # HLT
-                    print(f"[SEH] HLT at 0x{eip:x} - stopping")
-                    break
-                else:
-                    except_code = exp.STATUS_ILLEGAL_INSTRUCTION
+        #CHANGE IF YOU WANT TO START SOMEWHERE ELSE
+        print (hex(ourEntryPoint))
+        # input()
 
-                handled = exp.dispatch_seh(mu, em,
-                                           except_code    = except_code,
-                                           except_address = eip)
-                if handled:
-                    currentStart = mu.reg_read(UC_X86_REG_EIP)
-                    print(f"[SEH] restarting from 0x{currentStart:x}")
-                    continue
-                else:
-                    print(f"[SEH] unhandled exception at 0x{eip:x} - stopping")
-                    break
-            else:
-                print("Emulation error: ", e)
-                print("Last address:", hex(finalAddress))
-                print(traceback.format_exc())
-                break
+        mu.emu_start(ourEntryPoint, ourEntryPoint+ 0x10000)
+
+        # fake_start=0x00401000
+        # fake_end=0x00401053
+
+        # mu.emu_start(ourEntryPoint, fake_end)
+
+        # mu.release_handle(True)
+
+    except Exception as e:
+        print("Emulation error: ", e)
+        print ("Last address:", hex(finalAddress))
+        print(traceback.format_exc())
+        # createStackOutput(arch)
 
     findArtifacts()
     return mu
-
-# def startEmu(arch, data, vb):
-#     # print ("startEmu arch", arch)
-#     global verbose
-#     verbose = vb
-#
-#     fRaw.giveSize(data)
-#
-#     if arch == 32:
-#         em.arch=32
-#     elif arch == 64:
-#         em.arch=64
-#
-#     while True:
-#         if em.arch == 32:
-#             test_i386(UC_MODE_32, data)
-#         elif em.arch == 64:
-#             test_i386(UC_MODE_64, data)
-#
-#         if len(coverage_objects) <= 0 or em.codeCoverage == False:
-#             break
-#
-#     print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
-#     print(cya + "\t[*]" + res2 + " Emulation complete")
-#
-#     fRaw.merge2()
-#     fRaw.completed()
-#     fRaw.findAPIs()
-# #
-#     outFile.close()
-#     stackFile.close()
 
 def showTravAdds():
     print ("TraversedAdds at restart:")
@@ -1675,28 +1756,885 @@ def restartEmu(mu, mode, code):
         print(traceback.format_exc())
 
 n2=None
+
+def printUncoveredRanges(missingRanges):
+    if not missingRanges:
+        print("No uncovered ranges.")
+        return
+
+    totalMissing = 0
+    for start, end, size in missingRanges:
+        totalMissing += size
+
+    print("\n========== UNCOVERED MAIN IMAGE RANGES ==========")
+    print(f"Total Ranges : {len(missingRanges)}")
+    print(f"Total Bytes  : {totalMissing} (0x{totalMissing:X})")
+    print("--------------------------------------------------")
+
+    for start, end, size in missingRanges:
+        print(
+            f"0x{start:08X} - 0x{end:08X} "
+            f"| size: {size:6d} (0x{size:X})"
+        )
+
+    print("==================================================\n")
+
+def calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges):
+    print("calcCoverage")
+    global traversedAdds
+    global traversedAddsDict
+    global bAddRead
+    global bAddWrite
+    global maps
+    global peDict
+
+    try:
+        execCovered = set()
+        dataCovered = set()
+        execSectionBytes = set()
+
+        main = peDict.get("main")
+        if not main:
+            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+        mainBase = int(getattr(main, "emBase", 0) or 0)
+        if not mainBase:
+            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+        mainMap = maps.getByBase(mainBase)
+        if mainMap:
+            imageStart = int(mainMap["base"])
+            imageEnd = int(mainMap["end"])
+        else:
+            imageStart = mainBase
+            try:
+                imageEnd = mainBase + int(main.pe.OPTIONAL_HEADER.SizeOfImage or 0)
+            except Exception:
+                imageEnd = mainBase
+
+        # Build the universe of bytes that belong to executable sections only
+        for sec in main.sections:
+            # if not sec.get("is_executable", False):
+                # continue
+
+            startAddr = mainBase + int(sec.get("rva", 0) or 0)
+            if not maps.perms.isExecutable(startAddr):
+                continue
+            secSize = max(int(sec.get("vsize", 0) or 0), int(sec.get("raw_size", 0) or 0))
+            if secSize <= 0:
+                continue
+
+            endAddr = startAddr + secSize
+
+            if startAddr < imageStart:
+                startAddr = imageStart
+            if endAddr > imageEnd:
+                endAddr = imageEnd
+
+            address = startAddr
+            while address < endAddr:
+                execSectionBytes.add(address)
+                address += 1
+
+        # 1) Executed bytes actually traversed anywhere in the main image
+        #    (even if they are in non-executable sections)
+        for address in traversedAdds:
+            size = traversedAddsDict.get(address, 1)
+            if not isinstance(size, int) or size <= 0:
+                continue
+
+            if size > 15:
+                size = 15
+
+            i = 0
+            while i < size:
+                byteAddr = address + i
+                if maps.isInMainImageHash(byteAddr):
+                    execCovered.add(byteAddr)
+                i += 1
+
+        # Coverage universe:
+        # executable-section bytes + actually executed bytes outside those sections
+        totalConsideredBytesSet = execSectionBytes | execCovered
+        totalConsideredBytes = len(totalConsideredBytesSet)
+
+        if totalConsideredBytes <= 0:
+            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+        # 2) Data bytes from mem reads/writes:
+        #    only consider them if they are inside executable sections
+        #    and not already executed
+        for address in bAddRead:
+            if address in execSectionBytes:
+                if address not in execCovered:
+                    dataCovered.add(address)
+
+        for address in bAddWrite:
+            if address in execSectionBytes:
+                if address not in execCovered:
+                    dataCovered.add(address)
+
+        totalCovered = execCovered | dataCovered
+
+        # 3) Zero-padding bytes:
+        #    only consider them if they are inside executable sections
+        #    and not already executed / already counted
+        for startAddr, endAddr, runLen in (zeroRanges or []):
+            if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                continue
+            if endAddr < startAddr:
+                continue
+
+            address = startAddr
+            while address <= endAddr:
+                if address in execSectionBytes:
+                    if address not in execCovered and address not in totalCovered:
+                        dataCovered.add(address)
+                        totalCovered.add(address)
+                address += 1
+
+        # 4) Int3-padding bytes
+        for startAddr, endAddr, runLen in (int3Ranges or []):
+            if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                continue
+            if endAddr < startAddr:
+                continue
+
+            address = startAddr
+            while address <= endAddr:
+                if address in execSectionBytes:
+                    if address not in execCovered and address not in totalCovered:
+                        dataCovered.add(address)
+                        totalCovered.add(address)
+                address += 1
+
+        # 5) NOP / multi-NOP padding bytes
+        for startAddr, endAddr, runLen in (nopRanges or []):
+            if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                continue
+            if endAddr < startAddr:
+                continue
+
+            address = startAddr
+            while address <= endAddr:
+                if address in execSectionBytes:
+                    if address not in execCovered and address not in totalCovered:
+                        dataCovered.add(address)
+                        totalCovered.add(address)
+                address += 1
+
+        # 6) UD2 bytes
+        for startAddr, endAddr, runLen in (ud2Ranges or []):
+            if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                continue
+            if endAddr < startAddr:
+                continue
+
+            address = startAddr
+            while address <= endAddr:
+                if address in execSectionBytes:
+                    if address not in execCovered and address not in totalCovered:
+                        dataCovered.add(address)
+                        totalCovered.add(address)
+                address += 1
+
+        # 7) Trap-style bytes (F4 / F1)
+        for startAddr, endAddr, runLen in (trapRanges or []):
+            if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                continue
+            if endAddr < startAddr:
+                continue
+
+            address = startAddr
+            while address <= endAddr:
+                if address in execSectionBytes:
+                    if address not in execCovered and address not in totalCovered:
+                        dataCovered.add(address)
+                        totalCovered.add(address)
+                address += 1
+
+        execBytes = len(execCovered)
+        dataBytes = len(dataCovered)
+        totalBytes = len(totalCovered)
+
+        pctExec = (execBytes * 100.0) / totalConsideredBytes
+        pctData = (dataBytes * 100.0) / totalConsideredBytes
+        pctTotal = (totalBytes * 100.0) / totalConsideredBytes
+
+        print("totalConsideredBytes:", totalConsideredBytes)
+        print("execSectionBytes:", len(execSectionBytes))
+        print("execBytes:", execBytes)
+        print("dataBytes:", dataBytes)
+        print("totalBytes:", totalBytes)
+        print("pctExec:", pctExec)
+        print("pctData:", pctData)
+        print("pctTotal:", pctTotal)
+
+        return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered
+
+    except Exception as e:
+        print(e)
+        print(traceback.format_exc())
+        return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+def calcCoverageOLD4(zeroRanges, int3Ranges):
+    print("calcCoverage")
+    global traversedAdds
+    global traversedAddsDict
+    global bAddRead
+    global bAddWrite
+    global maps
+    global peDict
+
+    try:
+        execCovered = set()
+        dataCovered = set()
+        execSectionBytes = set()
+
+        main = peDict.get("main")
+        if not main:
+            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+        mainBase = int(getattr(main, "emBase", 0) or 0)
+        if not mainBase:
+            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+        mainMap = maps.getByBase(mainBase)
+        if mainMap:
+            imageStart = int(mainMap["base"])
+            imageEnd = int(mainMap["end"])
+        else:
+            imageStart = mainBase
+            try:
+                imageEnd = mainBase + int(main.pe.OPTIONAL_HEADER.SizeOfImage or 0)
+            except Exception:
+                imageEnd = mainBase
+
+        # Build the universe of bytes that belong to executable sections only
+        for sec in main.sections:
+            # if not sec.get("is_executable", False):
+            #     continue
+
+            startAddr = mainBase + int(sec.get("rva", 0) or 0)
+            if not maps.perms.isExecutable(startAddr):
+                continue
+            secSize = max(int(sec.get("vsize", 0) or 0), int(sec.get("raw_size", 0) or 0))
+            if secSize <= 0:
+                continue
+
+            endAddr = startAddr + secSize
+
+            if startAddr < imageStart:
+                startAddr = imageStart
+            if endAddr > imageEnd:
+                endAddr = imageEnd
+
+            address = startAddr
+            while address < endAddr:
+                execSectionBytes.add(address)
+                address += 1
+
+        totalExecutableBytes = len(execSectionBytes)
+        if totalExecutableBytes <= 0:
+            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+        # 1) Executable bytes actually traversed, but only inside executable sections
+        for address in traversedAdds:
+            size = traversedAddsDict.get(address, 1)
+            if not isinstance(size, int) or size <= 0:
+                continue
+
+            if size > 15:
+                size = 15
+
+            i = 0
+            while i < size:
+                byteAddr = address + i
+                if byteAddr in execSectionBytes:
+                    execCovered.add(byteAddr)
+                i += 1
+
+        # 2) Data bytes from mem reads/writes, but only if they are inside executable sections
+        #    and not already executed
+        for address in bAddRead:
+            if address in execSectionBytes:
+                if address not in traversedAdds and address not in execCovered:
+                    dataCovered.add(address)
+
+        for address in bAddWrite:
+            if address in execSectionBytes:
+                if address not in traversedAdds and address not in execCovered:
+                    dataCovered.add(address)
+
+        totalCovered = execCovered | dataCovered
+
+        # 3) Zero-padding bytes inside executable sections:
+        #    if already exec/data, keep that classification
+        #    if neither, classify as data
+        for startAddr, endAddr, runLen in zeroRanges:
+            if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                continue
+            if endAddr < startAddr:
+                continue
+
+            address = startAddr
+            while address <= endAddr:
+                if address in execSectionBytes:
+                    if address not in traversedAdds and address not in totalCovered:
+                        dataCovered.add(address)
+                        totalCovered.add(address)
+                address += 1
+
+        # 4) Int3-padding bytes inside executable sections:
+        #    if already exec/data, keep that classification
+        #    if neither, classify as data
+        for startAddr, endAddr, runLen in int3Ranges:
+            if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                continue
+            if endAddr < startAddr:
+                continue
+
+            address = startAddr
+            while address <= endAddr:
+                if address in execSectionBytes:
+                    if address not in traversedAdds and address not in totalCovered:
+                        dataCovered.add(address)
+                        totalCovered.add(address)
+                address += 1
+
+        execBytes = len(execCovered)
+        dataBytes = len(dataCovered)
+        totalBytes = len(totalCovered)
+
+        pctExec = (execBytes * 100.0) / totalExecutableBytes
+        pctData = (dataBytes * 100.0) / totalExecutableBytes
+        pctTotal = (totalBytes * 100.0) / totalExecutableBytes
+
+        print("totalExecutableBytes:", totalExecutableBytes)
+        print("execBytes:", execBytes)
+        print("dataBytes:", dataBytes)
+        print("totalBytes:", totalBytes)
+        print("pctExec:", pctExec)
+        print("pctData:", pctData)
+        print("pctTotal:", pctTotal)
+
+        return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered
+
+    except Exception as e:
+        print(e)
+        print(traceback.format_exc())
+        return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+def calcCoverageOLD3(zeroRanges, int3Ranges):
+    print("calcCoverage")
+    global traversedAdds
+    global traversedAddsDict
+    global bAddRead
+    global bAddWrite
+    global codeLen
+    global maps
+
+    try:
+        if not isinstance(codeLen, int) or codeLen <= 0:
+            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+        execCovered = set()
+        dataCovered = set()
+
+        # 1) Executable bytes in the main image only
+        for address in traversedAdds:
+            if not maps.isInMainImageHash(address):
+                continue
+
+            size = traversedAddsDict.get(address, 1)
+            if not isinstance(size, int) or size <= 0:
+                continue
+
+            if size > 15:
+                size = 15
+
+            i = 0
+            while i < size:
+                byteAddr = address + i
+                if maps.isInMainImageHash(byteAddr):
+                    execCovered.add(byteAddr)
+                i += 1
+
+        # 2) Data bytes from mem reads/writes in the main image only,
+        #    and not already executed
+        for address in bAddRead:
+            if maps.isInMainImageHash(address):
+                if address not in traversedAdds and address not in execCovered:
+                    dataCovered.add(address)
+
+        for address in bAddWrite:
+            if maps.isInMainImageHash(address):
+                if address not in traversedAdds and address not in execCovered:
+                    dataCovered.add(address)
+
+        totalCovered = execCovered | dataCovered
+
+        # 3) Zero-padding bytes:
+        #    if already exec/data, keep that classification
+        #    if neither, classify as data
+        for startAddr, endAddr, runLen in zeroRanges:
+            if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                continue
+            if endAddr < startAddr:
+                continue
+
+            address = startAddr
+            while address <= endAddr:
+                if maps.isInMainImageHash(address):
+                    if address not in traversedAdds and address not in totalCovered:
+                        dataCovered.add(address)
+                        totalCovered.add(address)
+                address += 1
+
+        # 4) Int3-padding bytes:
+        #    if already exec/data, keep that classification
+        #    if neither, classify as data
+        for startAddr, endAddr, runLen in int3Ranges:
+            if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                continue
+            if endAddr < startAddr:
+                continue
+
+            address = startAddr
+            while address <= endAddr:
+                if maps.isInMainImageHash(address):
+                    if address not in traversedAdds and address not in totalCovered:
+                        dataCovered.add(address)
+                        totalCovered.add(address)
+                address += 1
+
+        execBytes = len(execCovered)
+        dataBytes = len(dataCovered)
+        totalBytes = len(totalCovered)
+
+        pctExec = (execBytes * 100.0) / codeLen
+        pctData = (dataBytes * 100.0) / codeLen
+        pctTotal = (totalBytes * 100.0) / codeLen
+
+        return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered
+
+    except Exception as e:
+        print(e)
+        print(traceback.format_exc())
+        return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+def calcCoverageOLD2(zeroRanges=None):
+    print("calcCoverage")
+    global traversedAdds
+    global traversedAddsDict
+    global bAddRead
+    global bAddWrite
+    global codeLen
+    global maps
+
+    try:
+        if not isinstance(codeLen, int) or codeLen <= 0:
+            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+        execCovered = set()
+        dataCovered = set()
+
+        # 1) Executable bytes in the main image only
+        for address in traversedAdds:
+            if not maps.isInMainImageHash(address):
+                continue
+
+            size = traversedAddsDict.get(address, 1)
+            if not isinstance(size, int) or size <= 0:
+                continue
+
+            if size > 15:
+                size = 15
+
+            i = 0
+            while i < size:
+                byteAddr = address + i
+                if maps.isInMainImageHash(byteAddr):
+                    execCovered.add(byteAddr)
+                i += 1
+
+        # 2) Data bytes from mem reads/writes in the main image only,
+        #    and not already executed
+        for address in bAddRead:
+            if maps.isInMainImageHash(address):
+                if address not in traversedAdds and address not in execCovered:
+                    dataCovered.add(address)
+
+        for address in bAddWrite:
+            if maps.isInMainImageHash(address):
+                if address not in traversedAdds and address not in execCovered:
+                    dataCovered.add(address)
+
+        totalCovered = execCovered | dataCovered
+
+        # 3) Zero-padding bytes:
+        #    if already exec/data, keep that classification
+        #    if neither, classify as data
+        if zeroRanges:
+            for startAddr, endAddr, runLen in zeroRanges:
+                if not isinstance(startAddr, int) or not isinstance(endAddr, int):
+                    continue
+                if endAddr < startAddr:
+                    continue
+
+                address = startAddr
+                while address <= endAddr:
+                    if maps.isInMainImageHash(address):
+                        if address not in traversedAdds and address not in totalCovered:
+                            dataCovered.add(address)
+                            totalCovered.add(address)
+                    address += 1
+
+        execBytes = len(execCovered)
+        dataBytes = len(dataCovered)
+        totalBytes = len(totalCovered)
+
+        pctExec = (execBytes * 100.0) / codeLen
+        pctData = (dataBytes * 100.0) / codeLen
+        pctTotal = (totalBytes * 100.0) / codeLen
+
+        return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered
+
+    except Exception as e:
+        print(e)
+        print(traceback.format_exc())
+        return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+
+def calcCoverageOLD():
+    print("calcCoverage")
+    global traversedAdds
+    global traversedAddsDict
+    global bAddRead
+    global bAddWrite
+    global codeLen
+    global maps
+
+    try:
+        if not isinstance(codeLen, int) or codeLen <= 0:
+            return 0, 0, 0, 0.0, 0.0, 0.0
+
+        execCovered = set()
+        dataCovered = set()
+
+        # 1) Executable bytes in the main image only
+        for address in traversedAdds:
+            if not maps.isInMainImageHash(address):
+                continue
+
+            size = traversedAddsDict.get(address, 1)
+            if not isinstance(size, int) or size <= 0:
+                continue
+
+            if size > 15:
+                size = 15
+
+            i = 0
+            while i < size:
+                byteAddr = address + i
+                if maps.isInMainImageHash(byteAddr):
+                    execCovered.add(byteAddr)
+                i += 1
+
+        # 2) Data bytes in the main image only, and not already executed
+        for address in bAddRead:
+            if maps.isInMainImageHash(address):
+                if address not in traversedAdds and address not in execCovered:
+                    dataCovered.add(address)
+
+        for address in bAddWrite:
+            if maps.isInMainImageHash(address):
+                if address not in traversedAdds and address not in execCovered:
+                    dataCovered.add(address)
+
+        # 3) Union of executable + data
+        totalCovered = execCovered | dataCovered
+
+        execBytes = len(execCovered)
+        dataBytes = len(dataCovered)
+        totalBytes = len(totalCovered)
+
+        pctExec = (execBytes * 100.0) / codeLen
+        pctData = (dataBytes * 100.0) / codeLen
+        pctTotal = (totalBytes * 100.0) / codeLen
+
+        # return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal
+        return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered
+    except Exception as e:
+        print(e)
+        print(traceback.format_exc())
+        return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(),set()
+
+_NOP_PADDING_PATTERNS = (
+    b"\x66\x0F\x1F\x84\x00\x00\x00\x00\x00",
+    b"\x0F\x1F\x84\x00\x00\x00\x00\x00",
+    b"\x0F\x1F\x80\x00\x00\x00\x00",
+    b"\x66\x0F\x1F\x44\x00\x00",
+    b"\x0F\x1F\x44\x00\x00",
+    b"\x0F\x1F\x40\x00",
+    b"\x0F\x1F\x00",
+    b"\x66\x90",
+    b"\x90",
+)
+
+def countOtherPaddingRuns(buf: bytes, baseAddress: int = 0, minNopLen: int = 2, minUd2Len: int = 2, minTrapLen: int = 2):
+    baseAddress = int(baseAddress)
+
+    if isinstance(buf, memoryview):
+        buf = buf.tobytes()
+    elif isinstance(buf, bytearray):
+        buf = bytes(buf)
+
+    totalNopBytes = 0
+    nopRanges = []
+
+    totalUd2Bytes = 0
+    ud2Ranges = []
+
+    totalTrapBytes = 0
+    trapRanges = []
+
+    n = len(buf)
+
+    # 1) NOP / multi-byte NOP padding
+    i = 0
+    while i < n:
+        start = i
+        matchedAny = False
+
+        while i < n:
+            matchLen = 0
+
+            for pat in _NOP_PADDING_PATTERNS:
+                if buf.startswith(pat, i):
+                    matchLen = len(pat)
+                    break
+
+            if matchLen == 0:
+                break
+
+            matchedAny = True
+            i += matchLen
+
+        if matchedAny:
+            runLen = i - start
+            if runLen >= minNopLen:
+                startAddr = baseAddress + start
+                endAddr = baseAddress + i - 1
+                nopRanges.append((startAddr, endAddr, runLen))
+                totalNopBytes += runLen
+        else:
+            i += 1
+
+    # 2) UD2 runs (0F 0B)
+    i = 0
+    while i < (n - 1):
+        if buf[i:i+2] == b"\x0F\x0B":
+            start = i
+            i += 2
+
+            while i < (n - 1) and buf[i:i+2] == b"\x0F\x0B":
+                i += 2
+
+            runLen = i - start
+            if runLen >= minUd2Len:
+                startAddr = baseAddress + start
+                endAddr = baseAddress + i - 1
+                ud2Ranges.append((startAddr, endAddr, runLen))
+                totalUd2Bytes += runLen
+        else:
+            i += 1
+
+    # 3) F4 / F1 runs
+    i = 0
+    while i < n:
+        if buf[i] == 0xF4 or buf[i] == 0xF1:
+            start = i
+            i += 1
+
+            while i < n and (buf[i] == 0xF4 or buf[i] == 0xF1):
+                i += 1
+
+            runLen = i - start
+            if runLen >= minTrapLen:
+                startAddr = baseAddress + start
+                endAddr = baseAddress + i - 1
+                trapRanges.append((startAddr, endAddr, runLen))
+                totalTrapBytes += runLen
+        else:
+            i += 1
+
+    return totalNopBytes, nopRanges, totalUd2Bytes, ud2Ranges, totalTrapBytes, trapRanges
+
+def getUncoveredMainImageRanges(totalCovered):
+    global maps
+    global peDict
+
+    try:
+        main = peDict.get("main")
+        if not main:
+            return []
+
+        emBase = int(getattr(main, "emBase", 0) or 0)
+        if not emBase:
+            return []
+
+        e = maps.getByBase(emBase)
+        if not e:
+            return []
+
+        execRanges = []
+
+        for sec in main.sections:
+            # if not sec.get("is_executable", False):
+                # continue
+
+            start = emBase + int(sec.get("rva", 0) or 0)
+            if not maps.perms.isExecutable(start):
+                continue
+            size = max(int(sec.get("vsize", 0) or 0), int(sec.get("raw_size", 0) or 0))
+            end = start + size
+
+            if start < int(e["base"]):
+                start = int(e["base"])
+            if end > int(e["end"]):
+                end = int(e["end"])
+
+            if start < end:
+                execRanges.append((start, end))
+
+        if not execRanges:
+            return []
+
+        execRanges.sort()
+
+        mergedExecRanges = []
+        curStart, curEnd = execRanges[0]
+
+        i = 1
+        while i < len(execRanges):
+            start, end = execRanges[i]
+
+            if start <= curEnd:
+                if end > curEnd:
+                    curEnd = end
+            else:
+                mergedExecRanges.append((curStart, curEnd))
+                curStart, curEnd = start, end
+
+            i += 1
+
+        mergedExecRanges.append((curStart, curEnd))
+
+        missingRanges = []
+
+        for start, end in mergedExecRanges:
+            inGap = False
+            gapStart = 0
+
+            address = start
+            while address < end:
+                if address not in totalCovered:
+                    if not inGap:
+                        inGap = True
+                        gapStart = address
+                else:
+                    if inGap:
+                        gapEnd = address - 1
+                        missingRanges.append((gapStart, gapEnd, (gapEnd - gapStart) + 1))
+                        inGap = False
+                address += 1
+
+            if inGap:
+                gapEnd = end - 1
+                missingRanges.append((gapStart, gapEnd, (gapEnd - gapStart) + 1))
+
+        return missingRanges
+
+    except Exception as e:
+        print(e)
+        print(traceback.format_exc())
+        return []
+
+def getUncoveredMainImageRangesOld(totalCovered):
+    global maps
+    global peDict
+
+    try:
+        main = peDict.get("main")
+        emBase = int(getattr(main, "emBase", 0))
+        VirtualAdd = int(getattr(main, "VirtualAdd", 0))
+
+        e = maps.getByBase(emBase)
+
+
+        start = int(e["base"] + VirtualAdd)
+        end = int(e["end"])  # exclusive
+
+        missingRanges = []
+
+        inGap = False
+        gapStart = 0
+
+        address = start
+        while address < end:
+            if address not in totalCovered:
+                if not inGap:
+                    inGap = True
+                    gapStart = address
+            else:
+                if inGap:
+                    gapEnd = address - 1
+                    missingRanges.append(
+                        (gapStart, gapEnd, (gapEnd - gapStart) + 1)
+                    )
+                    inGap = False
+            address += 1
+
+        if inGap:
+            gapEnd = end - 1
+            missingRanges.append(
+                (gapStart, gapEnd, (gapEnd - gapStart) + 1)
+            )
+
+        return missingRanges
+
+    except Exception as e:
+        print(e)
+        print(traceback.format_exc())
+        return []
+    
+def printBytesWithOffsets(buf: bytes, baseAddress: int = 0, maxBytes: int = 100):
+    baseAddress = int(baseAddress)
+
+    if isinstance(buf, memoryview):
+        buf = buf.tobytes()
+    elif isinstance(buf, bytearray):
+        buf = bytes(buf)
+
+    limit = len(buf)
+    if maxBytes < limit:
+        limit = maxBytes
+
+    i = 0
+    while i < limit:
+        relOffset = i
+        absAddr = baseAddress + i
+        byteVal = buf[i]
+        print(f"{relOffset:08X}  0x{absAddr:08X}  {byteVal:02X}")
+        i += 1
+
 def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
+    global traversedAdds
+    global traversedAddsTotalSize
+    global traversedAddsDict
+
     print ("startEmuPE")
-
-    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=1)
-    print ("totalPaddingZeros", totalPaddingZeros)
-
-    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=2)
-    print ("totalPaddingZeros", totalPaddingZeros)
-
-    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=3)
-    print ("totalPaddingZeros", totalPaddingZeros)
-
-    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=4)
-    print ("totalPaddingZeros", totalPaddingZeros)
-
-    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=5)
-    print ("totalPaddingZeros", totalPaddingZeros)
-
-
-
-    print ("totalPaddingZeros", totalPaddingZeros)
-    # exit()
+   
     fRaw.giveSize(data)
 
     global verbose
@@ -1708,8 +2646,40 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
     programCounter=0
     verbose = vb
     calculateAddressesSkipCCC()
-    
+
+
+    main = peDict.get("main")
+    imageBase = int(getattr(main, "emBase", 0))
+    VirtualAdd = int(getattr(main, "VirtualAdd", 0))
+
+    totalNopBytes, nopRanges, totalUd2Bytes, ud2Ranges, totalTrapBytes, trapRanges = countOtherPaddingRuns(data, imageBase+VirtualAdd)
+    print (totalNopBytes)
+    print (totalUd2Bytes)
+    print (totalTrapBytes)
+    # exit()
+
+    main.showSections()
+    # exit()
+    # totalPaddingZeros, zeroRanges = countZeroBytesInRuns2(data, imageBase,minRunLen=2)
+
+    # totalInt3Bytes, int3Ranges = countInt3BytesInRuns(data, imageBase+VirtualAdd, 2)
+
+    # t=0
+    # print (totalInt3Bytes, len(int3Ranges))
+    # print (cya,"zeroRanges",res)
+    # for x in int3Ranges:
+    #     # print (x)
+    #     a,b,c=x
+
+    #     print (hex(a), hex(b), c)
+        
+    #     t+=1
+    #     if t>20:
+    #         break
+
+    # exit()
     name="api-ms-win-core-synch-l1-2-0"
+
 
     ourEntryPoint=findEmuStart(genPeInfo, peDict)
     if em.arch == 32:
@@ -1720,13 +2690,19 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
         mu2 = test_i386PE(UC_MODE_64, data,fullPath, PE_path,ourEntryPoint)
     # print (red,"done startEmuPE",res)
     runs = 0
+    # exit()
+    # maps.perms.show()
 
+    print(cya + "\n\n\n\n\t[*]" + res2 + "Restarting emulation - CPU counter: " + str(programCounter))
 
     while len(coverage_objects) > 0 and em.codeCoverage == True:
-        print ("em.codeCoverage",em.codeCoverage)
-        print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
-        print ("runs", runs)
+        # break   ######### DELETE when done!!!
+        # print ("em.codeCoverage",em.codeCoverage)
+        # print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
+        # print ("runs", runs)
         showInstructions=True
+        showInstructions=False
+
         if em.arch == 32:
             restartEmu(mu, UC_MODE_32, data)
         elif em.arch == 64:
@@ -1738,78 +2714,140 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
         runs += 1
 
 
+    main = peDict.get("main")
+    imageBase = int(getattr(main, "emBase", 0))
 
-    # 1) Iterate runs without allocating a big list:
-    for start, length in iter_zero_runs(data, min_len=16):
-        print(f"zero run at offset {start:#x}, length={length}")
-
-    # 2) Just lengths:
-    lengths = zero_run_lengths(data, min_len=1)
-    # print ("lengths", lengths)
-    # 3) Stats:
-    stats = zero_run_stats(data, min_len=1)
-    print(stats)
-
-    # 4) Distribution:
-    hist = zero_run_histogram(data, min_len=1)
+    VirtualAdd = int(getattr(main, "VirtualAdd", 0))
+    totalPaddingZeros, zeroRanges = countZeroBytesInRuns2(data, imageBase+VirtualAdd,minRunLen=3)
+    totalInt3Bytes, int3Ranges = countInt3BytesInRuns(data, imageBase+VirtualAdd, 2)
 
 
-    totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=4)
+    if em.codeCoverage:
+        # 1) Iterate runs without allocating a big list:
+        for start, length in iter_zero_runs(data, min_len=16):
+            print(f"zero run at offset {start:#x}, length={length}")
+
+        # 2) Just lengths:
+        lengths = zero_run_lengths(data, min_len=1)
+        # print ("lengths", lengths)
+        # 3) Stats:
+        stats = zero_run_stats(data, min_len=1)
+        print(stats)
+
+        # 4) Distribution:
+        hist = zero_run_histogram(data, min_len=1)
+        print ("hist", hist)
+
+
+        # totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=4)
 
 
 
-    if fRaw.status():
-        findDataBytesEmu(data)   # or a PE-specialized version (see steps below)
+        if fRaw.status():
+            findDataBytesEmu(data)   # or a PE-specialized version (see steps below)
 
-    print ("hist", hist)
+        print ("em.codeCoverage",em.codeCoverage)
 
-    print ("em.codeCoverage",em.codeCoverage)
-
-    print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
-    print(cya + "\t[*]" + res2 + " Emulation complete")
+        print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
+        print(cya + "\t[*]" + res2 + " Emulation complete")
 
 
-    print ("traversedAdds", len(traversedAdds))
-    print ("data", len(data))
-    print (len(traversedAdds)/len(data))
-   
-    print ("traversedAddsTotalSize", traversedAddsTotalSize)
+        # print ("traversedAdds", len(traversedAdds))
+        # print ("data", len(data))
+        # print (len(traversedAdds)/len(data))
+        # w=0
+       
+        print ("traversedAddsTotalSize", traversedAddsTotalSize)
 
-    print ("true % ", len(traversedAdds))
-    print (len(data))
-    
-    print (traversedAddsTotalSize/len(data))
-    print ("with totalPaddingZeros",(traversedAddsTotalSize+totalPaddingZeros)/len(data))
+        print ("true % ", len(traversedAdds))
+        print (len(data))
+        
+        print (traversedAddsTotalSize/len(data))
+        print ("with totalPaddingZeros",(traversedAddsTotalSize+totalPaddingZeros)/len(data))
+
+        print ("bAddWrite", len(bAddWrite))
+        print ("bAddRead", len(bAddRead))
+        # w=0
+        # for x in bAddRead:
+        #     if w >= 10:
+        #         print ("breaking")
+        #         break
+        #     print ("bAddRead", x)
+        #     w+=1
+        fRaw.merge2()
+        fRaw.completed()
+        fRaw.findAPIs()
+
+        try:
+            print ("fRaw.status()",fRaw.status())
+            # don't seem to be getting any of these - I don't think this works for PE file - may want to revisit in the future.
+            print(1,len(fRaw.bytesInst))
+            t=0
+            t2=0
+            for x in fRaw.bytesInst:
+
+                if x == None:
+                    if sBy.bytesType[t2]==False:
+                        print (t2,"\t", sBy.bytesType[t2])
+                if x != None:
+                    if x!="INST":
+                        print (x,"\t",fRaw.startEnd[t2])
+                        if t>200:
+                            break
+                        t=t+1
+                t2=t2+1
+            print ("done")
+        except Exception as e:
+            print (e, traceback.format_exc())
 
 
-    fRaw.merge2()
-    fRaw.completed()
-    fRaw.findAPIs()
 
-    print ("fRaw.status()",fRaw.status())
-
-    print(1,len(fRaw.bytesInst))
-    t=0
-    t2=0
-    for x in fRaw.bytesInst:
-
-        if x == None:
-            if sBy.bytesType[t2]==False:
-                print (t2,"\t", sBy.bytesType[t2])
-        if x != None:
-            if x!="INST":
-                print (x,"\t",fRaw.startEnd[t2])
-                if t>200:
-                    break
-                t=t+1
-        t2=t2+1
-    print ("done")
-    input()
-    # outFile.close()
-
-    # stackFile.close()
+        execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered = calcCoverage(zeroRanges, int3Ranges,nopRanges, ud2Ranges, trapRanges)
+        print("execBytes:", execBytes)
+        print("dataBytes:", dataBytes)
+        print("totalBytes:", totalBytes)
+        print("pctExec:", pctExec)
+        print("pctData:", pctData)
+        print("pctTotal:", pctTotal)
 
 
+        missingRanges = getUncoveredMainImageRanges(totalCovered)
+        printUncoveredRanges(missingRanges)
+
+        t=0
+
+        print (red,"zeroRanges",res, len(zeroRanges))
+        for x in zeroRanges:
+            # print (x)
+            a,b,c=x
+
+            print (hex(a), hex(b), c)
+            
+            t+=1
+            if t>30:
+                break
+
+        print (red,"missing ranges",res, len(missingRanges))
+        t=0
+        print (len(missingRanges))
+        for x in missingRanges:
+            # print (x)
+            a,b,c=x
+            print (t,hex(a), hex(b), c)
+            t+=1
+            if t>40:
+                # exit()
+                break
+        # input()
+        # outFile.close()
+
+        # stackFile.close()
+
+       
+        # printBytesWithOffsets(data, imageBase+VirtualAdd)
+        # disasmInteractive(mu, imageBase, False,30,100)
+
+    # exit()
 def startEmu(data, vb):
     global verbose
     global programCounter
@@ -1922,13 +2960,100 @@ def zero_run_histogram(buf: bytes, *, min_len: int = 1) -> dict[int, int]:
 import re
 
 
-def countZeroBytesInRuns(buf: bytes, *, minRunLen: int = 4) -> int:
-    if minRunLen < 1:
-        raise ValueError("minRunLen must be >= 1")
+def binaryToStr(binary, mode = None):
+    newop=""
+    
+
+    try:
+        if mode ==None or mode ==1:
+            for v in binary:
+                newop += "\\x"+"{0:02x}".format(v) #   e.g \\xab\\xac\\xad\\xae
+            return newop
+        elif mode==2:
+            for v in binary:
+                newop += "{0:02x}".format(v)        #   e.g abacadae
+                # print ("newop",newop)
+            return newop
+        elif mode==3:
+            for v in binary:
+                newop += "{0:02x} ".format(v)   #   e.g ab ac ad ae
+                # print ("newop",newop)
+                
+
+
+            return newop
+    except Exception as e:
+        print ("*Not valid format")
+        print(e)
+
+def countZeroBytesInRuns2(buf: bytes, baseAddress: int = 0, minRunLen: int = 4):
+    
+    baseAddress = int(baseAddress)
+
+    if isinstance(buf, memoryview):
+        buf = buf.tobytes()
+    elif isinstance(buf, bytearray):
+        buf = bytes(buf)
 
     total = 0
-    for m in _ZERO_RUN_RE.finditer(buf):
-        runLen = m.end() - m.start()
+    zeroRanges = []
+
+    n = len(buf)
+    i = 0
+
+    while i < n:
+        start = buf.find(b"\x00", i)
+        if start == -1:
+            break
+
+        end = start + 1
+        while end < n and buf[end] == 0:
+            end += 1
+
+        runLen = end - start
+
         if runLen >= minRunLen:
+            startAddr = baseAddress + start
+            endAddr = baseAddress + end - 1
+            zeroRanges.append((startAddr, endAddr, runLen))
             total += runLen
-    return total
+
+        i = end
+
+    return total, zeroRanges
+
+def countInt3BytesInRuns(buf: bytes, baseAddress: int = 0, minRunLen: int = 2):
+
+    baseAddress = int(baseAddress)
+
+    if isinstance(buf, memoryview):
+        buf = buf.tobytes()
+    elif isinstance(buf, bytearray):
+        buf = bytes(buf)
+
+    total = 0
+    int3Ranges = []
+
+    n = len(buf)
+    i = 0
+
+    while i < n:
+        start = buf.find(b"\xCC", i)
+        if start == -1:
+            break
+
+        end = start + 1
+        while end < n and buf[end] == 0xCC:
+            end += 1
+
+        runLen = end - start
+
+        if runLen >= minRunLen:
+            startAddr = baseAddress + start
+            endAddr = baseAddress + end - 1
+            int3Ranges.append((startAddr, endAddr, runLen))
+            total += runLen
+
+        i = end
+
+    return total, int3Ranges

@@ -286,7 +286,26 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
 
-    def DebugActiveProcessStop(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+    def DebugActiveProcessStop(uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
+        try:
+            pTypes = ['DWORD']
+            pNames = ['dwProcessId']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            process = getProcessByPid(pVals[0])
+            process.setDebugState(False, -1)
+            retVal = 1
+            retValStr = hex(retVal)
+            logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
+                      'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except:
+            retVal = 0
+            retValStr = hex(retVal) + " (Failed)"
+            logged_calls = ("DebugActiveProcessStop", hex(callAddr), retValStr, 
+                      'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def DebugActiveProcessStopOldcheckAlex(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
         try:
             pTypes = ['DWORD']
             pNames = ['dwProcessId']
@@ -877,43 +896,50 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def VirtualAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPVOID', 'SIZE_T', 'DWORD', 'DWORD']
-        pNames = ['lpAddress', 'dwSize', 'flAllocationType', 'flProtect']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-
-        # Round up to next page (4096)
-        pVals[1] = ((pVals[1] // 4096) + 1) * 4096
-
         try:
-            uc.mem_map(pVals[0], pVals[1])
-            retVal = pVals[0]
-        except:
+            # print ("VirtualAlloc input test")
+            ### need to make VirtualAlloc test
+            pTypes = ['LPVOID', 'SIZE_T', 'DWORD', 'DWORD']
+            pNames = ['lpAddress', 'dwSize', 'flAllocationType', 'flProtect']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            allocBaseInt=pVals[0]
+            allocSizeInt=pVals[1]
+            protectInt=pVals[3]
+
+            # Round up to next page (4096)
+            pVals[1] = ((pVals[1] // 4096) + 1) * 4096
+
             try:
-                allocLoc = emuSimVals.availMem
-                uc.mem_map(allocLoc, pVals[1])
-                emuSimVals.availMem += pVals[1]
-                retVal = allocLoc
+                uc.mem_map(pVals[0], pVals[1])
+                retVal = pVals[0]
             except:
-                retVal = 0xbadd0000
-                pass
+                try:
+                    allocLoc = emuSimVals.availMem
+                    uc.mem_map(allocLoc, pVals[1])
+                    emuSimVals.availMem += pVals[1]
+                    retVal = allocLoc
+                except:
+                    retVal = 0xbadd0000
+                    pass
 
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Memmory)
-        pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.flProtect)
+            pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Memmory)
+            pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.flProtect)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
-
-        
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("VirtualAlloc", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
+            regWriteEax(uc,em,retVal)
+            maps.perms.addRegion("kernel32", allocBaseInt, allocSizeInt, protectInt, label="VirtualAlloc", kind="alloc", source="VirtualAlloc")
+            logged_calls = ("VirtualAlloc", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
 
     def VirtualAllocEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'LPVOID', 'SIZE_T', 'DWORD', 'DWORD']
         pNames = ['hProcess', 'lpAddress', 'dwSize', 'flAllocationType', 'flProtect']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        allocBaseInt=pVals[1]
+        allocSizeInt=pVals[2]
+        protectInt=pVals[4]
 
         # Round up to next page (4096)
         pVals[2] = ((pVals[2] // 4096) + 1) * 4096
@@ -939,6 +965,9 @@ class CustomWinAPIs():
         regWriteEax(uc,em,retVal)
         
         logged_calls = ("VirtualAllocEx", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+
+        maps.perms.addRegion("kernel32", allocBaseInt, allocSizeInt, protectInt, label="VirtualAllocEx", kind="alloc", source="VirtualAllocEx")
+
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def ExitProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -1178,16 +1207,16 @@ class CustomWinAPIs():
         pTypes = ['LPVOID', 'SIZE_T', 'DWORD', 'PDWORD']
         pNames = ['lpAddress', 'dwSize', 'flNewProtect', 'lpflOldProtect']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        newProtectInt = pVals[2]
+        baseAddress =pVals[0]
+        regionSize = pVals[1]
 
         pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Memmory)
-
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-
-        
         retVal = 0x1
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
-
+        maps.perms.protectRange(baseAddress, regionSize, newProtectInt,source="VirtualProtect")
         logged_calls = ("VirtualProtect", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -1196,7 +1225,11 @@ class CustomWinAPIs():
         pTypes = ['HANDLE', 'LPVOID', 'SIZE_T', 'DWORD', 'PDWORD']
         pNames = ['hProcess', 'lpAddress', 'dwSize', 'flNewProtect', 'lpflOldProtect']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        
 
+        newProtectInt = pVals[3]
+        baseAddress =pVals[1]
+        regionSize = pVals[2]
         pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.Memmory)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
@@ -1204,7 +1237,7 @@ class CustomWinAPIs():
         retVal = 0x1
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
-
+        maps.perms.protectRange(baseAddress, regionSize, newProtectInt,source="VirtualProtectEx")        
         logged_calls = ("VirtualProtectEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -15690,6 +15723,11 @@ class CustomWinAPIs():
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtAllocateVirtualMemory)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
+    def NtProtectVirtualMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtProtectVirtualMemory)
+
+        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+
     def NtWriteVirtualMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWriteVirtualMemory)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
@@ -15990,13 +16028,13 @@ class CustomWinSysCalls():
     def NtAllocateVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'PVOID', 'ULONG_PTR', 'PSIZE_T', 'ULONG', 'ULONG']
         pNames = ['ProcessHandle', '*BaseAddress', 'ZeroBits', 'RegionSize', 'AllocationType', 'Protect']
+        print ("NtAllocateVirtualMemory")
+        # input()
         pVals = self.makeArgVals(uc, em, esp, len(pTypes)) 
-        
-
         # Get pointer values
         allocLoc = getPointerVal(uc, pVals[1])
         size = getPointerVal(uc, pVals[3])
-
+        protectInt=pVals[5]
         # Round up to next page (4096)
         size = ((size // 4096) + 1) * 4096
 
@@ -16021,6 +16059,8 @@ class CustomWinSysCalls():
                 print("NtAllocateVirtualMemory Function Failed")
                 retVal = 0xbadd0000
                 regWriteEax(uc,em,retVal)
+        maps.perms.addRegion("ntdll", allocLoc, size, protectInt, label="NtAllocateVirtualMemory", kind="alloc", source="NtAllocateVirtualMemory")
+
 
         pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.Memmory)
         pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.flProtect)
@@ -16029,7 +16069,64 @@ class CustomWinSysCalls():
 
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
         regWriteEax(uc,em,retVal)
+
         logged_calls = ["NtAllocateVirtualMemory", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+
+        return logged_calls
+
+    def NtProtectVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        pTypes = ['HANDLE', 'PVOID', 'PSIZE_T', 'ULONG', 'PULONG']
+        pNames = ['ProcessHandle', '*BaseAddress', 'RegionSize', 'NewProtection', '*OldProtection']
+        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+        
+        processHandle = pVals[0]
+        baseAddressPtr = pVals[1]
+        regionSizePtr = pVals[2]
+        newProtectInt = pVals[3]
+        oldProtectPtr = pVals[4]
+
+        baseAddress = getPointerVal(uc, baseAddressPtr)
+        regionSize = getPointerVal(uc, regionSizePtr)
+
+        try:
+            oldProtectInt = maps.perms.getProtect(baseAddress)
+        except:
+            oldProtectInt=0
+        # keep Unicorn memory RWX; only update logical permission metadata
+        if regionSize > 0:
+            maps.perms.protectRange(baseAddress, regionSize, newProtectInt,source="NtProtectVirtualMemory")
+
+        # Windows rounds this to pages; write back aligned values
+        alignedBase = int(baseAddress) & ~0xFFF
+        alignedEnd = (int(baseAddress) + int(regionSize) + 0xFFF) & ~0xFFF
+        alignedSize = alignedEnd - alignedBase
+
+        retVal = 0x0  # STATUS_SUCCESS
+        regWriteEax(uc, em, retVal)
+
+        try:
+            if baseAddressPtr:
+                writePtrVal(uc, baseAddressPtr, alignedBase, em)
+        except Exception:
+            pass
+
+        try:
+            if regionSizePtr:
+                writePtrVal(uc, regionSizePtr, alignedSize, em)
+        except Exception:
+            pass
+
+        try:
+            if oldProtectPtr:
+                uc.mem_write(int(oldProtectPtr), pack("<I", int(oldProtectInt)))
+        except Exception:
+            pass
+
+        pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.flProtect)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
+
+        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+        logged_calls = ["NtProtectVirtualMemory", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
 
         return logged_calls
 
