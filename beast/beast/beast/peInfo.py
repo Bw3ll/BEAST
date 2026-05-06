@@ -111,6 +111,7 @@ class PEInfo:
 				self.sections_by_name[nm] = sec_dict
 		except Exception:
 			pass
+	
 	def showSections(self):
 		"""Print all section information stored in this PEInfo object."""
 
@@ -119,17 +120,29 @@ class PEInfo:
 			return
 
 		print(f"\n=== {self.peName} ===")
-		print(f"ImageBase: 0x{self.imageBase:04x}")
-		print(f"EmBase:	0x{getattr(self, 'emBase', 0):04x}")
+		print(f"ImageBase: 0x{self.imageBase:08X}")
+		print(f"EmBase:	0x{getattr(self, 'emBase', 0):08X}")
+		print(f"EntryPoint RVA: 0x{getattr(self, 'entryPoint', 0):08X}")
+		print(f"Primary Section: {getattr(self, 'sectionName', '')}")
 		print(f"Number of sections: {len(self.sections)}\n")
 
-		header = f"{'Name':<10} {'RVA':>10} {'VA':>12} {'VirtSize':>10} " \
-				 f"{'RawSize':>10} {'PtrRaw':>10} {'MD5':>14}"
+		header = (
+			f"{'P':<2} "
+			f"{'Name':<12} "
+			f"{'Perm':<4} "
+			f"{'RVA':>10} "
+			f"{'VA':>12} "
+			f"{'VirtSize':>10} "
+			f"{'RawSize':>10} "
+			f"{'PtrRaw':>10} "
+			f"{'MD5':>14}"
+		)
 		print(header)
 		print("-" * len(header))
 
 		for sec in self.sections:
 			name   = sec.get("name", "")
+			perm   = sec.get("perm", "---")
 			rva	= sec.get("rva", 0)
 			va	 = sec.get("va", 0)
 			vsize  = sec.get("vsize", 0)
@@ -137,8 +150,21 @@ class PEInfo:
 			ptrraw = sec.get("raw_ptr", 0)
 			data   = sec.get("data", b"")
 			md5	= hashlib.md5(data).hexdigest()[:12] if data else "-"
-			print(f"{name:<10} 0x{rva:04x} 0x{va:010X} "
-				  f"{vsize:10d} {rawsz:10d} 0x{ptrraw:04x} {md5:>14}")
+
+			isPrimary = (name == self.sectionName and rva == self.VirtualAdd)
+			marker = "*" if isPrimary else ""
+
+			print(
+				f"{marker:<2} "
+				f"{name:<12} "
+				f"{perm:<4} "
+				f"0x{rva:08X} "
+				f"0x{va:010X} "
+				f"{vsize:10d} "
+				f"{rawsz:10d} "
+				f"0x{ptrraw:08X} "
+				f"{md5:>14}"
+			)
 
 	def setExtracted(self,val):
 		self.extracted=True
@@ -538,6 +564,7 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
 				
 
 				# showMemStuff()
+				# exit()
 
 				# print ("tls",gre)
 				# info.showTLS()
@@ -551,6 +578,7 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
 				# print (res)
 			# Do NOT re-add to maps here; we either used an existing entry
 			# or added exactly once above when it was truly needed.
+
 
 		except Exception as e_outer:
 			saveForLater += f"[{mod_name}] unexpected error - {e_outer}\n"
@@ -694,6 +722,7 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
 			for s in info.sections:
 				s["va"] = info.emBase + int(s.get("rva", 0) or 0)
 
+			maps.perms.addSectionDefaults(info)
 			saveForLater += f"[{mod_name}] sections: {len(info.sections)}\n"
 
 			# ---------- map + write headers (MZ/PE at emBase) ----------
@@ -1176,6 +1205,7 @@ class MemoryMap:
 		self.hookPages = {}			# page_base (aligned to 0x10000) -> module name
 		self.hookGran = 0x10000		# Windows allocation granularity
 		self._hook_enabled = True
+		self.perms = MemoryPermMap()
 
 	def alignUp(self, x, a):
 		return (int(x) + (int(a) - 1)) & ~(int(a) - 1)
@@ -1474,6 +1504,571 @@ class MemoryMap:
 	def dump(self):
 		for e in sorted(self._byBase.values(), key=lambda x: x["base"]):
 			print(f"{e['name']:<24} base=0x{e['base']:08x} end=0x{e['end']:08x} size=0x{e['size']:x}")
+	def buildMainImageHash(self):
+		global peDict
+
+		main = peDict.get("main")
+		if not main:
+			raise RuntimeError("buildMainImageHash: peDict['main'] missing")
+
+		mainBase = int(getattr(main, "emBase", 0) or 0)
+		if not mainBase:
+			raise RuntimeError("buildMainImageHash: main.emBase is 0")
+
+		e = self.getByBase(mainBase)
+		if not e:
+			raise RuntimeError("buildMainImageHash: main base not mapped in MemoryMap")
+
+		gran = int(self.hookGran)
+		start = int(e["base"])
+		end = int(e["end"])		# exclusive
+
+		self._mainFullPages = set()		# 64KB pages fully inside main image
+		self._mainEdgeBytes = set()		# exact bytes for first/last partial pages
+		self._mainHashReady = True
+
+		firstPage = start & ~(gran - 1)
+		lastPage = (end - 1) & ~(gran - 1)
+
+		# If it fits in one page, hash every byte in-range
+		if firstPage == lastPage:
+			a = start
+			while a < end:
+				self._mainEdgeBytes.add(a)
+				a += 1
+			return True
+
+		# First partial page
+		a = start
+		lim = firstPage + gran
+		while a < lim:
+			self._mainEdgeBytes.add(a)
+			a += 1
+
+		# Last partial page
+		a = lastPage
+		while a < end:
+			self._mainEdgeBytes.add(a)
+			a += 1
+
+		# Fully-covered pages between
+		p = firstPage + gran
+		while p < lastPage:
+			self._mainFullPages.add(p)
+			p += gran
+
+		return True
+
+
+	def isInMainImageHash(self, va):
+		if not getattr(self, "_mainHashReady", False):
+			return False
+
+		gran = int(self.hookGran)
+		page = int(va) & ~(gran - 1)
+
+		if page in self._mainFullPages:
+			return True
+
+		return int(va) in self._mainEdgeBytes
+
+
+IMAGE_SCN_MEM_EXECUTE = 0x20000000
+IMAGE_SCN_MEM_READ	= 0x40000000
+IMAGE_SCN_MEM_WRITE   = 0x80000000
+
+PAGE_NOACCESS			= 0x01
+PAGE_READONLY			= 0x02
+PAGE_READWRITE		   = 0x04
+PAGE_WRITECOPY		   = 0x08
+PAGE_EXECUTE			 = 0x10
+PAGE_EXECUTE_READ		= 0x20
+PAGE_EXECUTE_READWRITE   = 0x40
+PAGE_EXECUTE_WRITECOPY   = 0x80
+PAGE_GUARD			   = 0x100
+PAGE_NOCACHE			 = 0x200
+PAGE_WRITECOMBINE		= 0x400
+
+PERM_R   = 0x01
+PERM_W   = 0x02
+PERM_X   = 0x04
+PERM_G   = 0x08
+PERM_COW = 0x10
+PERM_NC  = 0x20
+PERM_WC  = 0x40
+
+
+class MemoryPermMap:
+	def __init__(self, pageSize=0x1000):
+		self.pageSize = int(pageSize)
+		self.baseRanges = []	  # static PE section defaults
+		self.mappedPages = {}	 # runtime allocations / mapped views / heaps / etc.  page_base -> rec
+		self.pageOverrides = {}   # VirtualProtect-style effective page overrides
+
+		# exact requested changes (to preserve the original 0x40 request, etc.)
+		self.changeLog = []
+
+	def _alignDown(self, x):
+		x = int(x)
+		return x & ~(self.pageSize - 1)
+
+	def _alignUp(self, x):
+		x = int(x)
+		return (x + (self.pageSize - 1)) & ~(self.pageSize - 1)
+
+	def _permBitsToText(self, bits):
+		out = ""
+		out += "R" if (bits & PERM_R) else "-"
+		out += "W" if (bits & PERM_W) else "-"
+		out += "X" if (bits & PERM_X) else "-"
+
+		extra = []
+		if bits & PERM_G:
+			extra.append("G")
+		if bits & PERM_COW:
+			extra.append("COW")
+		if bits & PERM_NC:
+			extra.append("NC")
+		if bits & PERM_WC:
+			extra.append("WC")
+
+		if extra:
+			out += " [" + ",".join(extra) + "]"
+		return out
+
+	def _protectToPermBits(self, protect):
+		protect = protect
+		bits = 0
+
+		base = protect & 0xFF
+
+		if base in (
+			PAGE_READONLY,
+			PAGE_READWRITE,
+			PAGE_WRITECOPY,
+			PAGE_EXECUTE_READ,
+			PAGE_EXECUTE_READWRITE,
+			PAGE_EXECUTE_WRITECOPY
+		):
+			bits |= PERM_R
+
+		if base in (
+			PAGE_READWRITE,
+			PAGE_WRITECOPY,
+			PAGE_EXECUTE_READWRITE,
+			PAGE_EXECUTE_WRITECOPY
+		):
+			bits |= PERM_W
+
+		if base in (
+			PAGE_EXECUTE,
+			PAGE_EXECUTE_READ,
+			PAGE_EXECUTE_READWRITE,
+			PAGE_EXECUTE_WRITECOPY
+		):
+			bits |= PERM_X
+
+		if base in (PAGE_WRITECOPY, PAGE_EXECUTE_WRITECOPY):
+			bits |= PERM_COW
+
+		if protect & PAGE_GUARD:
+			bits |= PERM_G
+		if protect & PAGE_NOCACHE:
+			bits |= PERM_NC
+		if protect & PAGE_WRITECOMBINE:
+			bits |= PERM_WC
+
+		return bits
+
+	def _findBaseRange(self, va):
+		va = int(va)
+		for rec in self.baseRanges:
+			if rec["emu_va_start"] <= va < rec["emu_va_end"]:
+				return rec
+		return None
+	def _makePageRec(self, owner, label, page, protect, kind, source, requested_start=None, requested_end=None):
+		permBits = self._protectToPermBits(protect)
+
+		return {
+			"kind": kind,
+			"owner": str(owner),
+			"label": str(label),
+			"rva": None,
+
+			"image_va_start": None,
+			"image_va_end": None,
+
+			"emu_va_start": int(page),
+			"emu_va_end": int(page) + self.pageSize,
+
+			"size": self.pageSize,
+			"perm_bits": permBits,
+			"perm_text": self._permBitsToText(permBits),
+			"native_protect": int(protect or 0),
+			"characteristics": None,
+			"source": source,
+
+			"requested_start": requested_start,
+			"requested_end": requested_end,
+		}
+	def clearOwner(self, owner):
+		owner = str(owner)
+		self.baseRanges = [r for r in self.baseRanges if r.get("owner") != owner]
+
+		to_del = []
+		for page, rec in self.pageOverrides.items():
+			if rec.get("owner") == owner:
+				to_del.append(page)
+		for page in to_del:
+			self.pageOverrides.pop(page, None)
+
+		self.changeLog = [r for r in self.changeLog if r.get("owner") != owner]
+
+	def finalize(self):
+		self.baseRanges.sort(key=lambda r: r["emu_va_start"])
+
+	def addSectionDefaults(self, info, replace=True):
+		owner = str(getattr(info, "modName", "") or getattr(info, "peName", "") or "")
+		imageBase = int(getattr(info, "imageBase", 0) or 0)
+		emBase = int(getattr(info, "emBase", 0) or 0)
+
+		if not emBase:
+			return False
+
+		if replace and owner:
+			self.clearOwner(owner)
+
+		for sec in getattr(info, "sections", []) or []:
+			rva = int(sec.get("rva", 0) or 0)
+			vsize = int(sec.get("vsize", 0) or 0)
+			rawsz = int(sec.get("raw_size", 0) or 0)
+			size = max(vsize, rawsz)
+			if size <= 0:
+				continue
+
+			chars = int(sec.get("characteristics", 0) or 0)
+
+			is_read = sec.get("is_readable")
+			if is_read is None:
+				is_read = bool(chars & IMAGE_SCN_MEM_READ)
+
+			is_write = sec.get("is_writable")
+			if is_write is None:
+				is_write = bool(chars & IMAGE_SCN_MEM_WRITE)
+
+			is_exec = sec.get("is_executable")
+			if is_exec is None:
+				is_exec = bool(chars & IMAGE_SCN_MEM_EXECUTE)
+
+			permBits = 0
+			if is_read:
+				permBits |= PERM_R
+			if is_write:
+				permBits |= PERM_W
+			if is_exec:
+				permBits |= PERM_X
+
+			rec = {
+				"kind": "section",
+				"owner": owner,
+				"label": sec.get("name", ""),
+				"rva": rva,
+
+				"image_va_start": imageBase + rva,
+				"image_va_end": imageBase + rva + size,
+
+				"emu_va_start": emBase + rva,
+				"emu_va_end": emBase + rva + size,
+
+				"size": size,
+				"perm_bits": permBits,
+				"perm_text": self._permBitsToText(permBits),
+				"native_protect": None,
+				"characteristics": chars,
+				"source": "pe-section",
+			}
+			self.baseRanges.append(rec)
+
+		self.finalize()
+		return True
+
+	def addRegion(self, owner, base, size, protect, label="", kind="alloc", source="runtime-map"):
+		owner = str(owner)
+		if size <= 0:
+			return None
+
+		requested_start = base
+		requested_end = base + size
+
+		start = self._alignDown(base)
+		end = self._alignUp(base + size)
+
+		page = start
+		while page < end:
+			self.mappedPages[page] = self._makePageRec(
+				owner=owner,
+				label=label,
+				page=page,
+				protect=protect,
+				kind=kind,
+				source=source,
+				requested_start=requested_start,
+				requested_end=requested_end,
+			)
+			page += self.pageSize
+
+		return {
+			"owner": owner,
+			"label": str(label),
+			"emu_va_start": start,
+			"emu_va_end": end,
+			"requested_start": requested_start,
+			"requested_end": requested_end,
+			"size": end - start,
+			"perm_bits": self._protectToPermBits(protect),
+			"perm_text": self._permBitsToText(self._protectToPermBits(protect)),
+			"native_protect": protect,
+			"kind": kind,
+			"source": source,
+		}
+
+	def protectRange(self, address, size, protect, source="VirtualProtect", owner=""):
+		address = address
+		size = size
+		protect = protect
+
+		if size <= 0:
+			return False
+
+		requested_start = address
+		requested_end = address + size
+
+		page_start = self._alignDown(requested_start)
+		page_end = self._alignUp(requested_end)
+
+		permBits = self._protectToPermBits(protect)
+
+		self.changeLog.append({
+			"kind": "protect-request",
+			"owner": str(owner),
+			"requested_start": requested_start,
+			"requested_end": requested_end,
+			"requested_size": size,
+			"page_start": page_start,
+			"page_end": page_end,
+			"page_size": page_end - page_start,
+			"perm_bits": permBits,
+			"perm_text": self._permBitsToText(permBits),
+			"native_protect": protect,
+			"source": source,
+		})
+
+		page = page_start
+		while page < page_end:
+			backing = self._findBaseRange(page)
+
+			rec = {
+				"kind": "override",
+				"owner": str(owner) if owner else (backing["owner"] if backing else ""),
+				"label": backing["label"] if backing else "",
+				"rva": None,
+
+				"image_va_start": None,
+				"image_va_end": None,
+
+				"emu_va_start": page,
+				"emu_va_end": page + self.pageSize,
+
+				"size": self.pageSize,
+				"perm_bits": permBits,
+				"perm_text": self._permBitsToText(permBits),
+				"native_protect": protect,
+				"characteristics": None,
+				"source": source,
+
+				"requested_start": requested_start,
+				"requested_end": requested_end,
+			}
+			self.pageOverrides[page] = rec
+			page += self.pageSize
+
+		return True
+
+	def getInfo(self, va):
+		va = va
+		page = self._alignDown(va)
+
+		if page in self.pageOverrides:
+			return self.pageOverrides[page]
+
+		if page in self.mappedPages:
+			return self.mappedPages[page]
+
+		return self._findBaseRange(va)
+
+	def getPermBits(self, va):
+		rec = self.getInfo(va)
+		if not rec:
+			return 0
+		return int(rec.get("perm_bits", 0))
+
+	def isReadable(self, va):
+		return bool(self.getPermBits(va) & PERM_R)
+
+	def isWritable(self, va):
+		return bool(self.getPermBits(va) & PERM_W)
+
+	def isExecutable(self, va):
+		return bool(self.getPermBits(va) & PERM_X)
+
+	def _mergePageMap(self, pageMap):
+		if not pageMap:
+			return []
+
+		pages = sorted(pageMap.keys())
+		merged = []
+
+		cur = dict(pageMap[pages[0]])
+
+		i = 1
+		while i < len(pages):
+			nxt = pageMap[pages[i]]
+
+			same = (
+				nxt["emu_va_start"] == cur["emu_va_end"] and
+				nxt["perm_bits"] == cur["perm_bits"] and
+				nxt["native_protect"] == cur["native_protect"] and
+				nxt["owner"] == cur["owner"] and
+				nxt["label"] == cur["label"] and
+				nxt["source"] == cur["source"] and
+				nxt["kind"] == cur["kind"]
+			)
+
+			if same:
+				cur["emu_va_end"] = nxt["emu_va_end"]
+				cur["size"] = cur["emu_va_end"] - cur["emu_va_start"]
+			else:
+				merged.append(cur)
+				cur = dict(nxt)
+
+			i += 1
+
+		merged.append(cur)
+		return merged
+	def _mergedOverrides(self):
+		if not self.pageOverrides:
+			return []
+
+		pages = sorted(self.pageOverrides.keys())
+		merged = []
+
+		cur = dict(self.pageOverrides[pages[0]])
+
+		i = 1
+		while i < len(pages):
+			nxt = self.pageOverrides[pages[i]]
+
+			same = (
+				nxt["emu_va_start"] == cur["emu_va_end"] and
+				nxt["perm_bits"] == cur["perm_bits"] and
+				nxt["native_protect"] == cur["native_protect"] and
+				nxt["owner"] == cur["owner"] and
+				nxt["label"] == cur["label"] and
+				nxt["source"] == cur["source"]
+			)
+
+			if same:
+				cur["emu_va_end"] = nxt["emu_va_end"]
+				cur["size"] = cur["emu_va_end"] - cur["emu_va_start"]
+			else:
+				merged.append(cur)
+				cur = dict(nxt)
+
+			i += 1
+
+		merged.append(cur)
+		return merged
+
+	def show(self, showChanges=True):
+		print("\n========== STATIC DEFAULT RANGES ==========")
+		print(f"{'Kind':<10} {'Owner':<20} {'Label':<12} {'Perm':<14} {'EmuStart':>12} {'EmuEnd':>12} {'ImageStart':>12} {'ImageEnd':>12} {'Size':>10}")
+		print("-" * 132)
+
+		for rec in sorted(self.baseRanges, key=lambda r: r["emu_va_start"]):
+			imageStart = "-" if rec["image_va_start"] is None else f"0x{rec['image_va_start']:08X}"
+			imageEnd = "-" if rec["image_va_end"] is None else f"0x{rec['image_va_end']:08X}"
+
+			print(
+				f"{rec['kind']:<10} "
+				f"{rec['owner'][:20]:<20} "
+				f"{rec['label'][:12]:<12} "
+				f"{rec['perm_text']:<14} "
+				f"0x{rec['emu_va_start']:08X} "
+				f"0x{rec['emu_va_end']:08X} "
+				f"{imageStart:>12} "
+				f"{imageEnd:>12} "
+				f"{rec['size']:10d}"
+			)
+
+		print("\n========== RUNTIME REGIONS ==========")
+		mergedRuntime = self._mergePageMap(self.mappedPages)
+		if not mergedRuntime:
+			print("(none)")
+		else:
+			print(f"{'Kind':<10} {'Owner':<20} {'Label':<12} {'Perm':<14} {'Start':>12} {'End':>12} {'Size':>10} {'Native':>10} {'Source':<16}")
+			print("-" * 116)
+			for rec in mergedRuntime:
+				native = f"0x{int(rec['native_protect'] or 0):X}"
+				print(
+					f"{rec['kind']:<10} "
+					f"{rec['owner'][:20]:<20} "
+					f"{rec['label'][:12]:<12} "
+					f"{rec['perm_text']:<14} "
+					f"0x{rec['emu_va_start']:08X} "
+					f"0x{rec['emu_va_end']:08X} "
+					f"{rec['size']:10d} "
+					f"{native:>10} "
+					f"{rec['source']:<16}"
+				)
+
+		print("\n========== EFFECTIVE PAGE OVERRIDES ==========")
+		mergedOverrides = self._mergePageMap(self.pageOverrides)
+		if not mergedOverrides:
+			print("(none)")
+		else:
+			print(f"{'Kind':<10} {'Owner':<20} {'Label':<12} {'Perm':<14} {'Start':>12} {'End':>12} {'Size':>10} {'Native':>10} {'Source':<16}")
+			print("-" * 116)
+			for rec in mergedOverrides:
+				native = f"0x{int(rec['native_protect'] or 0):X}"
+				print(
+					f"{rec['kind']:<10} "
+					f"{rec['owner'][:20]:<20} "
+					f"{rec['label'][:12]:<12} "
+					f"{rec['perm_text']:<14} "
+					f"0x{rec['emu_va_start']:08X} "
+					f"0x{rec['emu_va_end']:08X} "
+					f"{rec['size']:10d} "
+					f"{native:>10} "
+					f"{rec['source']:<16}"
+				)
+
+		if showChanges:
+			print("\n========== REQUESTED CHANGES ==========")
+			if not self.changeLog:
+				print("(none)")
+			else:
+				print(f"{'Owner':<20} {'ReqStart':>12} {'ReqEnd':>12} {'Perm':<14} {'Native':>10} {'Source':<16}")
+				print("-" * 92)
+				for rec in self.changeLog:
+					native = f"0x{int(rec['native_protect'] or 0):X}"
+					print(
+						f"{rec['owner'][:20]:<20} "
+						f"0x{rec['requested_start']:08X} "
+						f"0x{rec['requested_end']:08X} "
+						f"{rec['perm_text']:<14} "
+						f"{native:>10} "
+						f"{rec['source']:<16}"
+					)
 
 if platformType == "Windows":
 	# https://code.activestate.com/recipes/578035-disable-file-system-redirector/
@@ -1600,12 +2195,12 @@ def printDllForwarders(info, reverseExports, forwardedExports, peDict, limit=Non
 			rvaTxt = f"0x{r['finalRva']:X}"
 			vaTxt  = f"0x{r['finalVa']:X}"
 			print(f"[IAT_FWD] {modName}: {r['dllLower']}!{r['funcKey']}  "
-			      f"slot=0x{r['iatVa']:X} (rva=0x{r['rvaSlot']:X})  ->  "
-			      f"{r['targetShowDll']}!{r['targetShowFunc']}  RVA={rvaTxt} VA={vaTxt}")
+				  f"slot=0x{r['iatVa']:X} (rva=0x{r['rvaSlot']:X})  ->  "
+				  f"{r['targetShowDll']}!{r['targetShowFunc']}  RVA={rvaTxt} VA={vaTxt}")
 		else:
 			print(f"[IAT_FWD] {modName}: {r['dllLower']}!{r['funcKey']}  "
-			      f"slot=0x{r['iatVa']:X} (rva=0x{r['rvaSlot']:X})  ->  "
-			      f"{r['targetShowDll']}!{r['targetShowFunc']}  [UNRESOLVED]")
+				  f"slot=0x{r['iatVa']:X} (rva=0x{r['rvaSlot']:X})  ->  "
+				  f"{r['targetShowDll']}!{r['targetShowFunc']}  [UNRESOLVED]")
 		shown += 1
 
 
@@ -1841,12 +2436,12 @@ def auditIATvsILT(info, mu, reverseExports, forwardedExports=None, limit=100):
 	For the importing module `info`:
 	- For each import thunk index i:
 	  ILT slot VA = emBase + OriginalFirstThunk + i*ptr
-	  IAT slot VA = emBase + FirstThunk         + i*ptr
+	  IAT slot VA = emBase + FirstThunk		 + i*ptr
 	- Reads the ILT raw value (ordinal or Hint/Name RVA).
 	- Reads the IAT pointer (post-resolve absolute VA).
 	- Maps the IAT VA to an owner DLL + RVA and checks:
-	    * reverseExports[(ownerDllLower, FuncExact)] == RVA
-	    * or, if forwardedExports says (origDll, FuncExact)->owner+RVA, that matches.
+		* reverseExports[(ownerDllLower, FuncExact)] == RVA
+		* or, if forwardedExports says (origDll, FuncExact)->owner+RVA, that matches.
 	- Prints a compact line per thunk and a summary.
 	"""
 	try:
@@ -1861,7 +2456,7 @@ def auditIATvsILT(info, mu, reverseExports, forwardedExports=None, limit=100):
 	emBase = int(getattr(info, "emBase", 0) or 0)
 	is64   = bool(getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
 	ptr_sz = 8 if is64 else 4
-	aw     = 16 if is64 else 8
+	aw	 = 16 if is64 else 8
 	ord_bit = 0x8000000000000000 if is64 else 0x80000000
 	rva_mask = (0xFFFFFFFFFFFFFFFF if is64 else 0xFFFFFFFF) ^ ord_bit
 
@@ -1956,8 +2551,8 @@ def auditIATvsILT(info, mu, reverseExports, forwardedExports=None, limit=100):
 			rva_show = f"0x{rva:X}" if isinstance(rva, int) else "n/a"
 
 			print(f"  #{idx:03d}  ILT 0x{ilt_va:0{aw}X} [{ilt_kind:<18}]  "
-			      f"IAT 0x{iat_va:0{aw}X} -> 0x{target_va:0{aw}X}  "
-			      f"owner={owner_show:<16} rva={rva_show:<10}  name={name_show:<32}  {status}{(' '+expl) if expl else ''}")
+				  f"IAT 0x{iat_va:0{aw}X} -> 0x{target_va:0{aw}X}  "
+				  f"owner={owner_show:<16} rva={rva_show:<10}  name={name_show:<32}  {status}{(' '+expl) if expl else ''}")
 
 			if ok:
 				matched += 1
@@ -2831,13 +3426,13 @@ def disasmInteractive(mu, start_va, is64=False, page_lines=35, scan_min=0x400):
 	Interactive disassembler (robust instruction-boundary paging).
 
 	Commands:
-		<addr>         : disassemble a page at absolute VA, or ±offset from current page start
+		<addr>		 : disassemble a page at absolute VA, or ±offset from current page start
 		d <addr|±off>  : deref pointer at VA/offset (4B x86 / 8B x64); if ILT slot, translate to sibling IAT slot
-		k[:N] / k N    : page FORWARD; optional N sets new page_lines
-		j[:N] / j N    : page BACKWARD; optional N sets new page_lines
-		n <N>          : set page_lines (lines per page)
-		s <bytes>      : set scan_min (minimum scan window in bytes)
-		e              : exit
+		k[:N] / k N	: page FORWARD; optional N sets new page_lines
+		j[:N] / j N	: page BACKWARD; optional N sets new page_lines
+		n <N>		  : set page_lines (lines per page)
+		s <bytes>	  : set scan_min (minimum scan window in bytes)
+		e			  : exit
 	"""
 	import re, os
 	aw = 16 if is64 else 8
@@ -3152,10 +3747,10 @@ def findEmuStart(genPeInfo1, peDict, verbose=True):
 		phex = (lambda v: f"0x{v:016X}") if bits == 64 else (lambda v: f"0x{v:08X}")
 		print(f"[start] module={mod_name}  bits={bits}  ptr={ptr_size}")
 		print(f"\tAddressOfEntryPoint (RVA): {phex(aoep_rva)}")
-		print(f"\tEmBase:                     {phex(em_base)}")
-		print(f"\tStart VA:                   {phex(start_va)}")
-		print(f"\tEntry source:               {entry_source}")
-		print(f"\tSection:                    {sec_name or '(unknown)'}")
+		print(f"\tEmBase:					 {phex(em_base)}")
+		print(f"\tStart VA:				   {phex(start_va)}")
+		print(f"\tEntry source:			   {entry_source}")
+		print(f"\tSection:					{sec_name or '(unknown)'}")
 
 	return start_va		
 

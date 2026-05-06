@@ -1500,6 +1500,24 @@ def Extraction2():
 			sec_chars = int(s.Characteristics or 0)
 			sec_data = s.get_data() if sec_rawsz > 0 else b""
 
+			SCN = pefile.SECTION_CHARACTERISTICS
+
+			sec_chars = int(s.Characteristics or 0)
+
+			is_exec = bool(sec_chars & SCN["IMAGE_SCN_MEM_EXECUTE"])
+			is_read = bool(sec_chars & SCN["IMAGE_SCN_MEM_READ"])
+			is_write = bool(sec_chars & SCN["IMAGE_SCN_MEM_WRITE"])
+
+			is_code = bool(sec_chars & SCN["IMAGE_SCN_CNT_CODE"])
+			is_init_data = bool(sec_chars & SCN["IMAGE_SCN_CNT_INITIALIZED_DATA"])
+			is_uninit_data = bool(sec_chars & SCN["IMAGE_SCN_CNT_UNINITIALIZED_DATA"])
+			
+			perm = (
+			    ("R" if is_read else "-") +
+			    ("W" if is_write else "-") +
+			    ("X" if is_exec else "-")
+			)
+
 			sec_dict = {
 				"name": sec_name,
 				"rva": sec_va_rva,					# RVA
@@ -1513,6 +1531,13 @@ def Extraction2():
 				"hash_md5": None,
 				"start_va": sec_va,				   # alias for va
 				"end_va": sec_va + sec_vsize,		 # end virtual address
+				"is_executable": is_exec,
+			    "is_readable": is_read,
+			    "is_writable": is_write,
+			    "is_code": is_code,
+			    "is_initialized_data": is_init_data,
+			    "is_uninitialized_data": is_uninit_data,
+			    "perm": perm,
 			}
 
 			# Some pefile.Section has helper hash funcs; capture if available
@@ -1532,14 +1557,25 @@ def Extraction2():
 
 		# Backwards-compatible: pick a 'primary' code section
 		# Prefer .text/.code, else first section
+		
 		primary = None
+
+		# 1) Prefer the section that contains the PE entry point
 		for sec in peDict[n].sections:
-			if re.match(r'^\.?text$|^\.?code$', sec["name"], re.I):
+			if sec["rva"] <= peDict[n].entryPoint < (sec["rva"] + max(sec["vsize"], sec["raw_size"])):
 				primary = sec
 				break
+
+		# 2) Else first executable section
+		if primary is None:
+			for sec in peDict[n].sections:
+				if sec.get("is_executable", False):
+					primary = sec
+					break
+
+		# 3) Else first section
 		if primary is None and len(peDict[n].sections) > 0:
 			primary = peDict[n].sections[0]
-
 		if primary:
 			# keep the old top-level fields for compatibility
 			peDict[n].setData(primary["data"])
