@@ -9855,12 +9855,11 @@ class CustomWinAPIs():
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
             computerName = conr.simulatedValues_computer_name.encode('ascii')
-            inputBufferLength = pVals[1]
+            inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
             computerNameLength = len(computerName) + 1 # include null byte in length
 
             if inputBufferLength >= computerNameLength:
                 uc.mem_write(pVals[0], pack(f'<{computerNameLength}s', computerName))
-                uc.mem_write(pVals[1], pack('<I', computerNameLength))
 
                 retVal = 0x1
                 retValStr = 'TRUE'
@@ -9870,9 +9869,11 @@ class CustomWinAPIs():
                 retVal = 0x0
                 retValStr = 'FALSE'
 
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            
+            uc.mem_write(pVals[1], pack('<I', computerNameLength))
+
             regWriteEax(uc,em,retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
             logged_calls = ("GetComputerNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
             # print("GetComputerNameA  ",retValStr,"\n\n\n\n\n", cmd_text)
@@ -9888,12 +9889,11 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         computerName = conr.simulatedValues_computer_name.encode('utf-16')[2:]
-        inputBufferLength = pVals[1]
+        inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
         computerNameLength = len(computerName) + 2 # include null bytes in length
 
         if inputBufferLength >= computerNameLength:
             uc.mem_write(pVals[0], pack(f'<{computerNameLength}s', computerName))
-            uc.mem_write(pVals[1], pack('<I', computerNameLength))
 
             retVal = 0x1
             retValStr = 'TRUE'
@@ -9902,10 +9902,12 @@ class CustomWinAPIs():
 
             retVal = 0x0
             retValStr = 'FALSE'
+        
+        uc.mem_write(pVals[1], pack('<I', computerNameLength))
+
+        regWriteEax(uc,em,retVal)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetComputerNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -10350,12 +10352,11 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         username = conr.simulatedValues_current_user.encode('ascii')
-        inputBufferLength = pVals[1]
+        inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
         usernameLength = len(username) + 1 # include null byte in length
 
         if inputBufferLength >= usernameLength:
             uc.mem_write(pVals[0], pack(f'<{usernameLength}s', username))
-            uc.mem_write(pVals[1], pack('<I', usernameLength))
 
             retVal = 0x1
             retValStr = 'TRUE'
@@ -10364,6 +10365,8 @@ class CustomWinAPIs():
             
             retVal = 0x0
             retValStr = 'FALSE'
+
+        uc.mem_write(pVals[1], pack('<I', usernameLength)) # write size of username
 
         regWriteEax(uc,em,retVal)
 
@@ -10379,12 +10382,11 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         username = conr.simulatedValues_current_user.encode('utf-16')[2:]
-        inputBufferLength = pVals[1]
+        inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
         usernameLength = len(username) + 2 # include null bytes in length
 
         if inputBufferLength >= usernameLength:
             uc.mem_write(pVals[0], pack(f'<{usernameLength}s', username))
-            uc.mem_write(pVals[1], pack('<I', usernameLength))
 
             retVal = 0x1
             retValStr = 'TRUE'
@@ -10394,9 +10396,11 @@ class CustomWinAPIs():
             retVal = 0x0
             retValStr = 'FALSE'
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        uc.mem_write(pVals[1], pack('<I', usernameLength)) # write size of username
 
         regWriteEax(uc,em,retVal)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
         logged_calls = ("GetUserNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
