@@ -96,60 +96,51 @@ class CustomWinAPIs():
             print(traceback.format_exc())
     
 
-    def RaiseException(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            # void RaiseException(
-            #     DWORD           dwExceptionCode,
-            #     DWORD           dwExceptionFlags,
-            #     DWORD           nNumberOfArguments,
-            #     const ULONG_PTR *lpArguments
-            # );
-            pTypes = ['DWORD', 'DWORD', 'DWORD', 'const ULONG_PTR*']
-            pNames = ['dwExceptionCode', 'dwExceptionFlags', 
-                      'nNumberOfArguments', 'lpArguments']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+    def RaiseException(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['DWORD', 'DWORD', 'DWORD', 'const ULONG_PTR*']
+        pNames = ['dwExceptionCode', 'dwExceptionFlags',
+                  'nNumberOfArguments', 'lpArguments']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            except_code   = pVals[0]
-            except_flags  = pVals[1]
-            n_args        = pVals[2]
-            p_args        = pVals[3]
+        except_code  = pVals[0]
+        except_flags = pVals[1]
+        n_args       = pVals[2]
+        p_args       = pVals[3]
 
-            # read exception information array if present
-            exception_information = []
-            if p_args != 0 and n_args > 0:
-                n = min(n_args, 15)  # EXCEPTION_MAXIMUM_PARAMETERS = 15
-                try:
-                    for i in range(n):
-                        raw = bytes(uc.mem_read(p_args + (i * 4), 4))
-                        exception_information.append(
-                            int.from_bytes(raw, 'little'))
-                except Exception as e:
-                    print(f"RaiseException: failed to read arguments: {e}")
+        exception_information = []
+        if p_args and n_args:
+            for i in range(min(n_args, 15)):
+                exception_information.append(
+                    int.from_bytes(bytes(uc.mem_read(p_args + i * 4, 4)), "little")
+                )
 
-            print(f"RaiseException: code=0x{except_code:x} "
-                  f"flags=0x{except_flags:x} "
-                  f"nargs={n_args} info={exception_information}")
+        ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
 
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
+        # RaiseException is stdcall. If the exception is continued, execution
+        # resumes after RaiseException with callee-cleaned stack.
+        resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
+        em.seh_resume_esp_override = resume_esp
 
-            # log before dispatching since dispatch changes EIP
-            logged_calls = ("RaiseException", hex(callAddr), hex(except_code),
-                            'void', pVals, pTypes, pNames, False)
-            cleanup = stackCleanup(uc, em, esp, len(pTypes))
-            ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), 'little')
-            
-            # dispatch through SEH chain
-            from beast.beast.exceptions import dispatch_seh
-            dispatch_seh(uc, em,
-                         except_code          = except_code,
-                         except_address       = ret_addr,
-                         exception_information = exception_information
-                         if exception_information else None)
+        from beast.beast.exceptions import dispatch_seh
+        handled = dispatch_seh(
+            uc, em,
+            except_code=except_code,
+            except_flags=except_flags,
+            except_address=ret_addr,
+            exception_information=exception_information or None,
+        )
 
-            return logged_calls, cleanup
-        except Exception as e:
-            print(f"RaiseException EXCEPTION: {e}")
-            print(traceback.format_exc())
+        logged_calls = (
+            "RaiseException", hex(callAddr), hex(except_code),
+            "void", pVals, pTypes, pNames, False
+        )
+
+        if handled:
+            # Critical: catch_windows_api must see this and do no normal API return.
+            em.api_control_transferred = True
+            return logged_calls, None
+
+        return logged_calls, None
 
 
     def RtlQueryProcessHeapInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):

@@ -97,8 +97,7 @@ class PEInfo:
 	            if cookie_va:
 	                print(f"[PE] Security cookie VA: {hex(cookie_va)}")
 	                exp.eh4cookieaddr = cookie_va
-	                input()
-
+	                
 	    except Exception as e:
 	        print(f"[PE] Load config cookie read failed: {e}")
 

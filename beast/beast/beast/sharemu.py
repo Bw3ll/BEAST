@@ -441,6 +441,13 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None):
 
     try:
         funcInfo, cleanBytes = getattr(WinAPI, funcName)(uc, eip, esp, st.liveExportDict, addr, em)
+        if getattr(em, "api_control_transferred", False):
+            em.api_control_transferred = False
+            # Leave EIP/ESP/EAX exactly as dispatch_seh / EH4 setup wrote them.
+            # Do not call stackCleanup.
+            # Do not write EAX.
+            # Do not jump to EXTRA_ADDR.
+            return ret
         logCall(funcName, funcInfo)
         # print ("funcName", funcName)
     except:
@@ -578,6 +585,7 @@ def hook_code(uc, address, size, user_data):
     debug=True
     debug=False
 
+
     
     if exp.cached_security_cookie is None and exp.eh4cookieaddr is not None:
         print("cached cookie: ", exp.cached_security_cookie)
@@ -598,6 +606,13 @@ def hook_code(uc, address, size, user_data):
     elif address == exp.UNWIND_RETURN_ADDR:
         exp.continue_unwind(uc, em)
         return
+
+
+
+    if 0x4010a0 <= address <= 0x4010d5:
+        eax = uc.reg_read(UC_X86_REG_EAX)
+        ebp = uc.reg_read(UC_X86_REG_EBP)
+        print(f"[FILTER] 0x{address:x}  EAX=0x{eax:x}  EBP=0x{ebp:x}")
 
     # showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
@@ -675,6 +690,8 @@ def hook_code(uc, address, size, user_data):
     op_str = ""
     t = 0
     bad_instruct = False
+    if exp.ongoingException:
+        print("[SEH] Exception Handling... Addr: ", address, " Instruction: ", shells)
 
     shell_hex = shells.hex()
     if shell_hex.startswith('0f31'):        # RDTSC - 2 bytes

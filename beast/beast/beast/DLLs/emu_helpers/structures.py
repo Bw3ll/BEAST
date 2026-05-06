@@ -32,6 +32,20 @@ UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
 
 
 ################## EXCEPTION HANDLING STRUCTURES ##########################################
+from unicorn.x86_const import (
+    UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX,
+    UC_X86_REG_ESI, UC_X86_REG_EDI, UC_X86_REG_ESP, UC_X86_REG_EBP,
+    UC_X86_REG_EIP, UC_X86_REG_EFLAGS,
+    UC_X86_REG_DR0, UC_X86_REG_DR1, UC_X86_REG_DR2, UC_X86_REG_DR3,
+    UC_X86_REG_DR6, UC_X86_REG_DR7,
+    UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX,
+    UC_X86_REG_RSI, UC_X86_REG_RDI, UC_X86_REG_RSP, UC_X86_REG_RBP,
+    UC_X86_REG_RIP,
+    UC_X86_REG_R8,  UC_X86_REG_R9,  UC_X86_REG_R10, UC_X86_REG_R11,
+    UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15,
+    UC_X86_REG_MXCSR,
+)
+
 
 # ============================================================
 # M128A
@@ -44,7 +58,7 @@ class M128A(C.Structure):
 
 
 # ============================================================
-# NEON128 - same layout as M128A, needed for CONTEXT64 union
+# NEON128
 # ============================================================
 class NEON128(C.Structure):
     _fields_ = [
@@ -54,7 +68,7 @@ class NEON128(C.Structure):
 
 
 # ============================================================
-# FLOATING_SAVE_AREA - needed by CONTEXT32
+# FLOATING_SAVE_AREA
 # ============================================================
 class FLOATING_SAVE_AREA(C.Structure):
     _fields_ = [
@@ -71,7 +85,7 @@ class FLOATING_SAVE_AREA(C.Structure):
 
 
 # ============================================================
-# XMM_SAVE_AREA32 - needed by CONTEXT64 union
+# XMM_SAVE_AREA32
 # ============================================================
 class XMM_SAVE_AREA32(C.Structure):
     _fields_ = [
@@ -91,7 +105,7 @@ class XMM_SAVE_AREA32(C.Structure):
         ("FloatRegisters", M128A * 8),         # 0x20
         ("XmmRegisters",   M128A * 16),        # 0xA0
         ("Reserved4",      C.c_uint8 * 96),    # 0x1A0
-    ]                                          # 0x200 total = 512 bytes
+    ]                                          # 0x200 total
 
 
 # ============================================================
@@ -99,34 +113,32 @@ class XMM_SAVE_AREA32(C.Structure):
 # ============================================================
 class CONTEXT64_FLT_UNION(C.Union):
     _fields_ = [
-        ("FltSave", XMM_SAVE_AREA32),           # 0x200 bytes
-        ("Q",       NEON128 * 16),              # 0x200 bytes
-        ("D",       C.c_uint64 * 32),           # 0x200 bytes
-        ("S",       C.c_uint32 * 128),          # 0x200 bytes (SDK header says 32, correct is 128)
-    ]                                           # 0x200 total
+        ("FltSave", XMM_SAVE_AREA32),
+        ("Q",       NEON128 * 16),
+        ("D",       C.c_uint64 * 32),
+        ("S",       C.c_uint32 * 128),
+    ]
 
 
 # ============================================================
 # EXCEPTION_RECORD
-# Alias Names: _EXCEPTION_RECORD
-# Alias Pointer Names: *PEXCEPTION_RECORD
 # ============================================================
 class EXCEPTION_RECORD:
     class EXCEPTION_RECORD32(C.Structure):
         _fields_ = [
             ("ExceptionCode",        C.c_uint32),       # 0x00
             ("ExceptionFlags",       C.c_uint32),       # 0x04
-            ("ExceptionRecord",      C.c_uint32),       # 0x08 ptr to nested, 0 if none
+            ("ExceptionRecord",      C.c_uint32),       # 0x08
             ("ExceptionAddress",     C.c_uint32),       # 0x0C
             ("NumberParameters",     C.c_uint32),       # 0x10
-            ("ExceptionInformation", C.c_uint32 * 15),  # 0x14 EXCEPTION_MAXIMUM_PARAMETERS=15
+            ("ExceptionInformation", C.c_uint32 * 15),  # 0x14
         ]                                               # 0x50 total
 
     class EXCEPTION_RECORD64(C.Structure):
         _fields_ = [
             ("ExceptionCode",        C.c_uint32),       # 0x00
             ("ExceptionFlags",       C.c_uint32),       # 0x04
-            ("ExceptionRecord",      C.c_uint64),       # 0x08 ptr to nested
+            ("ExceptionRecord",      C.c_uint64),       # 0x08
             ("ExceptionAddress",     C.c_uint64),       # 0x10
             ("NumberParameters",     C.c_uint32),       # 0x18
             ("unusedAlignment",      C.c_uint32),       # 0x1C
@@ -135,27 +147,24 @@ class EXCEPTION_RECORD:
 
 
 # ============================================================
-# EXCEPTION_REGISTRATION (SEH chain node, 32-bit only)
-# Alias Names: _EXCEPTION_REGISTRATION_RECORD
+# EXCEPTION_REGISTRATION
 # ============================================================
 class EXCEPTION_REGISTRATION:
     class EXCEPTION_REGISTRATION32(C.Structure):
         _fields_ = [
-            ("Next",    C.c_uint32),    # 0x00  0xFFFFFFFF = end of chain
+            ("Next",    C.c_uint32),    # 0x00
             ("Handler", C.c_uint32),    # 0x04
         ]                               # 0x08 total
 
     class EXCEPTION_REGISTRATION64(C.Structure):
         _fields_ = [
-            ("Next",    C.c_uint64),    # 0x00  0xFFFFFFFFFFFFFFFF = end of chain
+            ("Next",    C.c_uint64),    # 0x00
             ("Handler", C.c_uint64),    # 0x08
         ]                               # 0x10 total
 
 
 # ============================================================
 # EXCEPTION_POINTERS
-# Alias Names: _EXCEPTION_POINTERS
-# Alias Pointer Names: *PEXCEPTION_POINTERS
 # ============================================================
 class EXCEPTION_POINTERS:
     class EXCEPTION_POINTERS32(C.Structure):
@@ -173,58 +182,47 @@ class EXCEPTION_POINTERS:
 
 # ============================================================
 # CONTEXT
-# Alias Names: _CONTEXT
-# Alias Pointer Names: *PCONTEXT
 # ============================================================
 class CONTEXT:
     class CONTEXT32(C.Structure):
         _fields_ = [
-            ("ContextFlags",      C.c_uint32),          # 0x00  0x10007 = CONTEXT_FULL
-            # Debug registers
+            ("ContextFlags",      C.c_uint32),          # 0x00
             ("Dr0",               C.c_uint32),          # 0x04
             ("Dr1",               C.c_uint32),          # 0x08
             ("Dr2",               C.c_uint32),          # 0x0C
             ("Dr3",               C.c_uint32),          # 0x10
             ("Dr6",               C.c_uint32),          # 0x14
             ("Dr7",               C.c_uint32),          # 0x18
-            # Floating point
             ("FloatSave",         FLOATING_SAVE_AREA),  # 0x1C
-            # Segment registers
             ("SegGs",             C.c_uint32),          # 0x8C
             ("SegFs",             C.c_uint32),          # 0x90
             ("SegEs",             C.c_uint32),          # 0x94
             ("SegDs",             C.c_uint32),          # 0x98
-            # General purpose
             ("Edi",               C.c_uint32),          # 0x9C
             ("Esi",               C.c_uint32),          # 0xA0
             ("Ebx",               C.c_uint32),          # 0xA4
             ("Edx",               C.c_uint32),          # 0xA8
             ("Ecx",               C.c_uint32),          # 0xAC
             ("Eax",               C.c_uint32),          # 0xB0
-            # Control
             ("Ebp",               C.c_uint32),          # 0xB4
             ("Eip",               C.c_uint32),          # 0xB8
             ("SegCs",             C.c_uint32),          # 0xBC
             ("EFlags",            C.c_uint32),          # 0xC0
             ("Esp",               C.c_uint32),          # 0xC4
             ("SegSs",             C.c_uint32),          # 0xC8
-            # Extended registers (XMM etc)
             ("ExtendedRegisters", C.c_uint8 * 512),     # 0xCC
-        ]                                               # 0x2CC total = 716 bytes
+        ]                                               # 0x2CC total
 
     class CONTEXT64(C.Structure):
         _fields_ = [
-            # Home space
             ("P1Home",               C.c_uint64),           # 0x00
             ("P2Home",               C.c_uint64),           # 0x08
             ("P3Home",               C.c_uint64),           # 0x10
             ("P4Home",               C.c_uint64),           # 0x18
             ("P5Home",               C.c_uint64),           # 0x20
             ("P6Home",               C.c_uint64),           # 0x28
-            # Control
             ("ContextFlags",         C.c_uint32),           # 0x30
             ("MxCsr",                C.c_uint32),           # 0x34
-            # Segment registers
             ("SegCs",                C.c_uint16),           # 0x38
             ("SegDs",                C.c_uint16),           # 0x3A
             ("SegEs",                C.c_uint16),           # 0x3C
@@ -232,14 +230,12 @@ class CONTEXT:
             ("SegGs",                C.c_uint16),           # 0x40
             ("SegSs",                C.c_uint16),           # 0x42
             ("EFlags",               C.c_uint32),           # 0x44
-            # Debug registers
             ("Dr0",                  C.c_uint64),           # 0x48
             ("Dr1",                  C.c_uint64),           # 0x50
             ("Dr2",                  C.c_uint64),           # 0x58
             ("Dr3",                  C.c_uint64),           # 0x60
             ("Dr6",                  C.c_uint64),           # 0x68
             ("Dr7",                  C.c_uint64),           # 0x70
-            # General purpose
             ("Rax",                  C.c_uint64),           # 0x78
             ("Rcx",                  C.c_uint64),           # 0x80
             ("Rdx",                  C.c_uint64),           # 0x88
@@ -257,23 +253,32 @@ class CONTEXT:
             ("R14",                  C.c_uint64),           # 0xE8
             ("R15",                  C.c_uint64),           # 0xF0
             ("Rip",                  C.c_uint64),           # 0xF8
-            # Float/vector union
-            ("FltSave",              CONTEXT64_FLT_UNION),  # 0x100 (512 bytes)
-            # Vector registers
+            ("FltSave",              CONTEXT64_FLT_UNION),  # 0x100
             ("VectorRegister",       M128A * 26),           # 0x300
             ("VectorControl",        C.c_uint64),           # 0x4A0
-            # Debug control
             ("DebugControl",         C.c_uint64),           # 0x4A8
             ("LastBranchToRip",      C.c_uint64),           # 0x4B0
             ("LastBranchFromRip",    C.c_uint64),           # 0x4B8
             ("LastExceptionToRip",   C.c_uint64),           # 0x4C0
             ("LastExceptionFromRip", C.c_uint64),           # 0x4C8
-        ]                                                    # 0x4D0 total = 1232 bytes
+        ]                                                    # 0x4D0 total
 
 
 # ============================================================
-# Helpers
+# SCOPETABLE_ENTRY  (EH3 / EH4 scope table entry)
 # ============================================================
+class SCOPETABLE_ENTRY(C.Structure):
+    _fields_ = [
+        ("EnclosingLevel", C.c_int32),   # 0x00  signed; -1 = outermost
+        ("FilterFunc",     C.c_uint32),  # 0x04  0 = __finally block
+        ("HandlerFunc",    C.c_uint32),  # 0x08
+    ]                                    # 0x0C total
+
+
+# ============================================================
+# CONTEXT helpers
+# ============================================================
+
 def snapshotContext(uc, arch: int):
     """Snapshot current Unicorn register state into a CONTEXT structure."""
     if arch == 32:
@@ -361,9 +366,14 @@ def restoreContext(uc, ctx, arch: int):
         uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
 
 
-def writeContext(uc, address: int, arch: int) -> int:
-    """Snapshot registers and write CONTEXT to emulated memory. Returns address written."""
-    ctx = snapshotContext(uc, arch)
+def writeContext(uc, address: int, arch: int, ctx=None) -> int:
+    """
+    Write a CONTEXT to emulated memory.
+    If ctx is None, snapshots current Unicorn register state first.
+    Returns the address written.
+    """
+    if ctx is None:
+        ctx = snapshotContext(uc, arch)
     uc.mem_write(address, bytes(ctx))
     return address
 
@@ -371,49 +381,56 @@ def writeContext(uc, address: int, arch: int) -> int:
 def readContext(uc, address: int, arch: int):
     """Read CONTEXT from emulated memory."""
     if arch == 32:
-        buf = uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT32))
+        buf = bytes(uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT32)))
         return CONTEXT.CONTEXT32.from_buffer_copy(buf)
     else:
-        buf = uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT64))
+        buf = bytes(uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT64)))
         return CONTEXT.CONTEXT64.from_buffer_copy(buf)
 
+
+def copyContext(src, arch: int):
+    """
+    Return a deep copy of a CONTEXT struct.
+    Useful when you need to modify fields without mutating the original.
+    """
+    if arch == 32:
+        return CONTEXT.CONTEXT32.from_buffer_copy(bytes(src))
+    else:
+        return CONTEXT.CONTEXT64.from_buffer_copy(bytes(src))
+
+
+# ============================================================
+# SEH chain helpers
+# ============================================================
+
 def getSEHChainHead(uc, arch: int) -> int:
-    """
-    Read fs:[0] to get the head of the SEH chain.
-    fs:[0] is at tib_addr + 0x00 (first field of NT_TIB).
-    Returns the address of the first EXCEPTION_REGISTRATION node,
-    or 0xFFFFFFFF if the chain is empty.
-    """
+    """Read fs:[0] to get the head of the SEH chain."""
     from beast.beast.modules import getTIBAddr
-    tib  = getTIBAddr(arch)
+    tib      = getTIBAddr(arch)
     ptr_size = 4 if arch == 32 else 8
-    raw  = bytes(uc.mem_read(tib, ptr_size))
+    raw      = bytes(uc.mem_read(tib, ptr_size))
     return int.from_bytes(raw, 'little')
 
 
 def setSEHChainHead(uc, arch: int, address: int):
-    """
-    Write fs:[0] to update the head of the SEH chain.
-    Called when malware installs or removes a handler.
-    """
+    """Write fs:[0] to update the head of the SEH chain."""
     from beast.beast.modules import getTIBAddr
     tib      = getTIBAddr(arch)
     ptr_size = 4 if arch == 32 else 8
     uc.mem_write(tib, address.to_bytes(ptr_size, 'little'))
 
+
 def dumpSEHChain(uc, arch: int):
-    """
-    Walk and print the full SEH chain for debugging.
-    """
+    """Walk and print the full SEH chain."""
     end_sentinel = 0xFFFFFFFF if arch == 32 else 0xFFFFFFFFFFFFFFFF
-    head = getSEHChainHead(uc, arch)
-    print(f"SEH Chain (fs:[0] = 0x{head:x}):")
+    head    = getSEHChainHead(uc, arch)
     current = head
     depth   = 0
-    while current != end_sentinel and current != 0 and depth < 32:
+    print(f"SEH Chain (fs:[0] = 0x{head:x}):")
+    while current not in (end_sentinel, 0) and depth < 32:
         try:
             reg = readExceptionRegistration(uc, current, arch)
-            print(f"  [{depth}] address=0x{current:x} handler=0x{reg.Handler:x} next=0x{reg.Next:x}")
+            print(f"  [{depth}] addr=0x{current:x}  handler=0x{reg.Handler:x}  next=0x{reg.Next:x}")
             current = reg.Next
             depth  += 1
         except Exception as e:
@@ -421,6 +438,11 @@ def dumpSEHChain(uc, arch: int):
             break
     if depth == 32:
         print("  [!] chain depth limit reached - possible corruption")
+
+
+# ============================================================
+# EXCEPTION_RECORD helpers
+# ============================================================
 
 def writeExceptionRecord(uc, address: int, arch: int,
                           exception_code: int,
@@ -459,12 +481,70 @@ def writeExceptionRecord(uc, address: int, arch: int,
 def readExceptionRecord(uc, address: int, arch: int):
     """Read EXCEPTION_RECORD from emulated memory."""
     if arch == 32:
-        buf = uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32)))
         return EXCEPTION_RECORD.EXCEPTION_RECORD32.from_buffer_copy(buf)
     else:
-        buf = uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64))
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64)))
         return EXCEPTION_RECORD.EXCEPTION_RECORD64.from_buffer_copy(buf)
 
+
+def updateExceptionRecord(uc, address: int, arch: int, **fields) -> None:
+    """
+    Read an EXCEPTION_RECORD from memory, update named fields, write it back.
+    Example: updateExceptionRecord(uc, addr, 32, ExceptionFlags=1)
+    """
+    rec = readExceptionRecord(uc, address, arch)
+    for name, val in fields.items():
+        setattr(rec, name, val)
+    uc.mem_write(address, bytes(rec))
+
+
+# ============================================================
+# EXCEPTION_REGISTRATION helpers
+# ============================================================
+
+def writeExceptionRegistration(uc, address: int, arch: int,
+                                next_ptr: int,
+                                handler_ptr: int) -> int:
+    """
+    Write EXCEPTION_REGISTRATION node to emulated memory.
+    Returns bytes written.
+    """
+    if arch == 32:
+        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32()
+        reg.Next    = next_ptr
+        reg.Handler = handler_ptr
+        uc.mem_write(address, bytes(reg))
+        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)
+    else:
+        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64()
+        reg.Next    = next_ptr
+        reg.Handler = handler_ptr
+        uc.mem_write(address, bytes(reg))
+        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)
+
+
+def readExceptionRegistration(uc, address: int, arch: int):
+    """Read EXCEPTION_REGISTRATION node from emulated memory."""
+    if arch == 32:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)))
+        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32.from_buffer_copy(buf)
+    else:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)))
+        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64.from_buffer_copy(buf)
+
+
+def updateExceptionRegistration(uc, address: int, arch: int, **fields) -> None:
+    """Read an EXCEPTION_REGISTRATION, update named fields, write it back."""
+    reg = readExceptionRegistration(uc, address, arch)
+    for name, val in fields.items():
+        setattr(reg, name, val)
+    uc.mem_write(address, bytes(reg))
+
+
+# ============================================================
+# EXCEPTION_POINTERS helpers
+# ============================================================
 
 def writeExceptionPointers(uc, address: int, arch: int,
                             exception_record_ptr: int,
@@ -487,63 +567,80 @@ def writeExceptionPointers(uc, address: int, arch: int,
 def readExceptionPointers(uc, address: int, arch: int):
     """Read EXCEPTION_POINTERS from emulated memory."""
     if arch == 32:
-        buf = uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32))
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32)))
         return EXCEPTION_POINTERS.EXCEPTION_POINTERS32.from_buffer_copy(buf)
     else:
-        buf = uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64))
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64)))
         return EXCEPTION_POINTERS.EXCEPTION_POINTERS64.from_buffer_copy(buf)
 
 
-def writeExceptionRegistration(uc, address: int, arch: int,
-                                next_ptr: int,
-                                handler_ptr: int) -> int:
-    """
-    Write EXCEPTION_REGISTRATION node to emulated memory.
-    next_ptr = 0xFFFFFFFF (32-bit) or 0xFFFFFFFFFFFFFFFF (64-bit) for end of chain.
-    Returns bytes written.
-    """
-    if arch == 32:
-        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32()
-        reg.Next    = next_ptr
-        reg.Handler = handler_ptr
-        uc.mem_write(address, bytes(reg))
-        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)
-    else:
-        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64()
-        reg.Next    = next_ptr
-        reg.Handler = handler_ptr
-        uc.mem_write(address, bytes(reg))
-        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)
+def updateExceptionPointers(uc, address: int, arch: int, **fields) -> None:
+    """Read EXCEPTION_POINTERS, update named fields, write it back."""
+    ptrs = readExceptionPointers(uc, address, arch)
+    for name, val in fields.items():
+        setattr(ptrs, name, val)
+    uc.mem_write(address, bytes(ptrs))
 
 
-def readExceptionRegistration(uc, address: int, arch: int):
-    """
-    Read EXCEPTION_REGISTRATION node from emulated memory.
-    Used to walk the SEH chain.
-    """
-    if arch == 32:
-        buf = uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32))
-        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32.from_buffer_copy(buf)
-    else:
-        buf = uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64))
-        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64.from_buffer_copy(buf)
+# ============================================================
+# SCOPETABLE_ENTRY helpers
+# ============================================================
 
-
-
-
-class SCOPETABLE_ENTRY(C.Structure):
-    _fields_ = [
-        ("EnclosingLevel", C.c_int32),   # 0x00
-        ("FilterFunc",     C.c_uint32),  # 0x04
-        ("HandlerFunc",    C.c_uint32),  # 0x08
-    ]                                    # 0x0C total
-
-
-def readScopeEntry(uc, scope_ptr: int, index: int) -> 'SCOPETABLE_ENTRY':
-    """Read _SCOPETABLE_ENTRY[index] from emulated memory."""
+def readScopeEntry(uc, scope_ptr: int, index: int) -> SCOPETABLE_ENTRY:
+    """Read SCOPETABLE_ENTRY[index] from emulated memory."""
     entry_addr = scope_ptr + index * C.sizeof(SCOPETABLE_ENTRY)
     buf        = bytes(uc.mem_read(entry_addr, C.sizeof(SCOPETABLE_ENTRY)))
     return SCOPETABLE_ENTRY.from_buffer_copy(buf)
+
+
+def writeScopeEntry(uc, scope_ptr: int, index: int,
+                    enclosing_level: int,
+                    filter_func: int,
+                    handler_func: int) -> None:
+    """Write a single SCOPETABLE_ENTRY[index] to emulated memory."""
+    entry              = SCOPETABLE_ENTRY()
+    entry.EnclosingLevel = enclosing_level
+    entry.FilterFunc     = filter_func
+    entry.HandlerFunc    = handler_func
+    entry_addr = scope_ptr + index * C.sizeof(SCOPETABLE_ENTRY)
+    uc.mem_write(entry_addr, bytes(entry))
+
+
+def writeScopeTable(uc, scope_ptr: int,
+                    entries: list) -> int:
+    """
+    Write a full scope table to emulated memory.
+    entries is a list of (enclosing_level, filter_func, handler_func) tuples.
+    Returns total bytes written.
+    """
+    total = 0
+    for i, (enc, filt, hand) in enumerate(entries):
+        writeScopeEntry(uc, scope_ptr, i, enc, filt, hand)
+        total += C.sizeof(SCOPETABLE_ENTRY)
+    return total
+
+
+def readScopeTable(uc, scope_ptr: int, count: int) -> list:
+    """
+    Read `count` SCOPETABLE_ENTRYs from emulated memory.
+    Returns list of SCOPETABLE_ENTRY objects.
+    """
+    return [readScopeEntry(uc, scope_ptr, i) for i in range(count)]
+
+
+# ============================================================
+# Struct size constants (convenience)
+# ============================================================
+
+SIZEOF_EXCEPTION_RECORD32      = C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32)
+SIZEOF_EXCEPTION_RECORD64      = C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64)
+SIZEOF_EXCEPTION_REGISTRATION32 = C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)
+SIZEOF_EXCEPTION_REGISTRATION64 = C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)
+SIZEOF_EXCEPTION_POINTERS32    = C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32)
+SIZEOF_EXCEPTION_POINTERS64    = C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64)
+SIZEOF_CONTEXT32               = C.sizeof(CONTEXT.CONTEXT32)
+SIZEOF_CONTEXT64               = C.sizeof(CONTEXT.CONTEXT64)
+SIZEOF_SCOPETABLE_ENTRY        = C.sizeof(SCOPETABLE_ENTRY)
 
 
 ###########################################################################################

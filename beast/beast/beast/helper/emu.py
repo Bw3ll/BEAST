@@ -43,6 +43,8 @@ class EMU(metaclass=Singleton):
         self.seh_current_frame        = 0
         self.seh_saved_esp = 0
         self.unhandled_exception_filter = 0
+        self.api_control_transferred = False
+        self.seh_resume_esp_override = None
 
         # _except_handler3 walk state
         self.seh_eh3_frame     = 0   # address of the EH3 EXCEPTION_REGISTRATION frame
@@ -57,7 +59,16 @@ class EMU(metaclass=Singleton):
         self.seh_unwind_ret_eax    = 0
         self.seh_unwind_real_ret   = 0
         self.seh_in_unwind_finally = False
-        
+
+        self.seh_eh4_frame     = 0
+        self.seh_eh4_scope_ptr = 0
+        self.seh_eh4_saved_ebp = 0
+        self.seh_eh4_try_level = 0
+        self.seh_eh4_p_ptrs    = 0
+        self.seh_eh4_p_record  = 0
+        self.seh_eh4_p_context = 0
+        self.seh_eh4_in_filter = False
+                
 
 
     def currentTimeNs(self) -> int:
