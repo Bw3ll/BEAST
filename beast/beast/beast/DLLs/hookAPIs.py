@@ -9962,13 +9962,30 @@ class CustomWinAPIs():
 
     def GetComputerNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes = []
-            pNames = []
+            # BOOL GetComputerNameA([out] LPSTR lpBuffer,[in, out] LPDWORD nSize);
+            pTypes = ['LPSTR', 'LPDWORD']
+            pNames = ['lpBuffer', 'nSize']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            cmd_text, cmdA, cmdW = build_process_cmdline(uc)
 
-            regWriteEax(uc, em, cmdA)
-            retValStr = hex(cmdA)
+            computerName = conr.simulatedValues_computer_name.encode('ascii')
+            inputBufferLength = pVals[1]
+            computerNameLength = len(computerName) + 1 # include null byte in length
+
+            if inputBufferLength >= computerNameLength:
+                uc.mem_write(pVals[0], pack(f'<{computerNameLength}s', computerName))
+                uc.mem_write(pVals[1], pack('<I', computerNameLength))
+
+                retVal = 0x1
+                retValStr = 'TRUE'
+            else: # fail and set error code
+                emuSimVals.setLastErrorCode( 111 ) # ERROR_BUFFER_OVERFLOW
+
+                retVal = 0x0
+                retValStr = 'FALSE'
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            
+            regWriteEax(uc,em,retVal)
 
             logged_calls = ("GetComputerNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
             # print("GetComputerNameA  ",retValStr,"\n\n\n\n\n", cmd_text)
@@ -9984,13 +10001,23 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         computerName = conr.simulatedValues_computer_name.encode('utf-16')[2:]
-        uc.mem_write(pVals[0], pack(f'<{len(computerName) + 2}s', computerName))
-        uc.mem_write(pVals[1], pack('<I', len(computerName)))
+        inputBufferLength = pVals[1]
+        computerNameLength = len(computerName) + 2 # include null bytes in length
+
+        if inputBufferLength >= computerNameLength:
+            uc.mem_write(pVals[0], pack(f'<{computerNameLength}s', computerName))
+            uc.mem_write(pVals[1], pack('<I', computerNameLength))
+
+            retVal = 0x1
+            retValStr = 'TRUE'
+        else: # fail and set error code
+            emuSimVals.setLastErrorCode( 111 ) # ERROR_BUFFER_OVERFLOW
+
+            retVal = 0x0
+            retValStr = 'FALSE'
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetComputerNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -10481,7 +10508,7 @@ class CustomWinAPIs():
             retValStr = 'FALSE'
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
+
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetUserNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
