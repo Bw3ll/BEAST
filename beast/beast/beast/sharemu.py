@@ -1556,6 +1556,7 @@ def test_i386(mode, code):
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
         mu.hook_add(UC_HOOK_CODE, hook_code)
+        mu.hook_add(UC_HOOK_INTR,      exp.hook_interrupt, user_data=em)
 
         # mu.hook_add(UC_ERR_FETCH_UNMAPPED, hook_mem_access2)
 
@@ -1617,8 +1618,8 @@ def test_i386(mode, code):
     findArtifacts()
     return mu
 
-def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint):
-    print ("test_i386PE", hex(ourEntryPoint))
+def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
+    print("test_i386PE", hex(ourEntryPoint))
     global artifacts2
     global outFile
     global stackFile
@@ -1626,19 +1627,17 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint):
     global codeLen
     global address_range
     global finalAddress
-    arch=0
+    arch = 0
     mu = Uc(UC_ARCH_X86, mode)
+    startLoc = CODE_ADDR + em.entryOffset
 
-    startLoc=CODE_ADDR + em.entryOffset    
-    
     try:
         codeLen = len(code)
         try:
             mu.mem_map(0x00000000, 0x23050000)
         except:
             print("memory loading error")
-
-        exp.initSEH(mu)  
+        exp.initSEH(mu)
         mods = loadDlls(mu, fullPath, PE_path)
         mu.mem_write(CODE_ADDR, code)
         mu.mem_write(EXTRA_ADDR, b'\xC3')
@@ -1658,9 +1657,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint):
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
         mu.hook_add(UC_HOOK_CODE, hook_code)
-
-        # mu.hook_add(UC_ERR_FETCH_UNMAPPED, hook_mem_access2)
-
+        mu.hook_add(UC_HOOK_INTR, exp.hook_interrupt, user_data=em)
         if len(coverage_objects) > 0:
             startLoc = coverage_objects[0].address
             coverage_objects[0].dump_saved_info(mu)
@@ -1671,33 +1668,63 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint):
         print(e)
         print(traceback.format_exc())
 
-    # disasmChunk(mu, ourEntryPoint, 30, False)
-    
+    disasmInteractive(mu, ourEntryPoint, False, 30, 100)
 
-    disasmInteractive(mu, ourEntryPoint, False,30,100)
-    # exit()
-    try:
-        # Start the emulation
-        # mu.emu_start(startLoc, (CODE_ADDR + em.entryOffset) + len(code))
+    # --- Emulation loop with SEH dispatch ---
+    print(hex(ourEntryPoint))
+    currentStart = ourEntryPoint
+    while True:
+        try:
+            # Resume from SEH handler if one fired on the previous iteration
+            if em.seh_prev_pc != 0:
+                currentStart = em.seh_prev_pc
+                em.seh_prev_pc = 0
+                eip = mu.reg_read(UC_X86_REG_EIP)
+                readable = bytes(mu.mem_read(eip, 8))
+                print(readable)
+                mu.emu_start(currentStart, CODE_ADDR + len(code))
+                print(f"[SEH] resuming emulation from 0x{currentStart:x}")
+                continue
 
-        #CHANGE IF YOU WANT TO START SOMEWHERE ELSE
-        print (hex(ourEntryPoint))
-        # input()
+            mu.emu_start(currentStart, ourEntryPoint + 0x10000)
+            break  # completed normally
 
-        mu.emu_start(ourEntryPoint, ourEntryPoint+ 0x10000)
+        except UcError as e:
+            if e.errno == UC_ERR_EXCEPTION:
+                eip = mu.reg_read(UC_X86_REG_EIP)
+                print(f"[SEH] UC_ERR_EXCEPTION at 0x{eip:x} - attempting dispatch")
 
-        # fake_start=0x00401000
-        # fake_end=0x00401053
+                try:
+                    instr = bytes(mu.mem_read(eip, 1))
+                except:
+                    instr = b''
 
-        # mu.emu_start(ourEntryPoint, fake_end)
+                if instr == b'\xcc':        # INT3
+                    except_code = exp.STATUS_BREAKPOINT
+                elif instr == b'\xf4':      # HLT
+                    print(f"[SEH] HLT at 0x{eip:x} - stopping")
+                    break
+                else:
+                    except_code = exp.STATUS_ILLEGAL_INSTRUCTION
 
-        # mu.release_handle(True)
+                handled = exp.dispatch_seh(
+                    mu, em,
+                    except_code=except_code,
+                    except_address=eip
+                )
 
-    except Exception as e:
-        print("Emulation error: ", e)
-        print ("Last address:", hex(finalAddress))
-        print(traceback.format_exc())
-        # createStackOutput(arch)
+                if handled:
+                    currentStart = mu.reg_read(UC_X86_REG_EIP)
+                    print(f"[SEH] restarting from 0x{currentStart:x}")
+                    continue
+                else:
+                    print(f"[SEH] unhandled exception at 0x{eip:x} - stopping")
+                    break
+            else:
+                print("Emulation error: ", e)
+                print("Last address:", hex(finalAddress))
+                print(traceback.format_exc())
+                break
 
     findArtifacts()
     return mu
