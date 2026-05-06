@@ -10436,15 +10436,25 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         username = conr.simulatedValues_current_user.encode('ascii')
-        uc.mem_write(pVals[0], pack(f'<{len(username) + 2}s', username))
-        uc.mem_write(pVals[1], pack('<I', len(username)))
+        inputBufferLength = pVals[1]
+        usernameLength = len(username) + 1 # include null byte in length
+
+        if inputBufferLength >= usernameLength:
+            uc.mem_write(pVals[0], pack(f'<{usernameLength}s', username))
+            uc.mem_write(pVals[1], pack('<I', usernameLength))
+
+            retVal = 0x1
+            retValStr = 'TRUE'
+        else: # fail and set error code
+            emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+            
+            retVal = 0x0
+            retValStr = 'FALSE'
+
+        regWriteEax(uc,em,retVal)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
         logged_calls = ("GetUserNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -10455,13 +10465,23 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         username = conr.simulatedValues_current_user.encode('utf-16')[2:]
-        uc.mem_write(pVals[0], pack(f'<{len(username) + 2}s', username))
-        uc.mem_write(pVals[1], pack('<I', len(username)))
+        inputBufferLength = pVals[1]
+        usernameLength = len(username) + 2 # include null bytes in length
+
+        if inputBufferLength >= usernameLength:
+            uc.mem_write(pVals[0], pack(f'<{usernameLength}s', username))
+            uc.mem_write(pVals[1], pack('<I', usernameLength))
+
+            retVal = 0x1
+            retValStr = 'TRUE'
+        else: # fail and set error code
+            emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+
+            retVal = 0x0
+            retValStr = 'FALSE'
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetUserNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
