@@ -4,6 +4,7 @@ from __future__ import annotations
 from __future__ import print_function
 from beast.beast.helper.variable import Variables
 from unicorn import *
+from unicorn.unicorn_py3.arch.intel import UcIntel
 from unicorn.x86_const import *
 from capstone import *
 from struct import pack, unpack
@@ -1038,6 +1039,48 @@ def hook_code(uc, address, size, user_data):
     if address == EXTRA_ADDR:
         cleanStackFlag = True
 
+CPUID_SIZE = 2 # CPUID is 2 bytes long
+CPU_HYPERVISOR = (1 << 31)
+def hook_cpuid(uc: UcIntel, userdata):
+    leaf = uc.reg_read(UC_X86_REG_EAX)
+    sub_leaf = uc.reg_read(UC_X86_REG_ECX)
+
+    logical_processors = 24 # max 255
+    cores = 16 # how many of the logical processors are cores
+
+    hypervisorPresent = False # true in the case of many Windows 11 operating systems
+    # TODO: Make hypervisorPresent controlled by the config
+
+    if leaf == 0x1:
+        # values based off a real x64 windows 11 host
+        uc.reg_write(UC_X86_REG_EAX, 0x000b0671)
+        uc.reg_write(UC_X86_REG_EBX, 0x28000800 | ((logical_processors & 0xFF) << 16))
+        uc.reg_write(UC_X86_REG_ECX, 0xfffaf38b & ~(0x0 if hypervisorPresent else CPU_HYPERVISOR)) # disable hypervisor bit if not windows 11
+        uc.reg_write(UC_X86_REG_EDX, 0xbfcbfbff)
+        return True
+    elif leaf == 0xB and sub_leaf == 0x1: # standard topology leaf - old
+        uc.reg_write(UC_X86_REG_EAX, 0x0000_0007)
+        uc.reg_write(UC_X86_REG_EBX, logical_processors & 0xFFFF)
+        uc.reg_write(UC_X86_REG_ECX, (0x2 << 8) | (sub_leaf & 0xFF))
+        uc.reg_write(UC_X86_REG_EDX, 0x0000_0001)
+        return True
+    # TODO: Handle more topology leafs for CPU count checking
+    elif leaf == 0x4000_0000: # hypervisor vendor check
+        if hypervisorPresent:
+            # return "Microsoft Hv"
+            uc.reg_write(UC_X86_REG_EAX, 0x0)
+            uc.reg_write(UC_X86_REG_EBX, 0x7263694d) # b"Micr"
+            uc.reg_write(UC_X86_REG_ECX, 0x666f736f) # b"osof"
+            uc.reg_write(UC_X86_REG_EDX, 0x76482074) # b"t Hv"
+        else:
+            uc.reg_write(UC_X86_REG_EAX, 0x0)
+            uc.reg_write(UC_X86_REG_EBX, 0x0)
+            uc.reg_write(UC_X86_REG_ECX, 0x0)
+            uc.reg_write(UC_X86_REG_EDX, 0x0)
+        return True
+
+    return False
+
 def hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, syscallID):
     try:
         try:
@@ -1522,7 +1565,9 @@ def test_i386(mode, code):
     global finalAddress
     global em
     arch = 0
-    mu = Uc(UC_ARCH_X86, mode)
+
+    cpu_model = UC_CPU_X86_HASWELL # to bypass cpuid brand checking anti-analysis
+    mu = Uc(UC_ARCH_X86, mode, cpu_model)
     startLoc = CODE_ADDR + em.entryOffset
 
     try:
@@ -1624,7 +1669,9 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
     global address_range
     global finalAddress
     arch = 0
-    mu = Uc(UC_ARCH_X86, mode)
+
+    cpu_model = UC_CPU_X86_HASWELL # to bypass cpuid brand checking anti-analysis
+    mu = Uc(UC_ARCH_X86, mode, cpu_model)
     startLoc = CODE_ADDR + em.entryOffset
 
     try:
@@ -1653,6 +1700,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
         mu.hook_add(UC_HOOK_CODE, hook_code)
+        mu.hook_add(UC_HOOK_INSN, hook_cpuid, None, aux1 = UC_X86_INS_CPUID)
         mu.hook_add(UC_HOOK_INTR, exp.hook_interrupt, user_data=em)
         if len(coverage_objects) > 0:
             startLoc = coverage_objects[0].address
