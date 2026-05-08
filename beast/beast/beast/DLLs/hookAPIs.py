@@ -12034,7 +12034,7 @@ class CustomWinAPIs():
             sysinfo = get_SYSTEM_INFO(uc, pVals[0], em)
             sysinfo.DUMMYSTRUCTNAME.wProcessorArchitecture = 9
             sysinfo.dwPageSize = 4096
-            sysinfo.dwNumberOfProcessors = 4
+            sysinfo.dwNumberOfProcessors = 24 # TODO: Potentially tie to config and sync with CPUID instruction
             sysinfo.dwProcessorType = 8664
             sysinfo.writeToMemory(uc, pVals[0])
             pVals[0] = makeStructVals(uc, sysinfo, pVals[0])
