@@ -94,6 +94,8 @@ class HandleType(Enum):
     StdInput = auto()
     StdOutput = auto()
     StdError = auto()
+    VectoredExceptionHandler = auto()
+
 
 # Process-wide standard handle table (created on first use)
 _StdHandles = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle

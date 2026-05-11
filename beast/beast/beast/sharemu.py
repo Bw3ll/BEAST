@@ -686,7 +686,6 @@ def hook_code(uc, address, size, user_data):
                 if em.arch == 32:
                     data = uc.mem_read(exp.eh4cookieaddr, 4)
                     exp.cached_security_cookie = struct.unpack("<I", data)[0]
-                    print("Security Cookie Value:", hex(exp.cached_security_cookie))
             except Exception as e:
                 print("[SEH] Failed to read security cookie:", e)
     
@@ -698,12 +697,6 @@ def hook_code(uc, address, size, user_data):
         exp.continue_unwind(uc, em)
         return
 
-
-
-    if 0x4010a0 <= address <= 0x4010d5:
-        eax = uc.reg_read(UC_X86_REG_EAX)
-        ebp = uc.reg_read(UC_X86_REG_EBP)
-        print(f"[FILTER] 0x{address:x}  EAX=0x{eax:x}  EBP=0x{ebp:x}")
 
     # showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
@@ -781,8 +774,6 @@ def hook_code(uc, address, size, user_data):
     op_str = ""
     t = 0
     bad_instruct = False
-    if exp.ongoingException:
-        print("[SEH] Exception Handling... Addr: ", address, " Instruction: ", shells)
 
     shell_hex = shells.hex()
     if shell_hex.startswith('0f31'):        # RDTSC - 2 bytes

@@ -71,6 +71,9 @@ class EMU(metaclass=Singleton):
         self.seh_eh4_p_record  = 0
         self.seh_eh4_p_context = 0
         self.seh_eh4_in_filter = False
+
+        #VEH Handling
+        self.vehHandlers = []
                 
 
 

@@ -62,12 +62,6 @@ class CustomWinAPIs():
 
     def RtlUnwind(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # void RtlUnwind(
-            #     PVOID             TargetFrame,     // EXCEPTION_REGISTRATION* to unwind to
-            #     PVOID             TargetIp,        // ignored on x86
-            #     PEXCEPTION_RECORD ExceptionRecord, // may be NULL
-            #     PVOID             ReturnValue      // placed in EAX on completion
-            # );
             pTypes = ['PVOID', 'PVOID', 'PEXCEPTION_RECORD', 'PVOID']
             pNames = ['TargetFrame', 'TargetIp', 'ExceptionRecord', 'ReturnValue']
             pVals  = makeArgVals(uc, em, esp, len(pTypes))
@@ -115,9 +109,6 @@ class CustomWinAPIs():
                 )
 
         ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
-
-        # RaiseException is stdcall. If the exception is continued, execution
-        # resumes after RaiseException with callee-cleaned stack.
         resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
         em.seh_resume_esp_override = resume_esp
 
@@ -136,11 +127,72 @@ class CustomWinAPIs():
         )
 
         if handled:
-            # Critical: catch_windows_api must see this and do no normal API return.
             em.api_control_transferred = True
             return logged_calls, None
 
         return logged_calls, None
+
+
+    def AddVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
+        pNames = ['First', 'Handler']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        isFirst  = pVals[0]
+        handler  = pVals[1]
+
+        retVal = 0
+        try:
+            if handler: 
+                h = Handle(
+                    HandleType.VectoredExceptionHandler,
+                    data={
+                        "handlerFunc": handler,
+                        "first": bool(isFirst),
+                    },
+                    name="VEH",
+                )
+
+                if isFirst:
+                    em.vehHandlers.insert(0, handler)
+                else:
+                    em.vehHandlers.append(handler)
+
+                retVal = h.value
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "AddVectoredExceptionHandler", hex(callAddr), retValStr,
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RemoveVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PVOID']
+        pNames = ['Handle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        hv = pVals[0]
+
+        retVal = 0
+        try:
+            h = HandlesDict.get(hv)
+            if h and h.type == HandleType.VectoredExceptionHandler:
+                fn = h.data.get("handlerFunc")
+                if fn in em.vehHandlers:
+                    em.vehHandlers.remove(fn)
+                    retVal = 1
+                h.forceHandleRelease()
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RemoveVectoredExceptionHandler", hex(callAddr), hex(retVal),
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
     def RtlQueryProcessHeapInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
