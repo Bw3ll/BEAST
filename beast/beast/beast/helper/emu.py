@@ -74,7 +74,14 @@ class EMU(metaclass=Singleton):
 
         #VEH Handling
         self.vehHandlers = []
-                
+        self.veh_index        = 0
+        self.veh_except_code  = 0
+        self.veh_except_flags = 0
+        self.veh_except_addr  = 0
+        self.veh_exc_info     = None
+        self.veh_p_record     = 0
+        self.veh_p_context    = 0
+        self.veh_p_ptrs       = 0
 
 
     def currentTimeNs(self) -> int:
