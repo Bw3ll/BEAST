@@ -17,6 +17,8 @@ global ongoingException
 ongoingException = False
 
 SEH_RETURN_ADDR               = 0x00DEAD00
+UNWIND_RETURN_ADDR            = 0x00DEAD10
+VEH_RETURN_ADDR               = 0x00DEAD20
 EXCEPTION_CONTINUE_EXECUTION  = 0
 EXCEPTION_CONTINUE_SEARCH     = 1
 SEH_CHAIN_END_32              = 0xFFFFFFFF
@@ -35,6 +37,7 @@ STATUS_ARRAY_BOUNDS_EXCEEDED  = 0XC000008C
 STATUS_FLOAT_DIVIDE_BY_ZERO   = 0XC000008E
 STATUS_FLOAT_INVALID_OPERATION = 0XC0000090
 STATUS_INTEGER_DIVIDE_BY_ZERO   = 0XC0000094
+STATUS_FLOAT_INEXACT_RESULT   = 0xC000008F
 
 STATUS_FLOAT_OVERFLOW         = 0XC0000091
 STATUS_INTEGER_OVERFLOW       = 0XC0000095
@@ -47,6 +50,124 @@ EH4_NO_GS_COOKIE      = 0xFFFFFFFE  # -2
 
 global EH3_VA 
 EH3_VA = None 
+
+########################VEH############################
+
+def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
+                 except_address: int = 0,
+                 exception_information: list = None):
+    if not getattr(em, 'vehHandlers', []):
+        return dispatch_seh(uc, em, except_code, except_flags, except_address, exception_information)
+
+    try:
+        context = snapshotContext(uc, em.arch)
+        context.Eip = except_address
+        resume_esp = getattr(em, 'seh_resume_esp_override', None)
+        if resume_esp is not None:
+            context.Esp = resume_esp
+            em.seh_resume_esp_override = None
+        em.seh_saved_esp = context.Esp
+        p_record  = _seh_alloc(uc, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
+        p_context = _seh_alloc(uc, C.sizeof(CONTEXT.CONTEXT32))
+        p_ptrs    = _seh_alloc(uc, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32))
+
+        if not all([p_record, p_context, p_ptrs]):
+            print("[VEH] allocation failed")
+            return False
+
+        writeExceptionRecord(uc, p_record, em.arch,
+                             exception_code        = except_code,
+                             exception_flags       = except_flags,
+                             exception_address     = except_address,
+                             exception_record_ptr  = 0,
+                             number_parameters     = len(exception_information)
+                                                     if exception_information else 0,
+                             exception_information = exception_information)
+        uc.mem_write(p_context, bytes(context))
+        writeExceptionPointers(uc, p_ptrs, em.arch, p_record, p_context)
+
+        # Stash everything on em so continue_veh can resume the walk
+        em.veh_index         = 0
+        em.veh_except_code   = except_code
+        em.veh_except_flags  = except_flags
+        em.veh_except_addr   = except_address
+        em.veh_exc_info      = exception_information
+        em.veh_p_record      = p_record
+        em.veh_p_context     = p_context
+        em.veh_p_ptrs        = p_ptrs
+        em.seh_prev_pc       = except_address  
+        em.seh_record_address  = p_record
+        em.seh_context_address = p_context
+        em.seh_ptrs_address    = p_ptrs
+
+        vehCallNext(uc, em)
+        return True
+
+    except Exception as e:
+        print(f"[VEH] dispatch_veh EXCEPTION: {e}")
+        print(traceback.format_exc())
+        return False
+
+def vehCallNext(uc,em):
+    handlers = getattr(em, 'vehHandlers', [])
+
+    if em.veh_index >= len(handlers):
+        clearVEHState(em)
+        dispatch_seh(uc, em,
+                     except_code          = em.veh_except_code   if hasattr(em, 'veh_except_code')  else 0,
+                     except_flags         = em.veh_except_flags  if hasattr(em, 'veh_except_flags') else 0,
+                     except_address       = em.veh_except_addr   if hasattr(em, 'veh_except_addr')  else 0,
+                     exception_information = em.veh_exc_info      if hasattr(em, 'veh_exc_info')     else None)
+        return
+
+    handler_va = handlers[em.veh_index]
+    esp = uc.reg_read(UC_X86_REG_ESP)  
+    esp -= 4
+    uc.mem_write(esp, em.veh_p_ptrs.to_bytes(4, 'little'))  
+    esp -= 4
+    uc.mem_write(esp, VEH_SENTINEL_ADDR.to_bytes(4, 'little'))  
+    uc.reg_write(UC_X86_REG_ESP, esp)
+    uc.reg_write(UC_X86_REG_EIP, handler_va)
+
+def continueVEH(uc, em):
+    ret_val = uc.reg_read(UC_X86_REG_EAX)
+
+    if ret_val==-1:
+        context     = readContext(uc, em.veh_p_context, em.arch)
+        context.Esp = em.seh_saved_esp
+
+        if em.veh_except_code == STATUS_BREAKPOINT:
+            try:
+                instr = bytes(uc.mem_read(em.veh_except_addr, 2))
+            except:
+                instr = b''
+            context.Eip = em.veh_except_addr + (2 if instr == b'\xcd\x2d' else 1)
+        elif em.veh_except_code == STATUS_SINGLE_STEP:
+            context.Eip = em.veh_except_addr
+        else:
+            context.Eip = em.veh_except_addr
+
+        restoreContext(uc, context, em.arch)
+        clearVEHState(em)
+        return
+
+    # EXCEPTION_CONTINUE_SEARCH — advance to next handler
+    em.veh_index += 1
+    vehCallNext(uc, em)
+
+
+def clearVEHState(em):
+    em.veh_index        = 0
+    em.veh_except_code  = 0
+    em.veh_except_flags = 0
+    em.veh_except_addr  = 0
+    em.veh_exc_info     = None
+    em.veh_p_record     = 0
+    em.veh_p_context    = 0
+    em.veh_p_ptrs       = 0
+
+
+########################SEH############################
 
 def _dump_seh_frame(uc, frame: int):
     print(f"[DUMP] SEH frame @ 0x{frame:x}:")
@@ -67,7 +188,7 @@ def _get_eh3_va():
             EH3_VA = entry['va']
     return EH3_VA
 
-UNWIND_RETURN_ADDR = 0x00DEAD10   
+   
 
 global EH4_VA
 EH4_VA = None
@@ -433,7 +554,8 @@ def _seh_alloc(uc, size: int) -> int:
 
 def initSEH(mu):
     for addr, label in ((SEH_RETURN_ADDR,    'SEH sentinel'),
-                        (UNWIND_RETURN_ADDR, 'unwind sentinel')):
+                        (UNWIND_RETURN_ADDR, 'unwind sentinel'),
+                        (VEH_RETURN_ADDR, 'VEH sentinel')):
         try:
             mu.mem_read(addr, 1)
         except:
@@ -441,6 +563,7 @@ def initSEH(mu):
                 mu.mem_write(addr, b'\xC3')
             except Exception as e:
                 print(f"[SEH] failed to initialize {label}: {e}")
+
 
 
 def dispatch_seh(uc, em, except_code: int, except_flags: int=0, except_address: int = 0,

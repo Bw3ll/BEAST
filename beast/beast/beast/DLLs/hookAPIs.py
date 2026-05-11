@@ -2081,18 +2081,22 @@ class CustomWinAPIs():
             print (e,traceback.format_exc())
 
     def GetCurrentProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        print ("GetCurrentProcess")
-        pTypes=  []
-        pNames= []
-        retVal= 0xffffffff #pseudo-process handle -1, behaves specially
-        if em.arch==32:
-            regWriteEax(uc,em,retVal)     
-        else:
-            retVal = 0xffffffffffffffff
-            uc.reg_write(UC_X86_REG_RAX, retVal)
-        retValStr=hex(retVal)
-        logged_calls= ("GetCurrentProcess", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            print ("GetCurrentProcess")
+            pTypes=  []
+            pNames= []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal= 0xFFFFFFFF #pseudo-process handle -1, behaves specially
+            if em.arch==32:
+                regWriteEax(uc,em,retVal)     
+            else:
+                retVal = 0xFFFFFFFFFFFFFFFF
+                uc.reg_write(UC_X86_REG_RAX, retVal)
+            retValStr=hex(retVal)
+            logged_calls= ("GetCurrentProcess", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except exception as e:
+            print (e,traceback.format_exc())
 
     def GetCurrentProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
