@@ -4467,15 +4467,15 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
             timeOfDayInfo = SystemTimeOfDayInformation.ARCH32
             timeOfDayInfo.reserved = 0
             # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
-            current_utc = datetime.now(timezone.utc)
+            current_filetime = em.currentFileTime()
             # Set boot time to a random amount of time ago, up to a day ago
             #boot_utc = current_utc - timedelta(hours=7, minutes=12, seconds=22)
             # can check emu.py for internal emulated clock info
-            boot_utc = current_utc - timedelta(hours=randint(0, 23), minutes=randint(0, 59), seconds=randint(0,59))
+            boot_filetime = em.boot_offset_ns // 100
 
 
-            timeOfDayInfo.bootTime.QuadPart = datetime_to_filetime(boot_utc)
-            timeOfDayInfo.currentTime.QuadPart = datetime_to_filetime(current_utc)
+            timeOfDayInfo.bootTime.QuadPart = boot_filetime
+            timeOfDayInfo.currentTime.QuadPart = current_filetime
 
             # TimeZoneBias: 300 minutes for CDT (UTC-5)
             # 300 * 60 seconds * 10,000,000 intervals
@@ -4497,12 +4497,12 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
         if em.arch == 64:
             timeOfDayInfo = SystemTimeOfDayInformation.ARCH64
             # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
-            current_utc = datetime.now(timezone.utc)
+            current_filetime = em.currentFileTime()
             # Set boot time to a random amount of time ago, up to a day ago
-            boot_utc = current_utc - timedelta(hours=randint(0, 23), minutes=randint(0, 59), seconds=randint(0,59))
+            boot_filetime = em.boot_offset_ns // 100
 
-            timeOfDayInfo.bootTime.QuadPart = datetime_to_filetime(boot_utc)
-            timeOfDayInfo.currentTime.QuadPart = datetime_to_filetime(current_utc)
+            timeOfDayInfo.bootTime.QuadPart = boot_filetime
+            timeOfDayInfo.currentTime.QuadPart = current_filetime
 
             # TimeZoneBias: 300 minutes for CDT (UTC-5)
             # 300 * 60 seconds * 10,000,000 intervals
