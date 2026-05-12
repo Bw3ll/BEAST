@@ -169,6 +169,39 @@ class CustomWinAPIs():
         )
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def AddVectoredContinueHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
+        pNames = ['First', 'Handler']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        isFirst  = pVals[0]
+        handler  = pVals[1]
+
+        retVal = 0
+        try:
+            if handler: 
+                h = Handle(
+                    HandleType.VectoredExceptionHandler,
+                    data={
+                        "handlerFunc": handler,
+                        "first": bool(isFirst),
+                    },
+                    name="VCH",
+                )
+
+                if isFirst:
+                    em.vehContinueHandlers.insert(0, handler)
+                else:
+                    em.vehContinueHandlers.append(handler)
+
+                retVal = h.value
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("AddVectoredContinueHandler", hex(callAddr), retValStr,"Handle", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def RemoveVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['PVOID']
         pNames = ['Handle']

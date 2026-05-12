@@ -696,7 +696,12 @@ def hook_code(uc, address, size, user_data):
     elif address == exp.UNWIND_RETURN_ADDR:
         exp.continue_unwind(uc, em)
         return
-
+    elif address == exp.VEH_RETURN_ADDR:
+        exp.continueVEH(uc, em)
+        return
+    elif address == exp.VCH_RETURN_ADDR:
+        exp.continueVCH(uc, em)
+        return
 
     # showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
@@ -1591,7 +1596,7 @@ def test_i386(mode, code):
                 else:
                     except_code = exp.STATUS_ILLEGAL_INSTRUCTION
 
-                handled = exp.dispatch_seh(mu, em,
+                handled = exp.dispatchVEH(mu, em,
                                            except_code    = except_code,
                                            except_address = eip)
                 if handled:
@@ -1698,7 +1703,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
                 else:
                     except_code = exp.STATUS_ILLEGAL_INSTRUCTION
 
-                handled = exp.dispatch_seh(
+                handled = exp.dispatchVEH(
                     mu, em,
                     except_code=except_code,
                     except_address=eip

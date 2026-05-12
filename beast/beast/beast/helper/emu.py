@@ -74,6 +74,7 @@ class EMU(metaclass=Singleton):
 
         #VEH Handling
         self.vehHandlers = []
+        self.vehContinueHandlers = []
         self.veh_index        = 0
         self.veh_except_code  = 0
         self.veh_except_flags = 0
