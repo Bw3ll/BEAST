@@ -40,6 +40,7 @@ class EMU(metaclass=Singleton):
         #Exception Trackers
         self.seh_prev_pc              = 0
         self.seh_exception_code       = 0
+        self.seh_except_flags         = 0
         self.seh_context_address      = 0
         self.seh_record_address       = 0
         self.seh_ptrs_address         = 0

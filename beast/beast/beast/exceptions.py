@@ -789,7 +789,7 @@ def dispatch_seh(uc, em, except_code: int, except_flags: int=0, except_address: 
 
         em.seh_exception_code = except_code
         em.seh_prev_pc        = except_address  # EIP of faulting instruction
-
+        em.seh_except_flags   = except_flags
         ctx = snapshotContext(uc, em.arch)
         ctx.Eip = except_address
         resume_esp = getattr(em, "seh_resume_esp_override", None)
@@ -952,7 +952,7 @@ def continue_seh(uc, em):
             if rec.ExceptionFlags & 0x1:   
                 dispatch_seh(uc, em,
                              except_code    = STATUS_NONCONTINUABLE_EXCEPTION,
-                             except_flags   = 0,
+                             except_flags   = em.seh_except_flags,
                              except_address = em.seh_prev_pc)
                 return
             if em.seh_exception_code == STATUS_BREAKPOINT:
@@ -972,10 +972,19 @@ def continue_seh(uc, em):
                 ctx.Eip = em.seh_prev_pc
             ctx.Esp = em.seh_saved_esp
 
-            print(f"[SEH] restoring: EIP=0x{ctx.Eip:x}  ESP=0x{ctx.Esp:x}")
-            restoreContext(uc, ctx, em.arch)
-            em.seh_prev_pc = ctx.Eip
+            except_code           = em.seh_exception_code
+            exception_flags       = em.seh_except_flags
+            except_address        = ctx.Eip
+            uc.mem_write(em.seh_context_address, bytes(ctx))
             _clear_seh_state(em)
+            print(f"[SEH] handing off to VCH dispatch")
+            dispatched = dispatchVCH(uc, em,
+                                     except_code    = except_code,
+                                     except_flags   = exception_flags,
+                                     except_address = except_address)
+            if not dispatched:
+                restoreContext(uc, ctx, em.arch)
+                print(f"[SEH] context restored — resuming execution")
 
         elif ret_val == EXCEPTION_CONTINUE_SEARCH:
             reg        = readExceptionRegistration(uc, em.seh_current_frame, em.arch)
@@ -1151,10 +1160,19 @@ def _eh3_filter_returned(uc, em):
                 ctx.Eip = em.seh_prev_pc + 1
         else:
             ctx.Eip = em.seh_prev_pc
-        restoreContext(uc, ctx, em.arch)
-        em.seh_prev_pc = ctx.Eip
+        except_code    = em.seh_exception_code
+        except_address = ctx.Eip
+        uc.mem_write(em.seh_eh3_p_context, bytes(ctx))
         _clear_eh3_state(em)
         _clear_seh_state(em)
+        print(f"[EH3] handing off to VCH dispatch")
+        dispatched = dispatchVCH(uc, em,
+                                 except_code    = except_code,
+                                 except_flags   = em.seh_except_flags,
+                                 except_address = except_address)
+        if not dispatched:
+            restoreContext(uc, ctx, em.arch)
+            print(f"[EH3] context restored — resuming execution")
 
 
 def _eh3_emit_continue_search(uc, em):
@@ -1277,10 +1295,19 @@ def _eh4_filter_returned(uc, em):
                 ctx.Eip = em.seh_prev_pc + 1   # INT3 = 1 byte
         else:
             ctx.Eip = em.seh_prev_pc
-        restoreContext(uc, ctx, em.arch)
-        em.seh_prev_pc = ctx.Eip
+        except_code    = em.seh_exception_code
+        except_address = ctx.Eip
+        uc.mem_write(em.seh_eh4_p_context, bytes(ctx))
         _clear_eh4_state(em)
         _clear_seh_state(em)
+        print(f"[EH4] handing off to VCH dispatch")
+        dispatched = dispatchVCH(uc, em,
+                                 except_code    = except_code,
+                                 except_flags   = em.seh_except_flags,
+                                 except_address = except_address)
+        if not dispatched:
+            restoreContext(uc, ctx, em.arch)
+            print(f"[EH4] context restored — resuming execution")
 
 
 def _eh4_emit_continue_search(uc, em):

@@ -227,6 +227,30 @@ class CustomWinAPIs():
         )
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def RemoveVectoredContinueHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PVOID']
+        pNames = ['Handle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        hv = pVals[0]
+
+        retVal = 0
+        try:
+            h = HandlesDict.get(hv)
+            if h and h.type == HandleType.VectoredContinueHandler:
+                fn = h.data.get("handlerFunc")
+                if fn in em.vehContinueHandlers:
+                    em.vehContinueHandlers.remove(fn)
+                    retVal = 1
+                h.forceHandleRelease()
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RemoveVectoredContinueHandler", hex(callAddr), hex(retVal),
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RtlQueryProcessHeapInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
