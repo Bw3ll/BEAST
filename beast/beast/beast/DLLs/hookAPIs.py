@@ -112,8 +112,8 @@ class CustomWinAPIs():
         resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
         em.seh_resume_esp_override = resume_esp
 
-        from beast.beast.exceptions import dispatch_seh
-        handled = dispatch_seh(
+        from beast.beast.exceptions import dispatchVEH
+        handled = dispatchVEH(
             uc, em,
             except_code=except_code,
             except_flags=except_flags,
@@ -153,9 +153,9 @@ class CustomWinAPIs():
                 )
 
                 if isFirst:
-                    em.vehHandlers.insert(0, handler)
+                    em.vehHandlers.insert(0, h.value)
                 else:
-                    em.vehHandlers.append(handler)
+                    em.vehHandlers.append(h.value)
 
                 retVal = h.value
         except Exception as e:
@@ -180,7 +180,7 @@ class CustomWinAPIs():
         try:
             if handler: 
                 h = Handle(
-                    HandleType.VectoredExceptionHandler,
+                    HandleType.VectoredContinueHandler,
                     data={
                         "handlerFunc": handler,
                         "first": bool(isFirst),
@@ -189,9 +189,9 @@ class CustomWinAPIs():
                 )
 
                 if isFirst:
-                    em.vehContinueHandlers.insert(0, handler)
+                    em.vehContinueHandlers.insert(0, h.value)
                 else:
-                    em.vehContinueHandlers.append(handler)
+                    em.vehContinueHandlers.append(h.value)
 
                 retVal = h.value
         except Exception as e:
@@ -212,9 +212,8 @@ class CustomWinAPIs():
         try:
             h = HandlesDict.get(hv)
             if h and h.type == HandleType.VectoredExceptionHandler:
-                fn = h.data.get("handlerFunc")
-                if fn in em.vehHandlers:
-                    em.vehHandlers.remove(fn)
+                if hv in em.vehHandlers:
+                    em.vehHandlers.remove(hv)
                     retVal = 1
                 h.forceHandleRelease()
         except Exception as e:
@@ -237,9 +236,8 @@ class CustomWinAPIs():
         try:
             h = HandlesDict.get(hv)
             if h and h.type == HandleType.VectoredContinueHandler:
-                fn = h.data.get("handlerFunc")
-                if fn in em.vehContinueHandlers:
-                    em.vehContinueHandlers.remove(fn)
+                if hv in em.vehContinueHandlers:
+                    em.vehContinueHandlers.remove(hv)
                     retVal = 1
                 h.forceHandleRelease()
         except Exception as e:
