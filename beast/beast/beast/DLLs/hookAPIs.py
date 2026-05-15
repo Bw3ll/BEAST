@@ -67,11 +67,12 @@ class CustomWinAPIs():
             pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
             target_frame = pVals[0]
-            # pVals[1] = TargetIp — documented as ignored on x86, we skip it
+            target_ip = pVals[1]
             p_exc_record = pVals[2]
             return_value = pVals[3]
 
             print(f"[SEH] RtlUnwind: target_frame=0x{target_frame:x}  "
+                  f"target_ip=0x{target_ip:x}"
                   f"exc_record=0x{p_exc_record:x}  "
                   f"return_value=0x{return_value:x}")
 
@@ -119,6 +120,7 @@ class CustomWinAPIs():
             except_flags=except_flags,
             except_address=ret_addr,
             exception_information=exception_information or None,
+            resume_eip=ret_addr
         )
 
         logged_calls = (

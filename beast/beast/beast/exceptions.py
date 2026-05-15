@@ -80,10 +80,6 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         fn = h.data["handlerFunc"] if h else 0
         print(f"[VEH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
 
-    if not handlers:
-        print("[VEH]   no VEH handlers — falling through to SEH")
-        return dispatch_seh(uc, em, except_code, except_flags, except_address, exception_information)
-
     try:
         context = snapshotContext(uc, em.arch)
         if resume_eip is not None:
@@ -132,6 +128,11 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         em.seh_context_address = p_context
         em.seh_ptrs_address    = p_ptrs
 
+
+        if not handlers:
+            print("[VEH]   no VEH handlers — falling through to SEH")
+            return dispatchSEHWithPackage(uc, em, p_record, p_context, p_ptrs)
+
         print(f"[VEH]   state stored — calling vehCallNext (index=0)")
         vehCallNext(uc, em)
         return True
@@ -147,28 +148,24 @@ def vehCallNext(uc, em):
     print(f"[VEH] vehCallNext: index={em.veh_index}  total_handlers={len(handlers)}")
 
     if em.veh_index >= len(handlers):
-        print(f"[VEH]   exhausted all VEH handlers — falling through to SEH")
+        print("[VEH]   exhausted all VEH handlers — falling through to SEH")
 
-        # Save everything we need BEFORE clearVEHState zeros it out
-        except_code           = getattr(em, 'veh_except_code',  0)
-        except_flags          = getattr(em, 'veh_except_flags', 0)
-        except_address        = getattr(em, 'veh_except_addr',  0)
-        exception_information = getattr(em, 'veh_exc_info',     None)
-        saved_esp             = getattr(em, 'seh_saved_esp',    None)
+        # Capture the package + ESP BEFORE clearVEHState zeros them out
+        p_record  = em.veh_p_record
+        p_context = em.veh_p_context
+        p_ptrs    = em.veh_p_ptrs
+        saved_esp = getattr(em, 'seh_saved_esp', None)
 
-        print(f"[VEH]   SEH fallthrough: code=0x{except_code:08X}  addr=0x{except_address:08X}  esp=0x{saved_esp:08X}")
+        print(f"[VEH]   SEH fallthrough: p_record=0x{p_record:08X}  "
+              f"p_context=0x{p_context:08X}  p_ptrs=0x{p_ptrs:08X}  "
+              f"esp=0x{(saved_esp or 0):08X}")
 
         clearVEHState(em)
 
-        # Restore saved ESP so SEH dispatches with the right stack
         if saved_esp is not None:
             em.seh_resume_esp_override = saved_esp
 
-        dispatch_seh(uc, em,
-                     except_code           = except_code,
-                     except_flags          = except_flags,
-                     except_address        = except_address,
-                     exception_information = exception_information)
+        dispatchSEHWithPackage(uc, em, p_record, p_context, p_ptrs)
         return
 
     hv = handlers[em.veh_index]
@@ -830,37 +827,84 @@ def initSEH(mu):
             except Exception as e:
                 print(f"[SEH] failed to initialize {label}: {e}")
 
+def dispatchSEHWithPackage(uc, em, p_record, p_context, p_pointers):
+    """Dispatch SEH using an already-built exception package.
 
-
-def dispatch_seh(uc, em, except_code: int, except_flags: int=0, except_address: int = 0,
-                 exception_information: list = None) -> bool:
-    
+    The package (EXCEPTION_RECORD / CONTEXT / EXCEPTION_POINTERS) must
+    already be written by the caller. Code/flags/address are read back
+    out of the record so the same package can flow VEH → SEH → VCH
+    without being reallocated.
+    """
     if em.arch != 32:
-        print(f"[SEH] 64-bit not yet implemented (code=0x{except_code:x})")
+        print("[SEH] 64-bit not yet implemented")
         return False
 
     try:
         global ongoingException
         ongoingException = True
 
-        em.seh_exception_code = except_code
-        em.seh_prev_pc        = except_address  
-        em.seh_except_flags   = except_flags
-        ctx = snapshotContext(uc, em.arch)
+        rec = readExceptionRecord(uc, p_record,  em.arch)
+        ctx = readContext        (uc, p_context, em.arch)
+
+        em.seh_exception_code = rec.ExceptionCode
+        em.seh_except_flags   = rec.ExceptionFlags
+        em.seh_prev_pc        = rec.ExceptionAddress
+
+        # Optional pre-SEH ESP fixup — VEH fall-through sets this so SEH
+        # dispatches on the same stack the exception was originally raised on.
         resume_esp = getattr(em, "seh_resume_esp_override", None)
         if resume_esp is not None:
             ctx.Esp = resume_esp
+            uc.mem_write(p_context, bytes(ctx))   # keep package in sync
             em.seh_saved_esp = resume_esp
             em.seh_resume_esp_override = None
         else:
             em.seh_saved_esp = ctx.Esp
-        
+
+        em.seh_record_address  = p_record
+        em.seh_context_address = p_context
+        em.seh_ptrs_address    = p_pointers
 
         head = getSEHChainHead(uc, em.arch)
 
         if head == SEH_CHAIN_END_32 or head == 0:
-            return _dispatch_unhandled(uc, em, ctx, except_code,
-                                       except_address, exception_information)
+            exc_info = (list(rec.ExceptionInformation[:rec.NumberParameters])
+                        if rec.NumberParameters else None)
+            return _dispatch_unhandled(uc, em, ctx,
+                                       rec.ExceptionCode,
+                                       rec.ExceptionAddress,
+                                       exc_info)
+
+        em.seh_current_frame = head
+        reg = readExceptionRegistration(uc, head, em.arch)
+        if _is_except_handler4(uc, reg.Handler, frame=head, em=em):
+            handle_except_handler4(uc, em, head, p_record, p_pointers, p_context)
+        elif _is_except_handler3(uc, reg.Handler, frame=head, em=em):
+            handle_except_handler3(uc, em, head, p_record, p_pointers, p_context)
+        else:
+            _call_seh_handler(uc, em, reg.Handler, p_record, head, p_context)
+        return True
+
+    except Exception as e:
+        print(f"[SEH] dispatchSEHWithPackage EXCEPTION: {e}")
+        print(traceback.format_exc())
+        return False
+
+def dispatch_seh(uc, em, except_code: int, except_flags: int = 0,
+                 except_address: int = 0,
+                 exception_information: list = None):
+    """Build a fresh exception package and dispatch via SEH.
+
+    For callers that don't already have a package — e.g. continue_seh
+    re-raising as STATUS_NONCONTINUABLE_EXCEPTION, or any entry point
+    that bypasses VEH.
+    """
+    if em.arch != 32:
+        print(f"[SEH] 64-bit not yet implemented (code=0x{except_code:x})")
+        return False
+
+    try:
+        ctx = snapshotContext(uc, em.arch)
 
         p_record  = _seh_alloc(uc, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
         p_context = _seh_alloc(uc, C.sizeof(CONTEXT.CONTEXT32))
@@ -870,10 +914,6 @@ def dispatch_seh(uc, em, except_code: int, except_flags: int=0, except_address: 
             print("[SEH] allocation failed")
             return False
 
-        em.seh_record_address  = p_record
-        em.seh_context_address = p_context
-        em.seh_ptrs_address    = p_ptrs
-        em.seh_current_frame   = head
         writeExceptionRecord(uc, p_record, em.arch,
                              exception_code        = except_code,
                              exception_flags       = except_flags,
@@ -885,15 +925,7 @@ def dispatch_seh(uc, em, except_code: int, except_flags: int=0, except_address: 
         uc.mem_write(p_context, bytes(ctx))
         writeExceptionPointers(uc, p_ptrs, em.arch, p_record, p_context)
 
-        # ── 6. Read first handler and redirect EIP ────────────────────────────
-        reg = readExceptionRegistration(uc, head, em.arch)
-        if _is_except_handler4(uc, reg.Handler, frame=head,em=em):
-            handle_except_handler4(uc, em, head, p_record, p_ptrs, p_context)
-        elif _is_except_handler3(uc, reg.Handler, frame=head, em=em):
-            handle_except_handler3(uc, em, head, p_record, p_ptrs, p_context)
-        else:
-            _call_seh_handler(uc, em, reg.Handler, p_record, head, p_context)
-        return True
+        return dispatchSEHWithPackage(uc, em, p_record, p_context, p_ptrs)
 
     except Exception as e:
         print(f"[SEH] dispatch_seh EXCEPTION: {e}")
