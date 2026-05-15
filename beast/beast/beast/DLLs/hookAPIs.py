@@ -10579,30 +10579,92 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetUserNameExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        print("\n\nGetUserNameExA start\n\n")
         # BOOLEAN SEC_ENTRY GetUserNameExA([in] EXTENDED_NAME_FORMAT NameFormat,[out] LPSTR lpNameBuffer,[in, out] PULONG nSize);
-        pTypes = ['EXTENDED_NAME_FORMAT', 'LPSTR', 'LPDWORD']
-        pNames = ['NameFormat', 'lpBuffer', 'pcbBuffer']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
-                                   3: 'NameDisplay',
-                                   6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
-                                   10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
-                                   14: 'NameSurname'}
-        # Possibly Implement Different Formats
-        username = conr.simulatedValues_current_user.encode('ascii')
-        uc.mem_write(pVals[1], pack(f'<{len(username) + 2}s', username))
-        uc.mem_write(pVals[2], pack('<I', len(username)))
+        try:
+            pTypes = ['EXTENDED_NAME_FORMAT', 'LPSTR', 'LPDWORD']
+            pNames = ['NameFormat', 'lpBuffer', 'pcbBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
+                                    3: 'NameDisplay',
+                                    6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
+                                    10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
+                                    14: 'NameSurname'}
 
-        pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
+            domainName = emuSimVals.active_directory_dns
+            givenName = emuSimVals.user_given_name
+            surName = emuSimVals.user_surname
+            userName = conr.simulatedValues_current_user
+            guid = emuSimVals.user_guid
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
+            samDomain = (domainName.split(".")[0]).upper()
 
-        logged_calls = ("GetUserNameExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            displayName = f"{givenName} {surName}"
+
+            formatValues = {
+                0: 1317, # ERROR_NO_SUCH_USER
+                1: composeFQDN(domainName, "Accounts", displayName),
+                2: f"{samDomain}\\{userName}",
+                3: displayName,
+
+                6: "{" + emuSimVals.user_guid + "}",
+                7: f"{domainName}/Accounts/{displayName}",
+                8: f"{userName}@{domainName}",
+                9: f"{domainName}/Accounts\n{displayName}",
+                10: 1332, # ERROR_NONE_MAPPED,
+
+                12: f"{domainName.upper()}\\{userName}",
+                13: givenName,
+                14: surName
+            }
+
+            if pVals[0] in formatValues:
+                outputString = formatValues[pVals[0]]
+
+                if type(outputString) == int:
+                    emuSimVals.setLastErrorCode( outputString )
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+                else:
+                    outputString = outputString.encode('ascii')
+
+                    inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                    outputLength = len(outputString) + 1 # include null byte in length
+
+                    if inputBufferLength >= outputLength:
+                        uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                        retVal = 0x1
+                        retValStr = 'TRUE'
+                    else: # fail and set error code
+                        emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                        
+                        retVal = 0x0
+                        retValStr = 'FALSE'
+
+                    uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+            else:
+                emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+                retVal = 0x0
+                retValStr = 'FALSE'
+
+            # Possibly Implement Different Formats
+            # outputString = conr.simulatedValues_current_user.encode('ascii')
+            # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+            # uc.mem_write(pVals[2], pack('<I', len(outputString)))
+
+            pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            
+            # retVal = 0x1
+            # retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("GetUserNameExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("GetUserNameExA",e,traceback.format_exc())
 
     def GetUserNameExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOLEAN SEC_ENTRY GetUserNameExW([in] EXTENDED_NAME_FORMAT NameFormat,[out] LPWSTR lpNameBuffer,[in, out] PULONG nSize);
@@ -17984,3 +18046,25 @@ def read_utf16le_bytes_z(uc: Uc, addr: int, max_wchars: int = 0x4000) -> bytes:
             break
         out += w
     return bytes(out)
+
+def composeFQDN(domain: str, path: str, name: str):
+    composed_name = ""
+
+    name_list = name.split("/")[::-1]
+
+    for CN in name_list:
+        composed_name += f"CN={CN},"
+    
+    path_list = path.split("/")[::-1]
+
+    for OU in path_list:
+        composed_name += f"OU={OU},"
+
+    domain_list = domain.split(".")
+
+    for DC in domain_list:
+        composed_name += f"DC={DC},"
+
+    composed_name = composed_name[:-1] # drop trailing comma
+
+    return composed_name

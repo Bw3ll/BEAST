@@ -34,7 +34,11 @@ class emulationSimulationValues:
         self.debuggers = []
         self.numDebuggers = 0
 
-
+        # GetUserNameExA
+        self.active_directory_dns = "example.com"
+        self.user_guid = "8db7a948-fc1c-4b35-bfc4-9ad110075558"
+        self.user_given_name = "System"
+        self.user_surname = "Admin"
 
     def setLastErrorCode(self, code):
         self.lastErrorCode = code
