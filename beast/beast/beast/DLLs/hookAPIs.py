@@ -28,6 +28,8 @@ from beast.beast.helper.structHelpers import *
 from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
 
+from unicorn import Uc
+from unicorn.unicorn_const import *
 from unicorn.x86_const import *
 from struct import pack, unpack
 from ..helper.emuHelpers import Uc
@@ -1565,6 +1567,64 @@ class CustomWinAPIs():
 
         logged_calls = ("BroadcastSystemMessageW", hex(callAddr), (retValStr), 'long', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GlobalMemoryStatusEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPMEMORYSTATUSEX']
+            pNames = ['lpBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            other_process_usage = 4 * (1024)**3 # 4 GiB
+            page_file_size = 2 * (1024)**3 # 2 GiB
+
+            if em.arch == 32:
+                virtual_size = 2 * (1024)**3 # 2 GiB
+            elif em.arch == 64:
+                virtual_size = 128 * (1024)**4 # 128 TiB
+
+            current_process_usage = 0
+            for start, end, perms in uc.mem_regions():
+                current_process_usage += (end - start)
+
+            total_usage = other_process_usage + current_process_usage
+
+            data = uc.mem_read(pVals[0], sizeof(MEMORYSTATUSEX))
+
+            memStatus = MEMORYSTATUSEX.from_buffer_copy(data)
+
+            if memStatus.dwLength < sizeof(MEMORYSTATUSEX):
+                emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+
+                retVal = 0x0
+                retValStr = "FALSE"
+            else:
+                memStatus.dwLength = sizeof(MEMORYSTATUSEX)
+                memStatus.dwMemoryLoad = int((total_usage / emuSimVals.RAM) * 100)
+
+                memStatus.ullTotalPhys = emuSimVals.RAM
+                memStatus.ullAvailPhys = emuSimVals.RAM - total_usage
+
+                memStatus.ullTotalPageFile = emuSimVals.RAM + page_file_size
+                memStatus.ullAvailPageFile = (emuSimVals.RAM + page_file_size) - total_usage
+
+                memStatus.ullTotalVirtual = virtual_size
+                memStatus.ullAvailVirtual = virtual_size - current_process_usage
+
+                memStatus.ullAvailExtendedVirtual = 0 # always zero on current windows versions
+
+                uc.mem_write(pVals[0], bytes(memStatus))
+
+                retVal = 0x1
+                retValStr = "TRUE"
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("GlobalMemoryStatusEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("\n\nGLOBAL MEMORY STATUS\n", e,traceback.format_exc(), '\n\n')
 
     def CreateThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPDWORD']

@@ -30,7 +30,7 @@ class emulationSimulationValues:
         self.users = ["administrator"]
         self.drive_letter = "C:"
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
-        self.RAM = 0x7A1200 #8 GB
+        self.RAM = 8 * (1024)**3 #8 GB
         self.debuggers = []
         self.numDebuggers = 0
 

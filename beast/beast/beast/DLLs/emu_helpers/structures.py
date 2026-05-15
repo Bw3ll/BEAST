@@ -274,7 +274,6 @@ class SCOPETABLE_ENTRY(C.Structure):
         ("HandlerFunc",    C.c_uint32),  # 0x08
     ]                                    # 0x0C total
 
-
 # ============================================================
 # CONTEXT helpers
 # ============================================================
@@ -1511,10 +1510,22 @@ class RTL_PROCESS_LOCKS(C.Structure):
 #################################  END EventPairHandles ############################################
 
 
+# ============================================================
+# MEMORYSTATUSEX
+# ============================================================
 
-
-
-
+class MEMORYSTATUSEX(C.Structure):
+    _fields_ = [
+        ("dwLength",                C.c_int32), # DWORD
+        ("dwMemoryLoad",            C.c_int32), # DWORD
+        ("ullTotalPhys",            C.c_int64), # DWORDLONG
+        ("ullAvailPhys",            C.c_int64), # DWORDLONG
+        ("ullTotalPageFile",        C.c_int64), # DWORDLONG
+        ("ullAvailPageFile",        C.c_int64), # DWORDLONG
+        ("ullTotalVirtual",         C.c_int64), # DWORDLONG
+        ("ullAvailVirtual",         C.c_int64), # DWORDLONG
+        ("ullAvailExtendedVirtual", C.c_int64)  # DWORDLONG
+    ]
 
 def hexdump(buf: bytes, width: int = 16) -> str:
     lines = []
