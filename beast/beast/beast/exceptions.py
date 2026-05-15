@@ -67,7 +67,7 @@ EH3_VA = None
 
 def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
                  except_address: int = 0,
-                 exception_information: list = None):
+                 exception_information: list = None, resume_eip=None):
 
     handlers = getattr(em, 'vehHandlers', [])
     print(f"[VEH] dispatchVEH called")
@@ -86,7 +86,8 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
 
     try:
         context = snapshotContext(uc, em.arch)
-        context.Eip = except_address
+        if resume_eip is not None:
+            context.Eip = resume_eip 
         print(f"[VEH]   context snapshot: EIP=0x{context.Eip:08X}  ESP=0x{context.Esp:08X}")
 
         resume_esp = getattr(em, 'seh_resume_esp_override', None)
@@ -565,7 +566,7 @@ def handle_except_handler4(uc, em, frame: int,
         scope_entries_base = scope_ptr + 0x10
 
 
-        if try_level == EH3_TOPMOST_TRY_LEVEL or scope_ptr == 0:
+        if try_level == EH4_TOPMOST_TRY_LEVEL or scope_ptr == 0:
             print("[EH4] TryLevel == -1 or no scope table → CONTINUE_SEARCH")
             _eh4_emit_continue_search(uc, em)
             return
@@ -583,6 +584,7 @@ def handle_except_handler4(uc, em, frame: int,
         em.seh_eh4_saved_ebp      = saved_ebp
         em.seh_eh4_try_level      = try_level
         em.seh_eh4_p_ptrs         = p_ptrs
+        em.seh_eh4_entry_try_level = try_level
         em.seh_eh4_p_record       = p_record
         em.seh_eh4_p_context      = p_context
         em.seh_eh4_in_filter      = False
@@ -629,6 +631,60 @@ def _eh4_validate_cookies(uc, em, scope_header: int, frame_pointer: int):
         print(f"[EH4-COOKIE] validation error: {e}")
         return False
 
+def _collect_finallys_in_frame(uc, em, frame: int,
+                               start_level: int, stop_level: int):
+    try:
+        reg = readExceptionRegistration(uc, frame, em.arch)
+    except Exception as e:
+        print(f"[UNWIND] cannot read frame 0x{frame:x}: {e}")
+        return []
+
+    is_eh4 = _is_except_handler4(uc, reg.Handler, frame=frame, em=em)
+    is_eh3 = (not is_eh4) and _is_except_handler3(uc, reg.Handler, frame=frame, em=em)
+    if not (is_eh3 or is_eh4):
+        return []
+
+    try:
+        raw_scope = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
+    except Exception as e:
+        print(f"[UNWIND] cannot read scope ptr @ 0x{frame+8:x}: {e}")
+        return []
+
+    if is_eh4:
+        cookie     = _get_security_cookie(uc, em)
+        scope_base = _decode_scope_ptr(raw_scope, cookie) + 0x10
+        topmost    = EH4_TOPMOST_TRY_LEVEL
+    else:
+        scope_base = raw_scope
+        topmost    = EH3_TOPMOST_TRY_LEVEL
+
+    saved_ebp = frame + 0x10
+    stop_norm = stop_level & 0xFFFFFFFF
+    level     = start_level & 0xFFFFFFFF
+    finallys  = []
+    visited   = set()
+
+    while level != topmost and level != stop_norm:
+        if level in visited:
+            print(f"[UNWIND] cycle at level {level} in frame 0x{frame:x}")
+            break
+        visited.add(level)
+
+        try:
+            entry = readScopeEntry(uc, scope_base, level)
+        except Exception as e:
+            print(f"[UNWIND] cannot read scope entry @ level {level}: {e}")
+            break
+
+        if entry.FilterFunc == 0 and entry.HandlerFunc != 0:
+            tag = 'EH4' if is_eh4 else 'EH3'
+            print(f"[UNWIND] [{tag}] __finally @ 0x{entry.HandlerFunc:x}  "
+                  f"frame=0x{frame:x}  level={level}")
+            finallys.append((saved_ebp, entry.HandlerFunc))
+
+        level = entry.EnclosingLevel & 0xFFFFFFFF
+
+    return finallys
 
 def _rtl_unwind_chain(uc, em,
                       target_frame: int,
@@ -658,38 +714,16 @@ def _rtl_unwind_chain(uc, em,
 
         if is_eh3 or is_eh4:
             try:
-                raw_scope = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
-                try_level = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
-
-                saved_ebp = frame + 0x10
-
-                if is_eh4:
-                    cookie     = _get_security_cookie(uc, em)
-                    scope_base = _decode_scope_ptr(raw_scope, cookie) + 0x10
-                else:
-                    scope_base = raw_scope
-
-                level = try_level
-                while is_eh3 and (level != EH3_TOPMOST_TRY_LEVEL):
-                    entry = readScopeEntry(uc, scope_base, level)
-                    if entry.FilterFunc == 0 and entry.HandlerFunc != 0:
-                        tag = 'EH4' if is_eh4 else 'EH3'
-                        print(f"[UNWIND] [{tag}] __finally @ 0x{entry.HandlerFunc:x}  "
-                              f"frame=0x{frame:x}  level={level}")
-                        unwind_queue.append((saved_ebp, entry.HandlerFunc))
-                    level = entry.EnclosingLevel & 0xFFFFFFFF
-                while is_eh4 and (level != EH4_TOPMOST_TRY_LEVEL):
-                    entry = readScopeEntry(uc, scope_base, level)
-                    if entry.FilterFunc == 0 and entry.HandlerFunc != 0:
-                        tag = 'EH4' if is_eh4 else 'EH3'
-                        print(f"[UNWIND] [{tag}] __finally @ 0x{entry.HandlerFunc:x}  "
-                              f"frame=0x{frame:x}  level={level}")
-                        unwind_queue.append((saved_ebp, entry.HandlerFunc))
-                    level = entry.EnclosingLevel & 0xFFFFFFF
-
-            except Exception as e:
-                print(f"[UNWIND] scope scan failed for frame 0x{frame:x}: {e}")
+                current_level = int.from_bytes(
+                    bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
+            except Exception:
+                current_level = 0xFFFFFFFF
+            topmost = EH4_TOPMOST_TRY_LEVEL if is_eh4 else EH3_TOPMOST_TRY_LEVEL
+            unwind_queue.extend(
+                _collect_finallys_in_frame(uc, em, frame, current_level, topmost)
+            )
         else:
+            # Phase 2 TODO: notify with EXCEPTION_UNWINDING
             print(f"[UNWIND] skipping generic handler 0x{reg.Handler:x} "
                   f"at frame 0x{frame:x}")
 
@@ -710,9 +744,10 @@ def _rtl_unwind_chain(uc, em,
     print(f"[UNWIND] real return addr = 0x{real_ret:x}, "
           f"executing {len(unwind_queue)} finally block(s) first")
 
-    em.seh_unwind_queue    = unwind_queue
-    em.seh_unwind_ret_eax  = return_value & 0xFFFFFFFF
-    em.seh_unwind_real_ret = real_ret
+    em.seh_unwind_queue        = unwind_queue
+    em.seh_unwind_ret_eax      = return_value & 0xFFFFFFFF
+    em.seh_unwind_real_ret     = real_ret
+    em.seh_unwind_continuation = None   
 
     _unwind_execute_next(uc, em)
 
@@ -720,13 +755,23 @@ def _unwind_execute_next(uc, em):
     from unicorn.x86_const import UC_X86_REG_EBP
 
     if not em.seh_unwind_queue:
+        cont = getattr(em, 'seh_unwind_continuation', None)
+        if cont is not None:
+            print(f"[UNWIND] queue drained, firing continuation")
+            em.seh_unwind_continuation = None
+            em.seh_unwind_queue        = []
+            em.seh_in_unwind_finally   = False
+            cont(uc, em)
+            return
+
+        # Existing real_ret resume path (used by RtlUnwind).
         print(f"[UNWIND] queue drained, resuming at 0x{em.seh_unwind_real_ret:x}  "
               f"EAX=0x{em.seh_unwind_ret_eax:x}")
         uc.reg_write(UC_X86_REG_EAX, em.seh_unwind_ret_eax)
         uc.reg_write(UC_X86_REG_EIP, em.seh_unwind_real_ret)
-        em.seh_unwind_queue    = []
-        em.seh_unwind_real_ret = 0
-        em.seh_unwind_ret_eax  = 0
+        em.seh_unwind_queue      = []
+        em.seh_unwind_real_ret   = 0
+        em.seh_unwind_ret_eax    = 0
         em.seh_in_unwind_finally = False
         return
 
@@ -799,10 +844,9 @@ def dispatch_seh(uc, em, except_code: int, except_flags: int=0, except_address: 
         ongoingException = True
 
         em.seh_exception_code = except_code
-        em.seh_prev_pc        = except_address  # EIP of faulting instruction
+        em.seh_prev_pc        = except_address  
         em.seh_except_flags   = except_flags
         ctx = snapshotContext(uc, em.arch)
-        ctx.Eip = except_address
         resume_esp = getattr(em, "seh_resume_esp_override", None)
         if resume_esp is not None:
             ctx.Esp = resume_esp
@@ -916,7 +960,7 @@ def _dispatch_unhandled(uc, em, ctx, except_code: int,
         writeExceptionPointers(uc, p_ptrs, em.arch, p_record, em.seh_context_address)
 
     uc.mem_write(em.seh_context_address, bytes(ctx))
-
+    em.seh_in_unhandled_filter = True
     esp = em.seh_saved_esp  
 
     def push(val):
@@ -931,7 +975,6 @@ def _dispatch_unhandled(uc, em, ctx, except_code: int,
     uc.reg_write(UC_X86_REG_EIP, em.unhandled_exception_filter)
     uc.reg_write(UC_X86_REG_ESP, esp)
     uc.reg_write(UC_X86_REG_EIP, em.unhandled_exception_filter)
-    em.unhandled_exception_filter = 0  
     return True
 
 
@@ -950,6 +993,28 @@ def continue_seh(uc, em):
             _eh4_filter_returned(uc, em)
             return
 
+        if getattr(em, 'seh_in_unhandled_filter', False):
+            em.seh_in_unhandled_filter = False
+            ret_val = uc.reg_read(UC_X86_REG_EAX) & 0xFFFFFFFF
+            print(f"[SEH] UnhandledExceptionFilter returned 0x{ret_val:x}")
+
+            if ret_val == 0xFFFFFFFF:  # EXCEPTION_CONTINUE_EXECUTION
+                ctx = readContext(uc, em.seh_context_address, em.arch)
+                _clear_seh_state(em)
+                restoreContext(uc, ctx, em.arch)
+                print(f"[SEH] UEF: resuming at 0x{ctx.Eip:08x}")
+
+            elif ret_val == 0x0:       # EXCEPTION_CONTINUE_SEARCH — nothing handled it
+                print("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
+                _clear_seh_state(em)
+                uc.emu_stop()
+
+            else:                      # EXCEPTION_EXECUTE_HANDLER (1) — crash dialog / terminate
+                print(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
+                _clear_seh_state(em)
+                uc.emu_stop()
+            return
+
         ret_val = uc.reg_read(UC_X86_REG_EAX)
         print(f"[SEH] continue_seh: ret_val=0x{ret_val:x}  "
               f"frame=0x{em.seh_current_frame:x}  "
@@ -966,23 +1031,6 @@ def continue_seh(uc, em):
                              except_flags   = em.seh_except_flags,
                              except_address = em.seh_prev_pc)
                 return
-            if em.seh_exception_code == STATUS_BREAKPOINT:
-                try:
-                    instr = bytes(uc.mem_read(em.seh_prev_pc, 2))
-                except:
-                    instr = b''
-
-                if instr == b'\xcd\x2d':
-                    ctx.Eip = em.seh_prev_pc + 2
-                else:
-                    # INT3 - 1 byte
-                    ctx.Eip = em.seh_prev_pc + 1
-            elif em.seh_exception_code == STATUS_SINGLE_STEP:
-                ctx.Eip = em.seh_prev_pc   
-            else:
-                ctx.Eip = em.seh_prev_pc
-            ctx.Esp = em.seh_saved_esp
-
             except_code           = em.seh_exception_code
             exception_flags       = em.seh_except_flags
             except_address        = ctx.Eip
@@ -1003,7 +1051,6 @@ def continue_seh(uc, em):
 
             if next_frame == SEH_CHAIN_END_32 or next_frame == 0:
                 ctx = readContext(uc, em.seh_context_address, em.arch)
-                ctx.Esp = em.seh_saved_esp
                 _dispatch_unhandled(uc, em, ctx,
                                     em.seh_exception_code, em.seh_prev_pc)
             else:
@@ -1025,7 +1072,6 @@ def continue_seh(uc, em):
             next_frame = reg.Next
             if next_frame in (SEH_CHAIN_END_32, 0):
                 ctx = readContext(uc, em.seh_context_address, em.arch)
-                ctx.Esp = em.seh_saved_esp
                 _dispatch_unhandled(uc, em, ctx, em.seh_exception_code, em.seh_prev_pc)
             else:
                 em.seh_current_frame = next_frame
@@ -1056,6 +1102,7 @@ def _clear_seh_state(em):
     em.seh_ptrs_address    = 0
     em.seh_current_frame   = 0
     em.seh_saved_esp       = 0
+    em.seh_in_unhandled_filter = False
     global ongoingException
     ongoingException = False
 
@@ -1080,6 +1127,7 @@ def handle_except_handler3(uc, em, frame: int,
         em.seh_eh3_try_level  = try_level
         em.seh_eh3_p_ptrs     = p_ptrs
         em.seh_eh3_p_record   = p_record
+        em.seh_eh3_entry_try_level = try_level
         em.seh_eh3_p_context  = p_context
         em.seh_eh3_in_filter  = False
 
@@ -1146,12 +1194,7 @@ def _eh3_filter_returned(uc, em):
 
 
     if filter_result == FILTER_EXECUTE_HANDLER:
-        from unicorn.x86_const import UC_X86_REG_EBP
-        uc.reg_write(UC_X86_REG_EBP, em.seh_eh3_saved_ebp)
-        uc.reg_write(UC_X86_REG_ESP, em.seh_eh3_frame + 0x18)
-        uc.reg_write(UC_X86_REG_EIP, entry.HandlerFunc)
-        _clear_eh3_state(em)
-        _clear_seh_state(em)
+        _eh3_accept_handler(uc, em, entry)
 
     elif filter_result == FILTER_CONTINUE_SEARCH:
         em.seh_eh3_try_level = entry.EnclosingLevel & 0xFFFFFFFF
@@ -1159,18 +1202,6 @@ def _eh3_filter_returned(uc, em):
 
     else:
         ctx     = readContext(uc, em.seh_eh3_p_context, em.arch)
-        ctx.Esp = em.seh_saved_esp
-        if em.seh_exception_code == STATUS_BREAKPOINT:
-            try:
-                instr = bytes(uc.mem_read(em.seh_prev_pc, 2))
-            except:
-                instr = b''
-            if instr == b'\xcd\x2d':
-                ctx.Eip = em.seh_prev_pc + 2
-            else:
-                ctx.Eip = em.seh_prev_pc + 1
-        else:
-            ctx.Eip = em.seh_prev_pc
         except_code    = em.seh_exception_code
         except_address = ctx.Eip
         uc.mem_write(em.seh_eh3_p_context, bytes(ctx))
@@ -1185,6 +1216,75 @@ def _eh3_filter_returned(uc, em):
             restoreContext(uc, ctx, em.arch)
             print(f"[EH3] context restored — resuming execution")
 
+def _eh3_accept_handler(uc, em, entry):
+    """Filter returned EXECUTE_HANDLER.
+    Run global+local unwind, then transfer to __except body.
+    """
+    frame           = em.seh_eh3_frame
+    saved_ebp       = em.seh_eh3_saved_ebp
+    handler_addr    = entry.HandlerFunc
+    enclosing_level = entry.EnclosingLevel & 0xFFFFFFFF
+    entry_level     = em.seh_eh3_entry_try_level
+
+    print(f"[EH3] accept @ 0x{handler_addr:x}  frame=0x{frame:x}  "
+          f"entry_level={entry_level} -> enclosing={enclosing_level}")
+
+    # --- Build unwind queue ----------------------------------------------
+    # (1) Global unwind: all __finally in frames newer than the handling frame.
+    unwind_queue: list[tuple[int, int]] = []
+    f = getSEHChainHead(uc, em.arch)
+    while f not in (SEH_CHAIN_END_32, 0) and f != frame:
+        try:
+            reg_f = readExceptionRegistration(uc, f, em.arch)
+        except Exception as e:
+            print(f"[EH3] unwind walk: cannot read frame 0x{f:x}: {e}")
+            break
+
+        is_eh4_f = _is_except_handler4(uc, reg_f.Handler, frame=f, em=em)
+        is_eh3_f = (not is_eh4_f) and _is_except_handler3(uc, reg_f.Handler, frame=f, em=em)
+        if is_eh3_f or is_eh4_f:
+            try:
+                lvl = int.from_bytes(bytes(uc.mem_read(f + 0x0C, 4)), 'little')
+            except Exception:
+                lvl = 0xFFFFFFFF
+            topmost = EH4_TOPMOST_TRY_LEVEL if is_eh4_f else EH3_TOPMOST_TRY_LEVEL
+            unwind_queue.extend(_collect_finallys_in_frame(uc, em, f, lvl, topmost))
+        f = reg_f.Next
+
+    # (2) Local unwind: within the handling frame, from the level we were
+    #     at when the exception fired down to (not including) enclosing_level.
+    unwind_queue.extend(
+        _collect_finallys_in_frame(uc, em, frame, entry_level, enclosing_level)
+    )
+
+    # --- Update SEH chain head to the handling frame ---------------------
+    setSEHChainHead(uc, em.arch, frame)
+    print(f"[EH3] fs:[0] → 0x{frame:x}")
+
+    # --- Continuation: capture by closure BEFORE clearing state ----------
+    def _jump_to_except_body(uc, em):
+        # Restore TryLevel to the enclosing scope — the __except body
+        # executes at that nesting depth.
+        uc.mem_write(frame + 0x0C, enclosing_level.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_EBP, saved_ebp)
+        uc.reg_write(UC_X86_REG_ESP, frame + 0x18)
+        uc.reg_write(UC_X86_REG_EIP, handler_addr)
+        print(f"[EH3] entered __except body @ 0x{handler_addr:x}")
+
+    _clear_eh3_state(em)
+    _clear_seh_state(em)
+
+    if not unwind_queue:
+        _jump_to_except_body(uc, em)
+        return
+
+    em.seh_unwind_queue        = unwind_queue
+    em.seh_unwind_continuation = _jump_to_except_body
+    em.seh_unwind_real_ret     = 0
+    em.seh_unwind_ret_eax      = 0
+    print(f"[EH3] queued {len(unwind_queue)} __finally block(s) before handler")
+    _unwind_execute_next(uc, em)
+
 
 def _eh3_emit_continue_search(uc, em):
     _clear_eh3_state(em)
@@ -1197,14 +1297,15 @@ def _eh3_emit_continue_search(uc, em):
 
 
 def _clear_eh3_state(em):
-    em.seh_eh3_frame     = 0
-    em.seh_eh3_scope_ptr = 0
-    em.seh_eh3_saved_ebp = 0
-    em.seh_eh3_try_level = 0
-    em.seh_eh3_p_ptrs    = 0
-    em.seh_eh3_p_record  = 0
-    em.seh_eh3_p_context = 0
-    em.seh_eh3_in_filter = False
+    em.seh_eh3_frame           = 0
+    em.seh_eh3_scope_ptr       = 0
+    em.seh_eh3_saved_ebp       = 0
+    em.seh_eh3_try_level       = 0
+    em.seh_eh3_entry_try_level = 0    
+    em.seh_eh3_p_ptrs          = 0
+    em.seh_eh3_p_record        = 0
+    em.seh_eh3_p_context       = 0
+    em.seh_eh3_in_filter       = False
 
 
 def _eh4_try_scope(uc, em):
@@ -1255,6 +1356,80 @@ def _eh4_try_scope(uc, em):
             print(f"[EH4] chain read failed: {e}")
         return
 
+def _eh4_accept_handler(uc, em, entry):
+    """Filter returned EXECUTE_HANDLER.
+    Validate cookies, run global+local unwind, then transfer to __except body.
+    """
+    frame           = em.seh_eh4_frame
+    saved_ebp       = em.seh_eh4_saved_ebp
+    handler_addr    = entry.HandlerFunc
+    enclosing_level = entry.EnclosingLevel & 0xFFFFFFFF
+    entry_level     = em.seh_eh4_entry_try_level
+    scope_header    = getattr(em, 'seh_eh4_scope_header',
+                              em.seh_eh4_scope_ptr - 0x10)
+
+    # Cookie check (preserved from old inline path)
+    if not _eh4_validate_cookies(uc, em, scope_header, saved_ebp):
+        print("[EH4] cookie validation failed in accept_handler → CONTINUE_SEARCH")
+        _eh4_emit_continue_search(uc, em)
+        return
+
+    # Stored ESP for the handler body (preserved from old inline path)
+    ebp_minus_18 = (saved_ebp - 0x18) & 0xFFFFFFFF
+    stored_esp   = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
+
+    print(f"[EH4] accept @ 0x{handler_addr:x}  frame=0x{frame:x}  "
+          f"entry_level={entry_level} -> enclosing={enclosing_level}  "
+          f"stored_esp=0x{stored_esp:x}")
+
+    # --- Build unwind queue (same shape as EH3 accept) -------------------
+    unwind_queue: list[tuple[int, int]] = []
+    f = getSEHChainHead(uc, em.arch)
+    while f not in (SEH_CHAIN_END_32, 0) and f != frame:
+        try:
+            reg_f = readExceptionRegistration(uc, f, em.arch)
+        except Exception as e:
+            print(f"[EH4] unwind walk: cannot read frame 0x{f:x}: {e}")
+            break
+
+        is_eh4_f = _is_except_handler4(uc, reg_f.Handler, frame=f, em=em)
+        is_eh3_f = (not is_eh4_f) and _is_except_handler3(uc, reg_f.Handler, frame=f, em=em)
+        if is_eh3_f or is_eh4_f:
+            try:
+                lvl = int.from_bytes(bytes(uc.mem_read(f + 0x0C, 4)), 'little')
+            except Exception:
+                lvl = 0xFFFFFFFF
+            topmost = EH4_TOPMOST_TRY_LEVEL if is_eh4_f else EH3_TOPMOST_TRY_LEVEL
+            unwind_queue.extend(_collect_finallys_in_frame(uc, em, f, lvl, topmost))
+        f = reg_f.Next
+
+    unwind_queue.extend(
+        _collect_finallys_in_frame(uc, em, frame, entry_level, enclosing_level)
+    )
+
+    setSEHChainHead(uc, em.arch, frame)
+    print(f"[EH4] fs:[0] → 0x{frame:x}")
+
+    def _jump_to_except_body(uc, em):
+        uc.mem_write(frame + 0x0C, enclosing_level.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_EBP, saved_ebp)
+        uc.reg_write(UC_X86_REG_ESP, stored_esp)
+        uc.reg_write(UC_X86_REG_EIP, handler_addr)
+        print(f"[EH4] entered __except body @ 0x{handler_addr:x}")
+
+    _clear_eh4_state(em)
+    _clear_seh_state(em)
+
+    if not unwind_queue:
+        _jump_to_except_body(uc, em)
+        return
+
+    em.seh_unwind_queue        = unwind_queue
+    em.seh_unwind_continuation = _jump_to_except_body
+    em.seh_unwind_real_ret     = 0
+    em.seh_unwind_ret_eax      = 0
+    print(f"[EH4] queued {len(unwind_queue)} __finally block(s) before handler")
+    _unwind_execute_next(uc, em)
 
 def _eh4_filter_returned(uc, em):
     em.seh_eh4_in_filter = False
@@ -1264,29 +1439,7 @@ def _eh4_filter_returned(uc, em):
 
 
     if filter_result == FILTER_EXECUTE_HANDLER:
-        saved_ebp    = em.seh_eh4_saved_ebp
-        handler_addr = entry.HandlerFunc
-        frame        = em.seh_eh4_frame
-
-        scope_header = getattr(em, 'seh_eh4_scope_header', em.seh_eh4_scope_ptr - 0x10)
-        if not _eh4_validate_cookies(uc, em, scope_header, saved_ebp):
-            _eh4_emit_continue_search(uc, em)
-            return
-
-        ebp_minus_18 = (saved_ebp - 0x18) & 0xFFFFFFFF
-        stored_esp = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
-        for off in range(-0x20, 0x04, 4):
-            addr = (saved_ebp + off) & 0xFFFFFFFF
-            val = int.from_bytes(bytes(uc.mem_read(addr, 4)), 'little')
-
-        enclosing = entry.EnclosingLevel & 0xFFFFFFFF
-        uc.mem_write(frame + 0x0C, enclosing.to_bytes(4, 'little'))
-
-        uc.reg_write(UC_X86_REG_EBP, saved_ebp)
-        uc.reg_write(UC_X86_REG_ESP, stored_esp)
-        uc.reg_write(UC_X86_REG_EIP, handler_addr)
-        _clear_eh4_state(em)
-        _clear_seh_state(em)
+        _eh4_accept_handler(uc, em, entry)
 
     elif filter_result == FILTER_CONTINUE_SEARCH:
         em.seh_eh4_try_level = entry.EnclosingLevel & 0xFFFFFFFF
@@ -1294,18 +1447,6 @@ def _eh4_filter_returned(uc, em):
 
     else:
         ctx     = readContext(uc, em.seh_eh4_p_context, em.arch)
-        ctx.Esp = em.seh_saved_esp
-        if em.seh_exception_code == STATUS_BREAKPOINT:
-            try:
-                instr = bytes(uc.mem_read(em.seh_prev_pc, 2))
-            except:
-                instr = b''
-            if instr == b'\xcd\x2d':
-                ctx.Eip = em.seh_prev_pc + 2   # INT 2D = 2 bytes
-            else:
-                ctx.Eip = em.seh_prev_pc + 1   # INT3 = 1 byte
-        else:
-            ctx.Eip = em.seh_prev_pc
         except_code    = em.seh_exception_code
         except_address = ctx.Eip
         uc.mem_write(em.seh_eh4_p_context, bytes(ctx))
@@ -1339,6 +1480,7 @@ def _clear_eh4_state(em):
     em.seh_eh4_try_level    = 0
     em.seh_eh4_p_ptrs       = 0
     em.seh_eh4_p_record     = 0
+    em.seh_eh4_entry_try_level = 0
     em.seh_eh4_p_context    = 0
     em.seh_eh4_in_filter    = False
 
@@ -1352,13 +1494,18 @@ def hook_interrupt(uc, intnum, user_data):
     if intnum == 3:
         dispatchVEH(uc, em,
                      except_code    = STATUS_BREAKPOINT,
-                     except_address = eip - 1)
-
+                     except_address = eip - 1, # if the breakpoint is 0xCC, this points to the instruction
+                     resume_eip     = eip - 1) # if it is CD 03, this points to the 03, which is correct
     elif intnum == 0x2d:
+        eax = uc.reg_read(UC_X86_REG_EAX)
+        exc_addr  = eip          # Windows uses post-instruction EIP as exception address
+        resume    = eip + 1      # Windows skips the byte following INT 2
+        if eax in (1, 3, 4, 5): # Vista+ includes 5
+            exc_addr += 1        # exception address also bumped in these cases
         dispatchVEH(uc, em,
-                     except_code    = STATUS_BREAKPOINT,
-                     except_address = eip - 2)
-
+                    except_code    = STATUS_BREAKPOINT,
+                    except_address = exc_addr,
+                    resume_eip     = resume)
     elif intnum == 1:
         eflags = uc.reg_read(UC_X86_REG_EFLAGS)
         eflags &= ~0x100
@@ -1366,7 +1513,6 @@ def hook_interrupt(uc, intnum, user_data):
         dispatchVEH(uc, em,
                      except_code    = STATUS_SINGLE_STEP,
                      except_address = eip)
-
     elif intnum == 0x29:
         ecx = uc.reg_read(UC_X86_REG_ECX)
         print(f"[FASTFAIL] code=0x{ecx:x} at EIP=0x{eip:x} — terminating")
