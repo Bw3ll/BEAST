@@ -1,5 +1,6 @@
 import ctypes as C
 import traceback
+from unicorn import Uc
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_EBP,UC_X86_REG_ESP, UC_X86_REG_EBX, \
                                UC_X86_REG_EAX, UC_X86_REG_EFLAGS
 from beast.beast.DLLs.emu_helpers.structures import (
@@ -13,6 +14,8 @@ from beast.beast.DLLs.emu_helpers.structures import (
 )
 import struct
 from .DLLs.emu_helpers.handles import HandlesDict
+import pefile
+from typing import Optional
 
 global ongoingException
 ongoingException = False
@@ -1553,3 +1556,38 @@ def hook_interrupt(uc, intnum, user_data):
 
     else:
         print(f"[SEH] unhandled interrupt: 0x{intnum:x}")
+
+
+#####################################
+### 64-bit SEH Execption Handling ###
+#####################################
+
+def load_in_memory_pe_exception_directory(uc: Uc, imageBase: int) -> Optional[list[pefile.ExceptionsDirEntryData]]:
+    # first we load the header information to get the image size
+    imageData = uc.mem_read(imageBase, 0x2063)
+    pe = pefile.PE(data=imageData,fast_load=True) # only for header information to get size
+
+    real_size = min(pe.OPTIONAL_HEADER.SizeOfImage, 0x2063) # always load at least 0x2063
+
+    # now we load the full image
+    imageData = uc.mem_read(imageBase, real_size)
+    pe = pefile.PE(data=imageData, fast_load=True)
+
+    pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXCEPTION']]) # parse execption directory
+
+    return getattr(pe, "DIRECTORY_ENTRY_EXCEPTION", None)
+
+def handle_seh64_exception(uc: Uc, imageBase: int, exceptionAddress: int):
+    original_context = uc.context_save()
+
+    exception_directory = load_in_memory_pe_exception_directory(uc, imageBase)
+
+    if exception_directory is None:
+        print("No exception directory")
+
+    uc.context_restore(original_context)
+    pass
+
+def locate_seh64_handler_pe(image : pefile.PE, exceptionAddress : int):
+    """Locate the SEH handler in the PE file exceptions directory"""
+    pass
