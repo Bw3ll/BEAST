@@ -86,11 +86,11 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
             context.Eip = resume_eip 
         print(f"[VEH]   context snapshot: EIP=0x{context.Eip:08X}  ESP=0x{context.Esp:08X}")
 
-        resume_esp = getattr(em, 'seh_resume_esp_override', None)
+        resume_esp = getattr(em, 'esp_override', None)
         if resume_esp is not None:
-            print(f"[VEH]   applying seh_resume_esp_override: 0x{resume_esp:08X}")
+            print(f"[VEH]   applying esp_override: 0x{resume_esp:08X}")
             context.Esp = resume_esp
-            em.seh_resume_esp_override = None
+            em.esp_override = None
         em.seh_saved_esp = context.Esp
 
         p_record  = _seh_alloc(uc, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
@@ -128,7 +128,6 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         em.seh_context_address = p_context
         em.seh_ptrs_address    = p_ptrs
 
-
         if not handlers:
             print("[VEH]   no VEH handlers — falling through to SEH")
             return dispatchSEHWithPackage(uc, em, p_record, p_context, p_ptrs)
@@ -141,7 +140,6 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         print(f"[VEH]   dispatchVEH EXCEPTION: {e}")
         print(traceback.format_exc())
         return False
-
 
 def vehCallNext(uc, em):
     handlers = getattr(em, 'vehHandlers', [])
@@ -163,7 +161,7 @@ def vehCallNext(uc, em):
         clearVEHState(em)
 
         if saved_esp is not None:
-            em.seh_resume_esp_override = saved_esp
+            em.esp_override = saved_esp
 
         dispatchSEHWithPackage(uc, em, p_record, p_context, p_ptrs)
         return
@@ -195,7 +193,7 @@ def continueVEH(uc, em):
     print(f"[VEH] continueVEH: EAX=0x{ret_val:08X} ({ret_val})")
     print(f"[VEH]   veh_index={em.veh_index}  except_code=0x{em.veh_except_code:08X}  except_addr=0x{em.veh_except_addr:08X}")
 
-    if ret_val == FILTER_CONTINUE_EXECUTION:
+    if ret_val < 0: # FILTER_CONTINUE_EXECUTION
         record = readExceptionRecord(uc, em.veh_p_record, em.arch)
 
         # EXCEPTION_NONCONTINUABLE — handler isn't allowed to resume
@@ -203,11 +201,7 @@ def continueVEH(uc, em):
             saved_esp = em.seh_saved_esp
             prev_pc   = em.veh_except_addr
             clearVEHState(em)
-            em.seh_resume_esp_override = saved_esp
-            dispatch_seh(uc, em,
-                         except_code    = STATUS_NONCONTINUABLE_EXCEPTION,
-                         except_flags   = 0,
-                         except_address = prev_pc)
+            raiseNoncontinuable(uc,em,prev_pc,saved_esp)
             return
 
         # Hand the SAME record/context/ptrs to VCH — do not snapshot, do not edit Eip.
@@ -363,8 +357,17 @@ def vchCallNext(uc, em):
 def continueVCH(uc, em):
     ret_val = uc.reg_read(UC_X86_REG_EAX) & 0xFFFFFFFF
 
-    if ret_val == FILTER_CONTINUE_EXECUTION:
+    if ret_val < 0: # FILTER_CONTINUE_EXECUTION
+        record = readExceptionRecord(uc, em.vch_p_record, em.arch)
         ctx = readContext(uc, em.vch_p_context, em.arch)
+        # EXCEPTION_NONCONTINUABLE — handler isn't allowed to resume
+        if record.ExceptionFlags & 0x1:
+            saved_esp = em.seh_saved_esp
+            prev_pc   = em.vch_except_addr
+            clearVCHState(em)
+            raiseNoncontinuable(uc,em,prev_pc,saved_esp)
+            return
+        
         restoreContext(uc, ctx, em.arch)
         clearVCHState(em)
         return
@@ -549,48 +552,6 @@ def _is_except_handler3(uc, handler_va: int, frame: int = 0, em=None) -> bool:
     return False
 
 
-
-def handle_except_handler4(uc, em, frame: int,
-                            p_record: int, p_ptrs: int, p_context: int):
-    try:
-        raw_scope_ptr = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
-        try_level     = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
-        saved_ebp = frame + 0x10
-
-        cookie    = _get_security_cookie(uc, em)
-        scope_ptr = _decode_scope_ptr(raw_scope_ptr, cookie)
-
-        scope_entries_base = scope_ptr + 0x10
-
-
-        if try_level == EH4_TOPMOST_TRY_LEVEL or scope_ptr == 0:
-            print("[EH4] TryLevel == -1 or no scope table → CONTINUE_SEARCH")
-            _eh4_emit_continue_search(uc, em)
-            return
-
-        
-        scope_header = scope_ptr 
-        if not _eh4_validate_cookies(uc, em, scope_header, saved_ebp):
-            print("[EH4] cookie validation failed at entry → CONTINUE_SEARCH")
-            _eh4_emit_continue_search(uc, em)
-            return
-
-        em.seh_eh4_frame          = frame
-        em.seh_eh4_scope_ptr      = scope_entries_base
-        em.seh_eh4_scope_header   = scope_header   
-        em.seh_eh4_saved_ebp      = saved_ebp
-        em.seh_eh4_try_level      = try_level
-        em.seh_eh4_p_ptrs         = p_ptrs
-        em.seh_eh4_entry_try_level = try_level
-        em.seh_eh4_p_record       = p_record
-        em.seh_eh4_p_context      = p_context
-        em.seh_eh4_in_filter      = False
-
-        _eh4_try_scope(uc, em)
-
-    except Exception as e:
-        print(f"[EH4] handle_except_handler4 EXCEPTION: {e}")
-        print(traceback.format_exc())
 
 
 def _eh4_validate_cookies(uc, em, scope_header: int, frame_pointer: int):
@@ -852,12 +813,12 @@ def dispatchSEHWithPackage(uc, em, p_record, p_context, p_pointers):
 
         # Optional pre-SEH ESP fixup — VEH fall-through sets this so SEH
         # dispatches on the same stack the exception was originally raised on.
-        resume_esp = getattr(em, "seh_resume_esp_override", None)
+        resume_esp = getattr(em, "esp_override", None)
         if resume_esp is not None:
             ctx.Esp = resume_esp
             uc.mem_write(p_context, bytes(ctx))   # keep package in sync
             em.seh_saved_esp = resume_esp
-            em.seh_resume_esp_override = None
+            em.esp_override = None
         else:
             em.seh_saved_esp = ctx.Esp
 
@@ -872,7 +833,7 @@ def dispatchSEHWithPackage(uc, em, p_record, p_context, p_pointers):
                         if rec.NumberParameters else None)
             return _dispatch_unhandled(uc, em, ctx,
                                        rec.ExceptionCode,
-                                       rec.ExceptionAddress,
+                                       rec.ExceptionAddress, rec.ExceptionFlags,
                                        exc_info)
 
         em.seh_current_frame = head
@@ -959,7 +920,7 @@ def _call_seh_handler(uc, em, handler: int, p_record: int,
 # _dispatch_unhandled
 # ============================================================
 def _dispatch_unhandled(uc, em, ctx, except_code: int,
-                         except_address: int,
+                         except_address: int, except_flags: int,
                          exception_information: list = None) -> bool:
     if em.unhandled_exception_filter == 0:
         print("[SEH] no UnhandledExceptionFilter registered - stopping")
@@ -982,7 +943,7 @@ def _dispatch_unhandled(uc, em, ctx, except_code: int,
 
         writeExceptionRecord(uc, p_record, em.arch,
                              exception_code        = except_code,
-                             exception_flags       = 0,
+                             exception_flags       = except_flags,
                              exception_address     = except_address,
                              exception_record_ptr  = 0,
                              number_parameters     = len(exception_information)
@@ -1032,9 +993,27 @@ def continue_seh(uc, em):
 
             if ret_val == 0xFFFFFFFF:  # EXCEPTION_CONTINUE_EXECUTION
                 ctx = readContext(uc, em.seh_context_address, em.arch)
+                rec = readExceptionRecord(uc, em.seh_record_address, em.arch)
+                if rec.ExceptionFlags & 0x1:   
+                    prev_pc = em.seh_prev_pc
+                    saved_esp = em.seh_saved_esp
+                    _clear_seh_state()
+                    raiseNoncontinuable(uc,em,prev_pc,saved_esp)
+                    return
+                except_code           = em.seh_exception_code
+                exception_flags       = em.seh_except_flags
+                except_address        = ctx.Eip
+                uc.mem_write(em.seh_context_address, bytes(ctx))
                 _clear_seh_state(em)
-                restoreContext(uc, ctx, em.arch)
-                print(f"[SEH] UEF: resuming at 0x{ctx.Eip:08x}")
+                print(f"[SEH] handing off to VCH dispatch")
+                dispatched = dispatchVCH(uc, em,
+                                         except_code    = except_code,
+                                         except_flags   = exception_flags,
+                                         except_address = except_address)
+                if not dispatched:
+                    restoreContext(uc, ctx, em.arch)
+                    print(f"[SEH] context restored — resuming execution")
+                    print(f"[SEH] UEF: resuming at 0x{ctx.Eip:08x}")
 
             elif ret_val == 0x0:       # EXCEPTION_CONTINUE_SEARCH — nothing handled it
                 print("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
@@ -1058,10 +1037,10 @@ def continue_seh(uc, em):
             ctx = readContext(uc, em.seh_context_address, em.arch)
             rec = readExceptionRecord(uc, em.seh_record_address, em.arch)
             if rec.ExceptionFlags & 0x1:   
-                dispatch_seh(uc, em,
-                             except_code    = STATUS_NONCONTINUABLE_EXCEPTION,
-                             except_flags   = em.seh_except_flags,
-                             except_address = em.seh_prev_pc)
+                prev_pc = em.seh_prev_pc
+                saved_esp = em.seh_saved_esp
+                _clear_seh_state(em)
+                raiseNoncontinuable(uc,em,prev_pc,saved_esp)
                 return
             except_code           = em.seh_exception_code
             exception_flags       = em.seh_except_flags
@@ -1084,7 +1063,7 @@ def continue_seh(uc, em):
             if next_frame == SEH_CHAIN_END_32 or next_frame == 0:
                 ctx = readContext(uc, em.seh_context_address, em.arch)
                 _dispatch_unhandled(uc, em, ctx,
-                                    em.seh_exception_code, em.seh_prev_pc)
+                                    em.seh_exception_code, em.seh_prev_pc, em.seh_except_flags)
             else:
                 em.seh_current_frame = next_frame
                 next_reg = readExceptionRegistration(uc, next_frame, em.arch)
@@ -1104,7 +1083,7 @@ def continue_seh(uc, em):
             next_frame = reg.Next
             if next_frame in (SEH_CHAIN_END_32, 0):
                 ctx = readContext(uc, em.seh_context_address, em.arch)
-                _dispatch_unhandled(uc, em, ctx, em.seh_exception_code, em.seh_prev_pc)
+                _dispatch_unhandled(uc, em, ctx, em.seh_exception_code, em.seh_prev_pc, em.seh_except_flags)
             else:
                 em.seh_current_frame = next_frame
                 next_reg = readExceptionRegistration(uc, next_frame, em.arch)
@@ -1170,6 +1149,7 @@ def handle_except_handler3(uc, em, frame: int,
         print(traceback.format_exc())
 
 
+
 def _eh3_try_scope(uc, em):
     visited = set()
 
@@ -1225,10 +1205,10 @@ def _eh3_filter_returned(uc, em):
     entry         = readScopeEntry(uc, em.seh_eh3_scope_ptr, level)
 
 
-    if filter_result == FILTER_EXECUTE_HANDLER:
+    if filter_result > 0: #FILTER_EXECUTE_HANDLER
         _eh3_accept_handler(uc, em, entry)
 
-    elif filter_result == FILTER_CONTINUE_SEARCH:
+    elif filter_result == 0: #FILTER_CONTINUE_SEARCH
         em.seh_eh3_try_level = entry.EnclosingLevel & 0xFFFFFFFF
         _eh3_try_scope(uc, em)
 
@@ -1236,13 +1216,21 @@ def _eh3_filter_returned(uc, em):
         ctx     = readContext(uc, em.seh_eh3_p_context, em.arch)
         except_code    = em.seh_exception_code
         except_address = ctx.Eip
+        except_flags   = em.seh_except_flags
         uc.mem_write(em.seh_eh3_p_context, bytes(ctx))
+        print(f"[EH3] handing off to VCH dispatch")
+        rec = readExceptionRecord(uc, em.seh_eh3_p_record, em.arch)
+        if rec.ExceptionFlags & 0x1:   
+            prev_pc = em.seh_prev_pc
+            saved_esp = em.seh_saved_esp
+            _clear_eh3_state(em)
+            raiseNoncontinuable(uc,em,prev_pc,saved_esp)
+            return
         _clear_eh3_state(em)
         _clear_seh_state(em)
-        print(f"[EH3] handing off to VCH dispatch")
         dispatched = dispatchVCH(uc, em,
                                  except_code    = except_code,
-                                 except_flags   = em.seh_except_flags,
+                                 except_flags   = except_flags,
                                  except_address = except_address)
         if not dispatched:
             restoreContext(uc, ctx, em.arch)
@@ -1338,6 +1326,50 @@ def _clear_eh3_state(em):
     em.seh_eh3_p_record        = 0
     em.seh_eh3_p_context       = 0
     em.seh_eh3_in_filter       = False
+
+
+
+def handle_except_handler4(uc, em, frame: int,
+                            p_record: int, p_ptrs: int, p_context: int):
+    try:
+        raw_scope_ptr = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
+        try_level     = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
+        saved_ebp = frame + 0x10
+
+        cookie    = _get_security_cookie(uc, em)
+        scope_ptr = _decode_scope_ptr(raw_scope_ptr, cookie)
+
+        scope_entries_base = scope_ptr + 0x10
+
+
+        if try_level == EH4_TOPMOST_TRY_LEVEL or scope_ptr == 0:
+            print("[EH4] TryLevel == -1 or no scope table → CONTINUE_SEARCH")
+            _eh4_emit_continue_search(uc, em)
+            return
+
+        
+        scope_header = scope_ptr 
+        if not _eh4_validate_cookies(uc, em, scope_header, saved_ebp):
+            print("[EH4] cookie validation failed at entry → CONTINUE_SEARCH")
+            _eh4_emit_continue_search(uc, em)
+            return
+
+        em.seh_eh4_frame          = frame
+        em.seh_eh4_scope_ptr      = scope_entries_base
+        em.seh_eh4_scope_header   = scope_header   
+        em.seh_eh4_saved_ebp      = saved_ebp
+        em.seh_eh4_try_level      = try_level
+        em.seh_eh4_p_ptrs         = p_ptrs
+        em.seh_eh4_entry_try_level = try_level
+        em.seh_eh4_p_record       = p_record
+        em.seh_eh4_p_context      = p_context
+        em.seh_eh4_in_filter      = False
+
+        _eh4_try_scope(uc, em)
+
+    except Exception as e:
+        print(f"[EH4] handle_except_handler4 EXCEPTION: {e}")
+        print(traceback.format_exc())
 
 
 def _eh4_try_scope(uc, em):
@@ -1470,24 +1502,32 @@ def _eh4_filter_returned(uc, em):
     entry         = readScopeEntry(uc, em.seh_eh4_scope_ptr, level)
 
 
-    if filter_result == FILTER_EXECUTE_HANDLER:
+    if filter_result > 0: #execute handler
         _eh4_accept_handler(uc, em, entry)
 
-    elif filter_result == FILTER_CONTINUE_SEARCH:
+    elif filter_result == 0: #continue search
         em.seh_eh4_try_level = entry.EnclosingLevel & 0xFFFFFFFF
         _eh4_try_scope(uc, em)
 
-    else:
+    else: #continue execution
         ctx     = readContext(uc, em.seh_eh4_p_context, em.arch)
         except_code    = em.seh_exception_code
         except_address = ctx.Eip
+        except_flags   = em.seh_except_flags
         uc.mem_write(em.seh_eh4_p_context, bytes(ctx))
+        rec = readExceptionRecord(uc, em.seh_eh4_p_record, em.arch)
+        if rec.ExceptionFlags & 0x1:   
+            prev_pc = em.seh_prev_pc
+            saved_esp = em.seh_saved_esp
+            _clear_eh4_state(em)
+            raiseNoncontinuable(uc,em,prev_pc,saved_esp)
+            return
         _clear_eh4_state(em)
         _clear_seh_state(em)
         print(f"[EH4] handing off to VCH dispatch")
         dispatched = dispatchVCH(uc, em,
                                  except_code    = except_code,
-                                 except_flags   = em.seh_except_flags,
+                                 except_flags   = except_flags,
                                  except_address = except_address)
         if not dispatched:
             restoreContext(uc, ctx, em.arch)
@@ -1553,3 +1593,28 @@ def hook_interrupt(uc, intnum, user_data):
 
     else:
         print(f"[SEH] unhandled interrupt: 0x{intnum:x}")
+
+
+def raiseNoncontinuable(uc, em, prev_pc, saved_esp):
+    em.esp_override = saved_esp
+    dispatchVEH(uc, em,
+                except_code    = STATUS_NONCONTINUABLE_EXCEPTION,
+                except_flags   = 0x10,  # EXCEPTION_NESTED_EXCEPTION
+                except_address = prev_pc)
+
+
+
+#Possibly worth supporting in the future in place of this system
+# #KiUserExceptionDispatcher (entry point from kernel)
+# KiUserApcDispatcher, KiUserCallbackDispatcher (related dispatch entry points the kernel also uses)
+# RtlDispatchException
+# RtlRaiseException, RtlRaiseStatus
+# RtlUnwind (x86), RtlUnwindEx (x64/ARM64)
+# RtlVirtualUnwind, RtlLookupFunctionEntry, RtlpLookupDynamicFunctionEntry
+# RtlAddFunctionTable, RtlDeleteFunctionTable, RtlInstallFunctionTableCallback, RtlGrowFunctionTable — needed for JIT support
+# RtlAddVectoredExceptionHandler, RtlRemoveVectoredExceptionHandler, RtlAddVectoredContinueHandler, RtlRemoveVectoredContinueHandler
+# RtlpCallVectoredHandlers (or RtlCallVectoredExceptionHandlers / RtlCallVectoredContinueHandlers)
+# RtlpExecuteHandlerForException, RtlpExecuteHandlerForUnwind (the asm thunks — small but tricky)
+# RtlEncodePointer, RtlDecodePointer (and the process cookie at PEB->ProcessCookie)
+# RtlCaptureContext, RtlRestoreContext
+# RtlGuardCheckLongJumpTarget and the CFG bitmap if you're modeling Windows 10+ binaries that use guarded longjmp inside __except

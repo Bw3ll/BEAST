@@ -79,12 +79,11 @@ class CustomWinAPIs():
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3])
             logged_calls = ("RtlUnwind", hex(callAddr), hex(target_frame),
                             'void', pVals, pTypes, pNames, False)
-            cleanup = stackCleanup(uc, em, esp, len(pTypes))
 
             from beast.beast.exceptions import _rtl_unwind_chain
             _rtl_unwind_chain(uc, em, target_frame, p_exc_record, return_value, esp)
-
-            return logged_calls, cleanup
+            em.api_control_transferred = True
+            return logged_calls, None
 
         except Exception as e:
             print(f"RtlUnwind EXCEPTION: {e}")
@@ -111,7 +110,7 @@ class CustomWinAPIs():
 
         ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
         resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
-        em.seh_resume_esp_override = resume_esp
+        em.esp_override = resume_esp
 
         from beast.beast.exceptions import dispatchVEH
         handled = dispatchVEH(
@@ -130,8 +129,7 @@ class CustomWinAPIs():
 
         if handled:
             em.api_control_transferred = True
-            return logged_calls, None
-
+            
         return logged_calls, None
 
 

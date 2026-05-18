@@ -48,7 +48,7 @@ class EMU(metaclass=Singleton):
         self.seh_saved_esp = 0
         self.unhandled_exception_filter = 0
         self.api_control_transferred = False
-        self.seh_resume_esp_override = None
+        self.esp_override = None
 
         # _except_handler3 walk state
         self.seh_eh3_frame     = 0   # address of the EH3 EXCEPTION_REGISTRATION frame
