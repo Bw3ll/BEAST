@@ -6,7 +6,7 @@ from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from unicorn.x86_const import *
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from beast.beast.helper.emu import EMU
-from beast.beast.helper.structHelpers import BOOL, BYTE, DWORD, DWORD_PTR_32BIT, DWORD_PTR_64BIT, HANDLE_32BIT, HANDLE_64BIT, HBITMAP_32BIT, HBITMAP_64BIT, HBRUSH_32BIT, HBRUSH_64BIT, HINSTANCE_32BIT, HINSTANCE_64BIT, HKEY_32BIT, HKEY_64BIT, HMENU_32BIT, HMENU_64BIT, HWND_32BIT, HWND_64BIT, INT, LMSTR, LONG, LONGLONG, LPARAM_32BIT, LPARAM_64BIT, LPBYTE_32BIT, LPBYTE_64BIT, LPCSTR_32BIT, LPCSTR_64BIT, LPCWSTR_32BIT, LPCWSTR_64BIT, LPPROC_THREAD_ATTRIBUTE_LIST_32BIT, LPPROC_THREAD_ATTRIBUTE_LIST_64BIT, LPSTR_32BIT, LPSTR_64BIT, LPVOID_32BIT, LPVOID_64BIT, LPWSTR_32BIT, LPWSTR_64BIT, MAX_PATH, PCHAR_32BIT, PCHAR_64BIT, POINTER_32BIT, POINTER_64BIT, PVOID_32BIT, PVOID_64BIT, PWSTR_32BIT, PWSTR_64BIT, QWORD, SECURITY_DESCRIPTOR_CONTROL, SIZE_T_32BIT, SIZE_T_64BIT, UCHAR, UINT, ULONG, ULONG64, ULONG_PTR_32BIT, ULONG_PTR_64BIT, ULONGLONG, USHORT, WCHAR, WORD, CHAR, WPARAM_32BIT, WPARAM_64BIT, StructFieldsFromTypeHints, UnionFieldsFromTypeHints
+from beast.beast.helper.structHelpers import BOOL, BYTE, UBYTE, DWORD, DWORD_PTR_32BIT, DWORD_PTR_64BIT, HANDLE_32BIT, HANDLE_64BIT, HBITMAP_32BIT, HBITMAP_64BIT, HBRUSH_32BIT, HBRUSH_64BIT, HINSTANCE_32BIT, HINSTANCE_64BIT, HKEY_32BIT, HKEY_64BIT, HMENU_32BIT, HMENU_64BIT, HWND_32BIT, HWND_64BIT, INT, LMSTR, LONG, LONGLONG, LPARAM_32BIT, LPARAM_64BIT, LPBYTE_32BIT, LPBYTE_64BIT, LPCSTR_32BIT, LPCSTR_64BIT, LPCWSTR_32BIT, LPCWSTR_64BIT, LPPROC_THREAD_ATTRIBUTE_LIST_32BIT, LPPROC_THREAD_ATTRIBUTE_LIST_64BIT, LPSTR_32BIT, LPSTR_64BIT, LPVOID_32BIT, LPVOID_64BIT, LPWSTR_32BIT, LPWSTR_64BIT, MAX_PATH, PCHAR_32BIT, PCHAR_64BIT, POINTER_32BIT, POINTER_64BIT, PVOID_32BIT, PVOID_64BIT, PWSTR_32BIT, PWSTR_64BIT, QWORD, SECURITY_DESCRIPTOR_CONTROL, SIZE_T_32BIT, SIZE_T_64BIT, UCHAR, UINT, ULONG, ULONG64, ULONG_PTR_32BIT, ULONG_PTR_64BIT, ULONGLONG, USHORT, WCHAR, WORD, CHAR, WPARAM_32BIT, WPARAM_64BIT, StructFieldsFromTypeHints, UnionFieldsFromTypeHints
 # from beast.beast.peInfo import maps
 from ...helper.emuHelpers import Uc
 import ctypes as C
@@ -1515,6 +1515,8 @@ class RTL_PROCESS_LOCKS(C.Structure):
 # ============================================================
 
 class MEMORYSTATUSEX(C.Structure):
+    types = ['DWORD', 'DWORD', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG']
+    lookUps = {}
     _fields_ = [
         ("dwLength",                C.c_int32), # DWORD
         ("dwMemoryLoad",            C.c_int32), # DWORD
@@ -1526,6 +1528,152 @@ class MEMORYSTATUSEX(C.Structure):
         ("ullAvailVirtual",         C.c_int64), # DWORDLONG
         ("ullAvailExtendedVirtual", C.c_int64)  # DWORDLONG
     ]
+
+# ======================================================
+# SMBIOS Data
+# ======================================================
+
+class RawSMBIOSData(C.Structure):
+    _fields_ = [
+        ('Used20CallingMethod', UBYTE),
+        ('SMBIOSMajorVersion',  UBYTE),
+        ('SMBIOSMinorVersion',  UBYTE),
+        ('DmiRevsion',          UBYTE),
+        ('Length',              DWORD),
+        # data gets appended
+    ]
+
+# SMBIOS Standard: https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.3.0.pdf
+
+class SMBIOS_Header(C.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("type",   UBYTE), # BYTE : 00h
+        ("length", UBYTE), # BYTE : 01h
+        ("handle", C.c_uint16) # WORD : 02h
+    ]
+
+class SMBIOS_BIOSInfo(C.Structure):
+    """Type 0"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',                SMBIOS_Header),
+        ('vendor',                UBYTE), # STRING
+        ('version',               UBYTE), # STRING
+        ('start_address_segment', WORD),
+        ('release_date',          UBYTE), # STRING
+        ('rom_size',              UBYTE),
+        ('characteristics',       QWORD),
+    ]
+
+class SMBIOS_SystemInfo(C.Structure):
+    """Type 1"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',        SMBIOS_Header),
+        ('manufacturer',  UBYTE), # STRING
+        ('product_name',  UBYTE), # STRING
+        ('version',       UBYTE), # STRING
+        ('serial_number', UBYTE), # STRING
+    ]
+
+class SMBIOS_BaseboardInfo(C.Structure):
+    """Type 2; Optional"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',           SMBIOS_Header),
+        ('manufacturer',     UBYTE), # STRING
+        ('product_name',     UBYTE), # STRING
+        ('version',          UBYTE), # STRING
+        ('serial_number',    UBYTE), # STRING
+        ('asset_tag',        UBYTE), # STRING
+        ('feature_flags',    UBYTE), # Bit Field
+        ('chassis_location', UBYTE), # STRING
+        ('chassis_handle',   WORD),
+        ('board_type',       UBYTE), # Enum
+    ]
+
+class SMBIOS_SystemEnclosure(C.Structure):
+    """Type 3"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',           SMBIOS_Header),
+        ('manufacturer',     UBYTE), # STRING
+        ('enclosure_type',   UBYTE),
+        ('version',          UBYTE), # STRING
+        ('serial_number',    UBYTE), # STRING
+        ('asset_tag',        UBYTE), # STRING
+    ]
+
+class SMBIOS_ProcessorInfo(C.Structure):
+    """Type 4"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',             SMBIOS_Header),
+        ('socket_designation', UBYTE), # STRING
+        ('processor_type',     UBYTE), # enum
+        ('processor_family',   UBYTE), # enum
+        ('manufacturer',       UBYTE), # STRING
+        ('processor_id',       QWORD),
+        ('version',            UBYTE), # STRING
+        ('voltage',            UBYTE),
+        ('external_clock',     WORD),  # MHz
+        ('max_speed',          WORD),  # MHz
+        ('current_speed',      WORD),  # MHz
+        ('status',             UBYTE), # bit field
+        ('processor_upgrade',  UBYTE), # enum
+    ]
+
+class SMBIOS_CacheInformation(C.Structure):
+    """Type 7"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',              SMBIOS_Header),
+        ('socket_designation',  UBYTE), # STRING
+        ('configuration',       WORD),
+        ('max_size',            WORD),
+        ('installed_size',      WORD),
+        ('supported_sram_type', WORD), # bit field
+        ('current_sram_type',   WORD), # Bit field
+    ]
+
+class SMBIOS_SystemSlots(C.Structure):
+    """Type 9"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',            SMBIOS_Header),
+        ('slot_designation',  UBYTE), # STRING
+        ('slot_type',         UBYTE), # enum
+        ('bus_width',         UBYTE), # enum
+        ('current_usage',     UBYTE), # enum
+        ('slot_length',       UBYTE), # enum
+        ('slot_id',           WORD),
+        ('characteristics',   UBYTE), # bit field
+    ]
+
+
+
 
 def hexdump(buf: bytes, width: int = 16) -> str:
     lines = []

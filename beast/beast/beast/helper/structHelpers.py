@@ -13,6 +13,7 @@ MAX_PATH = 260
 
 # General Types
 BYTE = c_byte
+UBYTE = c_ubyte
 WORD = c_ushort
 DWORD = c_uint32
 QWORD = c_uint64

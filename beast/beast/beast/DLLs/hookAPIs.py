@@ -60,6 +60,377 @@ FakeProcess = 0xbadd0000
 
 class CustomWinAPIs():
 
+    def GetSystemFirmwareTable(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['DWORD', 'DWORD', 'PVOID', 'DWORD']
+            pNames = ['FirmwareTableProviderSignature', 'FirmwareTableID', 'pFirmwareTableBuffer', 'BufferSize']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            FirmwareTableProviderSignature = pVals[0]
+            FirmwareTableID = pVals[1]
+            pFirmwareTableBuffer = pVals[2]
+            BufferSize = pVals[3]
+
+            output_size = 0
+            output_data = bytes()
+
+            if FirmwareTableProviderSignature == unpack(">I", b'RSMB')[0]:
+                smbios_table = [
+                    SMBIOS_BIOSInfo(
+                        type = 0,
+                        length = C.sizeof(SMBIOS_BIOSInfo),
+                        handle = 0x0000,
+                        vendor = 0x1,
+                        version = 0x2,
+                        start_address_segment = 0xF000,
+                        release_date = 0x3,
+                        rom_size = 0xFF,
+                        characteristics = 0x000000017FFB9880,
+                        strings = [
+                            'American Megatrends International, LLC.',
+                            'A.A4',
+                            '03/23/2023'
+                        ]
+                    ),
+                    SMBIOS_SystemInfo(
+                        type = 1,
+                        length = C.sizeof(SMBIOS_SystemInfo),
+                        handle = 0x0001,
+                        manufacturer = 0x1,
+                        product_name = 0x2,
+                        version = 0x3,
+                        serial_number = 0x4,
+                        strings = [
+                            'Micro-Star International Co., Ltd.',
+                            'US Desktop Aegis RS',
+                            '2.0',
+                            'MSBZ01N3S0107287'
+                        ]
+                    ),
+                    SMBIOS_BaseboardInfo(
+                        type = 2,
+                        length = C.sizeof(SMBIOS_BaseboardInfo),
+                        handle = 0x0002,
+                        manufacturer = 0x1,
+                        product_name = 0x2,
+                        version = 0x3,
+                        serial_number = 0x4,
+                        asset_tag = 0x5,
+                        feature_flags = 0x09,
+                        chassis_location = 0x6,
+                        chassis_handle = 0x0003,
+                        board_type = 0x0A,
+                        strings = [
+                            'Micro-Star International Co., Ltd.',
+                            'PRO Z790-P WIFI (MS-7E06)',
+                            '2.0',
+                            '07E0621_MB1E185544',
+                            'Default string',
+                            'Default string'
+                        ]
+                    ),
+                    SMBIOS_SystemEnclosure(
+                        type = 3,
+                        length = C.sizeof(SMBIOS_SystemEnclosure),
+                        handle = 0x0003,
+                        manufacturer = 0x1,
+                        enclosure_type = 0x03,
+                        version = 0x2,
+                        serial_number = 0x3,
+                        asset_tag = 0x4,
+                        strings = [
+                            'Micro-Star International Co., Ltd.',
+                            '2.0',
+                            'Default string',
+                            'Default string'
+                        ]
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001A,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x0D,
+                        current_usage = 0x04,
+                        slot_length = 0x04,
+                        slot_id = 0x0000,
+                        characteristics = 0x0C,
+                        strings = ['J6B2']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001B,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0001,
+                        characteristics = 0x0C,
+                        strings = ['J6B1']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001C,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0002,
+                        characteristics = 0x0C,
+                        strings = ['J6D1']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001D,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0003,
+                        characteristics = 0x0C,
+                        strings = ['J7B1']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001E,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0004,
+                        characteristics = 0x0C,
+                        strings = ['J8B4']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001F,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0005,
+                        characteristics = 0x0C,
+                        strings = ['J8D1']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x0020,
+                        slot_designation = 0x1,
+                        slot_type = 0x06,
+                        bus_width = 0x05,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0006,
+                        characteristics = 0x0C,
+                        strings = ['J8B3']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x0049,
+                        socket_designation = 0x1,
+                        configuration = 0x0180,
+                        max_size = 0x0180,
+                        installed_size = 0x0180,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L1 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004A,
+                        socket_designation = 0x1,
+                        configuration = 0x0180,
+                        max_size = 0x0100,
+                        installed_size = 0x0100,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L1 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004B,
+                        socket_designation = 0x1,
+                        configuration = 0x0181,
+                        max_size = 0x4000,
+                        installed_size = 0x4000,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L2 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004C,
+                        socket_designation = 0x1,
+                        configuration = 0x0182,
+                        max_size = 0x7800,
+                        installed_size = 0x7800,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L3 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004D,
+                        socket_designation = 0x1,
+                        configuration = 0x0180,
+                        max_size = 0x0100,
+                        installed_size = 0x0100,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L1 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004E,
+                        socket_designation = 0x1,
+                        configuration = 0x0180,
+                        max_size = 0x0200,
+                        installed_size = 0x0200,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L1 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004F,
+                        socket_designation = 0x1,
+                        configuration = 0x0181,
+                        max_size = 0x2000,
+                        installed_size = 0x2000,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L2 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x0050,
+                        socket_designation = 0x1,
+                        configuration = 0x0182,
+                        max_size = 0x7800,
+                        installed_size = 0x7800,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L3 Cache']
+                    ),
+                    SMBIOS_ProcessorInfo(
+                        type = 4,
+                        length = C.sizeof(SMBIOS_ProcessorInfo),
+                        handle = 0x0051,
+                        socket_designation = 0x1,
+                        processor_type = 0x03,
+                        processor_family = 0xC6,
+                        manufacturer = 0x2,
+                        processor_id = 0xBFEBFBFF000B0671,
+                        version = 0x3,
+                        voltage = 0x8A,
+                        external_clock = 100,
+                        max_speed = 8500,
+                        current_speed = 3366,
+                        status = 0x41,
+                        processor_upgrade = 0x40,
+                        strings = [
+                            'U3E1',
+                            'Intel(R) Corporation',
+                            '13th Gen Intel(R) Core(TM) i7-13700KF'
+                        ]
+                    ),
+                ]
+
+                firmware_data = build_SMBIOS_tables(smbios_table)
+
+                data_header = RawSMBIOSData(
+                    Used20CallingMethod = 0,
+                    SMBIOSMajorVersion = 3,
+                    SMBIOSMinorVersion = 5,
+                    DmiRevision = 0,
+                    Length = len(firmware_data)
+                )
+
+                output_data = bytes(data_header) + firmware_data
+            elif FirmwareTableProviderSignature == unpack(">I", b'ACPI')[0]:
+                acpi_data = emuSimVals.acpi_table.get(pack("<I", FirmwareTableID), "")
+
+                output_data = bytes.fromhex(acpi_data)
+
+            output_size = len(output_data)
+
+            # Check that the buffer is large enough
+            if output_size <= BufferSize and output_size != 0:
+                uc.mem_write(pFirmwareTableBuffer, output_data)
+
+            regWriteEax(uc, em, output_size)
+            retValStr = hex(output_size)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("GetSystemFirmwareTable", hex(callAddr), retValStr, 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetSystemFirmwareTable EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+    def EnumSystemFirmwareTables(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['DWORD', 'PVOID', 'DWORD']
+            pNames = ['FirmwareTableProviderSignature', 'pFirmwareTableEnumBuffer', 'BufferSize']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            FirmwareTableProviderSignature = pVals[0]
+            pFirmwareTableEnumBuffer = pVals[1]
+            BufferSize = pVals[2]
+
+            output_data = bytes()
+
+            #print("\n\n", FirmwareTableProviderSignature, "\n\n")
+
+            if FirmwareTableProviderSignature == unpack(">I", b'ACPI')[0]:
+                for key in emuSimVals.acpi_table:
+                    #print(key)
+                    output_data += key
+            elif FirmwareTableProviderSignature == unpack(">I", b'RSMB')[0]:
+                output_data = bytes(DWORD(0)) # 0x00
+            elif FirmwareTableProviderSignature == unpack(">I", b'FIRM')[0]:
+                output_data = bytes(DWORD(0xC0000)) + bytes(DWORD(0xE0000))
+
+            output_size = len(output_data)
+
+            # Check that the buffer is large enough
+            if output_size <= BufferSize and output_size != 0:
+                uc.mem_write(pFirmwareTableEnumBuffer, output_data)
+
+            regWriteEax(uc, em, output_size)
+            retValStr = hex(output_size)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("EnumSystemFirmwareTables", hex(callAddr), retValStr, 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"EnumSystemFirmwareTables EXCEPTION: {e}")
+            print(traceback.format_exc())
+
     ##########AW in progress ##############################################
 
     def RtlUnwind(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -18068,3 +18439,20 @@ def composeFQDN(domain: str, path: str, name: str):
     composed_name = composed_name[:-1] # drop trailing comma
 
     return composed_name
+
+def build_SMBIOS_tables(tables: list) -> bytearray:
+    """Creates a bytearray from a list of SMBIOS structures"""
+
+    data = bytearray()
+    for tbl in tables:
+        data.extend(bytes(tbl)) # Append structure data
+        for stri in tbl.strings:
+            data.extend(bytes(stri, 'ascii') + b'\0') # append each null-terminated string
+
+        # append null if we append no strings
+        if len(tbl.strings) <= 0:
+            data.extend(b'\0')
+        
+        data.extend(b'\0') # append null to signify end of strings
+
+    return data
