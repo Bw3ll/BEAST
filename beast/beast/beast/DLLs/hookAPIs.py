@@ -60,6 +60,20 @@ class CustomWinAPIs():
 
     ##########AW in progress ##############################################
 
+
+    #Possibly worth supporting in the future 
+    # #KiUserExceptionDispatcher (entry point from kernel)
+    # KiUserApcDispatcher, KiUserCallbackDispatcher (related dispatch entry points the kernel also uses)
+    # RtlDispatchException
+    # RtlUnwindEx (x64/ARM64)
+    # RtlVirtualUnwind, RtlLookupFunctionEntry, RtlpLookupDynamicFunctionEntry
+    # RtlAddFunctionTable, RtlDeleteFunctionTable, RtlInstallFunctionTableCallback, RtlGrowFunctionTable — needed for JIT support
+    # RtlpCallVectoredHandlers (or RtlCallVectoredExceptionHandlers / RtlCallVectoredContinueHandlers)
+    # RtlpExecuteHandlerForException, RtlpExecuteHandlerForUnwind 
+    # RtlEncodePointer, RtlDecodePointer (and the process cookie at PEB->ProcessCookie)
+    # RtlCaptureContext, RtlRestoreContext
+    # RtlGuardCheckLongJumpTarget and the CFG bitmap for modeling Windows 10+ binaries that use guarded longjmp inside __except
+
     def RtlUnwind(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['PVOID', 'PVOID', 'PEXCEPTION_RECORD', 'PVOID']
@@ -80,8 +94,8 @@ class CustomWinAPIs():
             logged_calls = ("RtlUnwind", hex(callAddr), hex(target_frame),
                             'void', pVals, pTypes, pNames, False)
 
-            from beast.beast.exceptions import _rtl_unwind_chain
-            _rtl_unwind_chain(uc, em, target_frame, p_exc_record, return_value, esp)
+            from beast.beast.exceptions import rtlUnwindChain
+            rtlUnwindChain(uc, em, target_frame, target_ip, p_exc_record, return_value, esp)
             em.api_control_transferred = True
             return logged_calls, None
 
@@ -121,7 +135,6 @@ class CustomWinAPIs():
             exception_information=exception_information or None,
             resume_eip=ret_addr
         )
-
         logged_calls = (
             "RaiseException", hex(callAddr), hex(except_code),
             "void", pVals, pTypes, pNames, False
@@ -132,6 +145,268 @@ class CustomWinAPIs():
             
         return logged_calls, None
 
+
+    def RtlRaiseException(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PEXCEPTION_RECORD']
+        pNames = ['ExceptionRecord']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        p_record = pVals[0]
+        rec = readExceptionRecord(uc, p_record, em.arch)
+
+        # ntdll!RtlRaiseException overwrites ExceptionAddress with the caller's RIP
+        ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
+        rec.ExceptionAddress = ret_addr
+        # write back so handlers reading p_record see the fixed-up value
+        writeExceptionRecord(uc, p_record, em.arch,
+                             exception_code        = rec.ExceptionCode,
+                             exception_flags       = rec.ExceptionFlags,
+                             exception_address     = ret_addr,
+                             exception_record_ptr  = rec.ExceptionRecord,
+                             number_parameters     = rec.NumberParameters,
+                             exception_information = list(rec.ExceptionInformation[:rec.NumberParameters]))
+
+        # resume_esp fixup so the dispatched exception walks on the caller's stack,
+        # not the stack with our 1 argument still pushed
+        resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
+        em.esp_override = resume_esp
+
+        exception_information = (list(rec.ExceptionInformation[:rec.NumberParameters])
+                                 if rec.NumberParameters else None)
+
+        handled = dispatchVEH(
+            uc, em,
+            except_code           = rec.ExceptionCode,
+            except_flags          = rec.ExceptionFlags,
+            except_address        = ret_addr,
+            exception_information = exception_information,
+            resume_eip            = ret_addr
+        )
+
+        logged_calls = (
+            "RtlRaiseException", hex(callAddr), hex(rec.ExceptionCode),
+            "void", pVals, pTypes, pNames, False
+        )
+
+        if handled:
+            em.api_control_transferred = True
+            
+        return logged_calls, None
+
+    def RtlCaptureContext(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PCONTEXT']
+        pNames = ['ContextRecord']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+        p_context = pVals[0]
+
+        ctx = snapshotContext(uc, em.arch)
+        # Adjust Eip to be the return address (caller's perspective) and Esp
+        # to be the caller's stack pointer
+        ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
+        ctx.Eip  = ret_addr
+        ctx.Esp  = (esp + 4) & 0xFFFFFFFF   # caller's ESP after our return
+
+        uc.mem_write(p_context, bytes(ctx))
+
+        logged_calls = (
+            "RtlCaptureContext", hex(callAddr), "void",
+            "void", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlRestoreContext(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PCONTEXT', 'PEXCEPTION_RECORD']
+        pNames = ['ContextRecord', 'ExceptionRecord']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+        p_context = pVals[0]
+        # p_exception_record is for longjmp targets; we can ignore for now
+
+        ctx = readContext(uc, p_context, em.arch)
+        restoreContext(uc, ctx, em.arch)
+        em.api_control_transferred = True
+
+        logged_calls = (
+            "RtlRestoreContext", hex(callAddr), "void",
+            "void", pVals, pTypes, pNames, False
+        )
+        return logged_calls, None
+
+    def SetUnhandledExceptionFilter(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['LPTOP_LEVEL_EXCEPTION_FILTER']
+        pNames = ['lpTopLevelExceptionFilter']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+        old = em.unhandled_exception_filter or 0
+        em.unhandled_exception_filter = pVals[0]
+
+        regWriteEax(uc, em, old)
+        logged_calls = (
+            "SetUnhandledExceptionFilter", hex(callAddr), hex(old),
+            "LPTOP_LEVEL_EXCEPTION_FILTER", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def NtContinue(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PCONTEXT', 'BOOLEAN']
+        pNames = ['ContextRecord', 'TestAlert']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+        p_context  = pVals[0]
+        test_alert = pVals[1] & 0xFF
+
+        ctx = readContext(uc, p_context, em.arch)
+        # TODO: if test_alert and pending user APCs, divert to KiUserApcDispatcher
+        restoreContext(uc, ctx, em.arch)
+        em.api_control_transferred = True
+
+        logged_calls = (
+            "NtContinue", hex(callAddr), "0x0",
+            "NTSTATUS", pVals, pTypes, pNames, False
+        )
+        return logged_calls, None
+
+
+    def NtRaiseException(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PEXCEPTION_RECORD', 'PCONTEXT', 'BOOLEAN']
+        pNames = ['ExceptionRecord', 'ThreadContext', 'HandleException']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+        p_record     = pVals[0]
+        p_context    = pVals[1]
+        first_chance = pVals[2] & 0xFF   # BOOLEAN is one byte but pushed as DWORD
+
+        rec = readExceptionRecord(uc, p_record,  em.arch)
+        ctx = readContext        (uc, p_context, em.arch)
+
+        print(f"[NtRaiseException] code=0x{rec.ExceptionCode:08X}  "
+              f"flags=0x{rec.ExceptionFlags:08X}  "
+              f"addr=0x{rec.ExceptionAddress:08X}  "
+              f"first_chance={first_chance}")
+
+        exception_information = (list(rec.ExceptionInformation[:rec.NumberParameters])
+                                 if rec.NumberParameters else None)
+
+        # On real Windows, the kernel uses the passed-in context's Eip/Esp as the
+        # "where the exception happened" point for handlers. Force our dispatcher
+        # to do the same by overriding the snapshot with the caller's context.
+        em.esp_override = ctx.Esp & 0xFFFFFFFF
+
+        # First-chance: full dispatch (VEH → SEH → VCH → UEF)
+        # Second-chance: skip VEH/SEH, go straight to UEF/terminate
+        if first_chance:
+            handled = dispatchVEH(
+                uc, em,
+                except_code           = rec.ExceptionCode,
+                except_flags          = rec.ExceptionFlags,
+                except_address        = rec.ExceptionAddress,
+                exception_information = exception_information,
+                resume_eip            = ctx.Eip,
+            )
+        else:
+            # Second-chance: UEF only, then terminate
+            # Build the package by hand and call _dispatch_unhandled directly
+            from beast.beast.exceptions import (
+                _seh_alloc,_dispatch_unhandled
+            )
+            import ctypes as C
+
+            p_rec_new = _seh_alloc(uc, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
+            p_ctx_new = _seh_alloc(uc, C.sizeof(CONTEXT.CONTEXT32))
+            p_ptrs    = _seh_alloc(uc, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32))
+
+            writeExceptionRecord(uc, p_rec_new, em.arch,
+                                 exception_code        = rec.ExceptionCode,
+                                 exception_flags       = rec.ExceptionFlags,
+                                 exception_address     = rec.ExceptionAddress,
+                                 exception_record_ptr  = 0,
+                                 number_parameters     = rec.NumberParameters,
+                                 exception_information = exception_information)
+            uc.mem_write(p_ctx_new, bytes(ctx))
+            writeExceptionPointers(uc, p_ptrs, em.arch, p_rec_new, p_ctx_new)
+
+            em.seh_record_address  = p_rec_new
+            em.seh_context_address = p_ctx_new
+            em.seh_ptrs_address    = p_ptrs
+            em.seh_saved_esp       = ctx.Esp
+
+            handled = _dispatch_unhandled(uc, em, ctx,
+                                          rec.ExceptionCode,
+                                          rec.ExceptionAddress,
+                                          exception_information)
+
+        logged_calls = (
+            "NtRaiseException", hex(callAddr),
+            hex(rec.ExceptionCode), "NTSTATUS",
+            pVals, pTypes, pNames, False
+        )
+
+        if handled:
+            em.api_control_transferred = True
+        return logged_calls, None
+
+
+    def RtlRaiseStatus(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['NTSTATUS']
+        pNames = ['Status']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+        status = pVals[0]
+
+        ret_addr   = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
+        resume_esp = (esp + 4 + 4) & 0xFFFFFFFF
+        em.esp_override = resume_esp
+
+        handled = dispatchVEH(
+            uc, em,
+            except_code           = status,
+            except_flags          = 0x1,   # EXCEPTION_NONCONTINUABLE
+            except_address        = ret_addr,
+            exception_information = None,
+            resume_eip            = ret_addr,
+        )
+
+        logged_calls = (
+            "RtlRaiseStatus", hex(callAddr), hex(status),
+            "void", pVals, pTypes, pNames, False
+        )
+        if handled:
+            em.api_control_transferred = True
+        return logged_calls, None
+
+    def RtlAddVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
+        pNames = ['First', 'Handler']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        isFirst  = pVals[0]
+        handler  = pVals[1]
+
+        retVal = 0
+        try:
+            if handler: 
+                h = Handle(
+                    HandleType.VectoredExceptionHandler,
+                    data={
+                        "handlerFunc": handler,
+                        "first": bool(isFirst),
+                        "refCount": 0,
+                        "removed": False,
+                    },
+                    name="VEH",
+                )
+
+                if isFirst:
+                    em.vehHandlers.insert(0, h.value)
+                else:
+                    em.vehHandlers.append(h.value)
+
+                retVal = h.value
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlAddVectoredExceptionHandler", hex(callAddr), retValStr,
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def AddVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
@@ -148,6 +423,8 @@ class CustomWinAPIs():
                     data={
                         "handlerFunc": handler,
                         "first": bool(isFirst),
+                        "refCount": 0,
+                        "removed": False,
                     },
                     name="VEH",
                 )
@@ -184,14 +461,16 @@ class CustomWinAPIs():
                     data={
                         "handlerFunc": handler,
                         "first": bool(isFirst),
+                        "refCount": 0,
+                        "removed": False,
                     },
                     name="VCH",
                 )
 
                 if isFirst:
-                    em.vehContinueHandlers.insert(0, h.value)
+                    em.vchHandlers.insert(0, h.value)
                 else:
-                    em.vehContinueHandlers.append(h.value)
+                    em.vchHandlers.append(h.value)
 
                 retVal = h.value
         except Exception as e:
@@ -200,6 +479,69 @@ class CustomWinAPIs():
         retValStr = hex(retVal)
         regWriteEax(uc, em, retVal)
         logged_calls = ("AddVectoredContinueHandler", hex(callAddr), retValStr,"Handle", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlAddVectoredContinueHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
+        pNames = ['First', 'Handler']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        isFirst  = pVals[0]
+        handler  = pVals[1]
+
+        retVal = 0
+        try:
+            if handler: 
+                h = Handle(
+                    HandleType.VectoredContinueHandler,
+                    data={
+                        "handlerFunc": handler,
+                        "first": bool(isFirst),
+                        "refCount": 0,
+                        "removed": False,
+                    },
+                    name="VCH",
+                )
+
+                if isFirst:
+                    em.vchHandlers.insert(0, h.value)
+                else:
+                    em.vchHandlers.append(h.value)
+
+                retVal = h.value
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("RtlAddVectoredContinueHandler", hex(callAddr), retValStr,"Handle", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlRemoveVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PVOID']
+        pNames = ['Handle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        hv = pVals[0]
+
+        retVal = 0
+        try:
+            h = HandlesDict.get(hv)
+            if h and h.type == HandleType.VectoredExceptionHandler:
+                if hv in em.vehHandlers:
+                    em.vehHandlers.remove(hv)
+                    retVal = 1
+                if h.data["refCount"] > 0:
+                        h.data["removed"] = True
+                else:
+                    h.forceHandleRelease()
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlRemoveVectoredExceptionHandler", hex(callAddr), hex(retVal),
+            "Handle", pVals, pTypes, pNames, False
+        )
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RemoveVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
@@ -215,13 +557,44 @@ class CustomWinAPIs():
                 if hv in em.vehHandlers:
                     em.vehHandlers.remove(hv)
                     retVal = 1
-                h.forceHandleRelease()
+                if h.data["refCount"] > 0:
+                        h.data["removed"] = True
+                else:
+                    h.forceHandleRelease()
         except Exception as e:
             print(e, traceback.format_exc())
 
         regWriteEax(uc, em, retVal)
         logged_calls = (
             "RemoveVectoredExceptionHandler", hex(callAddr), hex(retVal),
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlRemoveVectoredContinueHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PVOID']
+        pNames = ['Handle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        hv = pVals[0]
+
+        retVal = 0
+        try:
+            h = HandlesDict.get(hv)
+            if h and h.type == HandleType.VectoredContinueHandler:
+                if hv in em.vchHandlers:
+                    em.vchHandlers.remove(hv)
+                    retVal = 1
+                if h.data["refCount"] > 0:
+                        h.data["removed"] = True
+                else:
+                    h.forceHandleRelease()
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlRemoveVectoredContinueHandler", hex(callAddr), hex(retVal),
             "Handle", pVals, pTypes, pNames, False
         )
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -236,10 +609,13 @@ class CustomWinAPIs():
         try:
             h = HandlesDict.get(hv)
             if h and h.type == HandleType.VectoredContinueHandler:
-                if hv in em.vehContinueHandlers:
-                    em.vehContinueHandlers.remove(hv)
+                if hv in em.vchHandlers:
+                    em.vchHandlers.remove(hv)
                     retVal = 1
-                h.forceHandleRelease()
+                if h.data["refCount"] > 0:
+                        h.data["removed"] = True
+                else:
+                    h.forceHandleRelease()
         except Exception as e:
             print(e, traceback.format_exc())
 
@@ -10967,7 +11343,38 @@ class CustomWinAPIs():
 
         except Exception as e:
             print("SetUnhandledExceptionFilter", e, traceback.format_exc())
-        
+
+
+    def UnhandledExceptionFilter(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PEXCEPTION_POINTERS']
+        pNames = ['ExceptionInfo']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+        p_ptrs = pVals[0]
+
+        if em.unhandled_exception_filter:
+            # Tail-call into the user-registered filter: push p_ptrs and jump.
+            ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
+            new_esp  = esp + 4   # pop our own args off
+
+            # Rewrite the stack so the filter returns to OUR caller
+            uc.mem_write(new_esp, p_ptrs.to_bytes(4, 'little'))
+            new_esp -= 4
+            uc.mem_write(new_esp, ret_addr.to_bytes(4, 'little'))
+
+            uc.reg_write(UC_X86_REG_ESP, new_esp)
+            uc.reg_write(UC_X86_REG_EIP, em.unhandled_exception_filter)
+            em.api_control_transferred = True
+
+            logged_calls = ("UnhandledExceptionFilter", hex(callAddr),
+                            "<tail call>", "LONG", pVals, pTypes, pNames, False)
+            return logged_calls, None
+
+        # No filter registered → return EXCEPTION_EXECUTE_HANDLER (1).
+        regWriteEax(uc, em, 1)
+        logged_calls = ("UnhandledExceptionFilter", hex(callAddr), "0x1",
+                        "LONG", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def GetModuleFileNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             # print ("GetModuleFileNameW")
