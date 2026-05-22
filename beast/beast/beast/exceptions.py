@@ -1,7 +1,7 @@
 import ctypes as C
 import traceback
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_EBP,UC_X86_REG_ESP, UC_X86_REG_EBX, \
-                               UC_X86_REG_EAX, UC_X86_REG_EFLAGS
+                               UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EFLAGS
 from beast.beast.DLLs.emu_helpers.structures import (
     EXCEPTION_RECORD, EXCEPTION_REGISTRATION, EXCEPTION_POINTERS, CONTEXT,
     writeExceptionRecord, readExceptionRecord,
@@ -134,13 +134,18 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         record_ptr = parent_record
         except_flags |= 0x10
     try:
+
         context = snapshotContext(uc, em.arch)
+        if em.esp_override:
+            context.Esp = em.esp_override
+            em.esp_override = None
         if resume_eip is not None:
             context.Eip = resume_eip 
         print(f"[VEH]   context snapshot: EIP=0x{context.Eip:08X}  ESP=0x{context.Esp:08X}")
 
         resume_esp = getattr(em, 'esp_override', None)
         if resume_esp is not None:
+            em.esp_override = None
             print(f"[VEH]   applying esp_override: 0x{resume_esp:08X}")
             context.Esp = resume_esp
 
@@ -232,7 +237,7 @@ def continueVEH(uc, em):
     ret_val = uc.reg_read(UC_X86_REG_EAX)
     info = exceptionStack[-1]
     print(f"[VEH] continueVEH: EAX=0x{ret_val:08X} ({ret_val})")
-    if ret_val < 0: # FILTER_CONTINUE_EXECUTION
+    if ret_val == FILTER_CONTINUE_EXECUTION:
         record = readExceptionRecord(uc, info.p_record, em.arch)
         removeVEHHandlers(em)
         # EXCEPTION_NONCONTINUABLE — handler isn't allowed to resume
@@ -1129,14 +1134,20 @@ def eh3AcceptHandler(uc, em, entry):
 
     # --- Continuation: capture by closure BEFORE clearing state ----------
     def jumpToExcept(uc, em):
-        # Restore TryLevel to the enclosing scope — the __except body
-        # executes at that nesting depth.
+        ebp_minus_18 = (saved_ebp - 0x18) & 0xFFFFFFFF
+        try:
+            stored_esp = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
+        except Exception:
+            stored_esp = frame + 0x18   # fallback to old behavior
         uc.mem_write(frame + 0x0C, enclosing_level.to_bytes(4, 'little'))
         uc.reg_write(UC_X86_REG_EBP, saved_ebp)
-        uc.reg_write(UC_X86_REG_ESP, frame + 0x18)
+        uc.reg_write(UC_X86_REG_ESP, stored_esp)
         uc.reg_write(UC_X86_REG_EIP, handler_addr)
-        discarded = exceptionStack.pop()
-        print(f"[EH3] entered __except body @ 0x{handler_addr:x}")
+        from .sharemu import resetStackCleanup
+        resetStackCleanup()
+        print(f"[EH3 jump] frame+0x18=0x{frame+0x18:x}  "
+            f"[ebp-0x18]=0x{stored_esp:x}  saved_ebp=0x{saved_ebp:x}")
+        exceptionStack.pop()
     
     if not unwind_queue:
         jumpToExcept(uc, em)
@@ -1299,6 +1310,8 @@ def eh4AcceptHandler(uc, em, entry):
         uc.reg_write(UC_X86_REG_EBP, saved_ebp)
         uc.reg_write(UC_X86_REG_ESP, stored_esp)
         uc.reg_write(UC_X86_REG_EIP, handler_addr)
+        from .sharemu import resetStackCleanup
+        resetStackCleanup()
         discarded = exceptionStack.pop()
         print(f"[EH4] entered __except body @ 0x{handler_addr:x}")
 
