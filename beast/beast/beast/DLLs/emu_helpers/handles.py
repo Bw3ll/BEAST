@@ -2,7 +2,7 @@ from enum import Enum, auto
 import traceback
 import os
 import beast.beast.state as st
-from beast.beast.DLLs.emu_helpers.heap import HeapsDict, Heap, emuSimVals   # adjust import to your layout
+#from beast.beast.DLLs.emu_helpers.heap import HeapsDict, Heap, emuSimVals   # adjust import to your layout
 
 # from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals  # already used by Heap
 
@@ -551,6 +551,7 @@ def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 
 class Handle:
     nextValue = 0x24  # Start of Handle IDs
     def __init__(self, type: HandleType, data=None, name='', handleValue=0,path=None, aliasOf=None, target=None, exclusive=False):
+        import beast.beast.DLLs.emu_helpers.sim_values as sv
         if handleValue == 0:
             # Generate Handle Value
             handleValue = Handle.nextValue
@@ -568,11 +569,11 @@ class Handle:
         self.exclusive = exclusive
         self.owners = []
         
-        self.owners.append(emuSimVals.currentProcess)
+        self.owners.append(sv.emuSimVals.currentProcess)
         
         if target == None:
             if type == HandleType.Process:
-                self.target = emuSimVals.currentProcess 
+                self.target = sv.emuSimVals.currentProcess 
             else:
                 self.target = target
         else:
@@ -581,12 +582,13 @@ class Handle:
         HandlesDict.update({self.value: self})
 
     def relinquishHandle(self, processID=None) -> bool:
+        import beast.beast.DLLs.emu_helpers.sim_values as sv
         """
         Remove a process from owners. If no processID given, uses current process.
         Returns True on success, False on failure.
         """
         if processID is None:
-            processID = emuSimVals.currentProcess
+            processID = sv.emuSimVals.currentProcess
         
         if processID in self.owners:
             self.owners.remove(processID)
@@ -600,8 +602,9 @@ class Handle:
             return False
 
     def relinquishHandle(self, processID=None):
+        import beast.beast.DLLs.emu_helpers.sim_values as sv
         if processID is None:
-            processID = emuSimVals.currentProcess
+            processID = sv.emuSimVals.currentProcess
         
         if processID in self.owners:
             self.owners.remove(processID)
@@ -620,7 +623,8 @@ class Handle:
             del HandlesDict[self.value]
 
     def setOwner(self, processID: int, exclusive:bool):
-        exists = emuSimVals.doesProcessIDExist(processID)
+        import beast.beast.DLLs.emu_helpers.sim_values as sv
+        exists = sv.emuSimVals.doesProcessIDExist(processID)
         if exists:
             if self.owner and exclusive:
                 self.owner = []
@@ -630,7 +634,8 @@ class Handle:
             return -1 
 
     def setTargetProcess(self, processID: int):
-        exists = emuSimVals.doesProcessIDExist(processID)
+        import beast.beast.DLLs.emu_helpers.sim_values as sv
+        exists = sv.emuSimVals.doesProcessIDExist(processID)
         if exists:
             self.target = processID
             return 0
@@ -655,6 +660,7 @@ def build_process_cmdline(uc):
         st.fullDir  : 'C:\\temp'
         st.fullPath : 'C:\\temp\\pe.exe'
     """
+    import beast.beast.DLLs.emu_helpers.heap as hp
     try:
         global _CMDLINE_TEXT, _CMDLINE_A_ADDR, _CMDLINE_W_ADDR
 
@@ -690,12 +696,12 @@ def build_process_cmdline(uc):
 
         # ---------- 3) Choose a heap and allocate one block ----------
 
-        if HeapsDict:
+        if hp.HeapsDict:
             # reuse any existing heap (e.g. the process heap)
-            heap = next(iter(HeapsDict.values()))
+            heap = next(iter(hp.HeapsDict.values()))
         else:
             # no heap yet: create a tiny one just for this
-            heap = Heap(uc, handle=0, size=max(0x1000, total_size))
+            heap = hp.Heap(uc, handle=0, size=max(0x1000, total_size))
 
         alloc = heap.createAllocation(uc, total_size)
         base  = alloc.address

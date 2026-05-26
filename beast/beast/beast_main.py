@@ -23459,6 +23459,10 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 
 	txt_output += printOut.artifactsOut(logged_dlls)
 
+	txt_output += mag + "*** CONSOLE OUTPUT ***\n" + res
+
+	txt_output += Variables().emu.conout.decode(errors="ignore")
+
 	no_colors_out = Variables.cleanColors(self = Variables, out = txt_output)
 	# print(txt_output)
 	# sys.exit()

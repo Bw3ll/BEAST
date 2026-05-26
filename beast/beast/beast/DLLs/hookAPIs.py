@@ -60,6 +60,94 @@ FakeProcess = 0xbadd0000
 
 class CustomWinAPIs():
 
+    def EnumServicesStatusExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
+            pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            hSCManager = pVals[0]
+            InfoLevel  = pVals[1]
+            dwServiceType = pVals[2]
+            dwServiceState = pVals[3]
+            lpServices = pVals[4]
+            cbBufSize = pVals[5]
+            pcbBytesNeeded = pVals[6]
+            lpServicesReturned = pVals[7]
+            lpResumeHandle = pVals[8]
+            pszGroupName = pVals[9]
+
+            args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
+
+            ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSA.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSA.ARCH32
+            
+            groupName = read_string(uc, pszGroupName, raw=True) if pszGroupName != 0 else None
+
+            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'utf-8', groupName, *args)
+
+            if errorCode is not None:
+                emuSimVals.setLastErrorCode(errorCode)
+
+            regWriteEax(uc, em, int(success))
+            retValStr = "TRUE" if success else "FALSE"
+
+            pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE)
+            pVals[3] = getLookUpVal(dwServiceState, {0x1:"SERVICE_ACTIVE", 0x2:"SERVICE_INACTIVE", 0x3:"SERVICE_STATE_ALL"})
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3] if pszGroupName != 0 else [2,3,9])
+
+            logged_calls = ("EnumServicesStatusExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"EnumServicesStatusExA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def EnumServicesStatusExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCWSTR']
+            pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            hSCManager = pVals[0]
+            InfoLevel  = pVals[1]
+            dwServiceType = pVals[2]
+            dwServiceState = pVals[3]
+            lpServices = pVals[4]
+            cbBufSize = pVals[5]
+            pcbBytesNeeded = pVals[6]
+            lpServicesReturned = pVals[7]
+            lpResumeHandle = pVals[8]
+            pszGroupName = pVals[9]
+
+            args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
+
+            ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSW.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSW.ARCH32
+            
+            groupName = read_unicode(uc, pszGroupName, raw=True) if pszGroupName != 0 else None
+
+            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'utf-16le', groupName, *args)
+
+            if errorCode is not None:
+                emuSimVals.setLastErrorCode(errorCode)
+
+            regWriteEax(uc, em, int(success))
+            retValStr = "TRUE" if success else "FALSE"
+
+            pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE)
+            pVals[3] = getLookUpVal(dwServiceState, {0x1:"SERVICE_ACTIVE", 0x2:"SERVICE_INACTIVE", 0x3:"SERVICE_STATE_ALL"})
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3] if pszGroupName != 0 else [2,3,9])
+
+            logged_calls = ("EnumServicesStatusExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"EnumServicesStatusExW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
     def GetSystemFirmwareTable(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['DWORD', 'DWORD', 'PVOID', 'DWORD']
@@ -2094,9 +2182,42 @@ class CustomWinAPIs():
         dwStartTypeReverseLookUp={0x00000002: 'SERVICE_AUTO_START', 0x00000000: 'SERVICE_BOOT_START', 0x00000003: 'SERVICE_DEMAND_START', 0x00000004: 'SERVICE_DISABLED', 0x00000001: 'SERVICE_SYSTEM_START'}
         dwErrorControlReverseLookUp={0x00000003: 'SERVICE_ERROR_CRITICAL', 0x00000000: 'SERVICE_ERROR_IGNORE', 0x00000001: 'SERVICE_ERROR_NORMAL', 0x00000002: 'SERVICE_ERROR_SEVERE'}
 
-        serviceName = read_string(uc, pVals[1])
+        from shlex import split
+        from pathlib import PureWindowsPath
+        from beast.beast.DLLs.emu_helpers.sim_values import Service_Info
 
-        handle = Handle(HandleType.SC_HANDLE, name=serviceName)
+        hSCManager = pVals[0]
+        lpServiceName = pVals[1]
+        lpDisplayName = pVals[2]
+        dwDesiredAccess = pVals[3]
+        dwServiceType = pVals[4]
+        dwStartType = pVals[5]
+        dwErrorControl = pVals[6]
+        lpBinaryPathName = pVals[7]
+        lpLoadOrderGroup = pVals[8]
+        lpdwTagId = pVals[9]
+        lpDependencies = pVals[10]
+        lpServiceStartName = pVals[11]
+        lpPassword = pVals[12]
+
+        serviceName = read_string(uc, lpServiceName, raw = True)
+        displayName = read_string(uc, lpDisplayName, raw = True) if lpDisplayName != 0 else serviceName
+        binaryPathName = read_string(uc, lpBinaryPathName, raw = True) if binaryPathName != 0 else ""
+        loadOrderGroup = read_string(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
+
+        peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
+
+        # TODO: Consider storing more information
+        serviceInfo = Service_Info(
+            name = serviceName,
+            display = displayName,
+            processName = peName,
+            path = binaryPathName,
+            type = dwServiceType,
+            group = loadOrderGroup,
+        )
+
+        handle = emuSimVals.registerService(serviceInfo)
 
         pVals[3] = getLookUpVal(pVals[3],dwDesiredAccessReverseLookUp)
         pVals[4] = getLookUpVal(pVals[4],dwServiceTypeReverseLookUp)
@@ -2122,9 +2243,42 @@ class CustomWinAPIs():
         dwStartTypeReverseLookUp={0x00000002: 'SERVICE_AUTO_START', 0x00000000: 'SERVICE_BOOT_START', 0x00000003: 'SERVICE_DEMAND_START', 0x00000004: 'SERVICE_DISABLED', 0x00000001: 'SERVICE_SYSTEM_START'}
         dwErrorControlReverseLookUp={0x00000003: 'SERVICE_ERROR_CRITICAL', 0x00000000: 'SERVICE_ERROR_IGNORE', 0x00000001: 'SERVICE_ERROR_NORMAL', 0x00000002: 'SERVICE_ERROR_SEVERE'}
 
-        serviceName = read_unicode(uc, pVals[1])
+        from shlex import split
+        from pathlib import PureWindowsPath
+        from beast.beast.DLLs.emu_helpers.sim_values import Service_Info
 
-        handle = Handle(HandleType.SC_HANDLE, name=serviceName)
+        hSCManager = pVals[0]
+        lpServiceName = pVals[1]
+        lpDisplayName = pVals[2]
+        dwDesiredAccess = pVals[3]
+        dwServiceType = pVals[4]
+        dwStartType = pVals[5]
+        dwErrorControl = pVals[6]
+        lpBinaryPathName = pVals[7]
+        lpLoadOrderGroup = pVals[8]
+        lpdwTagId = pVals[9]
+        lpDependencies = pVals[10]
+        lpServiceStartName = pVals[11]
+        lpPassword = pVals[12]
+
+        serviceName = read_unicode(uc, lpServiceName, raw=True)
+        displayName = read_unicode(uc, lpDisplayName, raw=True) if lpDisplayName != 0 else serviceName
+        binaryPathName = read_unicode(uc, lpBinaryPathName, raw = True) if binaryPathName != 0 else ""
+        loadOrderGroup = read_unicode(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
+
+        peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
+
+        # TODO: Consider storing more information
+        serviceInfo = Service_Info(
+            name = serviceName,
+            display = displayName,
+            processName = peName,
+            path = binaryPathName,
+            type = dwServiceType,
+            group = loadOrderGroup,
+        )
+
+        handle = emuSimVals.registerService(serviceInfo)
 
         pVals[3] = getLookUpVal(pVals[3],dwDesiredAccessReverseLookUp)
         pVals[4] = getLookUpVal(pVals[4],dwServiceTypeReverseLookUp)
@@ -2291,7 +2445,9 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         if pVals[0] in HandlesDict:
-            HandlesDict.pop(pVals[0])
+            handle = HandlesDict.pop(pVals[0])
+            if handle in emuSimVals.services:
+                del emuSimVals.services[handle]
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
@@ -3803,6 +3959,10 @@ class CustomWinAPIs():
         processInfo.setValues(hProcess.value, hThread.value)
         processInfo.writeToMemory(uc, pVals[10])
 
+        # TODO: replace with emuSimVals.addNewProcess
+        emuSimVals.processIDs.append(hProcess.value)
+        emuSimVals.threadIDs.append(hThread.value)
+
         pVals[10] = makeStructVals(uc, processInfo, pVals[10])
 
         if pVals[3] != 0x0:
@@ -3848,6 +4008,10 @@ class CustomWinAPIs():
         processInfo = get_PROCESS_INFORMATION(uc, pVals[10], em)
         processInfo.setValues(hProcess.value, hThread.value)
         processInfo.writeToMemory(uc, pVals[10])
+
+        # TODO: replace with emuSimVals.addNewProcess
+        emuSimVals.processIDs.append(hProcess.value)
+        emuSimVals.threadIDs.append(hThread.value)
 
         pVals[10] = makeStructVals(uc, processInfo, pVals[10])
 
@@ -3895,6 +4059,10 @@ class CustomWinAPIs():
         processInfo.setValues(hProcess.value, hThread.value)
         processInfo.writeToMemory(uc, pVals[10])
 
+        # TODO: replace with emuSimVals.addNewProcess
+        emuSimVals.processIDs.append(hProcess.value)
+        emuSimVals.threadIDs.append(hThread.value)
+
         pVals[10] = makeStructVals(uc, processInfo, pVals[10])
 
         if pVals[3] != 0x0:
@@ -3941,6 +4109,10 @@ class CustomWinAPIs():
         processInfo = get_PROCESS_INFORMATION(uc, pVals[10], em)
         processInfo.setValues(hProcess.value, hThread.value)
         processInfo.writeToMemory(uc, pVals[10])
+
+        # TODO: replace with emuSimVals.addNewProcess
+        emuSimVals.processIDs.append(hProcess.value)
+        emuSimVals.threadIDs.append(hThread.value)
 
         pVals[10] = makeStructVals(uc, processInfo, pVals[10])
 
@@ -18128,12 +18300,12 @@ def findCountedStringsParms(uc: Uc, pVals: list, specs: dict[int, tuple[str, int
 
     return pVals
 
-def read_string(uc: Uc, address: int):
+def read_string(uc: Uc, address: int, raw = False):
     ret = ""
     c = uc.mem_read(address, 1)[0]
     read_bytes = 1
 
-    if c == 0x0: ret = "[NULL]"  # Option for NULL String
+    if c == 0x0 and not raw: ret = "[NULL]"  # Option for NULL String
 
     while c != 0x0:
         ret += chr(c)
@@ -18141,19 +18313,19 @@ def read_string(uc: Uc, address: int):
         read_bytes += 1
     return ret
 
-def read_unicode(uc: Uc, address: int):
+def read_unicode(uc: Uc, address: int, raw = False):
     ret = ""
-    c = uc.mem_read(address, 1)[0]
+    c = uc.mem_read(address, 2)
     read_bytes = 0
 
-    if c == 0x0: ret = "[NULL]"  # Option for NULL String
+    if c == b'\x00\x00' and not raw: ret = "[NULL]"  # Option for NULL String
 
-    while c != 0x0:
-        c = uc.mem_read(address + read_bytes, 1)[0]
-        ret += chr(c)
+    while c != b'\x00\x00':
+        c = uc.mem_read(address + read_bytes, 2)
+        ret += chr(unpack('<H', c)[0])
         read_bytes += 2
 
-    ret = ret.rstrip('\x00')
+    #ret = ret.rstrip('\x00')
     return ret
 
 def resolveModuleHandle(uc, em, allDllsDict, name):
@@ -18456,3 +18628,112 @@ def build_SMBIOS_tables(tables: list) -> bytearray:
         data.extend(b'\0') # append null to signify end of strings
 
     return data
+
+def enum_services_ex(uc: Uc, enum_struct: C.Structure, encoding: str, groupName: str, hSCManager: int, InfoLevel: int, dwServiceType: int, dwServiceState: int,
+                     lpServices: int, cbBufSize: int, pcbBytesNeeded: int, lpServicesReturned: int, lpResumeHandle: int, pszGroupName: int) -> tuple[bool, int]:
+    
+    from beast.beast.DLLs.emu_helpers.sim_values import ServiceState
+
+    if InfoLevel != 0: # SC_ENUM_PROCESS_INFO
+        return False, 124 # ERROR_INVALID_LEVEL
+
+    if pcbBytesNeeded == 0 or lpServicesReturned == 0:
+        return False, 87 # ERROR_INVALID_PARAMETER
+
+    resuming = lpResumeHandle != 0 and uc.mem_read(lpResumeHandle, 4) != b'\x00\x00\x00\x00'
+
+    ACTIVE_SERVICE_STATES = [ServiceState.SERVICE_START_PENDING, ServiceState.SERVICE_STOP_PENDING, ServiceState.SERVICE_RUNNING, ServiceState.SERVICE_CONTINUE_PENDING, ServiceState.SERVICE_PAUSE_PENDING, ServiceState.SERVICE_PAUSED]
+    INACTIVE_SERVICE_STATES = [ServiceState.SERVICE_STOPPED]
+    ALL_SERVICE_STATES = ACTIVE_SERVICE_STATES + INACTIVE_SERVICE_STATES
+    
+    filteredServices = {}
+
+    resumeHandle = unpack("<I", uc.mem_read(lpResumeHandle, 4))[0] if resuming else 0
+
+    outputSize = 0 # Total size of the data that will be written to the buffer
+
+    overflow = False # Set to true if there is more data than the buffer can hold
+
+    overflowSize = 0 # Amount of extra data required to complete the enumeration if the buffer is too small
+
+    for serviceHandle, serviceInfo in emuSimVals.services.items():
+        if resuming and serviceHandle.value != resumeHandle:
+            continue
+
+        resuming = False
+
+        if not (serviceInfo.type & dwServiceType):
+            continue
+
+        if dwServiceState == 0x00000001: # SERVICE_ACTIVE
+            if serviceInfo.state not in ACTIVE_SERVICE_STATES:
+                continue
+        elif dwServiceState == 0x00000002: # SERVICE_INACTIVE
+            if serviceInfo.state not in INACTIVE_SERVICE_STATES:
+                continue
+        elif dwServiceState == 0x00000003: # SERVICE_STATE_ALL
+            if serviceInfo.state not in ALL_SERVICE_STATES:
+                continue
+
+        if (groupName is not None) and groupName != serviceInfo.group:
+            continue
+
+        serviceSize = C.sizeof(enum_struct) + len(bytes(serviceInfo.name + '\0', encoding, errors='ignore')) + len(bytes(serviceInfo.display + '\0', encoding, errors='ignore'))
+
+        if (not overflow) and outputSize + serviceSize > cbBufSize:
+            overflow = True
+            resumeHandle = serviceHandle.value # The handle that they will need to resume from to get the rest of the data
+
+        if overflow:
+            overflowSize += serviceSize
+            continue
+        else:
+            outputSize += serviceSize
+            filteredServices[serviceHandle] = serviceInfo
+    
+    strings_offset = C.sizeof(enum_struct) * len(filteredServices)
+
+    struct_region = bytes()
+    string_region = bytes()
+
+    for handle, service in filteredServices.items():
+        newStruct = enum_struct(
+            ServiceStatusProcess = SERVICE_STATUS_PROCESS(
+                dwServiceType = service.type,
+                dwCurrentState = service.state,
+                dwControlsAccepted = service.controlsAccepted,
+                dwWin32ExitCode = service.win32ExitCode,
+                dwServiceSpecificExitCode = service.specificExitCode,
+                dwCheckPoint = service.checkpoint,
+                dwWaitHint = service.waitHint,
+                dwProcessId = service.process.getProcessID(),
+                dwServiceFlags = service.flags
+            )
+        )
+        newStruct.lpServiceName = lpServices + strings_offset + len(string_region)
+        string_region += bytes(service.name + '\0', encoding, errors='ignore')
+
+        newStruct.lpDisplayName = lpServices + strings_offset + len(string_region)
+        string_region += bytes(service.display + '\0', encoding, errors='ignore')
+
+        struct_region += bytes(newStruct)
+
+    output_data = struct_region + string_region
+
+    assert(len(output_data) == outputSize)
+
+    if lpServices != 0 and outputSize != 0:
+        uc.mem_write(lpServices, output_data)
+
+    if lpServicesReturned != 0: # Check for nullptr
+        uc.mem_write(lpServicesReturned, bytes(DWORD(len(filteredServices))))
+
+    if lpResumeHandle != 0:
+        uc.mem_write(lpResumeHandle, bytes(DWORD(resumeHandle if overflow else 0)))
+
+    if overflow:
+        uc.mem_write(pcbBytesNeeded, bytes(DWORD(overflowSize)))
+        return False, 234 # ERROR_MORE_DATA
+        #emuSimVals.setLastErrorCode(234) # ERROR_MORE_DATA
+
+    return True, None

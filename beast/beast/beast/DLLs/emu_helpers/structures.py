@@ -1673,7 +1673,71 @@ class SMBIOS_SystemSlots(C.Structure):
     ]
 
 
+# ============================================================
+# Service Status Structures
+# ============================================================
 
+class SERVICE_STATUS_PROCESS(C.Structure):
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    error_codes = ReverseLookUps.ErrorCodes | {0: "NO_ERROR"}
+    lookUps = {0: ReverseLookUps.Service.TYPE, 1: ReverseLookUps.Service.STATE, 2: ReverseLookUps.Service.ACCEPTED_CONTROLS, 3: error_codes, 4: error_codes, 8: ReverseLookUps.Service.SERVICE_FLAGS}
+    _fields_ = [
+        ("dwServiceType",               DWORD),
+        ("dwCurrentState",              DWORD),
+        ("dwControlsAccepted",          DWORD),
+        ("dwWin32ExitCode",             DWORD),
+        ("dwServiceSpecificExitCode",   DWORD),
+        ("dwCheckPoint",                DWORD),
+        ("dwWaitHint",                  DWORD),
+        ("dwProcessId",                 DWORD),
+        ("dwServiceFlags",              DWORD),
+    ]
+
+class ENUM_SERVICE_STATUS_PROCESSA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPSTR', 'LPSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPSTR_32BIT
+        lpDisplayName: LPSTR_32BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPSTR', 'LPSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPSTR_64BIT
+        lpDisplayName: LPSTR_64BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+class ENUM_SERVICE_STATUS_PROCESSW:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPWSTR', 'LPWSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPWSTR_32BIT
+        lpDisplayName: LPWSTR_32BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPWSTR', 'LPWSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPWSTR_64BIT
+        lpDisplayName: LPWSTR_64BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
 
 def hexdump(buf: bytes, width: int = 16) -> str:
     lines = []
