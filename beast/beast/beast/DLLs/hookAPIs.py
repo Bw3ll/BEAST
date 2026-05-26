@@ -861,7 +861,7 @@ class CustomWinAPIs():
             pTypes = ['DWORD']
             pNames = ['dwProcessId']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            process = getProcessByPid(pVals[0])
+            process = emuSimVals.getProcessByPid(pVals[0])
             process.setDebugState(False, -1)
             retVal = 1
             retValStr = hex(retVal)
@@ -880,7 +880,7 @@ class CustomWinAPIs():
             pTypes = ['DWORD']
             pNames = ['dwProcessId']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            process = getProcessByPid(pVals[0])
+            process = emuSimVals.getProcessByPid(pVals[0])
             process.setDebugState(uc,em.arch,False,pVals[0])
             if pVals[0] == emuSimVals.getCurrentProcessId() and emuSimVals.seDebugPrivilege == True:
                 emuSimVals.seDebugPrivilege = False
@@ -1729,7 +1729,7 @@ class CustomWinAPIs():
         name = read_unicode(uc,filename)
         exists = emuSimVals.doesProcessNameExist(name)
         if exists:
-            process = getProcessByName(name)
+            process = emuSimVals.getProcessByName(name)
             debugged, debugger = process.getDebugState()
             if debugged:
                 retVal = -1
@@ -2202,7 +2202,7 @@ class CustomWinAPIs():
 
         serviceName = read_string(uc, lpServiceName, raw = True)
         displayName = read_string(uc, lpDisplayName, raw = True) if lpDisplayName != 0 else serviceName
-        binaryPathName = read_string(uc, lpBinaryPathName, raw = True) if binaryPathName != 0 else ""
+        binaryPathName = read_string(uc, lpBinaryPathName, raw = True) if lpBinaryPathName != 0 else ""
         loadOrderGroup = read_string(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
 
         peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
@@ -2234,65 +2234,70 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateServiceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # SC_HANDLE CreateServiceW([in]SC_HANDLE hSCManager,[in] LPCSTR lpServiceName,[in, optional]  LPCSTR lpDisplayName,[in] DWORD dwDesiredAccess,[in] DWORD dwServiceType,[in] DWORD dwStartType,[in] DWORD dwErrorControl,[in, optional]  LPCSTR    lpBinaryPathName,[in, optional]  LPCSTR    lpLoadOrderGroup,[out, optional] LPDWORD lpdwTagId,[in, optional]  LPCSTR lpDependencies,[in, optional]  LPCSTR lpServiceStartName,[in, optional] LPCSTR lpPassword);
-        pTypes=['SC_HANDLE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'LPDWORD', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR']
-        pNames=['hSCManager', 'lpServiceName', 'lpDisplayName', 'dwDesiredAccess', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwDesiredAccessReverseLookUp={0xf01ff: 'SERVICE_ALL_ACCESS', 0x0002: 'SERVICE_CHANGE_CONFIG', 0x0008: 'SERVICE_ENUMERATE_DEPENDENTS', 0x0080: 'SERVICE_INTERROGATE', 0x0040: 'SERVICE_PAUSE_COUNTINUE', 0x0001: 'SERVICE_QUERY_CONFIG', 0x0004: 'SERVICE_QUERY_STATUS', 0X0010: 'SERVICE_START', 0x0020: 'SERVICE_STOP', 0x0100: 'SERVICE_USER_DEFINED_CONTROL', 0x10000: 'DELETE', 0x20000: 'READ_CONTROL', 0x40000: 'WRITE_DAC', 0x80000: 'WRITE_OWNER'}
-        dwServiceTypeReverseLookUp={0x00000004: 'SERVICE_ADAPTER', 0x00000002: 'SERVICE_FILE_SYSTEM_DRIVER', 0x00000001: 'SERVICE_KERNEL_DRIVER', 0x00000008: 'SERVICE_RECOGNIZER_DRIVER', 0x00000010: 'SERVICE_WIN32_OWN_PROCESS', 0x00000020: 'SERVICE_WIN32_SHARE_PROCESS', 0x00000100: 'SERVICE_INTERACTIVE_PROCESS'}
-        dwStartTypeReverseLookUp={0x00000002: 'SERVICE_AUTO_START', 0x00000000: 'SERVICE_BOOT_START', 0x00000003: 'SERVICE_DEMAND_START', 0x00000004: 'SERVICE_DISABLED', 0x00000001: 'SERVICE_SYSTEM_START'}
-        dwErrorControlReverseLookUp={0x00000003: 'SERVICE_ERROR_CRITICAL', 0x00000000: 'SERVICE_ERROR_IGNORE', 0x00000001: 'SERVICE_ERROR_NORMAL', 0x00000002: 'SERVICE_ERROR_SEVERE'}
+        try:
+            # SC_HANDLE CreateServiceW([in]SC_HANDLE hSCManager,[in] LPCSTR lpServiceName,[in, optional]  LPCSTR lpDisplayName,[in] DWORD dwDesiredAccess,[in] DWORD dwServiceType,[in] DWORD dwStartType,[in] DWORD dwErrorControl,[in, optional]  LPCSTR    lpBinaryPathName,[in, optional]  LPCSTR    lpLoadOrderGroup,[out, optional] LPDWORD lpdwTagId,[in, optional]  LPCSTR lpDependencies,[in, optional]  LPCSTR lpServiceStartName,[in, optional] LPCSTR lpPassword);
+            pTypes=['SC_HANDLE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'LPDWORD', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR']
+            pNames=['hSCManager', 'lpServiceName', 'lpDisplayName', 'dwDesiredAccess', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            dwDesiredAccessReverseLookUp={0xf01ff: 'SERVICE_ALL_ACCESS', 0x0002: 'SERVICE_CHANGE_CONFIG', 0x0008: 'SERVICE_ENUMERATE_DEPENDENTS', 0x0080: 'SERVICE_INTERROGATE', 0x0040: 'SERVICE_PAUSE_COUNTINUE', 0x0001: 'SERVICE_QUERY_CONFIG', 0x0004: 'SERVICE_QUERY_STATUS', 0X0010: 'SERVICE_START', 0x0020: 'SERVICE_STOP', 0x0100: 'SERVICE_USER_DEFINED_CONTROL', 0x10000: 'DELETE', 0x20000: 'READ_CONTROL', 0x40000: 'WRITE_DAC', 0x80000: 'WRITE_OWNER'}
+            dwServiceTypeReverseLookUp={0x00000004: 'SERVICE_ADAPTER', 0x00000002: 'SERVICE_FILE_SYSTEM_DRIVER', 0x00000001: 'SERVICE_KERNEL_DRIVER', 0x00000008: 'SERVICE_RECOGNIZER_DRIVER', 0x00000010: 'SERVICE_WIN32_OWN_PROCESS', 0x00000020: 'SERVICE_WIN32_SHARE_PROCESS', 0x00000100: 'SERVICE_INTERACTIVE_PROCESS'}
+            dwStartTypeReverseLookUp={0x00000002: 'SERVICE_AUTO_START', 0x00000000: 'SERVICE_BOOT_START', 0x00000003: 'SERVICE_DEMAND_START', 0x00000004: 'SERVICE_DISABLED', 0x00000001: 'SERVICE_SYSTEM_START'}
+            dwErrorControlReverseLookUp={0x00000003: 'SERVICE_ERROR_CRITICAL', 0x00000000: 'SERVICE_ERROR_IGNORE', 0x00000001: 'SERVICE_ERROR_NORMAL', 0x00000002: 'SERVICE_ERROR_SEVERE'}
 
-        from shlex import split
-        from pathlib import PureWindowsPath
-        from beast.beast.DLLs.emu_helpers.sim_values import Service_Info
+            from shlex import split
+            from pathlib import PureWindowsPath
+            from beast.beast.DLLs.emu_helpers.sim_values import Service_Info
 
-        hSCManager = pVals[0]
-        lpServiceName = pVals[1]
-        lpDisplayName = pVals[2]
-        dwDesiredAccess = pVals[3]
-        dwServiceType = pVals[4]
-        dwStartType = pVals[5]
-        dwErrorControl = pVals[6]
-        lpBinaryPathName = pVals[7]
-        lpLoadOrderGroup = pVals[8]
-        lpdwTagId = pVals[9]
-        lpDependencies = pVals[10]
-        lpServiceStartName = pVals[11]
-        lpPassword = pVals[12]
+            hSCManager = pVals[0]
+            lpServiceName = pVals[1]
+            lpDisplayName = pVals[2]
+            dwDesiredAccess = pVals[3]
+            dwServiceType = pVals[4]
+            dwStartType = pVals[5]
+            dwErrorControl = pVals[6]
+            lpBinaryPathName = pVals[7]
+            lpLoadOrderGroup = pVals[8]
+            lpdwTagId = pVals[9]
+            lpDependencies = pVals[10]
+            lpServiceStartName = pVals[11]
+            lpPassword = pVals[12]
 
-        serviceName = read_unicode(uc, lpServiceName, raw=True)
-        displayName = read_unicode(uc, lpDisplayName, raw=True) if lpDisplayName != 0 else serviceName
-        binaryPathName = read_unicode(uc, lpBinaryPathName, raw = True) if binaryPathName != 0 else ""
-        loadOrderGroup = read_unicode(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
+            serviceName = read_unicode(uc, lpServiceName, raw=True)
+            displayName = read_unicode(uc, lpDisplayName, raw=True) if lpDisplayName != 0 else serviceName
+            binaryPathName = read_unicode(uc, lpBinaryPathName, raw = True) if lpBinaryPathName != 0 else ""
+            loadOrderGroup = read_unicode(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
 
-        peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
+            peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
 
-        # TODO: Consider storing more information
-        serviceInfo = Service_Info(
-            name = serviceName,
-            display = displayName,
-            processName = peName,
-            path = binaryPathName,
-            type = dwServiceType,
-            group = loadOrderGroup,
-        )
+            # TODO: Consider storing more information
+            serviceInfo = Service_Info(
+                name = serviceName,
+                display = displayName,
+                processName = peName,
+                path = binaryPathName,
+                type = dwServiceType,
+                group = loadOrderGroup,
+            )
 
-        handle = emuSimVals.registerService(serviceInfo)
+            handle = emuSimVals.registerService(serviceInfo)
 
-        pVals[3] = getLookUpVal(pVals[3],dwDesiredAccessReverseLookUp)
-        pVals[4] = getLookUpVal(pVals[4],dwServiceTypeReverseLookUp)
-        pVals[5] = getLookUpVal(pVals[5],dwStartTypeReverseLookUp)
-        pVals[6] = getLookUpVal(pVals[6],dwErrorControlReverseLookUp)
+            pVals[3] = getLookUpVal(pVals[3],dwDesiredAccessReverseLookUp)
+            pVals[4] = getLookUpVal(pVals[4],dwServiceTypeReverseLookUp)
+            pVals[5] = getLookUpVal(pVals[5],dwStartTypeReverseLookUp)
+            pVals[6] = getLookUpVal(pVals[6],dwErrorControlReverseLookUp)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6])
 
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+            retVal = handle.value
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
 
-        logged_calls = ("CreateServiceW", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls = ("CreateServiceW", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"CreateServiceW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
 
     def OpenServiceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE', 'LPCSTR', 'DWORD']
@@ -18706,7 +18711,7 @@ def enum_services_ex(uc: Uc, enum_struct: C.Structure, encoding: str, groupName:
                 dwServiceSpecificExitCode = service.specificExitCode,
                 dwCheckPoint = service.checkpoint,
                 dwWaitHint = service.waitHint,
-                dwProcessId = service.process.getProcessID(),
+                dwProcessId = service.process.getProcessID() or 0,
                 dwServiceFlags = service.flags
             )
         )
