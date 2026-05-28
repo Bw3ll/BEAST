@@ -1,3 +1,74 @@
+from enum import *
+
+class ReverseLookUpEnumMeta(EnumMeta):
+    def __contains__(cls, value):
+        """Return True if `value` is in `cls`.
+
+        `value` is in `cls` if:
+        1) `value` is a member of `cls`, or
+        2) `value` is the value of one of the `cls`'s members.
+        3) `value` is a pseudo-member (flags)
+        """
+        if isinstance(value, cls):
+            return True
+        if issubclass(cls, Flag):
+            flag_mask = getattr(cls, "_flag_mask_", None)
+            all_bits = getattr(cls, "_all_bits_", None)
+            if flag_mask is None or all_bits is None:
+                total_bits = 0
+                for flag in cls:
+                    total_bits |= flag._value_
+                flag_mask = total_bits
+                all_bits = 2 ** ((total_bits).bit_length()) - 1
+                
+                cls._flag_mask_ = flag_mask
+                cls._all_bits_ = all_bits
+
+            if (
+                not ~all_bits <= value <= all_bits
+                or value & (all_bits ^ flag_mask)
+                ):
+                return False
+            
+            try:
+                result = cls._missing_(value)
+                return isinstance(result, cls)
+            except ValueError:
+                pass
+        return value in cls._value2member_map_
+    
+    def __getitem__(cls, index):
+        if index in cls:
+            if issubclass(cls, Bitfield):
+                return " | ".join(f._name_ or f"0x{f._value_:X}" for f in cls._get_members(index))
+            else:
+                result = cls(index)
+                return result._name_ or f"0x{result._value_:X}"
+        
+        return f"0x{index:X}"
+
+class Bitfield(IntFlag, metaclass=ReverseLookUpEnumMeta):
+    @classmethod
+    def _get_members(cls, value):
+        if getattr(cls, "_descending_member_map_", None) is None:
+            cls._descending_member_map_ = sorted(cls._member_map_.values(), key=lambda item: item._value_, reverse=True)
+
+        remaining_value = value
+        
+        for flagvalue in cls._descending_member_map_:
+            if (remaining_value & flagvalue.value) == flagvalue.value:
+                remaining_value &= ~flagvalue.value
+                yield flagvalue
+                
+        if remaining_value != 0:
+            pseudo = cls._member_type_.__new__(cls)
+            pseudo._name_ = f"0x{remaining_value:X}"
+            pseudo._value_ = remaining_value
+            yield pseudo
+
+class ReverseLookUpEnum(IntEnum, metaclass=ReverseLookUpEnumMeta):
+    pass
+
 class ReverseLookUps:
     ErrorCodes = {
         0: "ERROR_SUCCESS",
