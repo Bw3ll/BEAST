@@ -5005,6 +5005,37 @@ class ReverseLookUps:
             0x00000001: "SERVICE_RUNS_IN_SYSTEM_PROCESS"
         }
 
+    class ThreadContextFlags(Bitfield):
+        CONTEXT_i386  = 0x00010000
+        CONTEXT_AMD64 = 0x00100000
+
+        CONTEXT_CONTROL            = 0x00000001
+        CONTEXT_INTEGER            = 0x00000002
+        CONTEXT_SEGMENTS           = 0x00000004
+        CONTEXT_FLOATING_POINT     = 0x00000008
+        CONTEXT_DEBUG_REGISTERS    = 0x00000010
+        CONTEXT_EXTENDED_REGISTERS = 0x00000020
+        CONTEXT_XSTATE             = 0x00000040
+
+        CONTEXT_FULL = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT
+
+        CONTEXT_ALL32 = (
+            CONTEXT_CONTROL
+            | CONTEXT_INTEGER
+            | CONTEXT_SEGMENTS
+            | CONTEXT_FLOATING_POINT
+            | CONTEXT_DEBUG_REGISTERS
+            | CONTEXT_EXTENDED_REGISTERS
+        )
+
+        CONTEXT_ALL64 = (
+            CONTEXT_CONTROL
+            | CONTEXT_INTEGER
+            | CONTEXT_SEGMENTS
+            | CONTEXT_FLOATING_POINT
+            | CONTEXT_DEBUG_REGISTERS
+        )
+
 
     class KeyBoard:
         HotKeys = {

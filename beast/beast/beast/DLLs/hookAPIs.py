@@ -14444,21 +14444,39 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'ResumeThread': (1, ['HANDLE'], ['hThread'], 'DWORD')
-        pTypes= ['HANDLE', 'LPCONTEXT']
-        pNames=['hThread', 'lpContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            #'ResumeThread': (1, ['HANDLE'], ['hThread'], 'DWORD')
+            pTypes= ['HANDLE', 'LPCONTEXT']
+            pNames=['hThread', 'lpContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        ### RETURN WEIRD
+            hThread = pVals[0]
+            lpContext = pVals[1]
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            context = readContext(uc, lpContext, em.arch)
 
-        retVal = 1
-        retValStr='TRUE'
-        regWriteEax(uc,em,retVal)     
+            flags = context.ContextFlags
 
-        logged_calls= ("GetThreadContext", hex(callAddr), (retValStr), 'Bool', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            context = snapshotContext(uc, em.arch)
+            context.ContextFlags = flags # restore original flags
+
+            # I am just going to assume full context
+            writeContext(uc, lpContext, em.arch, context)
+
+            pVals[1] = makeStructVals(uc, context, lpContext)
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            retVal = 1
+            retValStr='TRUE'
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("GetThreadContext", hex(callAddr), (retValStr), 'Bool', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GetThreadContext EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
 
     def AllocConsole(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'AllocConsole': (0, [], [], 'BOOL')
@@ -16649,6 +16667,10 @@ class CustomWinAPIs():
     def NtQueryPerformanceCounter(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueryPerformanceCounter)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+
+    def NtSystemDebugControl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtSystemDebugControl)
+        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
     
     def NtDisplayString(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtDisplayString)
@@ -16765,6 +16787,72 @@ class CustomWinSysCalls():
         retVal = 1
         retValStr = hex(retVal) 
         logged_calls = ["NtCreateProcess", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        return logged_calls
+
+    def NtSystemDebugControl(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        pTypes = ['SYSDBG_COMMAND', 'PVOID', 'ULONG', 'PVOID', 'ULONG', 'PULONG']
+        pNames = ['Command', 'InputBuffer', 'InputBufferLength', 'OutputBuffer', 'OutputBufferLength', 'ReturnLength']
+        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+
+        Command = pVals[0]
+
+        sysdbg_command = {
+            0x00: "SysDbgQueryModuleInformation",
+            0x01: "SysDbgQueryTraceInformation",
+            0x02: "SysDbgSetTracepoint",
+            0x03: "SysDbgSetSpecialCall",
+            0x04: "SysDbgClearSpecialCalls",
+            0x05: "SysDbgQuerySpecialCalls",
+            0x06: "SysDbgBreakPoint",
+            0x07: "SysDbgQueryVersion",
+            0x08: "SysDbgReadVirtual",
+            0x09: "SysDbgWriteVirtual",
+            0x0A: "SysDbgReadPhysical",
+            0x0B: "SysDbgWritePhysical",
+            0x0C: "SysDbgReadControlSpace",
+            0x0D: "SysDbgWriteControlSpace",
+            0x0E: "SysDbgReadIoSpace",
+            0x0F: "SysDbgWriteIoSpace",
+            0x10: "SysDbgReadMsr",
+            0x11: "SysDbgWriteMsr",
+            0x12: "SysDbgReadBusData",
+            0x13: "SysDbgWriteBusData",
+            0x14: "SysDbgCheckLowMemory",
+            0x15: "SysDbgEnableKernelDebugger",
+            0x16: "SysDbgDisableKernelDebugger",
+            0x17: "SysDbgGetAutoKdEnable",
+            0x18: "SysDbgSetAutoKdEnable",
+            0x19: "SysDbgGetPrintBufferSize",
+            0x1A: "SysDbgSetPrintBufferSize",
+            0x1B: "SysDbgGetKdUmExceptionEnable",
+            0x1C: "SysDbgSetKdUmExceptionEnable",
+            0x1D: "SysDbgGetTriageDump",
+            0x1E: "SysDbgGetKdBlockEnable",
+            0x1F: "SysDbgSetKdBlockEnable",
+            0x20: "SysDbgRegisterForUmBreakInfo",
+            0x21: "SysDbgGetUmBreakPid",
+            0x22: "SysDbgClearUmBreakPid",
+            0x23: "SysDbgGetUmAttachPid",
+            0x24: "SysDbgClearUmAttachPid",
+            0x25: "SysDbgGetLiveKernelDump",
+            0x26: "SysDbgKdPullRemoteFile",
+            0x27: "SysDbgMaxInfoClass",
+        }
+
+        if Command == 0x1D or Command == 0x25: # SysDbgGetTriageDump or SysDbgGetLiveKernelDump
+            retVal = 0xC0000004 # STATUS_INFO_LENGTH_MISMATCH
+        else:
+            retVal = 0xC0000354 # STATUS_DEBUGGER_INACTIVE
+
+        pVals[0] = getLookUpVal(Command, sysdbg_command)
+
+        regWriteEax(uc,em,retVal)
+
+        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        logged_calls = ['NtSystemDebugControl', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtDeviceIoControlFile(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):

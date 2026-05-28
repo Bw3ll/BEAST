@@ -6,7 +6,7 @@ from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from unicorn.x86_const import *
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from beast.beast.helper.emu import EMU
-from beast.beast.helper.structHelpers import BOOL, BYTE, UBYTE, DWORD, DWORD_PTR_32BIT, DWORD_PTR_64BIT, HANDLE_32BIT, HANDLE_64BIT, HBITMAP_32BIT, HBITMAP_64BIT, HBRUSH_32BIT, HBRUSH_64BIT, HINSTANCE_32BIT, HINSTANCE_64BIT, HKEY_32BIT, HKEY_64BIT, HMENU_32BIT, HMENU_64BIT, HWND_32BIT, HWND_64BIT, INT, LMSTR, LONG, LONGLONG, LPARAM_32BIT, LPARAM_64BIT, LPBYTE_32BIT, LPBYTE_64BIT, LPCSTR_32BIT, LPCSTR_64BIT, LPCWSTR_32BIT, LPCWSTR_64BIT, LPPROC_THREAD_ATTRIBUTE_LIST_32BIT, LPPROC_THREAD_ATTRIBUTE_LIST_64BIT, LPSTR_32BIT, LPSTR_64BIT, LPVOID_32BIT, LPVOID_64BIT, LPWSTR_32BIT, LPWSTR_64BIT, MAX_PATH, PCHAR_32BIT, PCHAR_64BIT, POINTER_32BIT, POINTER_64BIT, PVOID_32BIT, PVOID_64BIT, PWSTR_32BIT, PWSTR_64BIT, QWORD, SECURITY_DESCRIPTOR_CONTROL, SIZE_T_32BIT, SIZE_T_64BIT, UCHAR, UINT, ULONG, ULONG64, ULONG_PTR_32BIT, ULONG_PTR_64BIT, ULONGLONG, USHORT, WCHAR, WORD, CHAR, WPARAM_32BIT, WPARAM_64BIT, StructFieldsFromTypeHints, UnionFieldsFromTypeHints
+from beast.beast.helper.structHelpers import BOOL, BYTE, UBYTE, DWORD, DWORD64, DWORD_PTR_32BIT, DWORD_PTR_64BIT, HANDLE_32BIT, HANDLE_64BIT, HBITMAP_32BIT, HBITMAP_64BIT, HBRUSH_32BIT, HBRUSH_64BIT, HINSTANCE_32BIT, HINSTANCE_64BIT, HKEY_32BIT, HKEY_64BIT, HMENU_32BIT, HMENU_64BIT, HWND_32BIT, HWND_64BIT, INT, LMSTR, LONG, LONGLONG, LPARAM_32BIT, LPARAM_64BIT, LPBYTE_32BIT, LPBYTE_64BIT, LPCSTR_32BIT, LPCSTR_64BIT, LPCWSTR_32BIT, LPCWSTR_64BIT, LPPROC_THREAD_ATTRIBUTE_LIST_32BIT, LPPROC_THREAD_ATTRIBUTE_LIST_64BIT, LPSTR_32BIT, LPSTR_64BIT, LPVOID_32BIT, LPVOID_64BIT, LPWSTR_32BIT, LPWSTR_64BIT, MAX_PATH, PCHAR_32BIT, PCHAR_64BIT, POINTER_32BIT, POINTER_64BIT, PVOID_32BIT, PVOID_64BIT, PWSTR_32BIT, PWSTR_64BIT, QWORD, SECURITY_DESCRIPTOR_CONTROL, SIZE_T_32BIT, SIZE_T_64BIT, UCHAR, UINT, ULONG, ULONG64, ULONG_PTR_32BIT, ULONG_PTR_64BIT, ULONGLONG, USHORT, WCHAR, WORD, CHAR, WPARAM_32BIT, WPARAM_64BIT, StructFieldsFromTypeHints, UnionFieldsFromTypeHints
 # from beast.beast.peInfo import maps
 from ...helper.emuHelpers import Uc
 import ctypes as C
@@ -71,6 +71,8 @@ class NEON128(C.Structure):
 # FLOATING_SAVE_AREA
 # ============================================================
 class FLOATING_SAVE_AREA(C.Structure):
+    types = ['DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','BYTE[80]','DWORD']
+    lookUps = {}
     _fields_ = [
         ("ControlWord",   C.c_uint32),      # 0x00
         ("StatusWord",    C.c_uint32),      # 0x04
@@ -88,6 +90,8 @@ class FLOATING_SAVE_AREA(C.Structure):
 # XMM_SAVE_AREA32
 # ============================================================
 class XMM_SAVE_AREA32(C.Structure):
+    types = ['WORD','WORD','BYTE','BYTE','WORD','DWORD','WORD','WORD','DWORD','WORD','WORD','DWORD','DWORD','M128A[8]','M128A[16]','BYTE[96]']
+    lookUps = {}
     _fields_ = [
         ("ControlWord",    C.c_uint16),        # 0x00
         ("StatusWord",     C.c_uint16),        # 0x02
@@ -185,6 +189,8 @@ class EXCEPTION_POINTERS:
 # ============================================================
 class CONTEXT:
     class CONTEXT32(C.Structure):
+        types = ['DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','FLOATING_SAVE_AREA','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','BYTE']
+        lookUps = {0: ReverseLookUps.ThreadContextFlags}
         _fields_ = [
             ("ContextFlags",      C.c_uint32),          # 0x00
             ("Dr0",               C.c_uint32),          # 0x04
@@ -214,6 +220,8 @@ class CONTEXT:
         ]                                               # 0x2CC total
 
     class CONTEXT64(C.Structure):
+        types = ['DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD', 'DWORD', 'WORD', 'WORD', 'WORD', 'WORD', 'WORD', 'WORD', 'DWORD', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'XMM_SAVE_AREA32', 'M128A[26]', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64']
+        lookUps = {6: ReverseLookUps.ThreadContextFlags}
         _fields_ = [
             ("P1Home",               C.c_uint64),           # 0x00
             ("P2Home",               C.c_uint64),           # 0x08
