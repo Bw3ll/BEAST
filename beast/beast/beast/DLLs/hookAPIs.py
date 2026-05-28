@@ -14443,6 +14443,161 @@ class CustomWinAPIs():
         logged_calls= ("ResumeThread", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def SetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # BOOL SetThreadContext([in] HANDLE hThread, [in] const CONTEXT *lpContext);
+            pTypes= ['HANDLE', 'LPCONTEXT']
+            pNames=['hThread', 'lpContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            hThread = pVals[0]
+            lpContext = pVals[1]
+
+            context = readContext(uc, lpContext, em.arch)
+
+            flags = context.ContextFlags
+
+            # TODO: Figure out why writing to UC_X86_REG_SS causes an error
+
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_CONTROL:
+                if em.arch == 32:
+                    uc.reg_write(UC_X86_REG_EBP,     context.Ebp)
+                    uc.reg_write(UC_X86_REG_EIP,     context.Eip)
+                    uc.reg_write(UC_X86_REG_CS,      context.SegCs)
+                    uc.reg_write(UC_X86_REG_EFLAGS,  context.EFlags)
+                    uc.reg_write(UC_X86_REG_ESP,     context.Esp)
+                    #breakpoint()
+                    #uc.reg_write(UC_X86_REG_SS,      context.SegSs)
+                else:
+                    #uc.reg_write(UC_X86_REG_SS,      context.SegSs)
+                    uc.reg_write(UC_X86_REG_RSP,     context.Rsp)
+                    uc.reg_write(UC_X86_REG_CS,      context.SegCs)
+                    uc.reg_write(UC_X86_REG_RIP,     context.Rip)
+                    uc.reg_write(UC_X86_REG_EFLAGS,  context.EFlags)
+            
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_INTEGER:
+                if em.arch == 32:
+                    uc.reg_write(UC_X86_REG_EAX,  context.Eax)
+                    uc.reg_write(UC_X86_REG_ECX,  context.Ecx)
+                    uc.reg_write(UC_X86_REG_EDX,  context.Edx)
+                    uc.reg_write(UC_X86_REG_EBX,  context.Ebx)
+                    uc.reg_write(UC_X86_REG_ESI,  context.Esi)
+                    uc.reg_write(UC_X86_REG_EDI,  context.Edi)
+                else:
+                    uc.reg_write(UC_X86_REG_RAX,  context.Rax)
+                    uc.reg_write(UC_X86_REG_RCX,  context.Rcx)
+                    uc.reg_write(UC_X86_REG_RDX,  context.Rdx)
+                    uc.reg_write(UC_X86_REG_RBX,  context.Rbx)
+                    uc.reg_write(UC_X86_REG_RBP,  context.Rbp)
+                    uc.reg_write(UC_X86_REG_RSI,  context.Rsi)
+                    uc.reg_write(UC_X86_REG_RDI,  context.Rdi)
+                    uc.reg_write(UC_X86_REG_R8,   context.R8)
+                    uc.reg_write(UC_X86_REG_R9,   context.R9)
+                    uc.reg_write(UC_X86_REG_R10,  context.R10)
+                    uc.reg_write(UC_X86_REG_R11,  context.R11)
+                    uc.reg_write(UC_X86_REG_R12,  context.R12)
+                    uc.reg_write(UC_X86_REG_R13,  context.R13)
+                    uc.reg_write(UC_X86_REG_R14,  context.R14)
+                    uc.reg_write(UC_X86_REG_R15,  context.R15)
+
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_SEGMENTS:
+                # Both 32 and 64 bit have these registers 
+                uc.reg_write(UC_X86_REG_DS,  context.SegDs)
+                uc.reg_write(UC_X86_REG_ES,  context.SegEs)
+                uc.reg_write(UC_X86_REG_FS,  context.SegFs)
+                uc.reg_write(UC_X86_REG_GS,  context.SegGs)
+
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_FLOATING_POINT:
+                if em.arch == 32:
+                    uc.reg_write(UC_X86_REG_FPCW,  context.FloatSave.ControlWord)
+                    uc.reg_write(UC_X86_REG_FPSW,  context.FloatSave.StatusWord)
+                    uc.reg_write(UC_X86_REG_FPTAG, context.FloatSave.TagWord)
+                    uc.reg_write(UC_X86_REG_FIP,   context.FloatSave.ErrorOffset)
+                    uc.reg_write(UC_X86_REG_FCS,   context.FloatSave.ErrorSelector)
+                    uc.reg_write(UC_X86_REG_FDP,   context.FloatSave.DataOffset)
+                    uc.reg_write(UC_X86_REG_FDS,   context.FloatSave.DataSelector)
+
+                    f_regs = (X87_FLOATING_REGISTER * 8).from_buffer_copy(bytes(context.FloatSave.RegisterArea))
+
+                    uc.reg_write(UC_X86_REG_FP0,   f_regs[0].register_type())
+                    uc.reg_write(UC_X86_REG_FP1,   f_regs[1].register_type())
+                    uc.reg_write(UC_X86_REG_FP2,   f_regs[2].register_type())
+                    uc.reg_write(UC_X86_REG_FP3,   f_regs[3].register_type())
+                    uc.reg_write(UC_X86_REG_FP4,   f_regs[4].register_type())
+                    uc.reg_write(UC_X86_REG_FP5,   f_regs[5].register_type())
+                    uc.reg_write(UC_X86_REG_FP6,   f_regs[6].register_type())
+                    uc.reg_write(UC_X86_REG_FP7,   f_regs[7].register_type())
+
+                    # TODO: Missing Cr0NpxState. Not sure which register this belongs to
+                else:
+                    uc.reg_write(UC_X86_REG_FPCW,  context.FltSave.ControlWord)
+                    uc.reg_write(UC_X86_REG_FPSW,  context.FltSave.StatusWord)
+                    uc.reg_write(UC_X86_REG_FPTAG, context.FltSave.TagWord)
+                    uc.reg_write(UC_X86_REG_FIP,   context.FltSave.ErrorOffset)
+                    uc.reg_write(UC_X86_REG_FCS,   context.FltSave.ErrorSelector)
+                    uc.reg_write(UC_X86_REG_FDP,   context.FltSave.DataOffset)
+                    uc.reg_write(UC_X86_REG_FDS,   context.FltSave.DataSelector)
+
+                    current_MxCsr = uc.reg_read(UC_X86_REG_MXCSR)
+                    new_MxCsr = (current_MxCsr & ~context.FltSave.MxCsr_Mask) | (context.FltSave.MxCsr & context.FltSave.MxCsr_Mask)
+
+                    uc.reg_write(UC_X86_REG_MXCSR,  new_MxCsr)
+
+                    f_regs = context.FltSave.FloatRegisters
+
+                    uc.reg_write(UC_X86_REG_FP0,   f_regs[0].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP1,   f_regs[1].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP2,   f_regs[2].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP3,   f_regs[3].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP4,   f_regs[4].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP5,   f_regs[5].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP6,   f_regs[6].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP7,   f_regs[7].to_x87_FPR())
+
+                    xmm_regs = context.FltSave.XmmRegisters
+
+                    uc.reg_write(UC_X86_REG_XMM0,  int(xmm_regs[0]))
+                    uc.reg_write(UC_X86_REG_XMM1,  int(xmm_regs[1]))
+                    uc.reg_write(UC_X86_REG_XMM2,  int(xmm_regs[2]))
+                    uc.reg_write(UC_X86_REG_XMM3,  int(xmm_regs[3]))
+                    uc.reg_write(UC_X86_REG_XMM4,  int(xmm_regs[4]))
+                    uc.reg_write(UC_X86_REG_XMM5,  int(xmm_regs[5]))
+                    uc.reg_write(UC_X86_REG_XMM6,  int(xmm_regs[6]))
+                    uc.reg_write(UC_X86_REG_XMM7,  int(xmm_regs[7]))
+                    uc.reg_write(UC_X86_REG_XMM8,  int(xmm_regs[8]))
+                    uc.reg_write(UC_X86_REG_XMM9,  int(xmm_regs[9]))
+                    uc.reg_write(UC_X86_REG_XMM10, int(xmm_regs[10]))
+                    uc.reg_write(UC_X86_REG_XMM11, int(xmm_regs[11]))
+                    uc.reg_write(UC_X86_REG_XMM12, int(xmm_regs[12]))
+                    uc.reg_write(UC_X86_REG_XMM13, int(xmm_regs[13]))
+                    uc.reg_write(UC_X86_REG_XMM14, int(xmm_regs[14]))
+                    uc.reg_write(UC_X86_REG_XMM15, int(xmm_regs[15]))
+
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_DEBUG_REGISTERS:
+                # Both 32 and 64 bit have these registers
+                uc.reg_write(UC_X86_REG_DR0,  context.Dr0)
+                uc.reg_write(UC_X86_REG_DR1,  context.Dr1)
+                uc.reg_write(UC_X86_REG_DR2,  context.Dr2)
+                uc.reg_write(UC_X86_REG_DR3,  context.Dr3)
+
+                uc.reg_write(UC_X86_REG_DR6,  context.Dr6)
+                uc.reg_write(UC_X86_REG_DR7,  context.Dr7)
+
+            pVals[1] = makeStructVals(uc, context, lpContext)
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            retVal = 1
+            retValStr='TRUE'
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("SetThreadContext", hex(callAddr), (retValStr), 'Bool', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SetThreadContext EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
     def GetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             #'ResumeThread': (1, ['HANDLE'], ['hThread'], 'DWORD')

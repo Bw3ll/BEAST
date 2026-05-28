@@ -56,6 +56,16 @@ class M128A(C.Structure):
         ("High", C.c_int64),    # 0x08
     ]                           # 0x10 total
 
+    def __int__(self):
+        return int.from_bytes(bytes(self), 'little', signed=False)
+
+    def to_x87_FPR(self):
+        from unicorn.unicorn_py3.arch.intel import UcRegFPR
+        value = int(self)
+        mantissa = value & 0x7FFFFFFFFFFFFFFF
+        exponent = (value >> 64) & 0x7FFF
+        return UcRegFPR(exponent= exponent, mantissa=mantissa).value
+
 
 # ============================================================
 # NEON128
@@ -66,6 +76,28 @@ class NEON128(C.Structure):
         ("High", C.c_uint64),   # 0x08
     ]                           # 0x10 total
 
+    def __int__(self):
+        return int.from_bytes(bytes(self), 'little', signed=False)
+
+# ============================================================
+# X87_FLOATING_REGISTER # not a windows type but used by CPU
+# ============================================================
+
+class X87_FLOATING_REGISTER(C.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("Data", C.c_ubyte * 10)
+    ]
+
+    def __int__(self):
+        return int.from_bytes(bytes(self), 'little', signed=False)
+
+    def register_type(self):
+        from unicorn.unicorn_py3.arch.intel import UcRegFPR
+        value = int(self)
+        mantissa = value & 0x7FFFFFFFFFFFFFFF
+        exponent = (value >> 64) & 0x7FFF
+        return UcRegFPR(exponent= exponent, mantissa=mantissa).value
 
 # ============================================================
 # FLOATING_SAVE_AREA
