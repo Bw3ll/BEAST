@@ -96,7 +96,7 @@ class X87_FLOATING_REGISTER(C.Structure):
         from unicorn.unicorn_py3.arch.intel import UcRegFPR
         value = int(self)
         mantissa = value & 0x7FFFFFFFFFFFFFFF
-        exponent = (value >> 64) & 0x7FFF
+        exponent = (value >> 64) & 0xFFFF
         return UcRegFPR(exponent= exponent, mantissa=mantissa).value
 
 # ============================================================
