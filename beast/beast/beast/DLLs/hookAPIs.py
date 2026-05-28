@@ -20079,38 +20079,31 @@ class CustomWinAPIs():
         pNames = ["Family", "Flags", "Reserved", "AdapterAddresses", "SizePointer"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        # FINISH IMPLEMENTING THIS BY CONTINUING TO BUILD THE LINKED LIST STRUCTURE
         # Family value determines whether to return IPv4, IPv6, or both
         family = pVals[0]
-        if family == 0:
-            # return IPv4 and IPv6 addresses associated with adapters with IPv4 and IPv6 enabled
-            pass
-        if family == 2:
-            # return only IPv4 addresses associated with adapters with IPv4 enabled
-            pass
-        if family == 23:
-            # return only IPv6 addresses associated with adapters with IPv6 enabled
-            pass
+        flags = pVals[1]
+        adapterAddressesPointer = pVals[3]
+        sizePointer = pVals[4]
 
-        # Get the buffer and the pointer to the length value
-        buffer = getPointerVal(uc, pVals[0])
-        returnedLength = getPointerVal(uc, pVals[1])
+        try:
+            currentBufferSize = int.from_bytes(uc.mem_read(sizePointer, 4), 'little')
+        except Exception:
+            currentBufferSize = 0
 
+        REQSIZE = 2000
 
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
-        # get this buffer error and the length needed to make a buffer and call the API again
-        if pVals[3] == 0:
-            retVal = 0x7A
+        if adapterAddressesPointer == 0 or currentBufferSize < REQSIZE:
+            uc.mem_write(sizePointer, REQSIZE.to_bytes(4, "little"))
+            retVal = 0x6F
             retValStr = "ERROR_BUFFER_OVERFLOW"
-            emuSimVals.lastErrorCode = 122
+            emuSimVals.lastErrorCode = 111
         else:
+            createAdapters(uc, adapterAddressesPointer, em)
             retVal = 0x0
             retValStr = 'NO_ERROR'
             emuSimVals.lastErrorCode = 0
 
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetAdaptersAddresses", hex(callAddr), (retValStr), 'ULONG', pVals, pTypes, pNames, False)

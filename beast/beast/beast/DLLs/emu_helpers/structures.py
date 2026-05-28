@@ -6102,6 +6102,365 @@ def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc: Uc, address: int, em: EMU):
 
         return objLength
 
+class IpAdapterDnsSuffix(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Next: POINTER_32BIT
+        String: WCHAR * 256
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Next: POINTER_64BIT
+        String: WCHAR * 256
+
+class NetLuidLh(LittleEndianUnion):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        class _INFO(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+            _fields_ = [
+                ("Reserved", ctypes.c_uint64, 24),
+                ("NetLuidIndex", ctypes.c_uint64, 24),
+                ("IfType", ctypes.c_uint64, 16)
+        ]
+
+        _fields_ = [
+            ("Value", ctypes.c_uint64),
+            ("Info", _INFO)
+        ]
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        class _INFO(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+            _fields_ = [
+                ("Reserved", ctypes.c_uint64, 24),
+                ("NetLuidIndex", ctypes.c_uint64, 24),
+                ("IfType", ctypes.c_uint64, 16)
+            ]
+
+        _fields_ = [
+            ("Value", ctypes.c_uint64),
+            ("Info", _INFO)
+        ]
+
+class SocketAddress(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("lpSockAddr", PVOID_32BIT),
+            ("iSockAddrLength", INT)
+        ]
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("lpSockAddr", PVOID_64BIT),
+            ("iSockAddrLength", INT)
+        ]
+
+class IpAdapterUnicastAddress(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Length: ULONG
+        Flags: DWORD
+        Next: PVOID_32BIT  # Points to next IpAdapterUnicastAddress.ARCH32
+        Address: SocketAddress.ARCH32
+        PrefixOrigin: INT
+        SuffixOrigin: INT
+        DadState: INT
+        ValidLifetime: ULONG
+        PreferredLifetime: ULONG
+        LeaseLifetime: ULONG
+        OnLinkPrefixLength: ctypes.c_uint8
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Length: ULONG
+        Flags: DWORD
+        Next: PVOID_64BIT  # Points to next IpAdapterUnicastAddress.ARCH64
+        Address: SocketAddress.ARCH64
+        PrefixOrigin: INT
+        SuffixOrigin: INT
+        DadState: INT
+        ValidLifetime: ULONG
+        PreferredLifetime: ULONG
+        LeaseLifetime: ULONG
+        OnLinkPrefixLength: ctypes.c_uint8
+
+class IpAdapterFlagsUnion(LittleEndianStructure):
+    class ARCH32(LittleEndianUnion, metaclass=UnionFieldsFromTypeHints):
+        class _Bitfields(LittleEndianStructure):
+            _fields_ = [
+                ("DdnsEnabled", ULONG, 1),
+                ("RegisterAdapterName", ULONG, 1),
+                ("Dhcpv4Enabled", ULONG, 1),
+                ("ReceiveOnly", ULONG, 1),
+                ("NoMulticast", ULONG, 1),
+                ("Ipv6OtherStatefulConfig", ULONG, 1),
+                ("NetbiosOverTcpipEnabled", ULONG, 1),
+                ("Ipv4Enabled", ULONG, 1),
+                ("Ipv6Enabled", ULONG, 1),
+                ("Ipv6ManageAddressConfig", ULONG, 1),
+                ("Reserved", ULONG, 22)
+            ]
+
+        Flags: ULONG
+        s: _Bitfields
+        _anonymous_ = ("s",)
+
+    class ARCH64(LittleEndianUnion, metaclass=UnionFieldsFromTypeHints):
+        class _Bitfields(LittleEndianStructure):
+            _fields_ = [
+                ("DdnsEnabled", ULONG, 1),
+                ("RegisterAdapterName", ULONG, 1),
+                ("Dhcpv4Enabled", ULONG, 1),
+                ("ReceiveOnly", ULONG, 1),
+                ("NoMulticast", ULONG, 1),
+                ("Ipv6OtherStatefulConfig", ULONG, 1),
+                ("NetbiosOverTcpipEnabled", ULONG, 1),
+                ("Ipv4Enabled", ULONG, 1),
+                ("Ipv6Enabled", ULONG, 1),
+                ("Ipv6ManageAddressConfig", ULONG, 1),
+                ("Reserved", ULONG, 22)
+            ]
+
+        Flags: ULONG
+        s: _Bitfields
+        _anonymous_ = ("s",)
+
+class IpAdapterAddressesAlignmentUnion(LittleEndianUnion):
+    class _InternalStruct(LittleEndianStructure):
+        _fields_ = [
+            ("Length", ULONG),
+            ("IfIndex", DWORD)
+        ]
+    _fields_ = [
+        ("Alignment", ctypes.c_uint64),
+        ("s", _InternalStruct)
+    ]
+    _anonymous_ = ("s",)
+
+class IpAdapterAddressesLh(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        # Alignment Union
+        AlignmentUnion: IpAdapterAddressesAlignmentUnion
+
+        Next: PVOID_32BIT  # Points to IpAdapterAddressesLh
+        AdapterName: PCHAR_32BIT
+        FirstUnicastAddress: PVOID_32BIT  # Points to IpAdapterUnicastAddress
+        FirstAnycastAddress: PVOID_32BIT
+        FirstMulticastAddress: PVOID_32BIT
+        FirstDnsServerAddress: PVOID_32BIT
+
+        DnsSuffix: LPWSTR_32BIT
+        Description: LPWSTR_32BIT
+        FriendlyName: LPWSTR_32BIT
+
+        PhysicalAddress: ctypes.c_ubyte * 8  # 8 = MAX_ADAPTER_ADDRESS_LENGTH; can change this
+        PhysicalAddressLength: DWORD
+
+        Flags: IpAdapterFlagsUnion.ARCH32
+        Mtu: ULONG
+        IfType: DWORD
+        OperStatus: INT
+        Ipv6IfIndex: DWORD
+        ZoneIndices: DWORD * 16
+        FirstPrefix: PVOID_32BIT
+
+        # Trailing Fields ("Deep" Recon Targets)
+        TransmitLinkSpeed: ctypes.c_uint64
+        ReceiveLinkSpeed: ctypes.c_uint64
+        FirstWinsServerAddress: PVOID_32BIT
+        FirstGatewayAddress: PVOID_32BIT
+        Ipv4Metric: ULONG
+        Ipv6Metric: ULONG
+        Luid: NetLuidLh.ARCH32
+        Dhcpv4Server: SocketAddress.ARCH32
+        CompartmentId: ctypes.c_uint32
+        NetworkGuid: ctypes.c_byte * 16
+        ConnectionType: INT
+        TunnelType: INT
+        Dhcpv6Server: SocketAddress.ARCH32
+        Dhcpv6ClientDuid: ctypes.c_byte * 130  # 130 = MAX_DHCPv6_DUID_LENGTH; this is changeable
+        Dhcpv6ClientDuidLength: ULONG
+        Dhcpv6Iaid: ULONG
+
+        # --- 32-bit PADDING CALCULATION ---
+        # Data so far: ... + 130 + 4 + 4 = 138 bytes in this sub-block.
+        # Since the structure uses 8-byte packing (due to c_uint64 fields),
+        # the 'FirstDnsSuffix' pointer must align to an 8-byte boundary relative
+        # to the start of the struct.
+        # On x86, depending on the compiler, you often need 6 bytes here
+        # to hit that 144-byte mark.
+        Padding: ctypes.c_ubyte * 2
+        FirstDnsSuffix: POINTER_32BIT # Points to IpAdapterDnsSuffix
+
+
+        _anonymous_ = ("AlignmentUnion",)
+
+        pass
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        AlignmentUnion: IpAdapterAddressesAlignmentUnion
+
+        Next: PVOID_64BIT
+        AdapterName: PCHAR_64BIT
+        FirstUnicastAddress: PVOID_64BIT
+        FirstAnycastAddress: PVOID_64BIT
+        FirstMulticastAddress: PVOID_64BIT
+        FirstDnsServerAddress: PVOID_64BIT
+        DnsSuffix: LPWSTR_64BIT
+        Description: LPWSTR_64BIT
+        FriendlyName: LPWSTR_64BIT
+        PhysicalAddress: ctypes.c_ubyte * 8
+        PhysicalAddressLength: DWORD
+        Flags: IpAdapterFlagsUnion.ARCH64
+        Mtu: ULONG
+        IfType: DWORD
+        OperStatus: INT
+        Ipv6IfIndex: DWORD
+        ZoneIndices: DWORD * 16
+        FirstPrefix: PVOID_64BIT
+        TransmitLinkSpeed: ctypes.c_uint64
+        ReceiveLinkSpeed: ctypes.c_uint64
+        FirstWinsServerAddress: PVOID_64BIT
+        FirstGatewayAddress: PVOID_64BIT
+        Ipv4Metric: ULONG
+        Ipv6Metric: ULONG
+        Luid: NetLuidLh.ARCH64
+        Dhcpv4Server: SocketAddress.ARCH64
+        CompartmentId: ctypes.c_uint32
+        NetworkGuid: ctypes.c_byte * 16
+        ConnectionType: INT
+        TunnelType: INT
+        Dhcpv6Server: SocketAddress.ARCH64
+        Dhcpv6ClientDuid: ctypes.c_byte * 130
+        Dhcpv6ClientDuidLength: ULONG
+        Dhcpv6Iaid: ULONG
+        Padding: ctypes.c_ubyte * 6
+        FirstDnsSuffix: POINTER_64BIT
+
+        _anonymous_ = ("AlignmentUnion",)
+
+def createAdapters(uc: Uc, address: int, em: EMU):
+    adapterAddresses = []
+    if em.arch == 32:
+        structCls = IpAdapterAddressesLh.ARCH32
+        #pointer = 0xDEADBEEF
+    elif em.arch == 64:
+        structCls = IpAdapterAddressesLh.ARCH64
+        #pointer = 0xDEADBEEFDEADBEEF
+
+    # Move this definition somewhere else, like the config file (Will might have a MAC address defined there)
+    configs = [
+        {
+            'name': '{F83E3456-1234-5678-abcd-ef123456789a}',
+            'friendly': 'Ethernet 1',
+            'desc': 'Intel(R) Ethernet Connection',
+            'mac': [0x00, 0x15, 0x5d, 0xaa, 0xbb, 0xcc],
+            'type': 6,
+            'dnsSuffixes': ['corp.internal', 'guest.net']
+        },
+        {
+            'name': '{84B12345-6789-abcd-ef12-3456789abcdef}',
+            'friendly': 'Loopback Pseudo-Interface 1',
+            'desc': 'Software Loopback Interface 1',
+            'mac': [0] * 6,
+            'type': 24
+        }
+    ]
+
+    # NEW
+
+    numAdapters = len(configs)
+    structSize = ctypes.sizeof(structCls)
+
+    adapterAddresses = [address + (i * structSize) for i in range(numAdapters)]
+    heapStart = address + (numAdapters * structSize)
+
+    # NEW
+
+    #heap = EmulatorHeap(uc, address)
+    heap = EmulatorHeap(uc, heapStart)
+
+
+    for i, config in enumerate(configs):
+        adapter = structCls()
+        adapter.Length = structSize
+
+        #adapter.Length = ctypes.sizeof(structCls)
+
+        adapter.Next = adapterAddresses[i + 1] if (i + 1) < numAdapters else 0
+
+        # Write the strings to memory and store pointers to them
+        adapter.AdapterName = heap.write_ansi(config['name'])
+        adapter.FriendlyName = heap.write_unicode(config['friendly'])
+        adapter.Description = heap.write_unicode(config['desc'])
+
+        mac = config.get('mac', [0]*6)
+        for j, b in enumerate(mac):
+            adapter.PhysicalAddress[j] = b
+        adapter.PhysicalAddressLength = len(mac)
+
+        adapter.Flags.Ipv4Enabled = 1
+        adapter.Flags.Dhcpv4Enabled = 1
+        adapter.Mtu = 1500
+        adapter.OperStatus = 1
+        adapter.IfType = config.get('type', 6)
+        adapter.TransmitLinkSpeed = 1000000000
+        adapter.ReceiveLinkSpeed = 1000000000
+
+        adapter.Ipv4Metric = 25
+        adapter.Ipv6Metric = 25
+        adapter.CompartmentId = 1
+        adapter.ConnectionType = 1
+        adapter.TunnelType = 0
+        if 'dnsSuffixes' in config:
+            adapter.FirstDnsSuffix = createDnsSuffixList(uc, em, config['dnsSuffixes'], heap)
+        else:
+            adapter.FirstDnsSuffix = 0
+        #adapterAddresses.append(adapter)
+        adapter.FirstUnicastAddress = 0
+        adapter.FirstAnycastAddress = 0
+        adapter.FirstMulticastAddress = 0
+        adapter.FirstPrefix = 0
+
+        uc.mem_write(adapterAddresses[i], bytes(adapter))
+    return address
+
+
+def createDnsSuffixList(uc: Uc, em: EMU, suffixes, heap):
+    nextPointer = 0
+    if em.arch == 32:
+        suffixCls = IpAdapterDnsSuffix.ARCH32
+    else:
+        suffixCls = IpAdapterDnsSuffix.ARCH64
+
+    for suffix in reversed(suffixes):
+        struct = suffixCls()
+        struct.Next = nextPointer
+        struct.String = suffix
+        nextPointer = heap.write_struct(struct)
+    return nextPointer
+
+class EmulatorHeap:
+    def __init__(self, uc, base_address):
+        self.uc = uc
+        self.current_ptr = base_address
+
+    def alloc(self, size, align=8):
+        # Align the pointer
+        padding = (align - (self.current_ptr % align)) % align
+        self.current_ptr += padding
+
+        addr = self.current_ptr
+        self.current_ptr += size
+        return addr
+
+    def write_ansi(self, string):
+        addr = self.alloc(len(string) + 1)
+        self.uc.mem_write(addr, string.encode('ascii') + b'\x00')
+        return addr
+
+    def write_unicode(self, string):
+        data = string.encode('utf-16-le') + b'\x00\x00'
+        addr = self.alloc(len(data), align=2)
+        self.uc.mem_write(addr, data)
+        return addr
+
+    def write_struct(self, struct_obj):
+        raw_bytes = bytes(struct_obj)
+        addr = self.alloc(len(raw_bytes), align=8)
+        self.uc.mem_write(addr, raw_bytes)
+        return addr
+
 
 class IpAdapterAddresses:
 
@@ -6247,21 +6606,21 @@ class SystemBigPoolEntry:
         sizeInBytes : SIZE_T_64BIT
         tag : CHAR * 4
         nonPaged : BOOL
-
-class SystemBigPoolInformation:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        count : ULONG
-        allocatedInfo : SystemBigPoolEntry
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        count : ULONG
-        allocatedInfo : SystemBigPoolEntry
-
-        def __init__(self):
-            self.count = 0
-            self.allocatedInfo = []
-        def addEntry(self, virtualAddress, sizeInBytes, tag, nonPaged):
-            self.count += 1
-            self.allocatedInfo = []
+# SystemBigPool needs more work. Commented it out for now to work on GetAdaptersAddresses
+# class SystemBigPoolInformation:
+#     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+#         count : ULONG
+#         allocatedInfo : SystemBigPoolEntry
+#     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+#         count : ULONG
+#         allocatedInfo : SystemBigPoolEntry
+#
+#         def __init__(self):
+#             self.count = 0
+#             self.allocatedInfo = []
+#         def addEntry(self, virtualAddress, sizeInBytes, tag, nonPaged):
+#             self.count += 1
+#             self.allocatedInfo = []
 
 
 def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, systemClass: int, em: EMU, ):
@@ -6398,9 +6757,10 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
                 uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
             return returnLength
 
-        if systemClass == 0x42:     # Querying for SystemBigPool
-            if em.arch == 32:
-                bigPoolInfo = SystemBigPoolInformation.ARCH32
+        # SystemBigPool needs more work. Commented this section and the struct def out for now
+        # if systemClass == 0x42:     # Querying for SystemBigPool
+        #     if em.arch == 32:
+        #         bigPoolInfo = SystemBigPoolInformation.ARCH32
 
     return 0
 
