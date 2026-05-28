@@ -6329,7 +6329,8 @@ class IpAdapterAddressesLh(LittleEndianStructure):
 
         _anonymous_ = ("AlignmentUnion",)
 
-def createAdapters(uc: Uc, address: int, em: EMU):
+
+def createAdapters(uc: Uc, address: int, em: EMU, conr):
     adapterAddresses = []
     if em.arch == 32:
         structCls = IpAdapterAddressesLh.ARCH32
@@ -6339,23 +6340,24 @@ def createAdapters(uc: Uc, address: int, em: EMU):
         #pointer = 0xDEADBEEFDEADBEEF
 
     # Move this definition somewhere else, like the config file (Will might have a MAC address defined there)
-    configs = [
-        {
-            'name': '{F83E3456-1234-5678-abcd-ef123456789a}',
-            'friendly': 'Ethernet 1',
-            'desc': 'Intel(R) Ethernet Connection',
-            'mac': [0x00, 0x15, 0x5d, 0xaa, 0xbb, 0xcc],
-            'type': 6,
-            'dnsSuffixes': ['corp.internal', 'guest.net']
-        },
-        {
-            'name': '{84B12345-6789-abcd-ef12-3456789abcdef}',
-            'friendly': 'Loopback Pseudo-Interface 1',
-            'desc': 'Software Loopback Interface 1',
-            'mac': [0] * 6,
-            'type': 24
-        }
-    ]
+    configs = conr.simulatedValues_adapters
+    # configs = [
+    #     {
+    #         'name': '{F83E3456-1234-5678-abcd-ef123456789a}',
+    #         'friendly': 'Ethernet 1',
+    #         'desc': 'Intel(R) Ethernet Connection',
+    #         'mac': [0x00, 0x15, 0x5d, 0xaa, 0xbb, 0xcc],
+    #         'type': 6,
+    #         'dnsSuffixes': ['corp.internal', 'guest.net']
+    #     },
+    #     {
+    #         'name': '{84B12345-6789-abcd-ef12-3456789abcdef}',
+    #         'friendly': 'Loopback Pseudo-Interface 1',
+    #         'desc': 'Software Loopback Interface 1',
+    #         'mac': [0] * 6,
+    #         'type': 24
+    #     }
+    # ]
 
     # NEW
 

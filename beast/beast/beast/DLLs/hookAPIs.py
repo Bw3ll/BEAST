@@ -20098,7 +20098,7 @@ class CustomWinAPIs():
             retValStr = "ERROR_BUFFER_OVERFLOW"
             emuSimVals.lastErrorCode = 111
         else:
-            createAdapters(uc, adapterAddressesPointer, em)
+            createAdapters(uc, adapterAddressesPointer, em, conr)
             retVal = 0x0
             retValStr = 'NO_ERROR'
             emuSimVals.lastErrorCode = 0
