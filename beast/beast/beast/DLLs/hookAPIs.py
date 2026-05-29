@@ -1972,6 +1972,8 @@ class CustomWinAPIs():
             handle = HandlesDict.get(handle)
 
         data = uc.mem_read(pVals[1], pVals[2])
+        if handle.name == "CONOUT$":
+            em.conout += data
         data = data.decode()
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
         

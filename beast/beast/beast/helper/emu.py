@@ -44,6 +44,9 @@ class EMU(metaclass=Singleton):
         self.vehHandlers = []
         self.vchHandlers = []
 
+        # Console output
+        self.conout = bytes()
+
 
     def currentTimeNs(self) -> int:
         """Emulated time in nanoseconds since Windows epoch (Jan 1 1601)."""

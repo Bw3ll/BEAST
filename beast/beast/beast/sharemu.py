@@ -764,7 +764,7 @@ def hook_code(uc, address, size, user_data):
         if em.showCCDebugInfo:
             print (red+"\t[!] Forced stop"+res)
 
-    em.maxCounter=400000
+    em.maxCounter=1200000
     programCounter += 1
     em.programCounter+=1
     #Alex Wood working on this
