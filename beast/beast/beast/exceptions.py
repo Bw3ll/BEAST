@@ -1,6 +1,6 @@
 import ctypes as C
 import traceback
-from unicorn import Uc
+from unicorn import Uc, UcError
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_EBP,UC_X86_REG_ESP, UC_X86_REG_EBX, \
                                UC_X86_REG_EAX, UC_X86_REG_EFLAGS
 from beast.beast.DLLs.emu_helpers.structures import (
@@ -64,7 +64,9 @@ EH4_TOPMOST_TRY_LEVEL = 0xFFFFFFFE  # -2
 EH4_NO_GS_COOKIE      = 0xFFFFFFFE  # -2
 
 global EH3_VA 
-EH3_VA = None 
+EH3_VA = None
+
+class WindowsException(UcError): ...
 
 ########################VEH############################
 

@@ -602,6 +602,23 @@ bAddWriteThrice=set()
 bReadListTuple=[]
 bWriteListTuple=[]
 
+def check_guard_pages(uc, access, address, size, value, user_data) -> bool:
+    """Returns False if the page is guarded, causing an exception"""
+
+    page_info = maps.perms.getInfo(address)
+
+    if not page_info:
+        return True
+
+    perms = page_info.get("perm_bits", 0)
+
+    if (perms & PERM_G) != 0: # Has PAGE_GUARD protection
+        page_info.set("perm_bits", perms & ~PERM_G) # Unset the protection
+        raise exp.WindowsException(exp.STATUS_GUARD_PAGE_VIOLATION)
+        # TODO: SET ERROR CODE
+        #return False
+
+
 def hook_mem_access(uc, access, address, size, value, user_data):
     # print ("hook mem access!!!!!!!!!!!!!")
     if access == UC_MEM_WRITE:
@@ -620,6 +637,8 @@ def hook_mem_access(uc, access, address, size, value, user_data):
             else:
                 bAddWriteTuple.add((address, size))
                 bAddWrite.add(address)
+                
+        check_guard_pages(uc, access, address, size, value, user_data)
 
 
 # CODE_ADDR = 0x12000000
@@ -809,10 +828,11 @@ def hook_code(uc, address, size, user_data):
         print(f"\t[RDPMC] TSC={tsc}")
 
     if 1==1: # temp comment out:
+        pass
         # print ("address here", hex(address),address)
-        fRaw.addBytes(shells, address-peDict[n2].emBase, size)
-        finalOut = uc.mem_read(address, codeLen)
-        fRaw.giveEnd(finalOut)
+        # fRaw.addBytes(shells, address-peDict[n2].emBase, size)
+        # finalOut = uc.mem_read(address, codeLen)
+        # fRaw.giveEnd(finalOut)
 
     if shells == b'\x00\x00':
         bad_instruct_count += 1
@@ -1625,7 +1645,7 @@ def test_i386(mode, code):
             
             break
         except UcError as e:
-            if e.errno == UC_ERR_EXCEPTION:
+            if isinstance(e, exp.WindowsException) or e.errno == UC_ERR_EXCEPTION:
                 eip = mu.reg_read(UC_X86_REG_EIP)
                 print(f"[SEH] UC_ERR_EXCEPTION at 0x{eip:x} - attempting dispatch")
                 try:
@@ -1633,7 +1653,9 @@ def test_i386(mode, code):
                 except:
                     instr = b''
 
-                if instr == b'\xcc':
+                if isinstance(e, exp.WindowsException):
+                    except_code = e.errno
+                elif instr == b'\xcc':
                     except_code = exp.STATUS_BREAKPOINT
                 elif instr == b'\xf4':
                     print(f"[SEH] HLT at 0x{eip:x} - stopping")
@@ -1699,6 +1721,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
             allocateWinStructs64(mu, mods)
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
+        mu.hook_add(UC_HOOK_MEM_FETCH, check_guard_pages) # TODO: Consider only adding guard page hooks to guarded pages
         mu.hook_add(UC_HOOK_CODE, hook_code)
         mu.hook_add(UC_HOOK_INSN, hook_cpuid, None, aux1 = UC_X86_INS_CPUID)
         mu.hook_add(UC_HOOK_INTR, exp.hook_interrupt, user_data=em)
@@ -1734,16 +1757,17 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
             break  # completed normally
 
         except UcError as e:
-            if e.errno == UC_ERR_EXCEPTION:
+            if isinstance(e, exp.WindowsException) or e.errno == UC_ERR_EXCEPTION:
                 eip = mu.reg_read(UC_X86_REG_EIP)
                 print(f"[SEH] UC_ERR_EXCEPTION at 0x{eip:x} - attempting dispatch")
-
                 try:
                     instr = bytes(mu.mem_read(eip, 1))
                 except:
                     instr = b''
 
-                if instr == b'\xcc':        # INT3
+                if isinstance(e, exp.WindowsException):
+                    except_code = e.errno
+                elif instr == b'\xcc':        # INT3
                     except_code = exp.STATUS_BREAKPOINT
                 elif instr == b'\xf4':      # HLT
                     print(f"[SEH] HLT at 0x{eip:x} - stopping")
@@ -1767,7 +1791,10 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
             else:
                 print("Emulation error: ", e)
                 print("Last address:", hex(finalAddress))
+                print("Args: ", e.args)
+                print()
                 print(traceback.format_exc())
+                breakpoint()
                 break
 
     findArtifacts()
