@@ -672,6 +672,12 @@ def hook_mem_access(uc, access, address, size, value, user_data):
             bReadListTuple.append((hex(address),size))
 
 showInstructions=False
+
+def resetStackCleanup():
+    global cleanStackFlag, cleanBytes
+    cleanStackFlag = False
+    cleanBytes = 0
+
 def hook_code(uc, address, size, user_data):
     
     global cleanBytes, verbose
@@ -711,15 +717,19 @@ def hook_code(uc, address, size, user_data):
     
 
     if address == exp.SEH_RETURN_ADDR:
-        exp.continue_seh(uc, em)
+        resetStackCleanup()
+        exp.continueSEH(uc, em)
         return
     elif address == exp.UNWIND_RETURN_ADDR:
-        exp.continue_unwind(uc, em)
+        resetStackCleanup()
+        exp.continueUnwind(uc, em)
         return
     elif address == exp.VEH_RETURN_ADDR:
+        resetStackCleanup()
         exp.continueVEH(uc, em)
         return
     elif address == exp.VCH_RETURN_ADDR:
+        resetStackCleanup()
         exp.continueVCH(uc, em)
         return
 
@@ -1635,9 +1645,13 @@ def test_i386(mode, code):
     currentStart = startLoc
     while True:
         try:
-            if em.seh_prev_pc != 0:
-                currentStart = em.seh_prev_pc
-                em.seh_prev_pc = 0
+            exstack = exp.exceptionStack
+            if exstack and exstack[-1].prev_pc != 0:
+                currentStart = exstack[-1].prev_pc
+                exstack[-1].prev_pc = 0
+                eip = mu.reg_read(UC_X86_REG_EIP)
+                readable = bytes(mu.mem_read(eip, 8))
+                print(readable)
                 mu.emu_start(currentStart, CODE_ADDR + len(code))
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
                 continue
@@ -1743,9 +1757,10 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
     while True:
         try:
             # Resume from SEH handler if one fired on the previous iteration
-            if em.seh_prev_pc != 0:
-                currentStart = em.seh_prev_pc
-                em.seh_prev_pc = 0
+            exstack = exp.exceptionStack
+            if exstack and exstack[-1].prev_pc != 0:
+                currentStart = exstack[-1].prev_pc
+                exstack[-1].prev_pc = 0
                 eip = mu.reg_read(UC_X86_REG_EIP)
                 readable = bytes(mu.mem_read(eip, 8))
                 print(readable)

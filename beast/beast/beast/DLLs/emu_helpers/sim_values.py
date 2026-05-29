@@ -6,7 +6,7 @@ from ... import state as st
 
 #2688 is id of explorer.exe
 class Process_Info:
-    def __init__(self, name: str, processID=None, threadID: int=None, parentProcessID: int=2688, path='c:/temp/', permissions=None, debugged=False, debugger=-1):
+    def __init__(self, name: str, processID:int=None, threadID: int=None, parentProcessID: int=2688, path='c:/temp/', permissions=None, debugged=False, debugger=-1):
 
         if name == None:
             self.name="UnknownProcess"
