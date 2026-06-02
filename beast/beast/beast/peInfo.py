@@ -3,7 +3,8 @@ import traceback
 import signal
 import hashlib
 import platform
-
+import re
+import os
 import struct
 import traceback
 signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -85,6 +86,22 @@ class PEInfo:
 		self.IAT=set()
 		self.tls = None		# {"present":bool, "raw_rva":int, "raw_size":int, "zerofill":int,
 							#  "index_rva":int, "callbacks_rva":int, "callbacks":[int], "characteristics":int}
+		self.runtimeSymbols = {}	# va -> label
+		self.runtimePointers = {}	# va -> {"name","kind","width","target"}
+		self.runtimeTables = {}		# va -> {"name","kind","entry_size","count"}
+		self.runtimeData = {}		# va -> {"name","kind","width"}
+
+		self.loadConfig = {
+			"present": False,
+			"ptrSize": 0,
+			"size": 0,
+			"timeDateStamp": 0,
+			"majorVersion": 0,
+			"minorVersion": 0,
+			"guardFlags": 0,
+			"fields": {},
+			"codeIntegrity": {},
+		}
 
 
 
@@ -227,7 +244,77 @@ class PEInfo:
 				ev = (emBase + r) if emBase else 0
 				print(f"\t\t0x{r:08X}\t→\t0x{ev:08X}")
 
+	def setLoadConfig(self, loadConfigDict):
+		self.loadConfig = loadConfigDict
 
+	def addRuntimeSymbol(self, va, name):
+		va = int(va)
+		if va == 0:
+			return
+		self.runtimeSymbols[va] = str(name)
+
+	def addRuntimePointer(self, slotVa, name, kind, width, targetVa=0):
+		slotVa = int(slotVa)
+		if slotVa == 0:
+			return
+		self.runtimePointers[slotVa] = {
+			"name": str(name),
+			"kind": str(kind),
+			"width": int(width),
+			"target": int(targetVa or 0),
+		}
+		self.runtimeSymbols[slotVa] = str(name)
+
+	def addRuntimeTable(self, va, name, kind, entrySize=0, count=0):
+		va = int(va)
+		if va == 0:
+			return
+		self.runtimeTables[va] = {
+			"name": str(name),
+			"kind": str(kind),
+			"entry_size": int(entrySize or 0),
+			"count": int(count or 0),
+		}
+		self.runtimeSymbols[va] = str(name)
+
+	def addRuntimeData(self, va, name, kind, width=0):
+		va = int(va)
+		if va == 0:
+			return
+		self.runtimeData[va] = {
+			"name": str(name),
+			"kind": str(kind),
+			"width": int(width or 0),
+		}
+		self.runtimeSymbols[va] = str(name)
+
+	def showLoadConfig(self):
+		if not self.loadConfig or not self.loadConfig.get("present"):
+			print(f"[LOADCFG] {self.peName}: none")
+			return
+
+		print(f"\n[LOADCFG] {self.peName}")
+		print(f"\tptrSize\t\t{self.loadConfig.get('ptrSize',0)}")
+		print(f"\tsize\t\t0x{int(self.loadConfig.get('size',0)):X}")
+		print(f"\tguardFlags\t0x{int(self.loadConfig.get('guardFlags',0)):X}")
+
+		if self.runtimePointers:
+			print("\truntime pointer slots:")
+			for va in sorted(self.runtimePointers.keys()):
+				x = self.runtimePointers[va]
+				print(f"\t\t0x{va:08X}\t{x['name']}\t{x['kind']}\twidth={x['width']}")
+
+		if self.runtimeTables:
+			print("\truntime tables:")
+			for va in sorted(self.runtimeTables.keys()):
+				x = self.runtimeTables[va]
+				print(f"\t\t0x{va:08X}\t{x['name']}\t{x['kind']}\tentry={x['entry_size']}\tcount={x['count']}")
+
+		if self.runtimeData:
+			print("\truntime data:")
+			for va in sorted(self.runtimeData.keys()):
+				x = self.runtimeData[va]
+				print(f"\t\t0x{va:08X}\t{x['name']}\t{x['kind']}\twidth={x['width']}")
 # global saveForLater retained from your earlier code
 saveForLater = ""
 
@@ -1192,6 +1279,7 @@ class MemoryMap:
 		self.hookGran = 0x10000		# Windows allocation granularity
 		self._hook_enabled = True
 		self.perms = MemoryPermMap()
+		self.peName=""
 
 	def alignUp(self, x, a):
 		return (int(x) + (int(a) - 1)) & ~(int(a) - 1)
@@ -2056,6 +2144,205 @@ class MemoryPermMap:
 						f"{rec['source']:<16}"
 					)
 
+def imageVaToEmuVa(info, va):
+	va = int(va or 0)
+	imgBase = int(getattr(info, "imageBase", 0) or 0)
+	emBase = int(getattr(info, "emBase", 0) or 0)
+	if va == 0 or imgBase == 0 or emBase == 0:
+		return 0
+	return emBase + (va - imgBase)
+
+
+def writePtr(mu, va, value, em):
+	if em.arch==64:
+		mu.mem_write(int(va), pack("<Q", int(value)))
+	else:
+		mu.mem_write(int(va), pack("<I", int(value)))
+runtimeThunkNames = {}   # thunkVa -> symbol name
+
+
+def initializeMainLoadConfigSlots(mu, info, maps, em):
+	if not info or not info.loadConfig or not info.loadConfig.get("present"):
+		return 0
+
+	ptrSize = int(info.loadConfig.get("ptrSize", 0) or 0)
+	if ptrSize not in (4, 8):
+		ptrSize = 8 if int(getattr(info, "magic", 0) or 0) == 0x20B else 4
+
+	if not info.runtimePointers:
+		return 0
+
+	count = len(info.runtimePointers)
+	base, totalSize, stride = maps.allocateSlotsBlock("__loadcfg_slots", count, slotStride=16)
+
+	i = 0
+	for slotVa in sorted(info.runtimePointers.keys()):
+		meta = info.runtimePointers[slotVa]
+		emuSlotVa = imageVaToEmuVa(info, slotVa)
+		if emuSlotVa == 0:
+			continue
+
+		thunkVa = base + (i * stride)
+
+		meta["slotVa"] = int(slotVa)
+		meta["emuSlotVa"] = int(emuSlotVa)
+		meta["rva"] = int(slotVa) - int(info.imageBase)
+		meta["target"] = int(thunkVa)
+		meta["initialized"] = False
+
+		info.runtimeSymbols[int(emuSlotVa)] = meta["name"]
+		runtimeThunkNames[int(thunkVa)] = meta["name"]
+
+		i += 1
+
+	return i
+
+def buildRuntimePointerTargets(mu, peInfo, maps, em):
+	stubSize = 16
+	fillByte = 0xCC
+
+	if not peInfo or not getattr(peInfo, "runtimePointers", None):
+		print("[RUNTIME TARGETS] none")
+		return 0
+
+	blk = maps.getByName("__loadcfg_slots")
+	if not blk:
+		print("[RUNTIME TARGETS] __loadcfg_slots missing")
+		return 0
+
+	blkBase = int(blk["base"])
+	blkSize = int(blk["size"])
+
+	try:
+		mu.mem_read(blkBase, 1)
+	except Exception:
+		mu.mem_map(blkBase, blkSize)
+
+	try:
+		mu.mem_write(blkBase, bytes([fillByte]) * blkSize)
+	except Exception:
+		pass
+
+	written = 0
+
+	for slotVa in sorted(peInfo.runtimePointers.keys()):
+		meta = peInfo.runtimePointers[slotVa]
+		name = str(meta.get("name", ""))
+		targetVa = int(meta.get("target", 0) or 0)
+
+		if targetVa == 0:
+			print("[RUNTIME TARGETS] skip", hex(int(slotVa)), name, "target=0")
+			continue
+
+		emuSlotVa = int(meta.get("emuSlotVa", 0) or 0)
+		if emuSlotVa == 0:
+			emuSlotVa = imageVaToEmuVa(peInfo, slotVa)
+			meta["emuSlotVa"] = emuSlotVa
+			meta["rva"] = int(slotVa) - int(getattr(peInfo, "imageBase", 0) or 0)
+
+		if emuSlotVa == 0:
+			print("[RUNTIME TARGETS] skip", hex(int(slotVa)), name, "emuSlotVa=0")
+			continue
+
+		try:
+			stub = b"\xC3" + (bytes([fillByte]) * max(0, int(stubSize) - 1))
+			mu.mem_write(int(targetVa), stub)
+			writePtr(mu, emuSlotVa, targetVa, em)
+
+			meta["initialized"] = True
+			peInfo.runtimeSymbols[int(emuSlotVa)] = name
+
+			print("[RUNTIME TARGETS] initialized", name,
+				  "slotVa=", hex(int(slotVa)),
+				  "emuSlotVa=", hex(int(emuSlotVa)),
+				  "targetVa=", hex(int(targetVa)))
+			written += 1
+
+		except Exception as e:
+			print("[RUNTIME TARGETS] write failed", hex(int(slotVa)), name, e)
+
+	return written
+
+def verifyRuntimePointerTargets(mu, peInfo, em):
+	numBytes=20
+	if not peInfo or not getattr(peInfo, "runtimePointers", None):
+		print("[VERIFY RUNTIME TARGETS] none")
+		return
+
+	print("\n[VERIFY RUNTIME TARGETS]", peInfo.peName)
+
+	for slotVa in sorted(peInfo.runtimePointers.keys()):
+		meta = peInfo.runtimePointers[slotVa]
+		name = str(meta.get("name", ""))
+		emuSlotVa = int(meta.get("emuSlotVa", 0) or imageVaToEmuVa(peInfo, slotVa))
+
+		if emuSlotVa == 0:
+			print("\t", name, "emuSlotVa=0")
+			continue
+
+		try:
+			raw = mu.mem_read(int(emuSlotVa), 8 if em.arch == 64 else 4)
+			if em.arch == 64:
+				targetVa = unpack("<Q", raw)[0]
+			else:
+				targetVa = unpack("<I", raw)[0]
+		except Exception as e:
+			print("\t", name, "slot read failed", e)
+			continue
+
+		print("\n\tname	 :", name)
+		print("\tslotVa   :", hex(int(slotVa)))
+		print("\temuSlotVa:", hex(int(emuSlotVa)))
+		print("\ttargetVa :", hex(int(targetVa)))
+
+		try:
+			data = mu.mem_read(int(targetVa), int(numBytes))
+			print("\tbytes	:", data.hex(" "))
+		except Exception as e:
+			print("\tbytes	: <mem_read failed>", e)
+
+def dumpRuntimePointerSlots(mu, peInfo, numBytes=20):
+	if not peInfo or not getattr(peInfo, "runtimePointers", None):
+		print("[RUNTIME SLOTS] none")
+		return
+
+	ptrSize = 8 if int(getattr(peInfo, "magic", 0) or 0) == 0x20B else 4
+
+	print("\n[RUNTIME POINTER SLOTS]", peInfo.peName)
+	print("\tptrSize:", ptrSize, "bytes")
+
+	for slotVa in sorted(peInfo.runtimePointers.keys()):
+		meta = peInfo.runtimePointers[slotVa]
+		name = str(meta.get("name", ""))
+		kind = str(meta.get("kind", ""))
+
+		emuSlotVa = int(meta.get("emuSlotVa", 0) or imageVaToEmuVa(peInfo, slotVa))
+
+		try:
+			rawPtr = mu.mem_read(int(emuSlotVa), ptrSize)
+			if ptrSize == 8:
+				targetVa = unpack("<Q", rawPtr)[0]
+			else:
+				targetVa = unpack("<I", rawPtr)[0]
+		except Exception as e:
+			print("\t[slot read failed]", hex(int(slotVa)), name, e)
+			continue
+
+		print("\n\tslotVa   :", hex(int(slotVa)))
+		print("\temuSlotVa:", hex(int(emuSlotVa)))
+		print("\tname	 :", name)
+		print("\tkind	 :", kind)
+		print("\ttargetVa :", hex(int(targetVa)))
+
+		if targetVa == 0:
+			print("\tbytes	: <NULL>")
+			continue
+
+		try:
+			data = mu.mem_read(int(targetVa), int(numBytes))
+			print("\tbytes	:", data.hex(" "))
+		except Exception as e:
+			print("\tbytes	: <mem_read failed>", e)
 if platformType == "Windows":
 	# https://code.activestate.com/recipes/578035-disable-file-system-redirector/
 	class disable_file_system_redirection:
@@ -2997,6 +3284,72 @@ _APISET_HINTS = {
 	"api-ms-win-crt-": "ucrtbase.dll",
 }
 
+
+
+_APISET_EXACT = {}
+
+def isApiSetContract(nameLower):
+	return nameLower.startswith("api-ms-") or nameLower.startswith("ext-ms-")
+
+def resolveApiSetViaLoader(dllName):
+	"""
+	Return host DLL BASENAME (e.g. 'kernelbase.dll') for an api-set/ext-ms contract,
+	or None if not resolved. Uses the live Windows loader, but returns only basename
+	so findDllOnDisk can still choose System32/SysWOW64 for the emulated target bitness.
+	"""
+	if platformType != "Windows":
+		return None
+
+	name = normalizeDllName(dllName)
+	lower = name.lower()
+
+	if not isApiSetContract(lower):
+		return None
+
+	hit = _APISET_EXACT.get(lower)
+	if hit:
+		return hit
+
+	k32 = ctypes.windll.kernel32
+
+	LoadLibraryExW = k32.LoadLibraryExW
+	LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
+	LoadLibraryExW.restype = ctypes.c_void_p
+
+	GetModuleFileNameW = k32.GetModuleFileNameW
+	GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32]
+	GetModuleFileNameW.restype = ctypes.c_uint32
+
+	FreeLibrary = k32.FreeLibrary
+	FreeLibrary.argtypes = [ctypes.c_void_p]
+	FreeLibrary.restype = ctypes.c_int
+
+	hmod = None
+	try:
+		with disable_file_system_redirection():
+			hmod = LoadLibraryExW(name, None, 0)
+
+		if not hmod:
+			return None
+
+		buf = ctypes.create_unicode_buffer(32768)
+		n = GetModuleFileNameW(hmod, buf, len(buf))
+		if not n:
+			return None
+
+		hostBase = os.path.basename(buf.value).lower()
+		if hostBase:
+			_APISET_EXACT[lower] = hostBase
+			return hostBase
+
+		return None
+
+	finally:
+		if hmod:
+			try:
+				FreeLibrary(hmod)
+			except Exception:
+				pass
 def normalizeDllName(dllName):
 	name = dllName.strip()
 	if not name.lower().endswith(".dll"):
@@ -3028,6 +3381,18 @@ def findDllOnDisk(dllName, importerInfo, sourcePath, savePath, is64Target):
 		return name if os.path.exists(name) else None
 
 	# 1) API set aliasing → try a concrete DLL name
+	
+	# 1) API set exact resolution via live loader first
+	exactAlias = resolveApiSetViaLoader(lower)
+	if exactAlias:
+		name = exactAlias
+		lower = exactAlias.lower()
+	else:
+		# fallback to your coarse prefix hints
+		alias = aliasApiSet(lower)
+		if alias:
+			name = alias
+			lower = alias.lower()
 	alias = aliasApiSet(lower)
 	if alias:
 		name, lower = alias, alias
@@ -3688,6 +4053,232 @@ def disasmInteractive(mu, start_va, is64=False, page_lines=35, scan_min=0x400):
 			fst, lst_end, cur_page = _page_forward(int(nxt))
 		except Exception:
 			print("[disasm] bad address; try e.g. 0x401000 or +0x20")
+
+
+
+
+def _disasm_owner_entry_and_info(va):
+	try:
+		e = maps.containsAddr(int(va))
+		if not e:
+			return None, None
+		name = e.get("name") or ""
+		info = peDict.get(name) or peDict.get(name.lower()) or peDict.get(name.upper())
+		return e, info
+	except Exception:
+		return None, None
+
+
+def _disasm_format_mod_name(dll_name):
+	mod = os.path.basename(str(dll_name))
+	if mod.lower().endswith(".dll"):
+		mod = mod[:-4]
+	if mod:
+		mod = mod[0].upper() + mod[1:]
+	return mod
+
+
+def _disasm_import_name_from_slot(mu, at_va, ownerInfo, ptr_sz, aw):
+	try:
+		pe = getattr(ownerInfo, "pe", None)
+		if not pe or not hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
+			return None, None
+
+		emBase = int(getattr(ownerInfo, "emBase", 0) or 0)
+		at_va = int(at_va)
+
+		for desc in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []) or []:
+			imports = list(getattr(desc, "imports", []) or [])
+			if not imports:
+				continue
+
+			try:
+				dll_name = desc.dll.decode(errors="ignore")
+			except Exception:
+				dll_name = str(desc.dll)
+
+			iat_rva = int(desc.struct.FirstThunk or 0)
+			ilt_rva = int(desc.struct.OriginalFirstThunk or 0)
+
+			if iat_rva:
+				iat_va = emBase + iat_rva
+				count = len(imports) * ptr_sz
+				if iat_va <= at_va < (iat_va + count):
+					idx = (at_va - iat_va) // ptr_sz
+					if 0 <= idx < len(imports):
+						imp = imports[idx]
+						try:
+							func = imp.name.decode(errors="ignore") if imp.name else None
+						except Exception:
+							func = None
+						if not func:
+							func = f"ord_{int(getattr(imp, 'ordinal', 0) or 0)}"
+
+						raw = mu.mem_read(at_va, ptr_sz)
+						tgt = int.from_bytes(raw, "little", signed=False)
+						return f"{_disasm_format_mod_name(dll_name)}!{func}", tgt
+
+			if ilt_rva and iat_rva:
+				ilt_va = emBase + ilt_rva
+				count = len(imports) * ptr_sz
+				if ilt_va <= at_va < (ilt_va + count):
+					idx = (at_va - ilt_va) // ptr_sz
+					if 0 <= idx < len(imports):
+						imp = imports[idx]
+						try:
+							func = imp.name.decode(errors="ignore") if imp.name else None
+						except Exception:
+							func = None
+						if not func:
+							func = f"ord_{int(getattr(imp, 'ordinal', 0) or 0)}"
+
+						iat_slot = emBase + iat_rva + idx * ptr_sz
+						raw = mu.mem_read(iat_slot, ptr_sz)
+						tgt = int.from_bytes(raw, "little", signed=False)
+						return f"{_disasm_format_mod_name(dll_name)}!{func}", tgt
+	except Exception:
+		pass
+
+	return None, None
+
+
+def _disasm_api_name_from_target(target_va, ownerEntry, ownerInfo):
+	try:
+		if not ownerInfo:
+			return None
+
+		names = set()
+
+		if ownerEntry:
+			nm = ownerEntry.get("name") or ""
+			if nm:
+				names.add(nm.lower())
+				names.add(os.path.basename(nm).lower())
+
+		for nm in (getattr(ownerInfo, "modName", None), getattr(ownerInfo, "peName", None)):
+			if nm:
+				names.add(str(nm).lower())
+				names.add(os.path.basename(str(nm)).lower())
+
+		base = int(getattr(ownerInfo, "emBase", 0) or 0)
+		rva = int(target_va) - base
+
+		for (d, f), r in reverseExports.items():
+			dl = str(d).lower()
+			if dl in names or os.path.basename(dl) in names:
+				if int(r) == rva:
+					return f"{_disasm_format_mod_name(d)}!{f}"
+	except Exception:
+		pass
+
+	return None
+
+
+def _disasm_parse_mem_addr(ins, op_str, is64):
+	m = re.search(r'\[(.+?)\]', op_str)
+	if not m:
+		return None
+
+	expr = m.group(1).replace(" ", "").lower()
+
+	if is64 and expr.startswith("rip+"):
+		try:
+			disp = int(expr[4:], 0)
+			return ins.address + ins.size + disp
+		except Exception:
+			return None
+
+	if any(reg in expr for reg in ("eax","ebx","ecx","edx","esi","edi","esp","ebp",
+								   "rax","rbx","rcx","rdx","rsi","rdi","rsp","rbp")):
+		return None
+
+	try:
+		return int(expr, 0)
+	except Exception:
+		return None
+
+
+def _disasm_annot_api_text(mu, ins, op_str, is64, aw, ptr_sz):
+	try:
+		mem_addr = _disasm_parse_mem_addr(ins, op_str, is64)
+		if mem_addr is None:
+			return ""
+
+		ownerEntry, ownerInfo = _disasm_owner_entry_and_info(mem_addr)
+
+		# First try direct import-slot resolution (most reliable for IAT/ILT calls)
+		if ownerInfo:
+			import_name, import_target = _disasm_import_name_from_slot(mu, mem_addr, ownerInfo, ptr_sz, aw)
+			if import_name:
+				return f"=> {import_name} (0x{int(import_target):0{aw}X})"
+
+		# Fallback: dereference the slot and resolve target VA through reverseExports
+		raw = mu.mem_read(int(mem_addr), ptr_sz)
+		raw_val = int.from_bytes(raw, "little", signed=False)
+
+		tOwnerEntry, tOwnerInfo = _disasm_owner_entry_and_info(raw_val)
+		api_name = _disasm_api_name_from_target(raw_val, tOwnerEntry, tOwnerInfo)
+		if api_name:
+			return f"=> {api_name} (0x{int(raw_val):0{aw}X})"
+	except Exception:
+		pass
+
+	return ""
+
+
+def disasmToText(mu, start_va, end_va=None, num_bytes=None, is64=None, default_bytes=20, em=None):
+
+	if em.arch ==64:
+		aw=64
+		ptr_sz=8
+	elif em.arch==32:
+		aw=32
+		ptr_sz=4
+	else:
+		aw=32
+		ptr_sz=4
+
+	aw = 16 if is64 else 8
+	ptr_sz = 8 if is64 else 4
+
+	start_va = int(start_va)
+	if end_va is not None and num_bytes is not None:
+		raise ValueError("Use either end_va or num_bytes, not both")
+
+	if end_va is None:
+		if num_bytes is None:
+			num_bytes = default_bytes
+		end_va = start_va + int(num_bytes)
+	else:
+		end_va = int(end_va)
+
+	if end_va <= start_va:
+		return f"[disasm] invalid range start=0x{start_va:0{aw}X} end=0x{end_va:0{aw}X}\n"
+
+	try:
+		from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
+	except Exception as e:
+		return f"[disasm] Capstone import failed: {e}\n"
+
+	try:
+		buf = mu.mem_read(start_va, end_va - start_va)
+	except Exception as e:
+		return f"[disasm] mem_read failed @ 0x{start_va:0{aw}X}: {e}\n"
+
+	md = Cs(CS_ARCH_X86, CS_MODE_64 if is64 else CS_MODE_32)
+	md.detail = False
+
+	out = []
+	out.append(f"[disasm] start=0x{start_va:0{aw}X} end=0x{end_va:0{aw}X} bytes=0x{(end_va - start_va):X} arch={'x64' if is64 else 'x86'}")
+
+	for ins in md.disasm(bytes(buf), start_va):
+		anno = _disasm_annot_api_text(mu, ins, ins.op_str, is64, aw, ptr_sz)
+		line = f"0x{ins.address:0{aw}X}\t{ins.mnemonic}\t{ins.op_str}"
+		if anno:
+			line += f"\t; {anno}"
+		out.append(line)
+
+	return "\n".join(out) + "\n"
 
 def findEmuStart(genPeInfo1, peDict, verbose=True):
 	"""

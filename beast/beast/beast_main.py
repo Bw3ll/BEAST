@@ -448,10 +448,10 @@ def CliParser(args: Namespace):
 			bit32 = True
 
 		# dir + name from the absolute path
-		gName      = os.path.basename(fullPath)
+		gName	  = os.path.basename(fullPath)
 		gDirectory = os.path.dirname(fullPath) or os.getcwd()
-		PE_path    = gDirectory
-		peName     = args.pe   
+		PE_path	= gDirectory
+		peName	 = args.pe   
 		st.peName=gName
 		print (st.peName)
 		print (PE_path)
@@ -1514,9 +1514,9 @@ def Extraction2():
 			is_uninit_data = bool(sec_chars & SCN["IMAGE_SCN_CNT_UNINITIALIZED_DATA"])
 			
 			perm = (
-			    ("R" if is_read else "-") +
-			    ("W" if is_write else "-") +
-			    ("X" if is_exec else "-")
+				("R" if is_read else "-") +
+				("W" if is_write else "-") +
+				("X" if is_exec else "-")
 			)
 
 			sec_dict = {
@@ -1533,12 +1533,12 @@ def Extraction2():
 				"start_va": sec_va,				   # alias for va
 				"end_va": sec_va + sec_vsize,		 # end virtual address
 				"is_executable": is_exec,
-			    "is_readable": is_read,
-			    "is_writable": is_write,
-			    "is_code": is_code,
-			    "is_initialized_data": is_init_data,
-			    "is_uninitialized_data": is_uninit_data,
-			    "perm": perm,
+				"is_readable": is_read,
+				"is_writable": is_write,
+				"is_code": is_code,
+				"is_initialized_data": is_init_data,
+				"is_uninitialized_data": is_uninit_data,
+				"perm": perm,
 			}
 
 			# Some pefile.Section has helper hash funcs; capture if available
@@ -1601,6 +1601,28 @@ def Extraction2():
 
 		peDict[n].setMagic(myPE.OPTIONAL_HEADER.Magic)
 
+		if n == appName:
+			loadCfg = parseLoadConfigInfo(myPE, peDict[n])
+			# peDict[n].showLoadConfig()
+			# print("\n[TEST] loadConfig present:", loadCfg.get("present"))
+			# print("[TEST] ptrSize:", loadCfg.get("ptrSize"))
+			# print("[TEST] guardFlags: 0x%X" % int(loadCfg.get("guardFlags", 0)))
+			# print("[TEST] runtimeSymbols:", len(peDict[n].runtimeSymbols))
+			# print("[TEST] runtimePointers:", len(peDict[n].runtimePointers))
+			# print("[TEST] runtimeTables:", len(peDict[n].runtimeTables))
+			# print("[TEST] runtimeData:", len(peDict[n].runtimeData))
+
+			# print("[TEST] fields:")
+			# for k in sorted(loadCfg.get("fields", {}).keys()):
+			# 	v = loadCfg["fields"][k]
+			# 	if isinstance(v, int):
+			# 		print("\t%s = 0x%X" % (k, v))
+			# 	else:
+			# 		print("\t%s = %s" % (k, v))
+			# print("[TEST] runtimeSymbols detail:")
+			# for va in sorted(peDict[n].runtimeSymbols.keys()):
+			# 	print("\t0x%08X -> %s" % (va, peDict[n].runtimeSymbols[va]))
+
 		peDict["main"]=peDict[n]
 		# import list (same as before)
 		try:
@@ -1628,7 +1650,114 @@ def Extraction2():
 		print(e_outer)
 		print(traceback.format_exc())
 
+def _lcGetInt(loadConfig, fieldName):
+	try:
+		return int(getattr(loadConfig, fieldName, 0) or 0)
+	except Exception:
+		return 0
 
+
+def parseLoadConfigInfo(peObj, peInfo):
+	magic = int(peObj.OPTIONAL_HEADER.Magic or 0)
+	ptrSize = 8 if magic == 0x20B else 4
+
+	loadCfgInfo = {
+		"present": False,
+		"ptrSize": ptrSize,
+		"size": 0,
+		"timeDateStamp": 0,
+		"majorVersion": 0,
+		"minorVersion": 0,
+		"guardFlags": 0,
+		"fields": {},
+		"codeIntegrity": {},
+	}
+
+	try:
+		loadDir = getattr(peObj, "DIRECTORY_ENTRY_LOAD_CONFIG", None)
+		if not loadDir or not getattr(loadDir, "struct", None):
+			peInfo.setLoadConfig(loadCfgInfo)
+			return loadCfgInfo
+
+		lc = loadDir.struct
+		loadCfgInfo["present"] = True
+		loadCfgInfo["size"] = _lcGetInt(lc, "Size")
+		loadCfgInfo["timeDateStamp"] = _lcGetInt(lc, "TimeDateStamp")
+		loadCfgInfo["majorVersion"] = _lcGetInt(lc, "MajorVersion")
+		loadCfgInfo["minorVersion"] = _lcGetInt(lc, "MinorVersion")
+		loadCfgInfo["guardFlags"] = _lcGetInt(lc, "GuardFlags")
+
+		# function-pointer slots / loader-written callable globals
+	
+
+		slotFields = {
+		"GuardCFCheckFunctionPointer": "__guard_check_icall_fptr",
+		"GuardCFDispatchFunctionPointer": "__guard_dispatch_icall_fptr",
+		"GuardXFGCheckFunctionPointer": "__guard_xfg_check_icall_fptr",
+		"GuardXFGDispatchFunctionPointer": "__guard_xfg_dispatch_icall_fptr",
+		"GuardXFGTableDispatchFunctionPointer": "__guard_xfg_table_dispatch_icall_fptr",
+		"GuardRFFailureRoutine": "GuardRFFailureRoutine",
+		"GuardRFFailureRoutineFunctionPointer": "GuardRFFailureRoutineFunctionPointer",
+		"GuardRFVerifyStackPointerFunctionPointer": "GuardRFVerifyStackPointerFunctionPointer",
+		"GuardMemcpyFunctionPointer": "GuardMemcpyFunctionPointer",
+	}
+		for fieldName, symbolName in slotFields.items():
+			va = _lcGetInt(lc, fieldName)
+			if va:
+				peInfo.addRuntimePointer(va, symbolName, "guard_funcptr_slot", ptrSize)
+				loadCfgInfo["fields"][fieldName] = va
+
+		# data/global pointers
+		dataFields = {
+			"SecurityCookie": "__security_cookie",
+			"DynamicValueRelocTable": "__dynamic_value_reloc_table",
+			"CHPEMetadataPointer": "__chpe_metadata",
+		}
+
+		for fieldName, symbolName in dataFields.items():
+			va = _lcGetInt(lc, fieldName)
+			if va:
+				peInfo.addRuntimeData(va, symbolName, "loadcfg_data", ptrSize)
+				loadCfgInfo["fields"][fieldName] = va
+
+		# tables
+		tableFields = {
+			"SEHandlerTable": ("__safe_se_handler_table", "SEHandlerCount", 4),
+			"GuardCFFunctionTable": ("__guard_fids_table", "GuardCFFunctionCount", ptrSize),
+			"GuardAddressTakenIatEntryTable": ("__guard_iat_table", "GuardAddressTakenIatEntryCount", ptrSize),
+			"GuardLongJumpTargetTable": ("__guard_longjmp_table", "GuardLongJumpTargetCount", ptrSize),
+			"GuardEHContinuationTable": ("__guard_eh_cont_table", "GuardEHContinuationCount", ptrSize),
+		}
+
+		for fieldName, (symbolName, countField, entrySize) in tableFields.items():
+			va = _lcGetInt(lc, fieldName)
+			cnt = _lcGetInt(lc, countField)
+			if va:
+				peInfo.addRuntimeTable(va, symbolName, "loadcfg_table", entrySize, cnt)
+				loadCfgInfo["fields"][fieldName] = va
+				loadCfgInfo["fields"][countField] = cnt
+
+		# optional code-integrity sub-struct if present
+		try:
+			ci = getattr(lc, "CodeIntegrity", None)
+			if ci:
+				loadCfgInfo["codeIntegrity"] = {
+					"flags": int(getattr(ci, "Flags", 0) or 0),
+					"catalog": int(getattr(ci, "Catalog", 0) or 0),
+					"catalogOffset": int(getattr(ci, "CatalogOffset", 0) or 0),
+					"reserved": int(getattr(ci, "Reserved", 0) or 0),
+				}
+		except Exception:
+			pass
+
+		peInfo.setLoadConfig(loadCfgInfo)
+		return loadCfgInfo
+
+	except Exception as e:
+		print("[LOADCFG] parse error", e)
+		print(traceback.format_exc())
+		peInfo.setLoadConfig(loadCfgInfo)
+		return loadCfgInfo
 def Extraction2old():
 	global o
 	# global modName
@@ -1743,7 +1872,6 @@ def Extraction2old():
 
 def Extraction():
 
-	# print("Extraction")
 	global entryPoint
 	global VirtualAdd
 	global ImageBase
@@ -1771,6 +1899,7 @@ def Extraction():
 		pe = pefile.PE(PEtemp)
 	# print("peName : ", peName, m)
 	old=o
+	m[o].magic = int(pe.OPTIONAL_HEADER.Magic)
 	m[o].modName=peName
 	m[o].entryPoint = pe.OPTIONAL_HEADER.AddressOfEntryPoint
 	m[o].VirtualAdd = pe.sections[0].VirtualAddress
@@ -21214,6 +21343,7 @@ def uiBits():	#Change the bit mode
 
 def special():
 	global fullPath, PE_path
+	
 	print ("special func:", fullPath,PE_path)
 	Extraction2()
 	print ("start sy")
@@ -21221,7 +21351,7 @@ def special():
 	initDisassemblyByteArrays(peDict[n].data, 0)
 	print (len(sBy.bytesType))
 
-	startEmuPE(peDict[n].data, True,fullPath, PE_path,n,sBy)
+	startEmuPE(peDict[n].data, True,fullPath, PE_path,n,sBy,em)
 
 	emulation_txt_out(loggedList, logged_syscalls)
 

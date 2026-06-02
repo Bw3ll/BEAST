@@ -1325,239 +1325,249 @@ def processReverseRVADict(dllName):
 
 
 def beastLoadDll(name, genPeInfo1, mu ):
-    debug= False
-    if debug:
-        print (red,"beastLoadDll",res,name)
-    """
-    Resolve the DLL (recursively under the correct Windows system dir),
-    parse with pefile, fill PEInfo, choose/map emBase, stamp VAs,
-    and build:
-        tempReverse[(dllName, apiName)] = rva
-        localForward[(dllKeyLower, apiName)] = "TargetDll.TargetApi"
-    Returns: (tempReverse, localForward, info)
-    """
-    
-    dllFile = dllFileName(name)
-    key     = dllFile.lower()
-
-    # target bitness from your primary image
-    bits=32
+    print ("beastLoadDll",name)
     try:
-        if em.arch == 64: 
-           bits = 64
-        elif em.arch == 32: 
-           bits = 32
-    except:
-        bits = 64 if getattr(genPeInfo1, "bits", False) else 32
+        debug= False
+        if debug:
+            print (red,"beastLoadDll",res,name)
+        """
+        Resolve the DLL (recursively under the correct Windows system dir),
+        parse with pefile, fill PEInfo, choose/map emBase, stamp VAs,
+        and build:
+            tempReverse[(dllName, apiName)] = rva
+            localForward[(dllKeyLower, apiName)] = "TargetDll.TargetApi"
+        Returns: (tempReverse, localForward, info)
+        """
+        
+        dllFile = dllFileName(name)
+        key     = dllFile.lower()
 
-    ptrSize = 8 if bits == 64 else 4
+        # target bitness from your primary image
+        bits=32
+        try:
+            if em.arch == 64: 
+               bits = 64
+            elif em.arch == 32: 
+               bits = 32
+        except:
+            bits = 64 if getattr(genPeInfo1, "bits", False) else 32
 
-    # normalize file name
-    if not dllFile.lower().endswith(".dll"):
-        dllFile = dllFile + ".dll"
+        ptrSize = 8 if bits == 64 else 4
 
-    if not name.lower().endswith(".dll"):
-        name = name + ".dll"
-    # ---- resolve path (recursive under System32/SysWOW64) ----
-    path = None
-    if platformType == "Windows":
-        systemRoot = os.environ.get("SystemRoot", r"C:\Windows")
-        sysDir = os.path.join(systemRoot, "System32") if bits == 64 else os.path.join(systemRoot, "SysWOW64")
-        with disable_file_system_redirection():
-            # direct path-like? honor if exists
-            if (os.path.isabs(name) or ("\\" in name) or ("/" in name)) and os.path.exists(name):
-                path = name
-            # try root of the system dir
-            if path is None:
-                cand = os.path.join(sysDir, name)
-                if os.path.exists(cand):
-                    path = cand
-            # recurse (e.g., ...\downlevel\)
-            if path is None:
-                targetLower = name.lower()
-                for root, dirs, files in os.walk(sysDir):
-                    for f in files:
-                        if f.lower() == targetLower:
-                            path = os.path.join(root, f)
+        # normalize file name
+        if not dllFile.lower().endswith(".dll"):
+            dllFile = dllFile + ".dll"
+
+        hasApiMs=False
+        if "api-ms" in dllFile:
+            exactAlias = resolveApiSetViaLoader(dllFile)
+            hasApiMs=True
+            name=exactAlias
+            dllFile=exactAlias
+        if not name.lower().endswith(".dll"):
+            name = name + ".dll"
+        # ---- resolve path (recursive under System32/SysWOW64) ----
+        path = None
+        if platformType == "Windows":
+            systemRoot = os.environ.get("SystemRoot", r"C:\Windows")
+            sysDir = os.path.join(systemRoot, "System32") if bits == 64 else os.path.join(systemRoot, "SysWOW64")
+            with disable_file_system_redirection():
+                # direct path-like? honor if exists
+                if (os.path.isabs(name) or ("\\" in name) or ("/" in name)) and os.path.exists(name):
+                    path = name
+                # try root of the system dir
+                if path is None:
+                    cand = os.path.join(sysDir, name)
+                    if os.path.exists(cand):
+                        path = cand
+                # recurse (e.g., ...\downlevel\)
+                if path is None:
+                    targetLower = name.lower()
+                    for root, dirs, files in os.walk(sysDir):
+                        for f in files:
+                            if f.lower() == targetLower:
+                                path = os.path.join(root, f)
+                                break
+                        if path:
                             break
-                    if path:
-                        break
-    else:
-        # minimal non-Windows fallback
-        if os.path.isabs(name) and os.path.exists(name):
-            path = name
+        else:
+            # minimal non-Windows fallback
+            if os.path.isabs(name) and os.path.exists(name):
+                path = name
 
-    if not path:
-        raise FileNotFoundError(f"DLL not found for bitness {bits}: {dllFile}")
+        if not path:
+            raise FileNotFoundError(f"DLL not found for bitness {bits}: {dllFile}")
 
-    # mods[dllName] = WinDLL(name, path, path)
+        # mods[dllName] = WinDLL(name, path, path)
 
-    # ---- parse PE (disable redirection while opening) ----
-    with disable_file_system_redirection():
-        pe = pefile.PE(path, fast_load=True)
-        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
+        # ---- parse PE (disable redirection while opening) ----
+        with disable_file_system_redirection():
+            pe = pefile.PE(path, fast_load=True)
+            pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
 
-            #Alex you can edit PEB here too
-    # ---- fill PEInfo (only existing methods/fields) ----
-    info = PEInfo()
-    info.setPeName(dllFile)
-    info.setModName(dllFile)     # keep exact case
-    info.setPe(pe)
-    info.setPath(os.path.dirname(path))
-    info.setIsDLL(True)
-    info.setImageBase(int(pe.OPTIONAL_HEADER.ImageBase))
-    info.setEntryPoint(int(pe.OPTIONAL_HEADER.AddressOfEntryPoint))
-    info.sizeOfImage = int(getattr(pe.OPTIONAL_HEADER, "SizeOfImage", 0))
-    info.setVSize(info.sizeOfImage)
-    info.setMachine(int(pe.FILE_HEADER.Machine))
-    info.setMagic(int(pe.OPTIONAL_HEADER.Magic))
-    info.setSystem(True)
+                #Alex you can edit PEB here too
+        # ---- fill PEInfo (only existing methods/fields) ----
+        info = PEInfo()
+        info.setPeName(dllFile)
+        info.setModName(dllFile)     # keep exact case
+        info.setPe(pe)
+        info.setPath(os.path.dirname(path))
+        info.setIsDLL(True)
+        info.setImageBase(int(pe.OPTIONAL_HEADER.ImageBase))
+        info.setEntryPoint(int(pe.OPTIONAL_HEADER.AddressOfEntryPoint))
+        info.sizeOfImage = int(getattr(pe.OPTIONAL_HEADER, "SizeOfImage", 0))
+        info.setVSize(info.sizeOfImage)
+        info.setMachine(int(pe.FILE_HEADER.Machine))
+        info.setMagic(int(pe.OPTIONAL_HEADER.Magic))
+        info.setSystem(True)
 
-    for s in pe.sections:
-        secName = (s.Name or b"").split(b"\x00", 1)[0].decode(errors="ignore")
-        secDict = {
-            "name": secName,
-            "rva": int(s.VirtualAddress),
-            "va": 0,    # stamped after emBase is chosen
-            "vsize": int(getattr(s, "Misc_VirtualSize", 0)),
-            "raw_size": int(s.SizeOfRawData),
-            "raw_ptr": int(s.PointerToRawData),
-            "data": s.get_data() or b"",
-        }
-        info.add_section(secDict)
+        for s in pe.sections:
+            secName = (s.Name or b"").split(b"\x00", 1)[0].decode(errors="ignore")
+            secDict = {
+                "name": secName,
+                "rva": int(s.VirtualAddress),
+                "va": 0,    # stamped after emBase is chosen
+                "vsize": int(getattr(s, "Misc_VirtualSize", 0)),
+                "raw_size": int(s.SizeOfRawData),
+                "raw_ptr": int(s.PointerToRawData),
+                "data": s.get_data() or b"",
+            }
+            info.add_section(secDict)
 
-    # ---- choose base (no side effects) then register mapping ----
-    # base, size = maps.chooseBase(info)
-    # info.emBase = int(base)
-    # try:
-    #     maps.add(info.modName.lower(), int(base), int(size))
-    # except ValueError:
-    #     # already mapped; keep existing registration
-    #     pass
+        # ---- choose base (no side effects) then register mapping ----
+        # base, size = maps.chooseBase(info)
+        # info.emBase = int(base)
+        # try:
+        #     maps.add(info.modName.lower(), int(base), int(size))
+        # except ValueError:
+        #     # already mapped; keep existing registration
+        #     pass
 
-    # stamp VA for each section
-    for sec in getattr(info, "sections", []) or []:
-        sec["va"] = int(info.emBase) + int(sec.get("rva", 0) or 0)
+        # stamp VA for each section
+        for sec in getattr(info, "sections", []) or []:
+            sec["va"] = int(info.emBase) + int(sec.get("rva", 0) or 0)
 
-    # harvest forwarders for this DLL
+        # harvest forwarders for this DLL
 
-    try:
-        addedFwd = harvestForwardersFromPe(pe, info.modName.lower())  # 'key' is dllFile.lower()
-        if addedFwd and debug:
-            print(cya,f"[forwarders] {info.modName.lower()}: {addedFwd} forwarded exports",res)
-    except Exception as _e_harv:
-        print(cya,f"[forwarders] {info.modName.lower()}: harvest error: {_e_harv}",res)
-
- # 3) parse policy: headers for all; IAT/Delay-IAT only for NON-system
         try:
-            pe.parse_data_directories(directories=[
-                pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT'],
-                pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT'],
-            ])
-        except Exception:
-            pass
-    # 5) compute span & choose a non-colliding base
-    sizeImg, pref = maps.computeImageSpan(info)
-    if sizeImg == 0:
-        raise RuntimeError(f"_buildPeInfoWorker: computeImageSpan returned size 0 for {dllFile} (path={path})")
+            addedFwd = harvestForwardersFromPe(pe, info.modName.lower())  # 'key' is dllFile.lower()
+            if addedFwd and debug:
+                print(cya,f"[forwarders] {info.modName.lower()}: {addedFwd} forwarded exports",res)
+        except Exception as _e_harv:
+            print(cya,f"[forwarders] {info.modName.lower()}: harvest error: {_e_harv}",res)
 
-    # prefer header ImageBase when present; otherwise synthesize a stable hint
-    if not pref:
-        h = 0x811C9DC5
-        for ch in key:
-            h = (h ^ ord(ch)) * 0x01000193 & 0xFFFFFFFF
-        hi = 0x60000000 if not is64 else 0x0000000060000000
-        pref = maps.alignUp(hi + ((h & 0x7FFF) << 12), ALLOC_GRAN)
-
-    # 6) publish map/peDict/mods under locks; keep them CONSISTENT
-    with mapsLock:
-        emBase, span = maps.chooseBase(info, hintBase=pref, preferImageBase=True)
-        info.emBase = int(emBase)
-
-        published = False
-        try:
-            peDict[key] = info
-            maps.add(key, emBase, span)
-            published = True
-        except Exception:
-            # name already mapped (racing worker) → DO NOT overwrite peDict
-            published = False
-
-        if published:
+     # 3) parse policy: headers for all; IAT/Delay-IAT only for NON-system
             try:
-                info.sizeOfImage = int(span)
-                mods[dllName].base = int(emBase)
-                mods[dllName].size = int(span)
+                pe.parse_data_directories(directories=[
+                    pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT'],
+                    pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT'],
+                ])
             except Exception:
                 pass
+        # 5) compute span & choose a non-colliding base
+        sizeImg, pref = maps.computeImageSpan(info)
+        if sizeImg == 0:
+            raise RuntimeError(f"_buildPeInfoWorker: computeImageSpan returned size 0 for {dllFile} (path={path})")
 
+        # prefer header ImageBase when present; otherwise synthesize a stable hint
+        if not pref:
+            h = 0x811C9DC5
+            for ch in key:
+                h = (h ^ ord(ch)) * 0x01000193 & 0xFFFFFFFF
+            hi = 0x60000000 if not is64 else 0x0000000060000000
+            pref = maps.alignUp(hi + ((h & 0x7FFF) << 12), ALLOC_GRAN)
 
-    # 7) capture sections (for mapping later)
-    secs = []
-    if hasattr(pe, "sections"):
-        for s in pe.sections:
-            name  = s.Name.decode(errors="ignore").rstrip("\x00")
-            rva   = int(getattr(s, "VirtualAddress", 0) or 0)
-            vsize = int(getattr(s, "Misc_VirtualSize", 0) or 0)
-            rawSz = int(getattr(s, "SizeOfRawData", 0) or 0)
-            rawPt = int(getattr(s, "PointerToRawData", 0) or 0)
+        # 6) publish map/peDict/mods under locks; keep them CONSISTENT
+        with mapsLock:
+            emBase, span = maps.chooseBase(info, hintBase=pref, preferImageBase=True)
+            info.emBase = int(emBase)
+
+            published = False
             try:
-                data = s.get_data()
+                peDict[key] = info
+                maps.add(key, emBase, span)
+                published = True
             except Exception:
-                data = b""
-            secs.append({
-                "name":     name,
-                "rva":      rva,
-                "va":       int(info.emBase) + rva,
-                "vsize":    vsize,
-                "raw_size": rawSz,
-                "raw_ptr":  rawPt,
-                "data":     data
-            })
-    info.sections = secs
+                # name already mapped (racing worker) → DO NOT overwrite peDict
+                published = False
 
-    try:
-        info.setExtracted(True)
-    except Exception:
-        pass
+            if published:
+                try:
+                    info.sizeOfImage = int(span)
+                    mods[dllName].base = int(emBase)
+                    mods[dllName].size = int(span)
+                except Exception:
+                    pass
 
-    # ---- exports → tempReverse and localForward ----
-    tempReverse = {}
-    localForward = {}
-    if getattr(pe, "DIRECTORY_ENTRY_EXPORT", None):
-        dllKeyLower = info.peName.lower()
-        for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
-            funcName = exp.name.decode(errors="ignore") if exp.name else f"ord_{exp.ordinal}"
-            fwd = getattr(exp, "forwarder", None)
-            if not fwd:
-                rva = int(getattr(exp, "address", 0) or 0)  # RVA in export table
-                # keep exact DLL case in tempReverse, like you asked before
-                tempReverse[(info.modName, funcName)] = rva
 
-    try:
-        peDict[info.modName.lower()] = info
-    except Exception:
-        pass
-    # print (yel,len(reverseExports), len(forwardedExports),res)
-    finalizeForwarders(reverseExports, forwardedExports, peDict, maxHops=32, materialize=True, verbose=False)
-    # print(mag, "forwardedExport.dumpAll")
-    materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExports,
-                              helperName="__forwarded.dll", slotStride=16, verbose=False)
+        # 7) capture sections (for mapping later)
+        secs = []
+        if hasattr(pe, "sections"):
+            for s in pe.sections:
+                name  = s.Name.decode(errors="ignore").rstrip("\x00")
+                rva   = int(getattr(s, "VirtualAddress", 0) or 0)
+                vsize = int(getattr(s, "Misc_VirtualSize", 0) or 0)
+                rawSz = int(getattr(s, "SizeOfRawData", 0) or 0)
+                rawPt = int(getattr(s, "PointerToRawData", 0) or 0)
+                try:
+                    data = s.get_data()
+                except Exception:
+                    data = b""
+                secs.append({
+                    "name":     name,
+                    "rva":      rva,
+                    "va":       int(info.emBase) + rva,
+                    "vsize":    vsize,
+                    "raw_size": rawSz,
+                    "raw_ptr":  rawPt,
+                    "data":     data
+                })
+        info.sections = secs
 
-    # print ("dumpForwarderResolution")
-    # dumpForwarderResolution(forwardedExports, limit=80)
-    # print (red,"dumpVerbose")
-    # forwardedExport.dumpVerbose(limit=80)
-    # print (gre,"dumpHelperOnly")
+        try:
+            info.setExtracted(True)
+        except Exception:
+            pass
 
-    reverseForwardedExport = buildReverseForwardedExportIndex()
-    # print (yel)
-    # print (forwardedExports)
+        # ---- exports → tempReverse and localForward ----
+        tempReverse = {}
+        localForward = {}
+        if getattr(pe, "DIRECTORY_ENTRY_EXPORT", None):
+            dllKeyLower = info.peName.lower()
+            for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
+                funcName = exp.name.decode(errors="ignore") if exp.name else f"ord_{exp.ordinal}"
+                fwd = getattr(exp, "forwarder", None)
+                if not fwd:
+                    rva = int(getattr(exp, "address", 0) or 0)  # RVA in export table
+                    # keep exact DLL case in tempReverse, like you asked before
+                    tempReverse[(info.modName, funcName)] = rva
 
-    # forwardedExport.dumpHelperOnly(limit=80)
+        try:
+            peDict[info.modName.lower()] = info
+        except Exception:
+            pass
+        # print (yel,len(reverseExports), len(forwardedExports),res)
+        finalizeForwarders(reverseExports, forwardedExports, peDict, maxHops=32, materialize=True, verbose=False)
+        # print(mag, "forwardedExport.dumpAll")
+        materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExports,
+                                  helperName="__forwarded.dll", slotStride=16, verbose=False)
 
-    # print (red,"lf",res,len(localForward),"tR", len(tempReverse))
-    return tempReverse, localForward, info
+        # print ("dumpForwarderResolution")
+        # dumpForwarderResolution(forwardedExports, limit=80)
+        # print (red,"dumpVerbose")
+        # forwardedExport.dumpVerbose(limit=80)
+        # print (gre,"dumpHelperOnly")
+
+        reverseForwardedExport = buildReverseForwardedExportIndex()
+        # print (yel)
+        # print (forwardedExports)
+
+        # forwardedExport.dumpHelperOnly(limit=80)
+
+        # print (red,"lf",res,len(localForward),"tR", len(tempReverse))
+        return tempReverse, localForward, info
+    except Exception as e:
+        print (e, traceback.format_exc())
 
 
 

@@ -720,8 +720,69 @@ def getJmpFlag(mnemonic):
     else:
         return ""
 
+def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
+    controlFlow = re.match("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", mnemonic, re.M|re.I)
 
-def controlFlow(uc, mnemonic, op_str):
+    which = 0
+    address = -1
+
+    if controlFlow:
+        ptr = re.match(r"(byte|word|dword|qword) ptr \[.*\]", op_str, re.I)
+
+        if ptr:
+            ptrType = ptr.group(1).lower()
+
+            expr = op_str
+            expr = re.sub(r"^(byte|word|dword|qword) ptr \[", "", expr, flags=re.I)
+            expr = expr.replace("]", "")
+            if em.arch == 64 and re.search(r"\brip\b", expr, re.I):
+                nextRip = insnAddr + insnSize
+                expr = re.sub(r"\brip\b", str(nextRip), expr, flags=re.I)
+            else:
+                regs = re.findall(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", expr, re.I)
+
+                for i in range(0, len(regs)):
+                    regs[i] = constConvert(uc, regs[i].lower())
+
+                callback.v = iter(regs)
+                expr = re.sub(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", callback, expr, flags=re.I)
+
+            address = eval(expr)
+
+            if ptrType == "qword":
+                address = unpack("<Q", uc.mem_read(address, 8))[0]
+            elif ptrType == "dword":
+                address = unpack("<I", uc.mem_read(address, 4))[0]
+            elif ptrType == "word":
+                address = unpack("<H", uc.mem_read(address, 2))[0]
+            elif ptrType == "byte":
+                address = unpack("<B", uc.mem_read(address, 1))[0]
+
+            which = 1
+
+        elif re.match("syscall", mnemonic):
+            address = 0x5000
+
+        elif re.match(r"dword ptr fs:\[0xc0\]", op_str):
+            address = 0x5000
+
+        elif re.match(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", op_str, re.I):
+            regs = re.findall(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", op_str, re.I)
+
+            for i in range(0, len(regs)):
+                regs[i] = constConvert(uc, regs[i].lower())
+
+            callback.v = iter(regs)
+            address = int(re.sub(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", callback, op_str, flags=re.I))
+            which = 2
+
+        elif re.match(r"^0x[0-9a-fA-F]+$", op_str):
+            address = int(op_str, 16)
+            which = 3
+
+    return address
+
+def controlFlowOld(uc, mnemonic, op_str):
     # print ("cf", mnemonic, op_str)
     controlFlow = re.match("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", mnemonic, re.M|re.I)
 

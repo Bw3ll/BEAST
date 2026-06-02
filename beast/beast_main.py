@@ -1413,7 +1413,8 @@ def collectIatDlls(peObj, dstSet):
 		return 0
 
 def Extraction2():
-	print ("Extraction2")
+	print ("Extraction222222")
+	exit()
 	global o, peName, myPE, n, peDict, PE_path, skipPath,fullPath,appName
 	n = appName
 	newPE(n)					  # assuming this creates peDict[n] object
@@ -1546,6 +1547,9 @@ def Extraction2():
 
 		peDict[n].setMagic(myPE.OPTIONAL_HEADER.Magic)
 
+		if n == appName:
+			parseLoadConfigInfo(myPE, peDict[n])
+		exit()
 		peDict["main"]=peDict[n]
 		# import list (same as before)
 		try:
@@ -1688,7 +1692,7 @@ def Extraction2old():
 
 def Extraction():
 
-	# print("Extraction")
+	print("Extraction")
 	global entryPoint
 	global VirtualAdd
 	global ImageBase
@@ -1746,6 +1750,114 @@ def Extraction():
 	# print ("extraction end")
 
 dllDict={}
+
+def _lcGetInt(loadConfig, fieldName):
+	try:
+		return int(getattr(loadConfig, fieldName, 0) or 0)
+	except Exception:
+		return 0
+
+
+def parseLoadConfigInfo(peObj, peInfo):
+	magic = int(peObj.OPTIONAL_HEADER.Magic or 0)
+	ptrSize = 8 if magic == 0x20B else 4
+
+	loadCfgInfo = {
+		"present": False,
+		"ptrSize": ptrSize,
+		"size": 0,
+		"timeDateStamp": 0,
+		"majorVersion": 0,
+		"minorVersion": 0,
+		"guardFlags": 0,
+		"fields": {},
+		"codeIntegrity": {},
+	}
+
+	try:
+		loadDir = getattr(peObj, "DIRECTORY_ENTRY_LOAD_CONFIG", None)
+		if not loadDir or not getattr(loadDir, "struct", None):
+			peInfo.setLoadConfig(loadCfgInfo)
+			return loadCfgInfo
+
+		lc = loadDir.struct
+		loadCfgInfo["present"] = True
+		loadCfgInfo["size"] = _lcGetInt(lc, "Size")
+		loadCfgInfo["timeDateStamp"] = _lcGetInt(lc, "TimeDateStamp")
+		loadCfgInfo["majorVersion"] = _lcGetInt(lc, "MajorVersion")
+		loadCfgInfo["minorVersion"] = _lcGetInt(lc, "MinorVersion")
+		loadCfgInfo["guardFlags"] = _lcGetInt(lc, "GuardFlags")
+
+		# function-pointer slots / loader-written callable globals
+		slotFields = {
+			"GuardCFCheckFunctionPointer": "__guard_check_icall_fptr",
+			"GuardCFDispatchFunctionPointer": "__guard_dispatch_icall_fptr",
+			"GuardXFGCheckFunctionPointer": "__guard_xfg_check_icall_fptr",
+			"GuardXFGDispatchFunctionPointer": "__guard_xfg_dispatch_icall_fptr",
+			"GuardXFGTableDispatchFunctionPointer": "__guard_xfg_table_dispatch_icall_fptr",
+			"GuardRFFailureRoutine": "GuardRFFailureRoutine",
+		    "GuardRFFailureRoutineFunctionPointer": "GuardRFFailureRoutineFunctionPointer",
+		    "GuardRFVerifyStackPointerFunctionPointer": "GuardRFVerifyStackPointerFunctionPointer",
+		    "GuardMemcpyFunctionPointer": "GuardMemcpyFunctionPointer",
+		}
+
+		for fieldName, symbolName in slotFields.items():
+			va = _lcGetInt(lc, fieldName)
+			if va:
+				peInfo.addRuntimePointer(va, symbolName, "guard_funcptr_slot", ptrSize)
+				loadCfgInfo["fields"][fieldName] = va
+
+		# data/global pointers
+		dataFields = {
+			"SecurityCookie": "__security_cookie",
+			"DynamicValueRelocTable": "__dynamic_value_reloc_table",
+			"CHPEMetadataPointer": "__chpe_metadata",
+		}
+
+		for fieldName, symbolName in dataFields.items():
+			va = _lcGetInt(lc, fieldName)
+			if va:
+				peInfo.addRuntimeData(va, symbolName, "loadcfg_data", ptrSize)
+				loadCfgInfo["fields"][fieldName] = va
+
+		# tables
+		tableFields = {
+			"SEHandlerTable": ("__safe_se_handler_table", "SEHandlerCount", 4),
+			"GuardCFFunctionTable": ("__guard_fids_table", "GuardCFFunctionCount", ptrSize),
+			"GuardAddressTakenIatEntryTable": ("__guard_iat_table", "GuardAddressTakenIatEntryCount", ptrSize),
+			"GuardLongJumpTargetTable": ("__guard_longjmp_table", "GuardLongJumpTargetCount", ptrSize),
+			"GuardEHContinuationTable": ("__guard_eh_cont_table", "GuardEHContinuationCount", ptrSize),
+		}
+
+		for fieldName, (symbolName, countField, entrySize) in tableFields.items():
+			va = _lcGetInt(lc, fieldName)
+			cnt = _lcGetInt(lc, countField)
+			if va:
+				peInfo.addRuntimeTable(va, symbolName, "loadcfg_table", entrySize, cnt)
+				loadCfgInfo["fields"][fieldName] = va
+				loadCfgInfo["fields"][countField] = cnt
+
+		# optional code-integrity sub-struct if present
+		try:
+			ci = getattr(lc, "CodeIntegrity", None)
+			if ci:
+				loadCfgInfo["codeIntegrity"] = {
+					"flags": int(getattr(ci, "Flags", 0) or 0),
+					"catalog": int(getattr(ci, "Catalog", 0) or 0),
+					"catalogOffset": int(getattr(ci, "CatalogOffset", 0) or 0),
+					"reserved": int(getattr(ci, "Reserved", 0) or 0),
+				}
+		except Exception:
+			pass
+
+		peInfo.setLoadConfig(loadCfgInfo)
+		return loadCfgInfo
+
+	except Exception as e:
+		print("[LOADCFG] parse error", e)
+		print(traceback.format_exc())
+		peInfo.setLoadConfig(loadCfgInfo)
+		return loadCfgInfo
 def findEvilImports2(myPE):
 	global dllDict
 	try:
