@@ -1779,6 +1779,44 @@ class ENUM_SERVICE_STATUS_PROCESSW:
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
+# ============================================================
+# DeviceIoCtrl Structures
+# ============================================================
+
+LARGE_INTEGER = C.c_int64 # Signed 64-bit integer
+
+class GET_LENGTH_INFORMATION(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['LARGE_INTEGER']
+    lookUps = {}
+
+    Length: LARGE_INTEGER
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+class DISK_GEOMETRY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['LARGE_INTEGER', 'MEDIA_TYPE', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {1: ReverseLookUps.MEDIA_TYPE}
+
+    Cylinders: LARGE_INTEGER
+    MediaType: DWORD # MEDIA_TYPE
+    TracksPerCylinder: DWORD
+    SectorsPerTrack: DWORD
+    BytesPerSector: DWORD
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+class DISK_GEOMETRY_EX(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['DISK_GEOMETRY', 'LARGE_INTEGER']
+    lookUps = {1: ReverseLookUps.MEDIA_TYPE}
+
+    Geometry: DISK_GEOMETRY
+    DiskSize: LARGE_INTEGER
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
 def hexdump(buf: bytes, width: int = 16) -> str:
     lines = []
     for off in range(0, len(buf), width):

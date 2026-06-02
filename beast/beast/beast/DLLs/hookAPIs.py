@@ -2969,21 +2969,76 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def DeviceIoControl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['HANDLE', 'DWORD', 'LPVOID', 'DWORD', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
-        pNames= ['hDevice', 'dwIoControlCode', 'lpInBuffer', 'nInBufferSize', 'lpOutBuffer', 'nOutBufferSize', 'lpBytesReturned', 'lpOverlapped']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes= ['HANDLE', 'DWORD', 'LPVOID', 'DWORD', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
+            pNames= ['hDevice', 'dwIoControlCode', 'lpInBuffer', 'nInBufferSize', 'lpOutBuffer', 'nOutBufferSize', 'lpBytesReturned', 'lpOverlapped']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        # Might Need to Expand
-        # pVals[0] = getLookUpVal(pVals[0], DeviceIoControl.SystemParametersInfo.Action)
+            hDevice = pVals[0]
+            dwIoControlCode = pVals[1]
+            lpInBuffer = pVals[2]
+            nInBufferSize = pVals[3]
+            lpOutBuffer = pVals[4]
+            nOutBufferSize = pVals[5]
+            lpBytesReturned = pVals[6]
+            lpOverlapped = pVals[7]
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x1
+            struct_out = 0
 
-        retValStr='True'
-        regWriteEax(uc,em,retVal)     
+            if dwIoControlCode == ReverseLookUps.IoControlCode.IOCTL_DISK_GET_LENGTH_INFO:
+                struct_out = GET_LENGTH_INFORMATION(
+                    Length = emuSimVals.drive_size
+                )
+            elif dwIoControlCode == ReverseLookUps.IoControlCode.IOCTL_DISK_GET_DRIVE_GEOMETRY:
+                struct_out = DISK_GEOMETRY(
+                    MediaType = ReverseLookUps.MEDIA_TYPE.F5_320_512, # TODO: Check if this is realistic
+                    TracksPerCylinder = 255,
+                    SectorsPerTrack = 63,
+                    BytesPerSector = 512,
+                    Cylinders = emuSimVals.drive_size // (255*63*512)
+                )
+            elif dwIoControlCode == ReverseLookUps.IoControlCode.IOCTL_DISK_GET_DRIVE_GEOMETRY_EX:
+                geometry = DISK_GEOMETRY(
+                    MediaType = ReverseLookUps.MEDIA_TYPE.F5_320_512, # TODO: Check if this is realistic
+                    TracksPerCylinder = 255,
+                    SectorsPerTrack = 63,
+                    BytesPerSector = 512,
+                    Cylinders = emuSimVals.drive_size // (255*63*512)
+                )
 
-        logged_calls= ("DeviceIoControl", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+                struct_out = DISK_GEOMETRY_EX(
+                    Geometry = geometry,
+                    DiskSize = emuSimVals.drive_size
+                )
+
+            bytes_out = bytes(struct_out)
+            if nOutBufferSize < len(bytes_out):
+                retVal = 0x0
+                retValStr = 'False (ERROR_INSUFFICIENT_BUFFER)'
+                emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                if lpBytesReturned != 0: # not null_ptr
+                    uc.mem_write(lpBytesReturned, bytes(DWORD(0)))
+            else:
+                retVal = 0x1
+                retValStr = 'True'
+
+                if lpOutBuffer != 0:
+                    uc.mem_write(lpOutBuffer, bytes_out)
+                if lpBytesReturned != 0: # not null_ptr
+                    uc.mem_write(lpBytesReturned, bytes(DWORD(len(bytes_out))))
+
+            pVals[4] = makeStructVals(uc, struct_out, lpOutBuffer)
+            pVals[1] = getLookUpVal(dwIoControlCode, ReverseLookUps.IoControlCode)
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1,4])
+            
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("DeviceIoControl", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e,traceback.format_exc())
+            breakpoint()
 
     def LockResource(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['HGLOBAL']

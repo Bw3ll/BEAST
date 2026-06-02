@@ -185,6 +185,7 @@ class emulationSimulationValues:
         self.clipboard_data = "https://beast.com/login/#"
         self.users = ["administrator"]
         self.drive_letter = "C:"
+        self.drive_size = 255 * (1024)**3 # 255 GB
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
         self.RAM = 8 * (1024)**3 #8 GB
         self.debuggers = []
