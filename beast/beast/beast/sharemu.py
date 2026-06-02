@@ -602,7 +602,7 @@ bAddWriteThrice=set()
 bReadListTuple=[]
 bWriteListTuple=[]
 
-def check_guard_pages(uc, access, address, size, value, user_data) -> bool:
+def check_guard_pages(uc, address, size, user_data) -> bool:
     """Returns False if the page is guarded, causing an exception"""
 
     page_info = maps.perms.getInfo(address)
@@ -610,13 +610,16 @@ def check_guard_pages(uc, access, address, size, value, user_data) -> bool:
     if not page_info:
         return True
 
-    perms = page_info.get("perm_bits", 0)
+    perms = page_info["perm_bits"]
+
+    #print(f"Address: 0x{address:X}\tPerms: {maps.perms._permBitsToText(perms)}")
+    #input()
 
     if (perms & PERM_G) != 0: # Has PAGE_GUARD protection
-        page_info.set("perm_bits", perms & ~PERM_G) # Unset the protection
+        page_info["perm_bits"] = perms & ~PERM_G # Unset the protection
         raise exp.WindowsException(exp.STATUS_GUARD_PAGE_VIOLATION)
         # TODO: SET ERROR CODE
-        #return False
+        return False
 
 
 def hook_mem_access(uc, access, address, size, value, user_data):
@@ -638,7 +641,7 @@ def hook_mem_access(uc, access, address, size, value, user_data):
                 bAddWriteTuple.add((address, size))
                 bAddWrite.add(address)
                 
-        check_guard_pages(uc, access, address, size, value, user_data)
+        check_guard_pages(uc, address, size, user_data)
 
 
 # CODE_ADDR = 0x12000000
@@ -701,8 +704,6 @@ def hook_code(uc, address, size, user_data):
 
     debug=True
     debug=False
-
-
     
     if exp.cached_security_cookie is None and exp.eh4cookieaddr is not None:
         print("cached cookie: ", exp.cached_security_cookie)
@@ -732,6 +733,8 @@ def hook_code(uc, address, size, user_data):
         resetStackCleanup()
         exp.continueVCH(uc, em)
         return
+
+    check_guard_pages(uc, address, size, user_data)
 
     # showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
@@ -1735,7 +1738,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
             allocateWinStructs64(mu, mods)
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
-        mu.hook_add(UC_HOOK_MEM_FETCH, check_guard_pages) # TODO: Consider only adding guard page hooks to guarded pages
+        #mu.hook_add(UC_HOOK_MEM_FETCH, check_guard_pages) # TODO: Consider only adding guard page hooks to guarded pages for performance
         mu.hook_add(UC_HOOK_CODE, hook_code)
         mu.hook_add(UC_HOOK_INSN, hook_cpuid, None, aux1 = UC_X86_INS_CPUID)
         mu.hook_add(UC_HOOK_INTR, exp.hook_interrupt, user_data=em)

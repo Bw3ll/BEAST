@@ -1876,7 +1876,9 @@ class CustomWinAPIs():
 
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
             regWriteEax(uc,em,retVal)
-            maps.perms.addRegion("kernel32", allocBaseInt, allocSizeInt, protectInt, label="VirtualAlloc", kind="alloc", source="VirtualAlloc")
+
+            maps.perms.addRegion("kernel32", retVal, allocSizeInt, protectInt, label="VirtualAlloc", kind="alloc", source="VirtualAlloc")
+
             logged_calls = ("VirtualAlloc", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
