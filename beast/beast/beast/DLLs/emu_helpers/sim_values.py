@@ -545,6 +545,12 @@ emuSimVals.registerProcessesAndServices([
                         path = r'C:\WINDOWS\system32\svchost.exe -k netsvcs -p'
                     ),
                     Service_Info(
+                        name = 'XboxNetApiSvc',
+                        display = 'Xbox Live Networking Service',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcs -p'
+                    ),
+                    Service_Info(
                         name = 'ClipSVC',
                         display = 'Client License Service (ClipSVC)',
                         type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
@@ -554,7 +560,84 @@ emuSimVals.registerProcessesAndServices([
                         name = 'InstallService',
                         display = 'Microsoft Store Install Service',
                         path = r'C:\WINDOWS\System32\svchost.exe -k netsvcs -p'
-                    )
+                    ),
+                    Service_Info(
+                        name = 'DoSvc',
+                        display = 'Delivery Optimization',
+                        path = r'C:\WINDOWS\System32\svchost.exe -k NetworkService -p'
+                    ),
+                    Service_Info(
+                        name = 'AppXSvc',
+                        display = 'AppX Deployment Service (AppXSVC)',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k wsappx -p'
+                    ),
+                    Service_Info(
+                        name = 'StateRepository',
+                        display = 'State Repository Service',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k appmodel -p'
+                    ),
+                    Service_Info(
+                        name = 'lmhosts',
+                        display = 'TCP/IP NetBIOS Helper',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\System32\svchost.exe -k LocalServiceNetworkRestricted -p',
+                        group = 'TDI'
+                    ),
+                    Service_Info(
+                        name = 'CryptSvc',
+                        display = 'Cryptographic Services',
+                        path = r'C:\WINDOWS\system32\svchost.exe -k NetworkService -p'
+                    ),
+                    Service_Info(
+                        name = 'FDResPub',
+                        display = 'Function Discovery Resource Publication',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k LocalServiceAndNoImpersonation -p',
+                    ),
+                    Service_Info(
+                        name = 'SSDPSRV',
+                        display = 'SSDP Discovery',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k LocalServiceAndNoImpersonation -p'
+                    ),
+                    Service_Info(
+                        name = 'iphlpsvc',
+                        display = 'IP Helper',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\System32\svchost.exe -k NetSvcs -p'
+                    ),
+                    Service_Info(
+                        name = 'CDPSvc',
+                        display = 'Connected Devices Platform Service',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k LocalService -p'
+                    ),
+                    Service_Info(
+                        name = 'TokenBroker',
+                        display = 'Web Account Manager',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcs -p'
+                    ),
+                    Service_Info(
+                        name = 'UsoSvc',
+                        display = 'Update Orchestrator Service',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcs -p'
+                    ),
+                    Service_Info(
+                        name = 'wlidsvc',
+                        display = 'Microsoft Account Sign-in Assistant',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcs -p'
+                    ),
+                    Service_Info(
+                        name = 'wscsvc',
+                        display = 'Security Center',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\System32\svchost.exe -k LocalServiceNetworkRestricted -p'
+                    ),
                 ]
             )
         ]
