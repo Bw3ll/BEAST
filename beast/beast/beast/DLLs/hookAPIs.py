@@ -12503,6 +12503,67 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def WudfIsAnyDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try: 
+            pid = emuSimVals.getCurrentProcessId()
+            process = emuSimVals.getProcessByPid(pid)
+            debugged, debugger = process.getDebugState()
+        except:
+            debugged = False
+            print("Could not find process by ID")
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        if debugged:
+            retVal = 1
+            retValStr = 'True'
+        else:
+            retVal = 0
+            retValStr = 'False'
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("WudfIsAnyDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def WudfIsUserDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try: 
+            pid = emuSimVals.getCurrentProcessId()
+            process = emuSimVals.getProcessByPid(pid)
+            debugged, debugger = process.getDebugState()
+        except:
+            debugged = False
+            print("Could not find process by ID")
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        if debugged:
+            retVal = 1
+            retValStr = 'True'
+        else:
+            retVal = 0
+            retValStr = 'False'
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("WudfIsUserDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def WudfIsKernelDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # Going to assume that there is never a kernel debugger present
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        retVal = 0
+        retValStr = 'False'
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("WudfIsKernelDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def CheckRemoteDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'PBOOL']
