@@ -19456,7 +19456,7 @@ def enum_services_ex(uc: Uc, enum_struct: C.Structure, encoding: str, groupName:
             if serviceInfo.state not in ALL_SERVICE_STATES:
                 continue
 
-        if (groupName is not None) and groupName != serviceInfo.group:
+        if (groupName is not None) and (serviceInfo.group is not None) and groupName.lower() != serviceInfo.group.lower():
             continue
 
         serviceSize = C.sizeof(enum_struct) + len(bytes(serviceInfo.name + '\0', encoding, errors='ignore')) + len(bytes(serviceInfo.display + '\0', encoding, errors='ignore'))
