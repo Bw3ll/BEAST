@@ -333,6 +333,8 @@ class emulationSimulationValues:
         'Registers a service in the simulation values and assigns it a unique handle. This is used to keep track of services and their associated information, such as their process, state, and accepted controls.'
 
         # TODO: Consider creating corresponding registry keys
+        # TODO: Note that I should also log the creation of the registry keys for non-default services
+
         newHandle = Handle(HandleType.SC_HANDLE, data = service, name = service.name)
         self.services[newHandle] = service
         return newHandle
@@ -370,8 +372,10 @@ emuSimVals.registerProcessesAndServices([
             Service_Info(
                 name = 'SamSs',
                 display = 'Security Accounts Manager',
+                type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
                 processName = 'lsass.exe',
-                path = 'C:\\Windows\\System32\\lsass.exe'
+                path = 'C:\\Windows\\System32\\lsass.exe',
+                group = 'MS_WindowsLocalValidation'
             ),
             ProcessAncestry(
                 name = 'services.exe',
@@ -395,16 +399,21 @@ emuSimVals.registerProcessesAndServices([
                     Service_Info(
                         name = 'Audiosrv',
                         display = 'Windows Audio',
+                        path = r'C:\WINDOWS\System32\svchost.exe -k LocalServiceNetworkRestricted -p',
                         group = 'AudioGroup',
                     ),
                     Service_Info(
                         name = 'AudioEndpointBuilder',
                         display = 'Windows Audio Endpoint Builder',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\System32\svchost.exe -k LocalSystemNetworkRestricted -p',
                         group = 'AudioGroup',
                     ),
                     Service_Info(
                         name = 'wuauserv',
                         display = 'Windows Update',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcs -p'
                     ),
                     Service_Info(
                         name = 'gupdate',
@@ -415,28 +424,136 @@ emuSimVals.registerProcessesAndServices([
                     Service_Info(
                         name = 'RpcSs',
                         display = 'Remote Procedure Call (RPC)',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k rpcss -p',
                         group = 'COM Infrastructure',
                     ),
                     Service_Info(
                         name = 'WerSvc',
                         display = 'Windows Error Reporting Service',
+                        path = r'C:\WINDOWS\System32\svchost.exe -k WerSvcGroup'
                     ),
                     Service_Info(
                         name = 'LanmanServer',
                         display = 'Server',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcs -p'
                     ),
                     Service_Info(
                         name = 'LanmanWorkstation',
                         display = 'Workstation',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\System32\svchost.exe -k NetworkService -p',
                         group = 'NetworkProvider',
                     ),
                     Service_Info(
                         name = 'BITS',
                         display = 'Background Intelligent Transfer Service',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcs -p'
                     ),
                     Service_Info(
                         name = 'WinRM',
                         display = 'Windows Remote Management (WS-Management)',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\System32\svchost.exe -k NetworkService -p',
+                    ),
+                    Service_Info(
+                        name = 'SensorService',
+                        display = 'Sensor Service',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = "C:\\WINDOWS\\system32\\svchost.exe -k LocalSystemNetworkRestricted -p"
+                    ),
+                    Service_Info(
+                        name = 'DiagTrack',
+                        display = 'Connected User Experiences and Telemetry',
+                        path = 'C:\\WINDOWS\\System32\\svchost.exe -k utcsvc -p'
+                    ),
+                    Service_Info(
+                        name = 'OneSyncSvc',
+                        display = 'Sync Host',
+                        type = ServiceType.SERVICE_USER_SHARE_PROCESS,
+                        path = 'C:\\WINDOWS\\system32\\svchost.exe -k UnistackSvcGroup'
+                    ),
+                    Service_Info(
+                        name = 'WbioSrvc',
+                        display = 'Windows Biometric Service',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k WbioSvcGroup',
+                        group = 'SmartCardGroup'
+                    ),
+                    Service_Info(
+                        name = 'WlanSvc',
+                        display = 'WLAN AutoConfig',
+                        path = r'C:\WINDOWS\system32\svchost.exe -k LocalSystemNetworkRestricted -p',
+                        group = 'TDI'
+                    ),
+                    Service_Info(
+                        name = 'SecurityHealthService',
+                        display = 'Windows Security Service',
+                        path = r'C:\WINDOWS\system32\SecurityHealthService.exe',
+                        processName = 'SecurityHealthService.exe'
+                    ),
+                    Service_Info(
+                        name = 'SysMain',
+                        display = 'SysMain',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k LocalSystemNetworkRestricted -p',
+                        group = 'profsvc_group'
+                    ),
+                    Service_Info(
+                        name = 'defragsvc',
+                        display = 'Optimize drives',
+                        path = r'C:\WINDOWS\system32\svchost.exe -k defragsvc'
+                    ),
+                    Service_Info(
+                        name = 'lfsvc',
+                        display = 'Geolocation Service',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcsRedirectionGuard -p'
+                    ),
+                    Service_Info(
+                        name = 'Themes',
+                        display = 'Themes',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\System32\svchost.exe -k netsvcs -p',
+                        group = 'ProfSvc_Group'
+                    ),
+                    Service_Info(
+                        name = 'bthserv',
+                        display = 'Bluetooth Support Service',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k LocalService -p'
+                    ),
+                    Service_Info(
+                        name = 'dot3svc',
+                        display = 'Wired AutoConfig',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k LocalSystemNetworkRestricted -p',
+                        group = 'TDI',
+                    ),
+                    Service_Info(
+                        name = 'XblAuthManager',
+                        display = 'Xbox Live Auth Manager',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcsRedirectionGuard -p',
+                    ),
+                    Service_Info(
+                        name = 'XblGameSave',
+                        display = 'Xbox Live Game Save',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\system32\svchost.exe -k netsvcs -p'
+                    ),
+                    Service_Info(
+                        name = 'ClipSVC',
+                        display = 'Client License Service (ClipSVC)',
+                        type = ServiceType.SERVICE_WIN32_SHARE_PROCESS,
+                        path = r'C:\WINDOWS\System32\svchost.exe -k wsappx -p'
+                    ),
+                    Service_Info(
+                        name = 'InstallService',
+                        display = 'Microsoft Store Install Service',
+                        path = r'C:\WINDOWS\System32\svchost.exe -k netsvcs -p'
                     )
                 ]
             )
@@ -447,6 +564,19 @@ emuSimVals.registerProcessesAndServices([
         path='C:\\Windows\\explorer.exe',
         processID = 2688,
         parentProcessID = None # Required to make it assign an parentPID using getNextPID
+    ),
+    ProcessAncestry(
+        name = 'System',
+        path = r'C:\Windows\system32\ntoskrnl.exe',
+        processID = 4,
+        parentProcessID = 0,
+        children = [
+            Process_Info(
+                name = 'smss.exe',
+                path = r'C:\Windows\System32\smss.exe',
+                parentProcessID = None
+            )
+        ]
     )
 ])
 
