@@ -12028,7 +12028,8 @@ class CustomWinAPIs():
             # Expand Possibly Make Function Similary to Load Library Research First
 
             name = read_string(uc, pVals[0])
-
+            if name =="[NULL]":
+                name=maps.peName
             retVal = resolveModuleHandleFromMaps(uc, em, name)
             if retVal==0xbad:
                 succeed=loadModulePE(name,uc,em)
@@ -12054,10 +12055,12 @@ class CustomWinAPIs():
         pTypes = ['LPCWSTR']
         pNames = ['lpModuleName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        # print ("GetModuleHandleW", pVals[0])
         # Expand Possibly Make Function Similary to Load Library Research First
         name = read_unicode(uc, pVals[0])
-       
+        # print ("GetModuleHandleW", name)
+        if name =="[NULL]":
+            name=maps.peName
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         if retVal==0xbad:
             succeed=loadModulePE(name,uc,em)
@@ -12082,7 +12085,8 @@ class CustomWinAPIs():
         # print ("pVals", pVals)
         name = read_unicode(uc, pVals[1])
         # print ("name",name)
-
+        if name =="[NULL]":
+            name=maps.peName
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         if retVal==0xbad:
             succeed=loadModulePE(name,uc,em)
@@ -12115,7 +12119,8 @@ class CustomWinAPIs():
         #print ("name",name)
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         #print ("GetModuleHandleW retVal", hex(retVal))
-        
+        if name =="[NULL]":
+            name=maps.peName
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         if retVal==0xbad:
             succeed=loadModulePE(name,uc,em)
@@ -13594,22 +13599,59 @@ class CustomWinAPIs():
         logged_calls= ("EnumProcessModulesEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
     def IsProcessorFeaturePresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['DWORD'] 
-        pNames = ['ProcessorFeature'] 
+        pTypes = ['DWORD']
+        pNames = ['ProcessorFeature']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        ProcessorFeature_ReverseLookUp = {25: 'PF_ARM_64BIT_LOADSTORE_ATOMIC', 24: 'PF_ARM_DIVIDE_INSTRUCTION_AVAILABLE', 26: 'PF_ARM_EXTERNAL_CACHE_AVAILABLE', 27: 'PF_ARM_FMAC_INSTRUCTIONS_AVAILABLE', 18: 'PF_ARM_VFP_32_REGISTERS_AVAILABLE', 7: 'PF_3DNOW_INSTRUCTIONS_AVAILABLE', 16: 'PF_CHANNELS_ENABLED', 2:
- 'PF_COMPARE_EXCHANGE_DOUBLE', 14: 'PF_COMPARE_EXCHANGE128', 15: 'PF_COMPARE64_EXCHANGE128', 23: 'PF_FASTFAIL_AVAILABLE', 1: 'PF_FLOATING_POINT_EMULATED', 0: 'PF_FLOATING_POINT_PRECISION_ERRATA', 3: 'PF_MMX_INSTRUCTIONS_AVAILABLE', 12: 'PF_NX_ENABLED', 9: 'PF_PAE_ENABLED', 8: 'PF_RDTSC_INSTRUCTION_AVAILABLE', 22: 'PF_RDWRFSGSBASE_AVAILABLE', 20: 'PF_SECOND_LEVEL_ADDRESS_TRANSLATION', 13: 'PF_SSE3_INSTRUCTIONS_AVAILABLE', 21: 'PF_VIRT_FIRMWARE_ENABLED', 6: 'PF_XMMI_INSTRUCTIONS_AVAILABLE', 10: 'PF_XMMI64_INSTRUCTIONS_AVAILABLE', 17: 'PF_XSAVE_ENABLED', 29: 'PF_ARM_V8_INSTRUCTIONS_AVAILABLE', 30: 'PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE', 31: 'PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE', 34: 'PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE'}
+        featureInt = int(pVals[0])
+
+        ProcessorFeature_ReverseLookUp = {
+            25: 'PF_ARM_64BIT_LOADSTORE_ATOMIC',
+            24: 'PF_ARM_DIVIDE_INSTRUCTION_AVAILABLE',
+            26: 'PF_ARM_EXTERNAL_CACHE_AVAILABLE',
+            27: 'PF_ARM_FMAC_INSTRUCTIONS_AVAILABLE',
+            18: 'PF_ARM_VFP_32_REGISTERS_AVAILABLE',
+            7: 'PF_3DNOW_INSTRUCTIONS_AVAILABLE',
+            16: 'PF_CHANNELS_ENABLED',
+            2: 'PF_COMPARE_EXCHANGE_DOUBLE',
+            14: 'PF_COMPARE_EXCHANGE128',
+            15: 'PF_COMPARE64_EXCHANGE128',
+            23: 'PF_FASTFAIL_AVAILABLE',
+            1: 'PF_FLOATING_POINT_EMULATED',
+            0: 'PF_FLOATING_POINT_PRECISION_ERRATA',
+            3: 'PF_MMX_INSTRUCTIONS_AVAILABLE',
+            12: 'PF_NX_ENABLED',
+            9: 'PF_PAE_ENABLED',
+            8: 'PF_RDTSC_INSTRUCTION_AVAILABLE',
+            22: 'PF_RDWRFSGSBASE_AVAILABLE',
+            20: 'PF_SECOND_LEVEL_ADDRESS_TRANSLATION',
+            13: 'PF_SSE3_INSTRUCTIONS_AVAILABLE',
+            21: 'PF_VIRT_FIRMWARE_ENABLED',
+            6: 'PF_XMMI_INSTRUCTIONS_AVAILABLE',
+            10: 'PF_XMMI64_INSTRUCTIONS_AVAILABLE',
+            17: 'PF_XSAVE_ENABLED',
+            29: 'PF_ARM_V8_INSTRUCTIONS_AVAILABLE',
+            30: 'PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE',
+            31: 'PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE',
+            34: 'PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE'
+        }
 
         pVals[0] = getLookUpVal(pVals[0], ProcessorFeature_ReverseLookUp)
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-        
-        retVal = 0x1
-        retValStr = "SUPPORTED"
-        regWriteEax(uc,em,retVal)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
 
-        logged_calls= ("IsProcessorFeaturePresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        # do NOT claim every feature is present
+        if featureInt == 23:   # PF_FASTFAIL_AVAILABLE
+            retVal = 0
+            retValStr = "NOT_SUPPORTED"
+        else:
+            retVal = 1
+            retValStr = "SUPPORTED"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("IsProcessorFeaturePresent", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetFileAttributesW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -17418,6 +17460,7 @@ class CustomWinAPIs():
     # Place Others Above Nt Section
 
 
+
 class CustomWinSysCalls():
 
     def winApiToSyscall(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, syscall: Callable[[Uc,int,int,int,EMU],list]):
@@ -18973,6 +19016,7 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
 
 
 def loadModulePE(name,mu,em):
+    print ("loadModulePE")
     try:
         # import modules as m1
         from ..modules import beastLoadDll
@@ -18982,7 +19026,8 @@ def loadModulePE(name,mu,em):
         addSingleImgToEmulation(name+".dll",mu)
         # print ("module loaded")
         return True
-    except:
+    except Exception as e:
+        print (e, traceback.format_exc())
         return False
 
 # def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
@@ -18999,13 +19044,14 @@ def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
 
 def stackCleanup(uc: Uc, em: EMU, esp: int, numParams: int):
     if em.arch == 32:
-        bytes = numParams * 4
+        numBytes = numParams * 4
     else:
-        bytes = numParams * 8
-        bytes -= 32
-        if bytes < 0:
-            bytes = 0
-    return bytes
+        numBytes=0
+        # numBytes = numParams * 8
+        # numBytes -= 32
+        # if numBytes < 0:
+        #     numBytes = 0
+    return numBytes
     # uc.reg_write(UC_X86_REG_ESP, esp + bytes)
 
 def findStringsParms(uc: Uc, pTypes: 'list[str]', pVals: 'list', skip: 'list[int]'):

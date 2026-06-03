@@ -64,7 +64,12 @@ _NOISY_SYNC_APIS = {
 }
 noisyCounts = {}
 noisyLimit=5
-
+lastAddress=0
+restartAddress=0
+restartCount=0
+fRaw=sharDeobf()
+vars = Variables()
+em = vars.emu
 
 
 class EMU():        #### see EMU note below  
@@ -89,6 +94,16 @@ class EMU():        #### see EMU note below
 
 
 # genPeInfo=generalPeInfo()
+
+class restartCoverage():
+    def __init__(self, uc, restartAddress,lastAddress,UcError, otherError,covObj):
+        self.lastAddress=lastAddress
+        self.restartAddress=restartAddress
+        self.uc=uc 
+        self.UcError=UcError
+        self.otherError=otherError
+        self.covObj=covObj
+
 class Coverage():
     def __init__(self, uc, address):
         # print (cya+"creating Coverage object - coverage number " + res2, coverage_num)
@@ -101,6 +116,9 @@ class Coverage():
         self.ebpStack=b''
         self.inProgress = False
         self.coverage_num=coverage_num
+        self.createdFrom = 0
+        self.createdWhy = ""
+        self.createdMnemonic = ""
 
         # Save registers into dict
         for reg, val in self.regs.items():
@@ -168,6 +186,7 @@ class Coverage():
         #         stack_bytes_len = STACK_ADDR - rsp
         #     self.stack = bytes(uc.mem_read(rsp, stack_bytes_len))
         coverageAdds.add(address)
+        coverageLiveAdds.add(address)
 
     def dump_saved_info(self, uc):
         # Dump registers
@@ -214,26 +233,45 @@ class Coverage():
             print(f"{reg}: {hex(val)}")
         print(f"Stack = {binaryToStr(self.stack)}")
 
-    def delete(self, index):
-        if em.showCCDebugInfo:
-            print (yel+"\t[*] Deleting code coverage object:" + res2, coverage_objects[index].coverage_num, gre+ "   Address:", whi+hex(coverage_objects[index].address))
-        # os.remove(self.mem_file) # old Jacob way - not needed any longer - we use one memory file now
-        if verbose:
-                # outFile.write("\nDeleting code coverage object - index value: "  +str(coverage_objects[index].coverage_num) + "   Address:" +hex(coverage_objects[index].address) +"\n")
-                pass
 
+    def delete(self, index):
+        global deletedCoverageAdds
+
+        if em.showCCDebugInfo:
+            print(yel+"\t[*] Deleting code coverage object:" + res2, coverage_objects[index].coverage_num, gre+ "   Address:", whi+hex(coverage_objects[index].address))
+        if verbose:
+            outFile.write("\nDeleting code coverage object - index value: "  +str(coverage_objects[index].coverage_num) + "   Address:" +hex(coverage_objects[index].address) +"\n")
+
+        deletedCoverageAdds.add(coverage_objects[index].address)
+        coverageLiveAdds.discard(coverage_objects[index].address)
         del coverage_objects[index]
+
+    
+
+
     def giveAddress(self,address):
         print (cya+"Coverage - adding address", hex(address), "num"+res2, self.coverage_num)
         self.address=address
         coverageAdds.add(address)
         
+def printRestartedCovObjErrors():
+    restartErrorFile = open(os.path.join(os.path.dirname(__file__), 'restartUnicornErrors.txt'), 'w')
 
+    for lastAddress in restartCovObjects:
+        obj=restartCovObjects[lastAddress]
+        out= "Restarting address:\t"+hex(obj.restartAddress)+"\tLast address:"+hex(obj.lastAddress)+"\n"
+        out+="UcError:\t"+str(obj.UcError)+"\n"
+        out+= disasmToText(obj.uc, obj.restartAddress, end_va=obj.lastAddress,  em=em)
+        out+"\n***********************************************************************************\n\n\n"
+        # restartCovObjects[restartAddress]=restartCoverage(mu,restartAddress,lastAddress, e, None, curCoverageObject)    # def __init__(self, restartAddress,lastAddress,UcError, otherError,covObj):
+        restartErrorFile.write(out)
+    restartErrorFile.close()
 # artifacts = []
 # net_artifacts = []
 # file_artifacts = []
 # exec_artifacts = []
 coverage_objects = []
+restartCovObjects = {}
 covObjs =  {}
 programCounter = 0
 verbose = True
@@ -270,6 +308,8 @@ traversedAddsDict = {}
 traversedAddsTotalSize = 0 
 
 coverageAdds = set()
+coverageLiveAdds=set()
+deletedCoverageAdds=set()
 skipForCoverage=set()
 coverage_num = 1
 loadModsFromFile = True
@@ -356,7 +396,7 @@ def coverage_branch(uc):
         uc.reg_write(UC_X86_REG_EIP, coverage_objects[0].address)
         coverage_objects[0].delete(0)
     else:
-        print (red,"uc.emu_stop() 4",res) 
+        # print (red,"uc.emu_stop() 4",res) 
         uc.emu_stop()
 
 def calculateAddressesSkipCCC():
@@ -461,52 +501,207 @@ def breakLoop(uc, jmpFlag, jmpType, op_str, addr, size, jumpAddr=-1, maxBkLim=No
     except Exception as e:
         print (e, traceback.format_exc())
 
+def catchThunk(uc, address, ret, size, thunkAddress, thunkName, em,valInstruction=None):
+    global outFile
+    global cleanBytes
+    cleanBytes=0
 
-def breakLoopOld(uc, jmpFlag, jmpType, op_str, addr, size):
-    eflags = uc.reg_read(UC_X86_REG_EFLAGS)
-    # print ("eflags", eflags)
-    jmpLoc=0
-    # print ("breakLoop", hex(addr), op_str)
-    if boolFollowJump(jmpFlag, jmpType, eflags):
-        if "0x12" in op_str:
-            try:
-                jmpLoc=int(op_str,16)
-            except:
-                jmpLoc=int(op_str)
+    ret += size
 
+    # If the original instruction was a CALL, synthesize the return like WinAPI hooks do
+    if valInstruction and "call" in valInstruction:
+        push(uc, em.arch, ret)
+
+
+    eip = uc.reg_read(UC_X86_REG_EIP)
+    esp = uc.reg_read(UC_X86_REG_ESP)
+
+    print("catchThunk", whi, hex(address), blu, thunkName, yel, hex(int(thunkAddress)), res)
+    # catchOtherRuntimeThunks(jumpAddr,address)
+    try:
+        outFile.write("\n\t^*^*^*^*  CALL TO RUNTIME THUNK:\t" + thunkName + "\t" + hex(int(thunkAddress)))
+    except:
+        pass
+
+    handled = False
+
+    try:
+        thunkName = thunkName.replace("__", "")  
+        handled, cleanBytes = getattr(SpecialThunk, thunkName)(uc, eip, esp, address, em, valInstruction,size)
+    # def __guard_dispatch_icall_fptr(self, uc: Uc, eip: int, esp:int, callAddr: int, em: EMU):
+
+        if not handled:
+            regWriteIP(uc, em, EXTRA_ADDR)
+
+    except Exception as e:
+        print (e, traceback.format_exc())
+        print ("opps")
+    # Generic no-op: do not execute the thunk, just return to caller
+    # print ("EXTRA_ADDR", hex(EXTRA_ADDR))
+    # if em.arch == 64:
+    #     uc.reg_write(UC_X86_REG_RIP, EXTRA_ADDR)
+    # else:
+    #     uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
+
+    return ret
+
+class CustomThunks():
+    def _return_only(self, uc: Uc, em: EMU):
+        global cleanBytes
+        global extraAddrDoCleanup
+
+        cleanBytes = 0
+        extraAddrDoCleanup = False
+        regWriteIP(uc, em, EXTRA_ADDR)
+        return True, 0
+
+    def _write_ret_ptr(self, uc: Uc, em: EMU, val: int):
+        if em.arch == 64:
+            uc.reg_write(UC_X86_REG_RAX, int(val))
         else:
-            if "0x" in op_str:
-                jmpLoc = addr + signedNegHexTo(op_str)
-                print ("jmpLoc", hex(jmpLoc))
+            uc.reg_write(UC_X86_REG_EAX, int(val))
+    def guard_dispatch_icall_fptr(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        global stopProcess
+
+        if em.arch == 64:
+            target = uc.reg_read(UC_X86_REG_RAX)
+        else:
+            target = uc.reg_read(UC_X86_REG_EAX)
+
+        if target == 0:
+            print("CFG dispatch target is 0")
+            stopProcess = True
+            return True, 0
+
+        # WinAPI target -> keep current hook path
+        if (int(target) & ~0xFFFF) in maps.hookPages:
+            print("\t", "target", hex(target), hex(MOD_LOW), hex(MOD_HIGH))
+            ret = callAddr
+            ret = catch_windows_api(uc, callAddr, ret, size, target, valInstruction, False)
+            return True, 0
+
+        # Internal/mapped target -> actually dispatch to it
+        if maps.containsAddr(int(target)):
+            print("\tCFG dispatch -> internal target", hex(int(target)))
+            regWriteIP(uc, em, int(target))
+            return True, 0
+
+        # Unknown target -> fail hard for now
+        print("CFG dispatch target not mapped:", hex(int(target)))
+        stopProcess = True
+        return True, 0
+    def guard_check_icall_fptr(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        global cleanBytes
+        global extraAddrDoCleanup
+
+        cleanBytes = 0
+        extraAddrDoCleanup = False
+
+        regWriteIP(uc, em, EXTRA_ADDR)
+        return True, 0
+
+    def guard_xfg_check_icall_fptr(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        regWriteIP(uc, em, EXTRA_ADDR)
+        return True, 0
+
+    def guard_xfg_dispatch_icall_fptr(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        return handleGuardDispatchLike(uc, callAddr, size, em, valInstruction)
+
+    def guard_xfg_table_dispatch_icall_fptr(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        return handleGuardDispatchLike(uc, callAddr, size, em, valInstruction)
+
+    def GuardRFFailureRoutine(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        print("GuardRFFailureRoutine hit")
+        return self._return_only(uc, em)
+
+    def GuardRFFailureRoutineFunctionPointer(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        print("GuardRFFailureRoutineFunctionPointer hit")
+        return self._return_only(uc, em)
+
+    def GuardRFVerifyStackPointerFunctionPointer(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        print("GuardRFVerifyStackPointerFunctionPointer hit")
+        return self._return_only(uc, em)
+
+    def GuardMemcpyFunctionPointer(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        try:
+            if em.arch == 64:
+                dst   = uc.reg_read(UC_X86_REG_RCX)
+                src   = uc.reg_read(UC_X86_REG_RDX)
+                count = uc.reg_read(UC_X86_REG_R8)
             else:
-                try:
-                    jmpLoc = addr + int(op_str)
-                except:
-                    jmpLoc = addr + int(op_str,16)
+                dst   = unpack("<I", uc.mem_read(esp + 4, 4))[0]
+                src   = unpack("<I", uc.mem_read(esp + 8, 4))[0]
+                count = unpack("<I", uc.mem_read(esp + 12, 4))[0]
 
-        uc.reg_write(UC_X86_REG_EIP, jmpLoc)
-        # print (yel+"writes1"+res2 + " to "  + gre + hex(jmpLoc) + res2)
+            if int(dst) != 0 and int(src) != 0 and int(count) > 0:
+                buf = uc.mem_read(int(src), int(count))
+                uc.mem_write(int(dst), bytes(buf))
+
+            self._write_ret_ptr(uc, em, int(dst))
+        except Exception as e:
+            print("GuardMemcpyFunctionPointer failed:", e)
+
+        regWriteIP(uc, em, EXTRA_ADDR)
+        return True, 0
+
+def handleGuardDispatchLike(uc, callAddr, size, em, valInstruction):
+    global stopProcess
+
+    if em.arch == 64:
+        target = uc.reg_read(UC_X86_REG_RAX)
     else:
-        uc.reg_write(UC_X86_REG_EIP, addr + size)
-        jmpLoc= addr + size
-        # print (red+"writes2"+res2 + " to "  + gre + hex(jmpLoc) + res2)
-        
+        target = uc.reg_read(UC_X86_REG_EAX)
 
-    print (cya+"\t[*] " + res2 +  "Breaking out of a loop at " + gre +  hex(addr) + res2 + " - going to " + red + hex(jmpLoc) + res2 +  ".")
-    if verbose:
-        outFile.write("***** Breaking out of a loop at " + hex(addr) + " - going to " + hex(jmpLoc) + ".\n")
+    if target == 0:
+        print("guard dispatch target is 0")
+        stopProcess = True
+        return True, 0
 
-def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None):
+    # WinAPI target
+    if (int(target) & ~0xFFFF) in maps.hookPages:
+        print("\t", "target", hex(target), hex(MOD_LOW), hex(MOD_HIGH))
+        ret = callAddr
+        ret = catch_windows_api(uc, callAddr, ret, size, target, valInstruction, False)
+        return True, 0
+
+    # Internal mapped target
+    if maps.containsAddr(int(target)):
+        print("\tguard dispatch -> internal target", hex(int(target)))
+        regWriteIP(uc, em, int(target))
+        return True, 0
+
+    print("guard dispatch target not mapped:", hex(int(target)))
+    stopProcess = True
+    return True, 0
+
+SpecialThunk = CustomThunks()
+
+def regWriteIP(uc, em,val):
+    if em.arch==64:        
+        uc.reg_write(UC_X86_REG_RIP, val)
+
+    else:
+        uc.reg_write(UC_X86_REG_EIP, val)
+
+
+def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPushReturn=True):
     global outFile
     # print ("catch_windows_api", hex(ret), size)
     global stopProcess
     global cleanBytes
+    global extraAddrDoCleanup
     # print ("catch_windows_api")
 
     # print ("catch_windows_api funcAddress", funcAddress, "Ret", hex(ret), "size", size)
 
+
+    isCall = bool(valInstruction and "call" in valInstruction)
+    isJmp  = bool(valInstruction and "jmp" in valInstruction)
+
     ret += size
-    if "call" in valInstruction:
+    # if "call" in valInstruction:
+    if bPushReturn and isCall:
+
         push(uc, em.arch, ret)
     eip = uc.reg_read(UC_X86_REG_EIP)
     esp = uc.reg_read(UC_X86_REG_ESP)
@@ -579,8 +774,14 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None):
         stopProcess = True
         print ("Stop: exitAPI, catch_windows_api")
 
-    uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
+    if isJmp:
+        cleanBytes = 0
+        extraAddrDoCleanup = False
+    else:
+        extraAddrDoCleanup = (cleanBytes > 0)
 
+    # uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
+    regWriteIP(uc,em, EXTRA_ADDR)
     return ret
 
 
@@ -674,6 +875,33 @@ def hook_mem_access(uc, access, address, size, value, user_data):
         if address < MOD_LOW or address > MOD_HIGH  and (address < STACK_ADDR-0x5000  or address > STACK_ADDR +0x5000 ) and address != ENTRY_ADDR and address != EXTRA_ADDR:
             bReadListTuple.append((hex(address),size))
 
+def dumpRsp(uc):
+    rsp = uc.reg_read(UC_X86_REG_RSP)
+    try:
+        data = uc.mem_read(rsp, 8)   # 8 bytes for x64
+        val = int.from_bytes(data, "little")
+        print("\tRSP: 0x%016X -> 0x%016X" % (rsp, val))
+    except Exception as e:
+        print("Failed to read at 0x%016X" % rsp)
+
+def dumpRspWindow(uc):
+    rsp = uc.reg_read(UC_X86_REG_RSP)
+
+    for i in range(-3, 4):
+        addr = rsp + (i * 8)
+        try:
+            data = uc.mem_read(addr, 8)
+            val = int.from_bytes(data, "little")
+
+            if addr == rsp:
+                print("\tRSP: 0x%016X -> 0x%016X" % (addr, val))
+            else:
+                print("\t     0x%016X -> 0x%016X" % (addr, val))
+        except Exception:
+            if addr == rsp:
+                print("\tRSP: 0x%016X -> <read failed>" % addr)
+            else:
+                print("\t     0x%016X -> <read failed>" % addr)
 showInstructions=False
 
 def resetStackCleanup():
@@ -693,7 +921,11 @@ def hook_code(uc, address, size, user_data):
     global traversedAdds
     global traversedAddsDict
     global traversedAddsTotalSize
-
+    global lastAddress
+    global restartAddress
+    global restartCount
+    global coverageAdds
+    global deletedCoverageAdds
     global coverage_objects
     global em
     global bad_instruct_count
@@ -701,6 +933,11 @@ def hook_code(uc, address, size, user_data):
     global finalAddress
     global showInstructions
     global n2
+    global ourAutomaticEnd
+    # print ("hook_code stopProcessCC", stopProcessCC, hex(address))
+    if address==ourAutomaticEnd:
+         stopProcess=True
+         print ("special end", hex(address))
 
     debug=True
     debug=False
@@ -735,8 +972,8 @@ def hook_code(uc, address, size, user_data):
         return
 
     check_guard_pages(uc, address, size, user_data)
-
-    # showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
+    lastAddress=address
+    showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
     advancedShowInstructions=False
     # advancedShowInstructions=True
@@ -755,7 +992,7 @@ def hook_code(uc, address, size, user_data):
     funcName = ""
 
     if cleanStackFlag == True:
-        cleanStack(uc, cleanBytes,debug)
+        cleanStack(uc, em, cleanBytes,debug)
         cleanStackFlag = False
 
     addressF = address
@@ -766,8 +1003,9 @@ def hook_code(uc, address, size, user_data):
         print (red,"uc.emu_stop() 1",res, hex(address), blu, "stopProcess", res, stopProcess, cya,"stopProcessCC",res, stopProcessCC) 
         if em.showCCDebugInfo:
             print (red+"\t[!] Forced stop"+res)
+        return
 
-    em.maxCounter=1200000
+    # em.maxCounter=400000
     programCounter += 1
     em.programCounter+=1
     #Alex Wood working on this
@@ -776,6 +1014,7 @@ def hook_code(uc, address, size, user_data):
         print(red + "\t[*] " +res2+" Exiting emulation because max counter of "  +gre +  str(em.maxCounter) + res2 + " reached.\n")
         print (red,"uc.emu_stop() 2",res) 
         uc.emu_stop()
+        return
 
     instructLine = ""
     timelessStack= ""
@@ -841,11 +1080,19 @@ def hook_code(uc, address, size, user_data):
         print(f"\t[RDPMC] TSC={tsc}")
 
     if 1==1: # temp comment out:
-        pass
-        # print ("address here", hex(address),address)
-        # fRaw.addBytes(shells, address-peDict[n2].emBase, size)
-        # finalOut = uc.mem_read(address, codeLen)
-        # fRaw.giveEnd(finalOut)
+        mainStart = int(peDict[n2].emBase) + int(peDict[n2].VirtualAdd)
+        mainEnd = mainStart + int(codeLen)
+
+        # Only record bytes into fRaw when we are actually inside the main code blob
+        if mainStart <= int(address) < mainEnd:
+            fRaw.addBytes(shells, address - mainStart, size)
+
+        # Always snapshot from the fixed main code start, not from the current instruction
+        try:
+            finalOut = uc.mem_read(mainStart, codeLen)
+            fRaw.giveEnd(finalOut)
+        except Exception:
+            pass
 
     if shells == b'\x00\x00':
         bad_instruct_count += 1
@@ -853,6 +1100,7 @@ def hook_code(uc, address, size, user_data):
             bad_instruct = True
 
     valInstruction=""
+    insn=None
     for i in cs.disasm(shells, address):
         valInstruction = i.mnemonic + " " + i.op_str  # + " " + shells.hex()
         instructLine += valInstruction + '\n'
@@ -868,6 +1116,7 @@ def hook_code(uc, address, size, user_data):
         if t == 0:
             mnemonic = i.mnemonic
             op_str = i.op_str
+            insn=i
             # print ("mnemonic op_str", mnemonic, op_str)
             break
         t += 1
@@ -876,7 +1125,7 @@ def hook_code(uc, address, size, user_data):
     # if em.beginCoverage == True and em.codeCoverage == True:
     #     coverage_branch(uc, address, mnemonic, bad_instruct)
 
-    jumpAddr = controlFlow(uc, mnemonic, op_str)
+    jumpAddr = controlFlow(uc, em,mnemonic, op_str, insn.address, insn.size)
 
     #THIS WILL NEED TO BE CHANGED LATER FOR PE FILES
     if (jumpAddr < CODE_ADDR or jumpAddr > MOD_HIGH) and jumpAddr != -1:
@@ -888,6 +1137,7 @@ def hook_code(uc, address, size, user_data):
                 print (red,"uc.emu_stop() 3",res) 
                 print ("jumpAddr", jumpAddr, "rangeLow", rangeLow, "rangeHigh", rangeHigh)
                 uc.emu_stop()
+                return
 
     # If jmp instruction, increment jmp counter to track for infinite loop and track in code coverage
     jmpFlag = getJmpFlag(mnemonic)
@@ -934,54 +1184,88 @@ def hook_code(uc, address, size, user_data):
             #     if address in jmpInstructs:
             #         jmpInstructs[address] = 0
         ###Code Coverage stuff
+        em.includeJmpInCC=False  #todo delete this
+
         if address not in traversedAdds and em.codeCoverage == True:
-            # cvg = Coverage(uc, address)
-            # coverage_num += 1
-            # coverage_objects.append(cvg)
-            eflags = uc.reg_read(UC_X86_REG_EFLAGS)
-            # cvg.giveAddress(jumpAddr)
-            # cvg.giveAddress(address + size)
+            if jmpFlag != "":
+                eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+                if boolFollowJump(jmpFlag, mnemonic, eflags, uc):
+                    if jumpAddr != -1 and jumpAddr not in coverageAdds and jumpAddr not in traversedAdds:
+                        cvg1 = Coverage(uc, jumpAddr)
+                        cvg1.createdFrom = address
+                        cvg1.createdWhy = "jump-target"
+                        cvg1.createdMnemonic = mnemonic
+                        coverage_num += 1
+                        coverage_objects.append(cvg1)
+                        if em.showCCDebugInfo:
+                            print(cya + "\t[*] " + cya + "Creating code coverage object:" + res2, cvg1.coverage_num, gre + "   Address:" + res2, hex(jumpAddr))
+                else:
+                    if address + size not in coverageAdds and address + size not in traversedAdds:
+                        cvg2 = Coverage(uc, address + size)
+                        cvg2.createdFrom = address
+                        cvg2.createdWhy = "fallthrough"
+                        cvg2.createdMnemonic = mnemonic
+                        coverage_num += 1
+                        coverage_objects.append(cvg2)
+                        if em.showCCDebugInfo:
+                            print(cya + "\t[*] " + cya + "Creating code coverage object:" + res2, cvg2.coverage_num, gre + "   Address:" + res2, hex(address + size))
+        # if address not in traversedAdds and em.codeCoverage == True:
+        #     # cvg = Coverage(uc, address)
+        #     # coverage_num += 1
+        #     # coverage_objects.append(cvg)
+        #     eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+        #     # cvg.giveAddress(jumpAddr)
+        #     # cvg.giveAddress(address + size)
 
-            # if boolFollowJump(jmpFlag, mnemonic, eflags):
-            #     print ("boolFollowJump true - adding:", hex(jumpAddr))
-            #     cvg.giveAddress(jumpAddr)
-            # else:
-            #     cvg.giveAddress(address + size)
-            #     print ("boolFollowJump false - adding:", hex(address + size))
+        #     # if boolFollowJump(jmpFlag, mnemonic, eflags):
+        #     #     print ("boolFollowJump true - adding:", hex(jumpAddr))
+        #     #     cvg.giveAddress(jumpAddr)
+        #     # else:
+        #     #     cvg.giveAddress(address + size)
+        #     #     print ("boolFollowJump false - adding:", hex(address + size))
 
-            if jumpAddr not in coverageAdds:
-                cvg1 = Coverage(uc, jumpAddr)
-                coverage_num += 1
-                coverage_objects.append(cvg1)
-                if em.showCCDebugInfo:
-                    print (cya+"\t[*] "+cya+ "Creating code coverage object:" +res2, cvg1.coverage_num, gre+"   Address:"+res2, hex(jumpAddr))
-            if address + size not in coverageAdds:
-                cvg2 = Coverage(uc, address + size)
-                coverage_num += 1
-                coverage_objects.append(cvg2)
-                if em.showCCDebugInfo:
-                    print (cya+"\t[*] "+cya+ "Creating code coverage object:" +res2, cvg2.coverage_num, gre+"   Address:"+res2, hex(address + size), )
-    elif "call" in mnemonic and em.includeCallInCC and em.codeCoverage:    # we are adding CALL as well.
-        if address + size not in coverageAdds and address + size not in skipForCoverage:
+        #     if jumpAddr not in coverageAdds:
+        #         cvg1 = Coverage(uc, jumpAddr)
+        #         coverage_num += 1
+        #         coverage_objects.append(cvg1)
+        #         if em.showCCDebugInfo:
+        #             print (cya+"\t[*] "+cya+ "Creating code coverage object:" +res2, cvg1.coverage_num, gre+"   Address:"+res2, hex(jumpAddr))
+        #     if address + size not in coverageAdds:
+        #         cvg2 = Coverage(uc, address + size)
+        #         coverage_num += 1
+        #         coverage_objects.append(cvg2)
+        #         if em.showCCDebugInfo:
+        #             print (cya+"\t[*] "+cya+ "Creating code coverage object:" +res2, cvg2.coverage_num, gre+"   Address:"+res2, hex(address + size), )
+    elif "call" in mnemonic and em.includeCallInCC and em.codeCoverage:
+        if address + size not in coverageAdds and address + size not in skipForCoverage and address + size not in traversedAdds:
             cvg2 = Coverage(uc, address + size)
+            cvg2.createdFrom = address
+            cvg2.createdWhy = "call-return"
+            cvg2.createdMnemonic = mnemonic
             coverage_num += 1
             coverage_objects.append(cvg2)
             if em.showCCDebugInfo:
-                print (yel+"\t[*] "+cya+ "Code Coverage CALL - adding address"+res2, hex(address + size), cya+"- coverage object:"+res2, cvg2.coverage_num)
+                print(yel+"\t[*] "+cya+ "Code Coverage CALL - adding address"+res2, hex(address + size), cya+"- coverage object:"+res2, cvg2.coverage_num)
+
     elif "jmp" in mnemonic and em.codeCoverage and em.includeJmpInCC:    # we are adding CALL as well.
-        if address + size not in coverageAdds and address + size not in skipForCoverage:
-            if address + size == 0x12000005:
-                print ("12..5")
+        if address + size not in coverageAdds and address + size not in skipForCoverage and address + size not in traversedAdds:
+          
             cvg2 = Coverage(uc, address + size)
+            cvg2.createdFrom = address
+            cvg2.createdWhy = "elif jmp"
+            cvg2.createdMnemonic = mnemonic
             coverage_num += 1
             coverage_objects.append(cvg2)
             if em.showCCDebugInfo:
-                print (yel+"\t[*] "+cya+ "Code Coverage JMP - adding address"+res2, hex(address + size), cya+"- coverage object:"+res2, cvg2.coverage_num)
+                print(yel+"\t[*] "+cya+ "Code Coverage JMP - adding address"+res2, hex(address + size), cya+"- coverage object:"+res2, cvg2.coverage_num)
+    
 
     # Track addresses we've already visited
     if em.codeCoverage:
         if em.restartCCInProgress:
-            if address in traversedAdds and address != EXTRA_ADDR:
+            if address in traversedAdds  and address != EXTRA_ADDR:
+            # if address in traversedAdds and address not in em.restartSeen and address != EXTRA_ADDR:
+
                 # print ("\tInstruction already traversed:", valInstruction)
                 if em.showCCDebugInfo:
                     if stopProcessCC:
@@ -1001,11 +1285,17 @@ def hook_code(uc, address, size, user_data):
                     elif em.StopExecutingAfterTraversed:
                         stackFile.write("\n***** Complete code coverage: already traversed " + hex(address) + " - stopping after next instruction.\n")
                 if em.StopExecutingAfterTraversed:
-                    print ("em.StopExecutingAfterTraversed")
+                    tok=""
+                    if restartAddress == lastAddress and (programCounter-restartCount)==0 :
+                        tok="immediate stop"
+                    print (cya,"em.StopExecutingAfterTraversed",res, hex(restartAddress), hex(lastAddress), red,tok, res, "(new) counter: ", hex(programCounter), "total coverage objects:", len(coverage_objects), "num instructions", programCounter-restartCount, "*")
+
                     stopProcessCC = True
         if address not in traversedAdds:
             # print ("before traversedAddsTotalSize\t",traversedAddsTotalSize)
-            
+            if em.restartCCInProgress:
+                em.restartSeen.add(address)
+
             traversedAdds.add(address)
             # print ("traversedAdds",traversedAdds)
             if size < 15:
@@ -1013,51 +1303,62 @@ def hook_code(uc, address, size, user_data):
                 traversedAddsDict[address]=size
 
             # print ("\tafter traversedAddsTotalSize\t",traversedAddsTotalSize)
-        if address in coverageAdds:
+        # if address in coverageAdds and address not in deletedCoverageAdds:
+        if address in coverageLiveAdds:
+            # print ("trying to deleteNEW", hex(address), len(coverage_objects), "counter: ", hex(programCounter))
             for i, obj in enumerate(coverage_objects):
                 if obj.address == address:
                     coverage_objects[i].delete(i)
+                    # print (red,"deleted NEW successfully completed and now breaking",res, hex(address))
+                    break
 
     # Hook usage of Windows API function  - shellcode version
 
 
-    if showInstructions:
+    if showInstructions: # and False and True:
         if jumpAddr!=-1:
             print (yel, hex(address), red, valInstruction, res, cya, "jumpAddr:", hex(jumpAddr),res)
+            # dumpRsp(uc)
+            # dumpRspWindow(uc)
         else:
             print (yel, hex(address), red, valInstruction, res)
+            # dumpRsp(uc)
+            # dumpRspWindow(uc)
 
-
-    if jumpAddr > MOD_LOW and jumpAddr < MOD_HIGH:
-        funcAddress = hex(jumpAddr)
-        ret = catch_windows_api(uc, address, ret, size, int(funcAddress,16))
-
-    # 64KB granularity (0x10000) → shift by 16 -- pe file
+           
   
     if (int(jumpAddr) & ~0xFFFF) in maps.hookPages:
         ##### need a more precise look up - this could also inflate bigger values
+        print ("\t",hex(address),"jumpAddr", hex(jumpAddr), hex(MOD_LOW), hex(MOD_HIGH))
+
         aligned = int(jumpAddr) & ~0xFFFF   # 0x6B810000
         # pass either aligned or the exact jumpAddr as an int
         funcAddress = hex(jumpAddr)
 
         ret = catch_windows_api(uc, address, ret, size, int(funcAddress,16), valInstruction)
-
-
-
-
-
-    if jumpAddr > MOD_LOW and jumpAddr < MOD_HIGH:
+    elif jumpAddr > MOD_LOW and jumpAddr < MOD_HIGH:
         funcAddress = hex(jumpAddr)
-        ret = catch_windows_api(uc, address, ret, size, int(funcAddress,16))
+        ret = catch_windows_api(uc, address, ret, size, int(funcAddress,16),valInstruction)
+    
+    elif jumpAddr in runtimeThunkNames:
+        thunkName = runtimeThunkNames[int(jumpAddr)]
+        ret = catchThunk(uc, address, ret, size, int(jumpAddr), thunkName, em,valInstruction)
+    # else:
+    #     print (33333)
+
+
+
 
     # Hook usage of Windows Syscall
     if jumpAddr == 0x5000:
         hook_sysCall(uc, address, size)
 
-    if retEnding(uc, mnemonic) or bad_instruct:
+    if retEnding(uc, mnemonic):
         stopProcess = True
-        print ("Stop: retEnding")
-
+        print ("Stop: retEnding", mnemonic)
+    if bad_instruct:
+        stopProcess = True
+        print ("Stop: bad_instruct")
     # Begin code coverage if the shellcode is finished, and the option is enabled
     # if stopProcess and em.codeCoverage and not em.beginCoverage:
     #     stopProcess = False
@@ -1070,8 +1371,14 @@ def hook_code(uc, address, size, user_data):
 
     # If parameters were used in the function, we need to clean the stack
     if address == EXTRA_ADDR:
-        cleanStackFlag = True
+        global extraAddrDoCleanup
 
+        if extraAddrDoCleanup:
+            cleanStackFlag = True
+        else:
+            cleanStackFlag = False
+
+        extraAddrDoCleanup = False
 CPUID_SIZE = 2 # CPUID is 2 bytes long
 CPU_HYPERVISOR = (1 << 31)
 def hook_cpuid(uc: UcIntel, userdata):
@@ -1194,7 +1501,8 @@ def hook_sysCall(uc, address, size):
         # stopProcess = True
         # print ("Stop: LoadLibraryFailed")
 
-    uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
+    # uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
+    regWriteIP(uc,em, EXTRA_ADDR)
 
 
 
@@ -1215,7 +1523,7 @@ def dumpEsp3(uc,debug=False):
 
 # Most Windows APIs use stdcall, so we need to clean the stack.
 
-def cleanStack(uc, numBytes, debug=False):
+def cleanStackOld(uc, numBytes, debug=False):
     if debug:
         print (gre,"cleanStack", red,numBytes,res)
     if numBytes > 0:
@@ -1230,6 +1538,30 @@ def cleanStack(uc, numBytes, debug=False):
     cleanBytes = 0
 
 
+def cleanStack(uc, em, numBytes, debug=False):
+    oldDebug=debug
+    # debug=True
+    if debug:
+        print(gre, "cleanStack", red, numBytes, res)
+
+    if numBytes > 0:
+        if em.arch == 64:
+            sp = uc.reg_read(UC_X86_REG_RSP)
+            dumpRspWindow(uc)
+            uc.reg_write(UC_X86_REG_RSP, sp + numBytes)
+            if debug:
+                print("\tafter changing sp....")
+            dumpRspWindow(uc)
+        else:
+            sp = uc.reg_read(UC_X86_REG_ESP)
+            dumpEsp3(uc, debug)
+            uc.reg_write(UC_X86_REG_ESP, sp + numBytes)
+            if debug:
+                print("\tafter changing sp....")
+            dumpEsp3(uc, debug)
+    debug=oldDebug
+    global cleanBytes
+    cleanBytes = 0
 # Get the parameters off the stack
 
 
@@ -1697,9 +2029,10 @@ def test_i386(mode, code):
 
     findArtifacts()
     return mu
+ourAutomaticEnd=0
+def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
+    print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
 
-def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
-    print("test_i386PE", hex(ourEntryPoint))
     global artifacts2
     global outFile
     global stackFile
@@ -1723,11 +2056,37 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
         mods = loadDlls(mu, fullPath, PE_path)
         mu.mem_write(CODE_ADDR, code)
         mu.mem_write(EXTRA_ADDR, b'\xC3')
-        mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 600)
-        mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
-        push(mu, em.arch, ENTRY_ADDR)
-        mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90')
-        addImgsToEmulation(peDict, mu)
+
+        # initialize stack
+        stackTop = STACK_ADDR - 0x600
+        # stackTopEBP = STACK_ADDR
+
+        if mode == UC_MODE_32:
+            mu.reg_write(UC_X86_REG_ESP, stackTop)
+            mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
+        elif mode == UC_MODE_64:
+            stackTop &= ~0xF
+            stackTop -= 0x20    # shadow space
+            # stackTopEBP &= ~0xF
+            # stackTopEBP -= 0x20    # shadow space
+            mu.reg_write(UC_X86_REG_RSP, stackTop)
+            mu.reg_write(UC_X86_REG_RBP, STACK_ADDR)
+
+        # Push entry point addr to top of stack. Represents calling of entry point.
+        if mode == UC_MODE_32:
+        
+            push(mu, em.arch, ENTRY_ADDR)
+            mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90')
+        elif mode == UC_MODE_64:
+            rsp = mu.reg_read(UC_X86_REG_RSP)
+            rsp -= 8
+            mu.mem_write(rsp, ENTRY_ADDR.to_bytes(8, "little"))
+            mu.reg_write(UC_X86_REG_RSP, rsp)
+            mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
+
+
+        addImgsToEmulation(peDict,mu)
+
         if mode == UC_MODE_32:
             print(cya + "\n\t[*]" + res2 + " Emulating x86 PE file")
             cs = Cs(CS_ARCH_X86, CS_MODE_32)
@@ -1752,7 +2111,18 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
         print(e)
         print(traceback.format_exc())
 
-    disasmInteractive(mu, ourEntryPoint, False, 30, 100)
+    initCount = initializeMainLoadConfigSlots(mu, peDict["main"], maps,em)
+    print("[LOADCFG INIT]", peDict["main"].peName, "initialized slots:", initCount)
+    print (peDict["main"].runtimePointers)
+    count = buildRuntimePointerTargets(mu, peDict["main"], maps, em)
+    print("[RUNTIME TARGETS] total initialized:", count)
+    verifyRuntimePointerTargets(mu, peDict["main"], em)
+    dumpRuntimePointerSlots(mu, peDict["main"], 20)
+    
+    if mode == UC_MODE_32:
+        disasmInteractive(mu, ourEntryPoint, False,30,100)
+    elif mode == UC_MODE_64:
+        disasmInteractive(mu, ourEntryPoint, True,30,100)
 
     # --- Emulation loop with SEH dispatch ---
     print(hex(ourEntryPoint))
@@ -1830,46 +2200,98 @@ def restartEmu(mu, mode, code):
     global codeLen
     global stopProcessCC
     global stopProcess
-
+    global lastAddress
+    global restartAddress
+    global restartCount
+    global programCounter
+    restartCount=programCounter
     stopProcessCC=False
     stopProcess=False
     codeLen = len(code)
     em.restartCCInProgress = True
+    em.restartSeen=set()
 
     # showTravAdds()
+    em.showCCDebugInfo=True
+    #attempt at pruning stale objects here...
+    pruned = 0
+    # print ("restartemu: size of coverage_objects", len(coverage_objects))
+
+    while len(coverage_objects) > 0:
+        startLoc = coverage_objects[0].address
+
+        if startLoc == -1 or startLoc in deletedCoverageAdds or startLoc in traversedAdds:
+            if em.showCCDebugInfo:
+                why = "-1"
+                if startLoc in deletedCoverageAdds:
+                    why = "deleted"
+                elif startLoc in traversedAdds:
+                    why = "traversed"
+                print(cya + "\t[*] RestartEmu: Pruning stale coverage object " + hex(startLoc) + " reason: " + why + " queue: " + str(len(coverage_objects)) + res)
+                print(cya + "\t[*] Restarting from coverage object " + str(curCoverageObject.coverage_num) + " addr " + hex(startLoc) +
+                  " from " + hex(getattr(curCoverageObject, "createdFrom", 0)) +
+                  " why " + str(getattr(curCoverageObject, "createdWhy", "")) +
+                  " mnemonic " + str(getattr(curCoverageObject, "createdMnemonic", "")) + res)
+            coverage_objects[0].delete(0)
+            # print ("done pruned")
+            pruned += 1
+        else:
+            # print ("None pruned restartemu")
+            break
+
+    if em.showCCDebugInfo and pruned > 0:
+        print(cya + "\t[*] Pruned " + str(pruned) + " stale coverage objects before restart" + res)
+
+    if len(coverage_objects) == 0:
+        return False
     try:
+        curCoverageObject=coverage_objects[0]
         startLoc = coverage_objects[0].address
         coverage_objects[0].dump_saved_info(mu)
         old_num= coverage_objects[0].coverage_num
         coverage_objects[0].delete(0)
+        restartAddress=startLoc
+
 
     except Exception as e:
         print(e)
         print(traceback.format_exc())
+        return False
 
     try:
         if mode == UC_MODE_32:
-            print(gre + "\t[!]"+res2+" Complete code coverage: "+gre+"restarting emulation"+res2+" of x86 shellcode at " + gre + hex(startLoc) + res2 + ".")
+            print(gre + "\t[!]"+res2+" Complete code coverage: "+gre+"restarting emulation"+res2+" at " + gre + hex(startLoc) + res2 + "."  , "counter: ", hex(programCounter))
             if verbose:
-                outFile.write("***** Complete code coverage: restarting emulation of x86 shellcode at " + hex(startLoc) + ".\n")
+                outFile.write("***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
             if em.timeless_debugging_stack:
-                stackFile.write("\n***** Complete code coverage: restarting emulation of x86 shellcode at " + hex(startLoc) + ". " + str(old_num)+ "\n")
-            # cs = Cs(CS_ARCH_X86, CS_MODE_32)
+                stackFile.write("\n***** Complete code coverage: restarting emulation at " + hex(startLoc) + ". " + str(old_num)+ "\n")
+            cs = Cs(CS_ARCH_X86, CS_MODE_32)
 
         elif mode == UC_MODE_64:
-            print(gre + "\t[!]"+res2+" Complete code coverage: "+gre+"restarting emulation"+res2+" of x86_64 shellcode at " + gre + hex(startLoc) + res2 + ".")
+            print(gre + "\t[!]"+res2+" Complete code coverage: "+gre+"restarting emulation"+res2+" at " + gre + hex(startLoc) + res2 + ".")
             if verbose:
-                outFile.write("\n***** Complete code coverage: restarting emulation of x86_64 shellcode at " + hex(startLoc) + ".\n")
+                outFile.write("\n***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
             if em.timeless_debugging_stack:
-                stackFile.write("\n***** Complete code coverage: restarting emulation of x86_64 shellcode at " + hex(startLoc) + ".\n")
+                stackFile.write("\n***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
 
             cs = Cs(CS_ARCH_X86, CS_MODE_64)
         # Start the emulation
-        mu.emu_start(startLoc, (CODE_ADDR + em.entryOffset) + len(code))
+        mu.emu_start(startLoc, startLoc + 0x88888888)
         print("\n")
+        return True
+    # except UcError as e:
+    except unicorn.UcError as e:
+        print(e)
+        restartCovObjects[restartAddress]=restartCoverage(mu,restartAddress,lastAddress, e, None, curCoverageObject)    # def __init__(self, restartAddress,lastAddress,UcError, otherError,covObj):
+        if verbose:
+            outFile.write("***** Unicorn Emulation error around " + hex(lastAddress) + ": " + str(e) + "\n\n")
+        return True
     except Exception as e:
         print(e)
         print(traceback.format_exc())
+        if verbose:
+            outFile.write("***** Emulation error around " + hex(lastAddress) +":" + str(traceback.format_exc())  + "\n\n")
+        return True
 
 n2=None
 
@@ -2497,7 +2919,7 @@ _NOP_PADDING_PATTERNS = (
     b"\x90",
 )
 
-def countOtherPaddingRuns(buf: bytes, baseAddress: int = 0, minNopLen: int = 2, minUd2Len: int = 2, minTrapLen: int = 2):
+def countOtherPaddingRuns(buf: bytes, baseAddress: int = 0, minNopLen: int = 1, minUd2Len: int = 2, minTrapLen: int = 2):
     baseAddress = int(baseAddress)
 
     if isinstance(buf, memoryview):
@@ -2744,9 +3166,9 @@ def printBytesWithOffsets(buf: bytes, baseAddress: int = 0, maxBytes: int = 100)
         print(f"{relOffset:08X}  0x{absAddr:08X}  {byteVal:02X}")
         i += 1
 
-def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
+def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     global traversedAdds
-    global traversedAddsTotalSize
+    global traversedAddsTotalSizepu
     global traversedAddsDict
 
     print ("startEmuPE")
@@ -2763,7 +3185,12 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
     verbose = vb
     calculateAddressesSkipCCC()
 
+    if peDict["main"].magic == 0x10B:
+        em.arch=32
+    elif peDict["main"].magic == 0x20B:
+        em.arch=64
 
+    maps.peName=peDict["main"].peName
     main = peDict.get("main")
     imageBase = int(getattr(main, "emBase", 0))
     VirtualAdd = int(getattr(main, "VirtualAdd", 0))
@@ -2772,10 +3199,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
     print (totalNopBytes)
     print (totalUd2Bytes)
     print (totalTrapBytes)
-    # exit()
 
     main.showSections()
-    # exit()
     # totalPaddingZeros, zeroRanges = countZeroBytesInRuns2(data, imageBase,minRunLen=2)
 
     # totalInt3Bytes, int3Ranges = countInt3BytesInRuns(data, imageBase+VirtualAdd, 2)
@@ -2793,41 +3218,65 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
     #     if t>20:
     #         break
 
-    # exit()
     name="api-ms-win-core-synch-l1-2-0"
 
 
     ourEntryPoint=findEmuStart(genPeInfo, peDict)
     if em.arch == 32:
-        em.arch=32
-        mu = test_i386PE(UC_MODE_32, data,fullPath, PE_path,ourEntryPoint)
+        mu = test_i386PE(UC_MODE_32, data,fullPath, PE_path,ourEntryPoint,em)
     elif em.arch == 64:
-        em.arch=64
-        mu2 = test_i386PE(UC_MODE_64, data,fullPath, PE_path,ourEntryPoint)
+        mu2 = test_i386PE(UC_MODE_64, data,fullPath, PE_path,ourEntryPoint,em)
     # print (red,"done startEmuPE",res)
     runs = 0
-    # exit()
     # maps.perms.show()
 
+
+    print ("ending here")
+    exit()
     print(cya + "\n\n\n\n\t[*]" + res2 + "Restarting emulation - CPU counter: " + str(programCounter))
+    print ("start--> total coverage objects", len(coverage_objects))
+
+    pruned = 0
+    em.showCCDebugInfo=True
+    print ("size of coverage_objects", len(coverage_objects))
+    while len(coverage_objects) > 0:
+        startLoc = coverage_objects[0].address
+
+        if startLoc == -1 or startLoc in deletedCoverageAdds or startLoc in traversedAdds:
+            if em.showCCDebugInfo:
+                why = "-1"
+                if startLoc in deletedCoverageAdds:
+                    why = "deleted"
+                elif startLoc in traversedAdds:
+                    why = "traversed"
+                print(cya + "\t[*]startEmuPE:  Pruning stale coverage object " + hex(startLoc) + " reason: " + why + " queue: " + str(len(coverage_objects)) + res)
+            coverage_objects[0].delete(0)
+            pruned += 1
+        else:
+            # print ("None pruned")
+            break
+
+    if em.showCCDebugInfo and pruned > 0:
+        print(cya + "\t[*]startEmuPE: Pruned " + str(pruned) + " stale coverage objects before restart" + res)
 
     while len(coverage_objects) > 0 and em.codeCoverage == True:
-        # break   ######### DELETE when done!!!
-        # print ("em.codeCoverage",em.codeCoverage)
-        # print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
-        # print ("runs", runs)
+        i = 0
+        ## Some of our backup pruning - hopefully this is done earlier -- eliminates content that should not be in here.
+        
+   
         showInstructions=True
         showInstructions=False
 
         if em.arch == 32:
-            restartEmu(mu, UC_MODE_32, data)
+            didRestart=restartEmu(mu, UC_MODE_32, data)
         elif em.arch == 64:
-            restartEmu(mu2,UC_MODE_64, data)
+            didRestart=restartEmu(mu2,UC_MODE_64, data)
 
         if runs > 10000:
-            print ("breaking right here!!!")
+            didRestart=print ("breaking right here!!!")
             break
-        runs += 1
+        if didRestart:
+            runs += 1
 
 
     main = peDict.get("main")
@@ -2838,7 +3287,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
     totalInt3Bytes, int3Ranges = countInt3BytesInRuns(data, imageBase+VirtualAdd, 2)
 
 
-    if em.codeCoverage:
+    if em.codeCoverage or 1==1:
         # 1) Iterate runs without allocating a big list:
         for start, length in iter_zero_runs(data, min_len=16):
             print(f"zero run at offset {start:#x}, length={length}")
@@ -2954,6 +3403,10 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy):
             if t>40:
                 # exit()
                 break
+
+
+        printRestartedCovObjErrors()
+        print ("printed restarted cov obj errors.")
         # input()
         # outFile.close()
 
@@ -2970,13 +3423,16 @@ def startEmu(data, vb):
     programCounter=0
     verbose = vb
     calculateAddressesSkipCCC()
-    for item in peDict:
-        print ("***",item)
-    if em.arch == 32:
+    if peDict["main"].magic == 0x10B:
         em.arch=32
+    elif peDict["main"].magic == 0x20B:
+        em.arch=64
+    
+    # for item in peDict:
+    #     print ("***",item)
+    if em.arch == 32:
         mu = test_i386(UC_MODE_32, data)
     elif em.arch == 64:
-        em.arch=64
         mu2 = test_i386(UC_MODE_64, data)
 
     runs = 0
@@ -3007,9 +3463,6 @@ def emuInit():
 
 def haha():
     fRaw.show()
-fRaw=sharDeobf()
-vars = Variables()
-em = vars.emu
 
 
 # Compile once (important for speed if you call it many times)
