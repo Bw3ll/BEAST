@@ -82,7 +82,8 @@ class Process_Info:
         info['debugged'] = self.debugged
         return info
 
-class ServiceType(IntEnum):
+
+class ServiceType(IntFlag):
     SERVICE_KERNEL_DRIVER = 0x00000001
     SERVICE_FILE_SYSTEM_DRIVER = 0x00000002
     SERVICE_ADAPTER = 0x00000004
@@ -98,6 +99,21 @@ class ServiceType(IntEnum):
     SERVICE_INTERACTIVE_PROCESS = 0x00000100
     SERVICE_PKG_SERVICE = 0x00000200
     SERVICE_TYPE_ALL = 0x000003FF
+
+
+class ServiceErrorControl(IntEnum):
+    SERVICE_ERROR_IGNORE   = 0x00000000
+    SERVICE_ERROR_NORMAL   = 0x00000001
+    SERVICE_ERROR_SEVERE   = 0x00000002
+    SERVICE_ERROR_CRITICAL = 0x00000003
+
+
+class ServiceStartType(IntEnum):
+    SERVICE_BOOT_START   = 0x00000000
+    SERVICE_SYSTEM_START = 0x00000001
+    SERVICE_AUTO_START   = 0x00000002
+    SERVICE_DEMAND_START = 0x00000003
+    SERVICE_DISABLED     = 0x00000004
 
 
 class ServiceState(IntEnum):
@@ -130,8 +146,10 @@ class ServiceAcceptedControls(IntFlag):
 class ServiceFlags(IntEnum):
     SERVICE_RUNS_IN_SYSTEM_PROCESS = 0x00000001
 
+
 class Service_Info:
-    def __init__(self, name: str, display: str = None, type: ServiceType = ServiceType.SERVICE_WIN32_OWN_PROCESS, state: ServiceState = ServiceState.SERVICE_RUNNING,
+    def __init__(self, *, name: str, display: str = None, type: ServiceType = ServiceType.SERVICE_WIN32_OWN_PROCESS, state: ServiceState = ServiceState.SERVICE_RUNNING, description: str = '',
+                 startType: ServiceStartType = ServiceStartType.SERVICE_AUTO_START, errorControl: ServiceErrorControl = ServiceErrorControl.SERVICE_ERROR_NORMAL, groupDependencies: list[str] = [], serviceDependencies: list[str] = [],
                  controlsAccepted: ServiceAcceptedControls = 0x6FFF, win32ExitCode: int = 0, specificExitCode: int = 0, checkpoint: int = 0, waitHint: int = 0, flags: ServiceFlags = 0, group: str = "",
                  processName: str = 'svchost.exe', pid: int = None, tid: int = None, parentPID: int = None, path='C:\\Windows\\System32\\svchost.exe', permissions = None,
                  debugged = False, debugger = -1):
@@ -144,6 +162,14 @@ class Service_Info:
         self.flags = flags
         self.checkpoint = checkpoint
         self.waitHint = waitHint
+
+        self.startType = startType
+        self.errorControl = errorControl
+
+        self.groupDependencies = groupDependencies
+        self.serviceDependencies = serviceDependencies
+
+        self.description = description
 
         self.group = group
 
@@ -328,18 +354,54 @@ class emulationSimulationValues:
         return tid
         # print ("getProcessCurrentID")
         # return self.
+
+    def updateServiceRegistryKeys(self, service: Service_Info, logging=True):
+        from .registry import RegKey, RegValueTypes, RegistryKeys
+        from ...helper.variable import Variables
+        arts = Variables().art # singleton class so it is okay to initialize Variables again
+        regpath = f"HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\{service.name}"
+        if regpath in RegistryKeys:
+            regkey = RegistryKeys.get(regpath)
+            if logging:
+                arts.registry_edit_keys.add(regpath)
+        else:
+            regkey = RegKey(regpath)
+            if logging:
+                arts.registry_add_keys.add(regpath)
+
+        def setValueIfNot(type: RegValueTypes, name, value, is_not=None):
+            if value != is_not:
+                regkey.setValue(type, value, name)
+            elif name in regkey.values:
+                regkey.deleteValue(name)
+        
+        setValueIfNot(RegValueTypes.REG_MULTI_SZ, "DependOnGroup", service.groupDependencies, [])
+        setValueIfNot(RegValueTypes.REG_MULTI_SZ, "DependOnService", service.serviceDependencies, [])
+        setValueIfNot(RegValueTypes.REG_SZ, "Description", service.description, '')
+        setValueIfNot(RegValueTypes.REG_SZ, "DisplayName", service.display, None)
+        setValueIfNot(RegValueTypes.REG_DWORD, "ErrorControl", service.errorControl, None)
+        # TODO: FailureActions
+        setValueIfNot(RegValueTypes.REG_SZ, "Group", service.group, '')
+        setValueIfNot(RegValueTypes.REG_EXPAND_SZ, "ImagePath", service.process.path, '')
+        # TODO: ObjectName (account name)
+        setValueIfNot(RegValueTypes.REG_DWORD, "Start", service.startType, None)
+        # TODO: Tag
+        setValueIfNot(RegValueTypes.REG_DWORD, "Type", service.type, None)
+        ...
     
-    def registerService(self, service: Service_Info) -> Handle:
+    def registerService(self, service: Service_Info, logging=True) -> Handle:
         'Registers a service in the simulation values and assigns it a unique handle. This is used to keep track of services and their associated information, such as their process, state, and accepted controls.'
 
         # TODO: Consider creating corresponding registry keys
         # TODO: Note that I should also log the creation of the registry keys for non-default services
 
+        self.updateServiceRegistryKeys(service, logging)
+
         newHandle = Handle(HandleType.SC_HANDLE, data = service, name = service.name)
         self.services[newHandle] = service
         return newHandle
 
-    def registerProcessesAndServices(self, hierarchy: 'list[ProcessAncestry | Service_Info | Process_Info]', parentPID: int = None):
+    def registerProcessesAndServices(self, hierarchy: 'list[ProcessAncestry | Service_Info | Process_Info]', parentPID: int = None, logging = True):
         '''Registers the processes and services in the simulation values. This is used to set up the initial state of the simulation with a realistic process tree and associated services.'''
         if parentPID is None:
             parentPID = self.getNextPID()
@@ -349,7 +411,7 @@ class emulationSimulationValues:
                 newProcess = heir.parent
             elif isinstance(heir, Service_Info):
                 newProcess = heir.process
-                self.registerService(heir)
+                self.registerService(heir, logging)
             elif isinstance(heir, Process_Info):
                 newProcess = heir
             else:
@@ -360,7 +422,7 @@ class emulationSimulationValues:
             self.registerProcess(newProcess)
 
             if isinstance(heir, ProcessAncestry):
-                self.registerProcessesAndServices(heir.children, newProcess.getProcessID())
+                self.registerProcessesAndServices(heir.children, newProcess.getProcessID(), logging)
 
 emuSimVals = emulationSimulationValues()
 
@@ -661,7 +723,7 @@ emuSimVals.registerProcessesAndServices([
             )
         ]
     )
-])
+], logging=False)
 
 nextProcessID = 0x400      # starting PID; pick whatever base you like
 usedThreadIDs = set()

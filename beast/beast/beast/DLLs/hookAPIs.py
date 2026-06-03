@@ -2588,8 +2588,17 @@ class CustomWinAPIs():
         displayName = read_string(uc, lpDisplayName, raw = True) if lpDisplayName != 0 else serviceName
         binaryPathName = read_string(uc, lpBinaryPathName, raw = True) if lpBinaryPathName != 0 else ""
         loadOrderGroup = read_string(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
+        dependencies = read_null_separated_string_array(uc, lpDependencies) if lpDependencies != 0 else []
 
         peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
+
+        groupDeps = []
+        serviceDeps = []
+        for dep in dependencies:
+            if dep.startswith('SC_GROUP_IDENTIFIER'):
+                groupDeps.append(dep.removeprefix('SC_GROUP_IDENTIFIER'))
+            else:
+                serviceDeps.append(dep)
 
         # TODO: Consider storing more information
         serviceInfo = Service_Info(
@@ -2599,6 +2608,10 @@ class CustomWinAPIs():
             path = binaryPathName,
             type = dwServiceType,
             group = loadOrderGroup,
+            errorControl = dwErrorControl,
+            startType = dwStartType,
+            serviceDependencies = serviceDeps,
+            groupDependencies = groupDeps,
         )
 
         handle = emuSimVals.registerService(serviceInfo)
@@ -2608,7 +2621,9 @@ class CustomWinAPIs():
         pVals[5] = getLookUpVal(pVals[5],dwStartTypeReverseLookUp)
         pVals[6] = getLookUpVal(pVals[6],dwErrorControlReverseLookUp)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6])
+        pVals[10] = str(dependencies)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6, 10])
 
         retVal = handle.value
         retValStr = hex(retVal)
@@ -2650,8 +2665,17 @@ class CustomWinAPIs():
             displayName = read_unicode(uc, lpDisplayName, raw=True) if lpDisplayName != 0 else serviceName
             binaryPathName = read_unicode(uc, lpBinaryPathName, raw = True) if lpBinaryPathName != 0 else ""
             loadOrderGroup = read_unicode(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
+            dependencies = read_null_separated_unicode_array(uc, lpDependencies) if lpDependencies != 0 else []
 
             peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
+
+            groupDeps = []
+            serviceDeps = []
+            for dep in dependencies:
+                if dep.startswith('SC_GROUP_IDENTIFIER'):
+                    groupDeps.append(dep.removeprefix('SC_GROUP_IDENTIFIER'))
+                else:
+                    serviceDeps.append(dep)
 
             # TODO: Consider storing more information
             serviceInfo = Service_Info(
@@ -2661,6 +2685,10 @@ class CustomWinAPIs():
                 path = binaryPathName,
                 type = dwServiceType,
                 group = loadOrderGroup,
+                errorControl = dwErrorControl,
+                startType = dwStartType,
+                serviceDependencies = serviceDeps,
+                groupDependencies = groupDeps,
             )
 
             handle = emuSimVals.registerService(serviceInfo)
@@ -2670,7 +2698,9 @@ class CustomWinAPIs():
             pVals[5] = getLookUpVal(pVals[5],dwStartTypeReverseLookUp)
             pVals[6] = getLookUpVal(pVals[6],dwErrorControlReverseLookUp)
 
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6])
+            pVals[10] = str(dependencies)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6, 10])
 
             retVal = handle.value
             retValStr = hex(retVal)
@@ -19108,6 +19138,34 @@ def read_unicode(uc: Uc, address: int, raw = False):
 
     #ret = ret.rstrip('\x00')
     return ret
+
+def read_null_separated_string_array(uc: Uc, address: int) -> list[str]:
+    '''Read a null separated string array that is terminated by a double null'''
+    ret = ""
+    offset = 0
+
+    while True:
+        c = uc.mem_read(address + offset, 2)
+        if c == b'\0\0':
+            break
+        ret += chr(c[0])
+        offset += 1
+
+    return ret.split('\0')
+
+def read_null_separated_unicode_array(uc: Uc, address: int) -> list[str]:
+    '''Read a null separated unicode array that is terminated by a quad null'''
+    ret = ""
+    offset = 0
+
+    while True:
+        c = uc.mem_read(address + offset, 4)
+        if c == b'\0\0\0\0':
+            break
+        ret += chr(unpack('<H', c[:2])[0])
+        offset += 2
+
+    return ret.split('\0')
 
 def resolveModuleHandle(uc, em, allDllsDict, name):
     nameL = name.lower()
