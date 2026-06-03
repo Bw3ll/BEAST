@@ -5204,40 +5204,40 @@ def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
 # LPDISPLAY_32BIT = POINTER_32BIT
 # LPDISPLAY_64BIT = POINTER_64BIT
 
-class DUMMYUNIONNAME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-    #types = ['ULONGLONG']
+class ProcessorCore(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    _fields_ = [
+        ("Flags", BYTE)
+    ]
 
-    # Reserved: ULONGLONG     # Reserved - not for use
-    pass
+class NumaNode(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    _fields_ = [
+        ("NodeNumber", DWORD)
+    ]
 
-class ProcessorCore(DUMMYUNIONNAME, metaclass=StructFieldsFromTypeHints):
-    types = ['BYTE']
+class CacheDescriptor(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    _fields_ = [
+        ("Level", BYTE),
+        ("Associativity", BYTE),
+        ("LineSize", WORD),
+        ("Size", DWORD),
+        ("Type", INT)  # PROCESSOR_CACHE_TYPE enum
+    ]
 
-    Flags: BYTE
-
-class NumaNode(DUMMYUNIONNAME, metaclass=StructFieldsFromTypeHints):
-    types = ['DWORD']
-
-    NodeNumber: DWORD
-
-class CacheDescriptor(DUMMYUNIONNAME, metaclass=StructFieldsFromTypeHints):
-    types = ['BYTE', 'BYTE', 'WORD', 'DWORD', 'INT']
-
-    Level: BYTE
-    Associativity: BYTE
-    LineSize: WORD
-    Size: DWORD
-    Type: INT
+class DUMMYUNIONNAME(LittleEndianUnion, metaclass=StructFieldsFromTypeHints):
+    _fields_ = [
+        ("ProcessorCore", ProcessorCore),
+        ("NumaNode", NumaNode),
+        ("Cache", CacheDescriptor),
+        ("Reserved", ULONGLONG * 2)  # Ensures the union stays exactly 16 bytes
+    ]
 
 class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['DWORD', 'CHAR', 'CHAR', 'DWORD', 'CHAR', 'CHAR']
-        lookUps = {}
-
-        # Struct Members
-        ProcessorMask: ULONG_PTR_32BIT
-        Relationship: INT  # LOGICAL_PROCESSOR_RELATIONSHIP type, which is an enum
-        #DummyUnionName: DUMMYUNIONNAME
+        _fields_ = [
+            ("ProcessorMask", ctypes.c_uint32),  # 32-bit ULONG_PTR
+            ("Relationship", INT),  # LOGICAL_PROCESSOR_RELATIONSHIP enum
+            ("DummyUnionName", DUMMYUNIONNAME),  # The 16-byte fixed classic union
+        ]
 
         def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
             self.ProcessorMask = ULONG_PTR_32BIT(count)
@@ -5333,14 +5333,11 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
             return objLength
 
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['DWORD', 'CHAR', 'CHAR', 'DWORD', 'CHAR', 'CHAR']
-        lookUps = {}
-
-        # Struct Members
-        ProcessorMask: ULONG_PTR_64BIT
-        Relationship: INT  # LOGICAL_PROCESSOR_RELATIONSHIP type, which is an enum
-
-        # DummyUnionName: DUMMYUNIONNAME
+        _fields_ = [
+            ("ProcessorMask", ctypes.c_uint64),  # 64-bit ULONG_PTR
+            ("Relationship", INT),  # LOGICAL_PROCESSOR_RELATIONSHIP enum
+            ("DummyUnionName", DUMMYUNIONNAME),  # The 16-byte fixed classic union
+        ]
 
         def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
             # self.ProcessorMask = hex(count)
@@ -5437,120 +5434,133 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
             return objLength
 
 
-class ProcessorRelationship:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_32BIT']
-        lookUps = {}
-        Flags : BYTE
-        EfficiencyClass : BYTE
-        Reserved : BYTE * 20
-        GroupCount : WORD
-        #GroupMask : DWORD_PTR_32BIT + WORD + WORD + WORD + WORD
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_64BIT']
-        lookUps = {}
-        Flags : BYTE
-        EfficiencyClass : BYTE
-        Reserved : BYTE * 20
-        GroupCount : WORD
-        #GroupMask : DWORD_PTR_64BIT + WORD + WORD + WORD + WORD
-
 class GroupAffinity:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_32BIT']
-        lookUps = {}
-        Mask : DWORD_PTR_32BIT
-        Group : WORD
-        Reserved : WORD * 3
+        _fields_ = [
+            ("Mask", ctypes.c_uint32),  # Auto-scales natively via 32-bit/64-bit execution contexts
+            ("Group", WORD),
+            ("Reserved", WORD * 3)
+        ]
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_64BIT']
-        lookUps = {}
-        Mask : DWORD_PTR_64BIT
-        Group : WORD
-        Reserved : WORD * 3
+        _fields_ = [
+            ("Mask", ctypes.c_uint64),  # Auto-scales natively via 32-bit/64-bit execution contexts
+            ("Group", WORD),
+            ("Reserved", WORD * 3)
+        ]
+
+class ProcessorRelationship:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("Flags", BYTE),
+            ("EfficiencyClass", BYTE),
+            ("Reserved", BYTE * 21),  # Correct Windows SDK sizing
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH32 * 1)  # Variable trailing array pattern
+        ]
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("Flags", BYTE),
+            ("EfficiencyClass", BYTE),
+            ("Reserved", BYTE * 21),  # Correct Windows SDK sizing
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH64 * 1)  # Variable trailing array pattern
+        ]
 
 class NumaNodeRelationship:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_32BIT']
-        lookUps = {}
-        NodeNumber : DWORD
-        Reserved : BYTE * 18
-        GroupCount : WORD
-        #GroupMask : DWORD_PTR_32BIT + WORD + WORD + WORD + WORD
+        _fields_ = [
+            ("NodeNumber", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH32)
+        ]
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_64BIT']
-        lookUps = {}
-        NodeNumber : DWORD
-        Reserved : BYTE * 18
-        GroupCount : WORD
-        #GroupMask : DWORD_PTR_64BIT + WORD + WORD + WORD + WORD
-
-class GroupRelationship:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_32BIT']
-        lookUps = {}
-        MaximumGroupCount : WORD
-        ActiveGroupCount : WORD
-        Reserved : BYTE * 20
-        #GroupInfo : DWORD_PTR_32BIT + WORD + WORD + WORD + WORD
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_64BIT']
-        lookUps = {}
-        MaximumGroupCount : WORD
-        ActiveGroupCount : WORD
-        Reserved : BYTE * 20
-        #GroupInfo : DWORD_PTR_64BIT + WORD + WORD + WORD + WORD
+        _fields_ = [
+            ("NodeNumber", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH64)
+        ]
 
 class ProcessorGroupInfo:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_32BIT']
-        lookUps = {}
-        MaximumProcessorCount : WORD
-        ActiveProcessorCount : WORD
-        Reserved : BYTE * 38
-        #ActiveProcessorMask : DWORD_PTR_32BIT + WORD + WORD + WORD + WORD
+        _fields_ = [
+            ("MaximumProcessorCount", BYTE),
+            ("ActiveProcessorCount", BYTE),
+            ("Reserved", BYTE * 38),
+            ("ActiveProcessorMask", ctypes.c_uint32)
+        ]
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_64BIT']
-        lookUps = {}
-        MaximumProcessorCount: WORD
-        ActiveProcessorCount: WORD
-        Reserved: BYTE * 38
-        #ActiveProcessorMask: DWORD_PTR_64BIT + WORD + WORD + WORD + WORD
+        _fields_ = [
+            ("MaximumProcessorCount", BYTE),
+            ("ActiveProcessorCount", BYTE),
+            ("Reserved", BYTE * 38),
+            ("ActiveProcessorMask", ctypes.c_uint64)
+        ]
+
+class GroupRelationship:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("MaximumGroupCount", WORD),
+            ("ActiveGroupCount", WORD),
+            ("Reserved", BYTE * 20),
+            ("GroupInfo", ProcessorGroupInfo.ARCH32 * 1)
+        ]
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("MaximumGroupCount", WORD),
+            ("ActiveGroupCount", WORD),
+            ("Reserved", BYTE * 20),
+            ("GroupInfo", ProcessorGroupInfo.ARCH64 * 1)
+        ]
 
 class CacheRelationship:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_32BIT']
-        lookUps = {}
-        Level : BYTE
-        Associativity : BYTE
-        LineSize : WORD
-        CacheSize : DWORD
-        Type : INT
-        Reserved : BYTE * 18
-        GroupCount : WORD
-        #GroupMask : DWORD_PTR_32BIT + WORD + WORD + WORD + WORD
+        _fields_ = [
+            ("Level", BYTE),
+            ("Associativity", BYTE),
+            ("LineSize", WORD),
+            ("CacheSize", DWORD),
+            ("Type", INT),
+            ("Reserved", BYTE * 20),
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH32 * 1)
+        ]
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['BYTE', 'BYTE', 'BYTE', 'WORD', 'DWORD_PTR_32BIT']
-        lookUps = {}
-        Level : BYTE
-        Associativity : BYTE
-        LineSize : WORD
-        CacheSize : DWORD
-        Type : INT
-        Reserved : BYTE * 18
-        GroupCount : WORD
-        #GroupMask : DWORD_PTR_64BIT + WORD + WORD + WORD + WORD
+        _fields_ = [
+            ("Level", BYTE),
+            ("Associativity", BYTE),
+            ("LineSize", WORD),
+            ("CacheSize", DWORD),
+            ("Type", INT),
+            ("Reserved", BYTE * 20),
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH64 * 1)
+        ]
+
+class DUMMYUNIONNAMEEX_32(LittleEndianUnion, metaclass=StructFieldsFromTypeHints):
+    _fields_ = [
+        ("Processor", ProcessorRelationship.ARCH32),
+        ("NumaNode", NumaNodeRelationship.ARCH32),
+        ("Cache", CacheRelationship.ARCH32),
+        ("Group", GroupRelationship.ARCH32)
+    ]
+class DUMMYUNIONNAMEEX_64(LittleEndianUnion, metaclass=StructFieldsFromTypeHints):
+    _fields_ = [
+        ("Processor", ProcessorRelationship.ARCH64),
+        ("NumaNode", NumaNodeRelationship.ARCH64),
+        ("Cache", CacheRelationship.ARCH64),
+        ("Group", GroupRelationship.ARCH64)
+    ]
 
 class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['INT', 'DWORD']
-        lookUps = {}
-
         # Struct Members
-        Relationship: INT  # LOGICAL_PROCESSOR_RELATIONSHIP type, which is an enum
-        Size : DWORD
-        #DummyUnionName: DUMMYUNIONNAME
-
+        _fields_ = [
+            ("Relationship", INT),
+            ("Size", DWORD),
+            ("DummyUnionName", DUMMYUNIONNAMEEX_32)
+        ]
         def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
             #self.ProcessorMask = ULONG_PTR_32BIT(count)
             #uc.mem_write(address, pack('<I', self.ProcessorMask))
@@ -5558,18 +5568,12 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
             #objLength = sizeof(ctypes.c_uint32(count))
 
             self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
-            uc.mem_write(address, pack('<I', self.Relationship))
-            objLength = sizeof(ctypes.c_uint32(dummyType))
             if (dummyType == 0):  # RelationProcessorCore
                 self.DummyUnionName = ProcessorRelationship.ARCH32  # ProcessorPackage means make a ProcessorRelationship
                 self.DummyUnionName.Flags = ctypes.c_byte(0)
-                objLength += sizeof(self.DummyUnionName.Flags)
                 self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
-                objLength += sizeof(self.DummyUnionName.EfficiencyClass)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
-                objLength += sizeof(self.DummyUnionName.GroupCount)
                 self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
                 if count == 1:
                     self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(1)
@@ -5579,245 +5583,107 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
                     self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(4)
                 elif count == 4:
                     self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(8)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Flags))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.EfficiencyClass))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
             if (dummyType == 1):  # RelationNumaNode
                 self.DummyUnionName = NumaNodeRelationship.ARCH32
                 self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
-                objLength += sizeof(self.DummyUnionName.NodeNumber)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupCount)
                 self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
                 self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
-                objLength += sizeof(self.DummyUnionName.GroupMask.Reserved)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.NodeNumber))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
             if (dummyType == 2):  # RelationCache
                 self.DummyUnionName = CacheRelationship.ARCH32
                 # Hardcoded values from a real machine; can change these to be randomized or such later
                 # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
                 if (cacheType == 1):
                     self.DummyUnionName.Level = ctypes.c_byte(1)
-                    objLength += sizeof(self.DummyUnionName.Level)
-
                     self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
-                    objLength += sizeof(self.DummyUnionName.Associativity)
-
                     self.DummyUnionName.LineSize = ctypes.c_ushort(64)
-                    objLength += sizeof(self.DummyUnionName.LineSize)
-
                     self.DummyUnionName.Size = ctypes.c_uint32(32768)
-                    objLength += sizeof(self.DummyUnionName.Size)
-
                     self.DummyUnionName.Type = ctypes.c_int32(1)
-                    objLength += sizeof(self.DummyUnionName.Type)
                 if (cacheType == 2):
                     self.DummyUnionName.Level = ctypes.c_byte(2)
-                    objLength += sizeof(self.DummyUnionName.Level)
-
                     self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
-                    objLength += sizeof(self.DummyUnionName.Associativity)
-
                     self.DummyUnionName.LineSize = ctypes.c_ushort(64)
-                    objLength += sizeof(self.DummyUnionName.LineSize)
-
                     self.DummyUnionName.Size = ctypes.c_uint32(262144)
-                    objLength += sizeof(self.DummyUnionName.Size)
-
                     self.DummyUnionName.Type = ctypes.c_int32(0)
-                    objLength += sizeof(self.DummyUnionName.Type)
                 if (cacheType == 3):
                     self.DummyUnionName.Level = ctypes.c_byte(3)
-                    objLength += sizeof(self.DummyUnionName.Level)
-
                     self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
-                    objLength += sizeof(self.DummyUnionName.Associativity)
-
                     self.DummyUnionName.LineSize = ctypes.c_ushort(64)
-                    objLength += sizeof(self.DummyUnionName.LineSize)
-
                     self.DummyUnionName.Size = ctypes.c_uint32(16777216)
-                    objLength += sizeof(self.DummyUnionName.Size)
-
                     self.DummyUnionName.Type = ctypes.c_int32(0)
-                    objLength += sizeof(self.DummyUnionName.Type)
                 if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
                     self.DummyUnionName.Level = ctypes.c_byte(1)
-                    objLength += sizeof(self.DummyUnionName.Level)
-
                     self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
-                    objLength += sizeof(self.DummyUnionName.Associativity)
-
                     self.DummyUnionName.LineSize = ctypes.c_ushort(64)
-                    objLength += sizeof(self.DummyUnionName.LineSize)
-
                     self.DummyUnionName.Size = ctypes.c_uint32(262144)
-                    objLength += sizeof(self.DummyUnionName.Size)
-
                     self.DummyUnionName.Type = ctypes.c_int32(2)
-                    objLength += sizeof(self.DummyUnionName.Type)
 
                 self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(1)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Reserved)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Level))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Associativity))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.LineSize))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Type))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
-
             if (dummyType == 3):  # RelationProcessorPackage
                 self.DummyUnionName = ProcessorRelationship.ARCH32  # ProcessorPackage means make a ProcessorRelationship
                 self.DummyUnionName.Flags = ctypes.c_byte(0)
-                objLength += sizeof(self.DummyUnionName.Flags)
                 self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
-                objLength += sizeof(self.DummyUnionName.EfficiencyClass)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
-                objLength += sizeof(self.DummyUnionName.GroupCount)
                 self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
                 self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(15)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
-                objLength += sizeof(self.DummyUnionName.GroupMask.Reserved)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Flags))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.EfficiencyClass))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
-
             if (dummyType == 4):  # RelationGroup
                 self.DummyUnionName = GroupRelationship.ARCH32
                 self.DummyUnionName.MaximumGroupCount = ctypes.c_uint16(1)
-                objLength += sizeof(self.DummyUnionName.MaximumGroupCount)
                 self.DummyUnionName.ActiveGroupCount = ctypes.c_uint16(1)
-                objLength += sizeof(self.DummyUnionName.ActiveGroupCount)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 20 bytes long
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupInfo = ProcessorGroupInfo.ARCH32
                 self.DummyUnionName.GroupInfo.MaximumProcessorCount = ctypes.c_byte(4)
-                objLength += sizeof(self.DummyUnionName.GroupInfo.MaximumProcessorCount)
                 self.DummyUnionName.GroupInfo.ActiveProcessorCount = ctypes.c_byte(4)
-                objLength += sizeof(self.DummyUnionName.GroupInfo.ActiveProcessorCount)
                 self.DummyUnionName.GroupInfo.Reserved = ctypes.c_byte(0)   # Should be 38 bytes long
-                objLength += sizeof(self.DummyUnionName.GroupInfo.Reserved)
                 self.DummyUnionName.GroupInfo.ActiveProcessorMask = ctypes.c_ulong(15)
-                objLength += sizeof(self.DummyUnionName.GroupInfo.ActiveProcessorMask)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.MaximumGroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.ActiveGroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupInfo.MaximumProcessorCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupInfo.ActiveProcessorCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupInfo.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupInfo.ActiveProcessorMask))
-                except Exception as e:
-                    pass
             if (dummyType == 5):  # RelationProcessorDie
                 self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorDie did not show up in test data
             if (dummyType == 6):  # RelationNumaNodeEx
                 self.DummyUnionName = NumaNodeRelationship().ARCH32
                 self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
-                objLength += sizeof(self.DummyUnionName.NodeNumber)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupCount)
                 self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
                 self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
-                objLength += sizeof(self.DummyUnionName.GroupMask.Reserved)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.NodeNumber))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
             if (dummyType == 7):  # RelationProcessorModule
                 self.DummyUnionName = DUMMYUNIONNAME()  # Not observed
 
-            return objLength
+            self.Size = sizeof(self)
+            structBytes = bytes(self)
+            try:
+                uc.mem_write(address, structBytes)
+            except Exception as e:
+                pass
+            return self.Size
 
 
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['DWORD', 'CHAR', 'CHAR', 'DWORD', 'CHAR', 'CHAR']
-        lookUps = {}
-
+        _fields_ = [
+            ("Relationship", INT),
+            ("Size", DWORD),
+            ("DummyUnionName", DUMMYUNIONNAMEEX_64)
+        ]
         def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
             # self.ProcessorMask = hex(count)
             self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
-            uc.mem_write(address, pack('<I', self.Relationship))
-            objLength = sizeof(ctypes.c_uint64(dummyType))
             if (dummyType == 0):  # RelationProcessorCore
                 self.DummyUnionName = ProcessorRelationship.ARCH64  # ProcessorPackage means make a ProcessorRelationship
                 self.DummyUnionName.Flags = ctypes.c_byte(0)
-                objLength += sizeof(self.DummyUnionName.Flags)
                 self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
-                objLength += sizeof(self.DummyUnionName.EfficiencyClass)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
-                objLength += sizeof(self.DummyUnionName.GroupCount)
                 self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
                 if count == 1:
                     self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(1)
@@ -5827,280 +5693,149 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
                     self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(4)
                 elif count == 4:
                     self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(8)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Flags))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.EfficiencyClass))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
             if (dummyType == 1):  # RelationNumaNode
                 self.DummyUnionName = NumaNodeRelationship.ARCH64
                 self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
-                objLength += sizeof(self.DummyUnionName.NodeNumber)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupCount)
                 self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
                 self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
-                objLength += sizeof(self.DummyUnionName.GroupMask.Reserved)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.NodeNumber))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
             if (dummyType == 2):  # RelationCache
                 self.DummyUnionName = CacheRelationship.ARCH64
                 # Hardcoded values from a real machine; can change these to be randomized or such later
                 # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
                 if (cacheType == 1):
                     self.DummyUnionName.Level = ctypes.c_byte(1)
-                    objLength += sizeof(self.DummyUnionName.Level)
-
                     self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
-                    objLength += sizeof(self.DummyUnionName.Associativity)
-
                     self.DummyUnionName.LineSize = ctypes.c_ushort(64)
-                    objLength += sizeof(self.DummyUnionName.LineSize)
-
                     self.DummyUnionName.Size = ctypes.c_uint32(32768)
-                    objLength += sizeof(self.DummyUnionName.Size)
-
                     self.DummyUnionName.Type = ctypes.c_int32(1)
-                    objLength += sizeof(self.DummyUnionName.Type)
                 if (cacheType == 2):
                     self.DummyUnionName.Level = ctypes.c_byte(2)
-                    objLength += sizeof(self.DummyUnionName.Level)
-
                     self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
-                    objLength += sizeof(self.DummyUnionName.Associativity)
-
                     self.DummyUnionName.LineSize = ctypes.c_ushort(64)
-                    objLength += sizeof(self.DummyUnionName.LineSize)
-
                     self.DummyUnionName.Size = ctypes.c_uint32(262144)
-                    objLength += sizeof(self.DummyUnionName.Size)
-
                     self.DummyUnionName.Type = ctypes.c_int32(0)
-                    objLength += sizeof(self.DummyUnionName.Type)
                 if (cacheType == 3):
                     self.DummyUnionName.Level = ctypes.c_byte(3)
-                    objLength += sizeof(self.DummyUnionName.Level)
-
                     self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
-                    objLength += sizeof(self.DummyUnionName.Associativity)
-
                     self.DummyUnionName.LineSize = ctypes.c_ushort(64)
-                    objLength += sizeof(self.DummyUnionName.LineSize)
-
                     self.DummyUnionName.Size = ctypes.c_uint32(16777216)
-                    objLength += sizeof(self.DummyUnionName.Size)
-
                     self.DummyUnionName.Type = ctypes.c_int32(0)
-                    objLength += sizeof(self.DummyUnionName.Type)
                 if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
                     self.DummyUnionName.Level = ctypes.c_byte(1)
-                    objLength += sizeof(self.DummyUnionName.Level)
-
                     self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
-                    objLength += sizeof(self.DummyUnionName.Associativity)
-
                     self.DummyUnionName.LineSize = ctypes.c_ushort(64)
-                    objLength += sizeof(self.DummyUnionName.LineSize)
-
                     self.DummyUnionName.Size = ctypes.c_uint32(262144)
-                    objLength += sizeof(self.DummyUnionName.Size)
-
                     self.DummyUnionName.Type = ctypes.c_int32(2)
-                    objLength += sizeof(self.DummyUnionName.Type)
 
                 self.DummyUnionName.GroupMask.Mask = ctypes.c_longlong(1)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Reserved)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Level))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Associativity))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.LineSize))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Type))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
 
             if (dummyType == 3):  # RelationProcessorPackage
                 self.DummyUnionName = ProcessorRelationship.ARCH64  # ProcessorPackage means make a ProcessorRelationship
                 self.DummyUnionName.Flags = ctypes.c_byte(0)
-                objLength += sizeof(self.DummyUnionName.Flags)
                 self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
-                objLength += sizeof(self.DummyUnionName.EfficiencyClass)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
-                objLength += sizeof(self.DummyUnionName.GroupCount)
                 self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
                 self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(15)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
-                objLength += sizeof(self.DummyUnionName.GroupMask.Reserved)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Flags))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.EfficiencyClass))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
-
             if (dummyType == 4):  # RelationGroup
                 self.DummyUnionName = GroupRelationship.ARCH64
                 self.DummyUnionName.MaximumGroupCount = ctypes.c_uint16(1)
-                objLength += sizeof(self.DummyUnionName.MaximumGroupCount)
                 self.DummyUnionName.ActiveGroupCount = ctypes.c_uint16(1)
-                objLength += sizeof(self.DummyUnionName.ActiveGroupCount)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 20 bytes long
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupInfo = ProcessorGroupInfo.ARCH64
                 self.DummyUnionName.GroupInfo.MaximumProcessorCount = ctypes.c_byte(4)
-                objLength += sizeof(self.DummyUnionName.GroupInfo.MaximumProcessorCount)
                 self.DummyUnionName.GroupInfo.ActiveProcessorCount = ctypes.c_byte(4)
-                objLength += sizeof(self.DummyUnionName.GroupInfo.ActiveProcessorCount)
                 self.DummyUnionName.GroupInfo.Reserved = ctypes.c_byte(0)   # Should be 38 bytes long
-                objLength += sizeof(self.DummyUnionName.GroupInfo.Reserved)
                 self.DummyUnionName.GroupInfo.ActiveProcessorMask = ctypes.c_ulonglong(15)
-                objLength += sizeof(self.DummyUnionName.GroupInfo.ActiveProcessorMask)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.MaximumGroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.ActiveGroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupInfo.MaximumProcessorCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupInfo.ActiveProcessorCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupInfo.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupInfo.ActiveProcessorMask))
-                except Exception as e:
-                    pass
             if (dummyType == 5):  # RelationProcessorDie
                 self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorDie did not show up in test data
             if (dummyType == 6):  # RelationNumaNodeEx
                 self.DummyUnionName = NumaNodeRelationship.ARCH64
                 self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
-                objLength += sizeof(self.DummyUnionName.NodeNumber)
                 self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
-                objLength += sizeof(self.DummyUnionName.Reserved)
                 self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupCount)
                 self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
                 self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Mask)
                 self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
-                objLength += sizeof(self.DummyUnionName.GroupMask.Group)
                 self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
-                objLength += sizeof(self.DummyUnionName.GroupMask.Reserved)
-                self.Size = objLength
-                try:
-                    uc.mem_write(address, pack('<I', self.Size))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.NodeNumber))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.Reserved))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupCount))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Mask))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Group))
-                    uc.mem_write(address, pack('<I', self.DummyUnionName.GroupMask.Reserved))
-                except Exception as e:
-                    pass
             if (dummyType == 7):  # RelationProcessorModule
                 self.DummyUnionName = DUMMYUNIONNAME()  # Not observed
 
-            return objLength
+            self.Size = sizeof(self)
+            structBytes = bytes(self)
+            try:
+                uc.mem_write(address, structBytes)
+            except Exception as e:
+                pass
+
+            return self.Size
 
 def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc: Uc, address: int, em: EMU):
+
+    currentAddress = address
+    totalLength = 0
+
     if em.arch == 32:
         info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32()
-        # Have a series of for loops that put processor descriptions of different kinds in memory and give us the length each time
-        # A real computer would have a number of processors of each kind, so we will mimic that
-        # 13 cache relationships
-        objLength = 0
-        for i in range(1, 5):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=1, cacheType=1)
-        for i in range(1, 5):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=2, cacheType=2)
-        for i in range(1, 5):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=8, cacheType=4)
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=4, cacheType=3)
-
-        # Now, add in the other, non-cache entries to get a total of 20 entries
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=1) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=2) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=3) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=4) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=1, count=15) # NUMA Node
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=3, count=1) # ProcessorPackage
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=4, count=1) # Group
-
-        # print(dumpStruct(info, wordSize=4))
-        # print("RETURNED LENGTH IS: " + str(objLength))
-
-        return objLength
     else:
         info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64()
-        # Have a series of for loops that put processor descriptions of different kinds in memory and give us the length each time
-        # A real computer would have a number of processors of each kind, so we will mimic that
-        # 13 cache relationships
-        objLength = 0
-        for i in range(1, 5):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=1, cacheType=1)
-        for i in range(1, 5):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=2, cacheType=2)
-        for i in range(1, 5):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=8, cacheType=4)
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=4, cacheType=3)
+    # Have a series of for loops that put processor descriptions of different kinds in memory and give us the length each time
+    # A real computer would have a number of processors of each kind, so we will mimic that
+    # 13 cache relationships
+    for i in range(1, 5):
+        objLength = info.GetProcessorInfo(uc=uc, address=currentAddress, dummyType=2, count=1, cacheType=1)
+        totalLength += objLength
+        currentAddress += objLength
+        currentAddress += objLength
+    for i in range(1, 5):
+        objLength = info.GetProcessorInfo(uc=uc, address=currentAddress, dummyType=2, count=2, cacheType=2)
+        totalLength += objLength
+        currentAddress += objLength
+    for i in range(1, 5):
+        objLength = info.GetProcessorInfo(uc=uc, address=currentAddress, dummyType=2, count=8, cacheType=4)
+        totalLength += objLength
+        currentAddress += objLength
+    objLength = info.GetProcessorInfo(uc=uc, address=currentAddress, dummyType=2, count=4, cacheType=3)
+    totalLength += objLength
+    currentAddress += objLength
 
-        # Now, add in the other, non-cache entries to get a total of 20 entries
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=1) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=2) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=3) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=4) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=1, count=15) # NUMA Node
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=3, count=1) # ProcessorPackage
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=4, count=1) # Group
+    # Now, add in the other, non-cache entries to get a total of 20 entries
+    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=1) # ProcessorCore
+    totalLength += objLength
+    currentAddress += objLength
+    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=2) # ProcessorCore
+    totalLength += objLength
+    currentAddress += objLength
+    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=3) # ProcessorCore
+    totalLength += objLength
+    currentAddress += objLength
+    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=4) # ProcessorCore
+    totalLength += objLength
+    currentAddress += objLength
+    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=1, count=15) # NUMA Node
+    totalLength += objLength
+    currentAddress += objLength
+    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=3, count=1) # ProcessorPackage
+    totalLength += objLength
+    currentAddress += objLength
+    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=4, count=1) # Group
+    totalLength += objLength
+    currentAddress += objLength
 
-        #print(dumpStruct(info, wordSize=8))
-        #print(dump_ctypes_struct(info))
+    #print(dumpStruct(info, wordSize=8))
+    #print(dump_ctypes_struct(info))
 
-        return objLength
+    return totalLength
 
 class IpAdapterDnsSuffix(LittleEndianStructure):
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
