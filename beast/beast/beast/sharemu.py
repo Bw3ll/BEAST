@@ -943,8 +943,8 @@ def hook_code(uc, address, size, user_data):
     debug=False
     
     if exp.cached_security_cookie is None and exp.eh4cookieaddr is not None:
-        print("cached cookie: ", exp.cached_security_cookie)
-        print("addr:", exp.eh4cookieaddr)
+        #print("cached cookie: ", exp.cached_security_cookie)
+        #print("addr:", exp.eh4cookieaddr)
         if exp.eh4cookieaddr != 0:
             try:
                 if em.arch == 32:
@@ -2182,7 +2182,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                 print("Args: ", e.args)
                 print()
                 print(traceback.format_exc())
-                breakpoint()
+                #breakpoint()
                 break
 
     findArtifacts()
@@ -3231,8 +3231,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     # maps.perms.show()
 
 
-    print ("ending here")
-    exit()
+    #print ("ending here")
+    #exit()
     print(cya + "\n\n\n\n\t[*]" + res2 + "Restarting emulation - CPU counter: " + str(programCounter))
     print ("start--> total coverage objects", len(coverage_objects))
 

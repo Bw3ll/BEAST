@@ -19015,15 +19015,17 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
     return arg
 
 
-def loadModulePE(name,mu,em):
+def loadModulePE(name: str,mu,em):
     print ("loadModulePE")
     try:
         # import modules as m1
         from ..modules import beastLoadDll
         beastLoadDll(name,em,mu)
         from ..peInfo import addSingleImgToEmulation
+        if '.' not in name:
+            name += ".dll"
         # import peInfo as pInfo
-        addSingleImgToEmulation(name+".dll",mu)
+        addSingleImgToEmulation(name,mu)
         # print ("module loaded")
         return True
     except Exception as e:
@@ -19182,7 +19184,7 @@ def read_unicode(uc: Uc, address: int, raw = False):
         ret += chr(unpack('<H', c)[0])
         read_bytes += 2
 
-    #ret = ret.rstrip('\x00')
+    ret = ret.rstrip('\x00')
     return ret
 
 def read_null_separated_string_array(uc: Uc, address: int) -> list[str]:
