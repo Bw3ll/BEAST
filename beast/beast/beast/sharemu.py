@@ -2141,7 +2141,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
                 continue
 
-            mu.emu_start(currentStart, ourEntryPoint + 0x10000)
+            mu.emu_start(currentStart, 0)
             break  # completed normally
 
         except UcError as e:
