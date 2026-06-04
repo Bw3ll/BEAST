@@ -19006,7 +19006,7 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
         arg = uc.reg_read(UC_X86_REG_R9)
     else:
         if em.arch == 64:
-            arg = uc.mem_read(esp + (8 * (loc-4)), 8)
+            arg = uc.mem_read(esp + (8 * (loc)), 8)
             arg = unpack('<Q', arg)[0]
         else:
             arg = uc.mem_read(esp + (4 * loc), 4)
