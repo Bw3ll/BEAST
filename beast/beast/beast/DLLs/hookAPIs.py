@@ -2590,7 +2590,8 @@ class CustomWinAPIs():
         loadOrderGroup = read_string(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
         dependencies = read_null_separated_string_array(uc, lpDependencies) if lpDependencies != 0 else []
 
-        peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
+        splitpath = split(binaryPathName, posix=False)
+        peName = PureWindowsPath(splitpath[0].strip('"')).name if len(splitpath) > 0 else ""
 
         groupDeps = []
         serviceDeps = []
@@ -2667,7 +2668,8 @@ class CustomWinAPIs():
             loadOrderGroup = read_unicode(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
             dependencies = read_null_separated_unicode_array(uc, lpDependencies) if lpDependencies != 0 else []
 
-            peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
+            splitpath = split(binaryPathName, posix=False)
+            peName = PureWindowsPath(splitpath[0].strip('"')).name if len(splitpath) > 0 else ""
 
             groupDeps = []
             serviceDeps = []
