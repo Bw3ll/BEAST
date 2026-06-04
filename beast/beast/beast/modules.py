@@ -13,6 +13,7 @@ import time
 from .peInfo import * 
 import threading
 from . import state
+from collections import defaultdict
 
 
 
@@ -587,8 +588,48 @@ def parseForwarderString(fwd):
 
     return (tDllLower, tFunc)
 
+forwardResolutionPendingByTargetDll = defaultdict(set)
+forwardHelperSlotByKey = {}
+forwardHelperNextIndex = 0
+forwardHelperCapacity = 0
+def harvestForwardersFromPe(pe, origDllLower, addedKeys=None):
+    cnt = 0
 
-def harvestForwardersFromPe(pe, origDllLower):
+    if not hasattr(pe, "DIRECTORY_ENTRY_EXPORT") or not pe.DIRECTORY_ENTRY_EXPORT:
+        return 0
+
+    for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
+        fwd = getattr(exp, "forwarder", None)
+        if not fwd:
+            continue
+
+        if exp.name:
+            try:
+                funcKey = exp.name.decode(errors="ignore")
+            except Exception:
+                funcKey = str(exp.name)
+        else:
+            funcKey = f"ord_{int(exp.ordinal)}"
+
+        try:
+            fwdStr = fwd.decode(errors="ignore")
+        except Exception:
+            fwdStr = str(fwd)
+
+        tDllLower, tFuncExact = parseForwarderString(fwdStr)
+        if not tDllLower or not tFuncExact:
+            continue
+
+        recordForwarder(origDllLower, funcKey, tDllLower, tFuncExact)
+
+        if addedKeys is not None:
+            addedKeys.add((origDllLower, funcKey))
+
+        cnt += 1
+
+    return cnt
+
+def harvestForwardersFromPeOld(pe, origDllLower):
     """
     Read export forwarders from 'pe' and record them into forwardedExports.
     Function names are kept with their ORIGINAL case.
@@ -657,9 +698,77 @@ def recordForwarder(origDllLower, funcKeyLower, targetDllLower, targetFuncKeyLow
             targetDll=targetDllLower,
             targetFunc=targetFuncKeyLower
         )
+forwardHelperAssignedRva = {}
 
+def makeForwardedHelperName(origDllLower, helperName="__forwarded.dll"):
+    prefix = helperName[:-4] if helperName.lower().endswith(".dll") else helperName
+    safe = origDllLower.replace(".", "_").replace("-", "_")
+    return f"{prefix}__{safe}.dll"
+
+def sPrint(bPrint,val):
+    if bPrint:
+        print (val)
+
+missingForwarderDlls = set()
 
 def _chaseForwarderChain(startDll, startFunc, reverseExports, forwardedExports, peDict=None, maxHops=32):
+    seen = set()
+    dll = startDll
+    func = startFunc
+    chain = []
+
+
+    dP=False
+    if "secur32" in dll:
+        dP=False
+        sPrint (dP,"secur32")
+
+
+    for i in range(maxHops):
+        key = (dll, func)
+        sPrint (dP,key)
+        chain.append(f"{dll}!{func}")
+
+        rva = reverseExports.get(key)
+        if isinstance(rva, int):
+            va = None
+
+            try:
+                if peDict and dll in peDict:
+                    va = int(rva)
+            except Exception:
+                va = None
+            sPrint (dP,hex(va))
+
+            return (dll, func, rva, chain, i, True, va)
+
+        fwd = forwardedExports.get(key)
+        if fwd:
+            nextDll = fwd.targetDll
+            nextFunc = fwd.targetFunc
+
+            if peDict is not None and nextDll not in peDict:
+                forwardResolutionPendingByTargetDll[nextDll].add((startDll, startFunc))
+                chain.append(f"{nextDll}!{nextFunc}")
+                return (nextDll, nextFunc, None, chain, i + 1, False, None)
+
+            if key in seen:
+                return (dll, func, None, chain, i, False, None)
+
+            seen.add(key)
+            dll = nextDll
+            func = nextFunc
+            continue
+
+        sPrint (dP,"unresolved -> " + str(key))
+
+        return (dll, func, None, chain, i, False, None)
+
+    return (dll, func, None, chain, maxHops, False, None)
+
+def _chaseForwarderChainOld(startDll, startFunc, reverseExports, forwardedExports, peDict=None, maxHops=32):
+    global missingForwarderDlls
+    
     """
     Follow forwarders A!f -> B!g -> C!h ... until:
     - We find a terminal RVA in reverseExports, or
@@ -672,8 +781,16 @@ def _chaseForwarderChain(startDll, startFunc, reverseExports, forwardedExports, 
     func   = startFunc
     chain  = []
 
+    dP=False
+    if "secur32" in dll:
+        dP=True
+        sPrint (dP,"secur32")
+
+
+
     for i in range(maxHops):
         key = (dll, func)
+        sPrint (dP,key)
         chain.append(f"{dll}!{func}")
 
         # Terminal if we actually have an RVA
@@ -685,11 +802,18 @@ def _chaseForwarderChain(startDll, startFunc, reverseExports, forwardedExports, 
                     va =  int(rva)
             except Exception:
                 va = None
+            
+            sPrint (dP,hex(va))
+
             return (dll, func, rva, chain, i, True, va)
 
         # Next hop via a forwarder?
         fwd = forwardedExports.get(key)
         if fwd:
+            if peDict is None or fwd.targetDll not in peDict:
+                missingForwarderDlls.add(fwd.targetDll)
+                # print (gre,"adding", fwd.targetDll,res)
+
             if key in seen:  # cycle guard
                 return (dll, func, None, chain, i, False, None)
             seen.add(key)
@@ -698,12 +822,57 @@ def _chaseForwarderChain(startDll, startFunc, reverseExports, forwardedExports, 
             continue
 
         # Neither RVA nor forwarder => unresolved
+        sPrint (dP,"unresolved -> " + str(key))
+
         return (dll, func, None, chain, i, False, None)
 
     # Hop limit
+
+
     return (dll, func, None, chain, maxHops, False, None)
 
-def finalizeForwarders(reverseExports, forwardedExports, peDict=None, maxHops=32, materialize=False, verbose=False, limit=None):
+def finalizeForwarders(reverseExports, forwardedExports, peDict=None, maxHops=32, materialize=False, verbose=False, limit=None, onlyKeys=None):
+    count = 0
+
+    if onlyKeys is None:
+        items = list(forwardedExports.keys())
+    else:
+        items = list(onlyKeys)
+
+    for oDll, oFunc in items:
+        obj = forwardedExports.get((oDll, oFunc))
+        if obj is None:
+            continue
+
+        finalDll, finalFunc, rva, chain, hops, resolved, va = _chaseForwarderChain(oDll, oFunc, reverseExports, forwardedExports, peDict, maxHops=maxHops)
+
+        obj.chain = chain
+        obj.hops = hops
+        obj.resolved = bool(resolved and isinstance(rva, int))
+        obj.resolvedDll = finalDll if obj.resolved else None
+        obj.resolvedFunc = finalFunc if obj.resolved else None
+        obj.resolvedRva = int(rva) if obj.resolved else None
+        obj.resolvedVa = int(va) if obj.resolved and va is not None else None
+
+        if materialize and obj.resolved:
+            reverseExports[(oDll, oFunc)] = obj.resolvedRva
+
+        if verbose:
+            path = " -> ".join(chain) if chain else f"{oDll}!{oFunc}"
+
+            if obj.resolved:
+                print(f"[fwd] {path}  =>  {obj.resolvedDll}!{obj.resolvedFunc}  RVA=0x{obj.resolvedRva:X}" + (f" VA=0x{obj.resolvedVa:X}" if obj.resolvedVa is not None else ""))
+            else:
+                print(f"[fwd] {path}  =>  UNRESOLVED")
+
+        count += 1
+
+        if limit and count >= limit:
+            break
+
+    return count
+
+def finalizeForwardersOld(reverseExports, forwardedExports, peDict=None, maxHops=32, materialize=False, verbose=False, limit=None):
     """
     Annotate each forwardedExport with its full chain, hops, and resolved terminal RVA/VA if reachable.
     Optionally 'materialize' the original forwarder into reverseExports[(origDll, funcKey)] = finalRva
@@ -753,7 +922,129 @@ def dumpForwarderResolution(forwardedExports, limit=None):
         i += 1
         if limit and i >= limit: break
 
-def materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExports,
+def materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExports, helperName="__forwarded.dll", slotStride=16, verbose=False, onlyKeys=None):
+    if onlyKeys is None:
+        keys = list(forwardedExports.keys())
+    else:
+        keys = list(onlyKeys)
+
+    groups = {}
+    added = 0
+
+    for key in keys:
+        fe = forwardedExports.get(key)
+        if fe is None:
+            continue
+
+        oDllLower, _funcKey = key
+        funcExact = fe.funcKey
+
+        if (oDllLower, funcExact) in reverseExports:
+            continue
+
+        if (oDllLower, funcExact) in forwardHelperAssignedRva:
+            continue
+
+        if oDllLower not in groups:
+            groups[oDllLower] = []
+
+        groups[oDllLower].append(funcExact)
+
+    if not groups:
+        if verbose:
+            print("[apihelper] nothing to materialize")
+        return 0
+
+    for oDllLower, funcs in groups.items():
+        helperFile = makeForwardedHelperName(oDllLower, helperName)
+        helperKey = helperFile.lower()
+
+        if helperKey not in peDict:
+            with mapsLock:
+                base, totalSize, stride = maps.allocateSlotsBlock(helperKey, len(funcs), slotStride=slotStride)
+
+            info = PEInfo()
+            info.setPeName(helperFile)
+            info.setModName(helperFile)
+            info.setPe(None)
+            info.setIsDLL(True)
+            info.setExtracted(True)
+            info.setImageBase(base)
+            info.emBase = int(base)
+
+            try:
+                info.sizeOfImage = int(totalSize)
+            except Exception:
+                pass
+
+            info.sections = [{
+                "name": ".apis",
+                "rva": 0,
+                "va": int(base),
+                "vsize": int(totalSize),
+                "raw_size": 0,
+                "raw_ptr": 0,
+                "data": b""
+            }]
+
+            with peDictLock:
+                peDict[helperKey] = info
+
+            if mu is not None:
+                try:
+                    mu.mem_map(base, totalSize)
+                except Exception:
+                    try:
+                        _ = mu.mem_read(base, 1)
+                    except Exception:
+                        raise
+
+                try:
+                    ret = b"\xC3"
+
+                    for i in range(len(funcs)):
+                        mu.mem_write(base + i * slotStride, ret)
+                except Exception:
+                    pass
+        else:
+            base = int(peDict[helperKey].emBase)
+            stride = slotStride
+
+        for idx, funcExact in enumerate(funcs):
+            origKey = (oDllLower, funcExact)
+            rva = idx * stride
+            va = base + rva
+
+            forwardHelperAssignedRva[origKey] = rva
+
+            try:
+                reverseExports[(helperKey, funcExact)] = rva
+            except Exception as e:
+                print("errors1:", e)
+
+            try:
+                fe = forwardedExports[origKey]
+                fe.resolved = True
+                fe.resolvedDll = helperKey
+                fe.resolvedFunc = funcExact
+                fe.resolvedRva = rva
+                fe.resolvedVa = va
+                fe.targetDll = helperKey
+                fe.targetFunc = funcExact
+                chain = getattr(fe, "chain", [f"{oDllLower}!{funcExact}"])
+                fe.chain = chain + [f"{helperKey}!{funcExact}"]
+                fe.hops = len(fe.chain) - 1
+            except Exception as e:
+                print("errors2:", e)
+
+            added += 1
+
+        if verbose:
+            print(f"[apihelper] materialized {len(funcs)} for {oDllLower} -> {helperFile} base=0x{base:X}, stride={stride}")
+
+    return added
+
+def materializeForwardersToHelperOld(mu, maps, peDict, reverseExports, forwardedExports,
                                   helperName="__forwarded.dll", slotStride=16, verbose=False):
     """
     Any forwarder still missing in reverseExports gets:
@@ -925,7 +1216,11 @@ def _parseOneDll(dllName, sourcePath, savePath,mods):
         return (key, {}, {},mods)
 
     localReverse, localForward = {}, {}
+    
     for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
+        if "secur32" in dllName:
+            funcKey = (exp.name.decode(errors="ignore") if exp.name else f"ord_{exp.ordinal}")
+            print ("\t", funcKey)
         funcKey = (exp.name.decode(errors="ignore") if exp.name else f"ord_{exp.ordinal}")
         if getattr(exp, "forwarder", None):
             try: fwd = exp.forwarder.decode(errors="ignore")
@@ -935,6 +1230,11 @@ def _parseOneDll(dllName, sourcePath, savePath,mods):
             try: rva = int(exp.address or 0)
             except Exception: rva = 0
             localReverse[(key, funcKey)] = rva
+    if "secur32" in dllName:
+        print ("forwarder")
+        # print (localForward)
+
+        # exit()
 
     return (key, localReverse, localForward,mods)
 
@@ -1452,12 +1752,22 @@ def beastLoadDll(name, genPeInfo1, mu ):
 
         # harvest forwarders for this DLL
 
+        newForwardKeys = set()
+
         try:
-            addedFwd = harvestForwardersFromPe(pe, info.modName.lower())  # 'key' is dllFile.lower()
+            addedFwd = harvestForwardersFromPe(pe, info.modName.lower(), addedKeys=newForwardKeys)
+
             if addedFwd and debug:
-                print(cya,f"[forwarders] {info.modName.lower()}: {addedFwd} forwarded exports",res)
+                print(cya, f"[forwarders] {info.modName.lower()}: {addedFwd} forwarded exports", res)
         except Exception as _e_harv:
-            print(cya,f"[forwarders] {info.modName.lower()}: harvest error: {_e_harv}",res)
+            print(cya, f"[forwarders] {info.modName.lower()}: harvest error: {_e_harv}", res)
+
+        # try:
+        #     addedFwd = harvestForwardersFromPe(pe, info.modName.lower())  # 'key' is dllFile.lower()
+        #     if addedFwd and debug:
+        #         print(cya,f"[forwarders] {info.modName.lower()}: {addedFwd} forwarded exports",res)
+        # except Exception as _e_harv:
+        #     print(cya,f"[forwarders] {info.modName.lower()}: harvest error: {_e_harv}",res)
 
      # 3) parse policy: headers for all; IAT/Delay-IAT only for NON-system
             try:
@@ -1549,31 +1859,67 @@ def beastLoadDll(name, genPeInfo1, mu ):
             peDict[info.modName.lower()] = info
         except Exception:
             pass
+
+
+        #beastloaddll
         # print (yel,len(reverseExports), len(forwardedExports),res)
-        finalizeForwarders(reverseExports, forwardedExports, peDict, maxHops=32, materialize=True, verbose=False)
-        # print(mag, "forwardedExport.dumpAll")
-        materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExports,
-                                  helperName="__forwarded.dll", slotStride=16, verbose=False)
+       
+        reverseExports.update(tempReverse)
 
-        # print ("dumpForwarderResolution")
-        # dumpForwarderResolution(forwardedExports, limit=80)
-        # print (red,"dumpVerbose")
-        # forwardedExport.dumpVerbose(limit=80)
-        # print (gre,"dumpHelperOnly")
+        loadedDllLower = info.modName.lower()
+        keysToRetry = set(newForwardKeys)
+        keysToRetry |= forwardResolutionPendingByTargetDll.pop(loadedDllLower, set())
 
-        reverseForwardedExport = buildReverseForwardedExportIndex()
-        # print (yel)
-        # print (forwardedExports)
 
+        # print(yel, len(reverseExports), len(forwardedExports), res)
+        # forwardedExports={}
+        # print ("keys to retry")
+        # print (len(keysToRetry))
+        if keysToRetry:
+            finalizeForwarders(reverseExports, forwardedExports, peDict, maxHops=32, materialize=True, verbose=False, onlyKeys=keysToRetry)
+            materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExports, helperName="__forwarded.dll", slotStride=16, verbose=False, onlyKeys=keysToRetry)
+        
+        # dumpNewForwarders(forwardedExports, newForwardKeys, title=f"new forwarders for {info.modName.lower()}")
+        
         # forwardedExport.dumpHelperOnly(limit=80)
-
+        # input()
         # print (red,"lf",res,len(localForward),"tR", len(tempReverse))
         return tempReverse, localForward, info
     except Exception as e:
         print (e, traceback.format_exc())
 
 
+def dumpNewForwarders(forwardedExports, newForwardKeys, title=None, limit=None):
+    print ("dumpNewForwarders")
+    shown = 0
 
+    if title:
+        print(f"\n=== {title} ===")
+
+    for oDll, funcKey in sorted(newForwardKeys):
+        obj = forwardedExports.get((oDll, funcKey))
+        if obj is None:
+            continue
+
+        chain = " -> ".join(getattr(obj, "chain", []) or [f"{oDll}!{funcKey}"])
+
+        if getattr(obj, "resolved", False):
+            end = f"{obj.resolvedDll}!{obj.resolvedFunc} RVA=0x{obj.resolvedRva:X}"
+            if obj.resolvedVa is not None:
+                end += f" VA=0x{obj.resolvedVa:X}"
+        else:
+            end = f"UNRESOLVED target={obj.targetDll}!{obj.targetFunc}"
+
+        print(f"{chain}  =>  {end} (hops={getattr(obj, 'hops', 0)})")
+        shown += 1
+
+        if limit and shown >= limit:
+            break
+
+    if shown == 0:
+        print("[no new forwarders]")
+
+    return shown
 def iter_and_dump_dlls(mu, em, export_dict, source_path, save_path, mods):
     global MOD_LOW
 
@@ -1666,7 +2012,7 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
     # print(yel, "finalizeForwarders")
     # after: reverseExports, forwarders, mods, mod_high_val = iter_and_dump_dlls2_threaded(...)
     finalizeForwarders(reverseExports, forwardedExports, peDict, maxHops=32, materialize=True, verbose=False)
-    
+
     # print(mag, "forwardedExport.dumpAll")
     # optional debugging
     # forwardedExport.dumpAll(limit=80)
@@ -1678,6 +2024,11 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
     materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExports,
                               helperName="__forwarded.dll", slotStride=16, verbose=False)
 
+    # print (red,"testing 1 2 3\n\n\n",res)
+    global missingForwarderDlls
+    # print (len(missingForwarderDlls))
+    # print("missingForwarderDlls", sorted(missingForwarderDlls))
+    # exit()
     # print ("dumpForwarderResolution")
     # dumpForwarderResolution(forwardedExports, limit=80)
 
@@ -1971,7 +2322,6 @@ def initMods(uc, em, export_dict, source_path, save_path):
     export_dict, mods, mod_high_val = iter_and_dump_dlls(uc, em, export_dict, source_path, save_path, mods)
 
 
-
     return mods, export_dict, mod_high_val
 
 
@@ -1983,7 +2333,8 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
+               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost","SSPICLI", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform']
+
     path32 = 'C:\\Windows\\SysWOW64\\'
     path64 = 'C:\\Windows\\System32\\'
     # allDlls=["kernel32"]
@@ -2011,6 +2362,8 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
     for n in not_found:
         allDlls.remove(n)
 
+    print ("not_found", not_found)
+    exit()
     t0 = time.perf_counter()
 
     # NEW: resolve non-system DLLs from the primary image's IAT into 'mods'

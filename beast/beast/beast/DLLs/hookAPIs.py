@@ -12061,6 +12061,8 @@ class CustomWinAPIs():
             # input()
 
     def GetModuleHandleW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # print ("GetModuleHandleW")
+        # input()
         # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
         pTypes = ['LPCWSTR']
         pNames = ['lpModuleName']
@@ -12068,7 +12070,8 @@ class CustomWinAPIs():
         # print ("GetModuleHandleW", pVals[0])
         # Expand Possibly Make Function Similary to Load Library Research First
         name = read_unicode(uc, pVals[0])
-        # print ("GetModuleHandleW", name)
+        # print ("GetModuleHandleW", name, hex(pVals[0]))
+        # input()
         if name =="[NULL]":
             name=maps.peName
         retVal = resolveModuleHandleFromMaps(uc, em, name)
@@ -12124,11 +12127,11 @@ class CustomWinAPIs():
         pTypes = ['DWORD', 'LPCWSTR', 'HMODULE' ]
         pNames = ['dwFlags','lpModuleName','phModule']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        #print ("pVals", pVals)
+        # print ("pVals", pVals)
         name = read_string(uc, pVals[1])
-        #print ("name",name)
+        # print ("name",name)
         retVal = resolveModuleHandleFromMaps(uc, em, name)
-        #print ("GetModuleHandleW retVal", hex(retVal))
+        # print ("GetModuleHandleW retVal", hex(retVal))
         if name =="[NULL]":
             name=maps.peName
         retVal = resolveModuleHandleFromMaps(uc, em, name)
@@ -17526,7 +17529,7 @@ class CustomWinSysCalls():
             arg = uc.reg_read(UC_X86_REG_R9)
         else:
             if em.arch == 64:
-                arg = uc.mem_read(esp + (8 * (loc-4)), 8)
+                arg = uc.mem_read(esp + (8 * (loc)), 8) # before: arg = uc.mem_read(esp + (8 * (loc-4)), 8) 
                 arg = unpack('<Q', arg)[0]
             else:
                 arg = uc.mem_read(esp + (4 * loc), 4)

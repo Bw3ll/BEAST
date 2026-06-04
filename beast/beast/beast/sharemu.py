@@ -352,6 +352,7 @@ res2 = '\u001b[0m'
 
 
 def loadDlls(mu,fullPath=None, PE_path=None):
+    print (red,"loadDlls",res)
     global reverseExports
     global forwarders
     global export_dict
@@ -371,7 +372,7 @@ def loadDlls(mu,fullPath=None, PE_path=None):
         source_path = 'C:\\Windows\\System32\\'
         save_path = expandedDLLsPath64
     export_dict0 = readDLLsAddsFromFile(foundDLLAddrs, export_dict)
-
+  
     # mods, export_dict, MOD_HIGH = initMods(mu, em, export_dict0, source_path, save_path)
 
 
@@ -705,12 +706,15 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         push(uc, em.arch, ret)
     eip = uc.reg_read(UC_X86_REG_EIP)
     esp = uc.reg_read(UC_X86_REG_ESP)
-
+    # print (st.liveExportDict)
     try:
 
         funcAddress = int(funcAddress, 16) if isinstance(funcAddress, str) and funcAddress.startswith("0x") else int(funcAddress)
+        # print ("we are trying funcAddress", hex(funcAddress))
 
         entry = st.liveExportDict.get(funcAddress)
+        # print ("we are trying entry", entry)
+
         if entry is None:
             print(f"unknown export VA 0x{funcAddress:016X}")
         else:
@@ -738,6 +742,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         print(traceback.format_exc())
 
     try:
+        # print ("we are trying addr", hex(addr))
+
         funcInfo, cleanBytes = getattr(WinAPI, funcName)(uc, eip, esp, st.liveExportDict, addr, em)
         if getattr(em, "api_control_transferred", False):
             em.api_control_transferred = False
@@ -747,6 +753,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             # Do not jump to EXTRA_ADDR.
             return ret
         logCall(funcName, funcInfo)
+        # print ("funcName", funcName)
         # print ("funcName", funcName)
     except:
 
