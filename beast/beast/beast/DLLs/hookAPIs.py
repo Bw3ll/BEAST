@@ -15461,8 +15461,8 @@ class CustomWinAPIs():
             #pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
             # Get the buffer and the pointer to the length value
-            buffer = getPointerVal(uc, pVals[0])
-            returnedLength = getPointerVal(uc, pVals[1])
+            buffer = pVals[0]
+            returnedLength = pVals[1]
 
             # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
             # get this buffer error and the length needed to make a buffer and call the API again
@@ -15470,11 +15470,12 @@ class CustomWinAPIs():
                 retVal = 0x0
                 retValStr = "ERROR_INSUFFICIENT_BUFFER"
                 emuSimVals.lastErrorCode = 122
-
+                length = non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(em)
+                uc.mem_write(returnedLength, pack('<I', length))
             else:
                 try:
                     length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
-                    uc.mem_write(returnedLength, pack('<Q', length))
+                    uc.mem_write(returnedLength, pack('<I', length))
                 except Exception as e:
                     print("Error: ", e, traceback.format_exc())
                 retVal = 0x1
@@ -15496,8 +15497,9 @@ class CustomWinAPIs():
             #pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
             # Get the buffer and the pointer to the length value
-            buffer = getPointerVal(uc, pVals[0])
-            returnedLength = getPointerVal(uc, pVals[1])
+            relationshipFilter = pVals[0]
+            buffer = pVals[1]
+            returnedLength = pVals[2]
 
             # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
             # get this buffer error and the length needed to make a buffer and call the API again
@@ -15505,11 +15507,12 @@ class CustomWinAPIs():
                 retVal = 0x0
                 retValStr = "ERROR_INSUFFICIENT_BUFFER"
                 emuSimVals.lastErrorCode = 122
-
+                length = non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(em, relationshipFilter)
+                uc.mem_write(returnedLength, pack('<I', length))
             else:
                 try:
-                    length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc, buffer, em)
-                    uc.mem_write(returnedLength, pack('<Q', length))
+                    length = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc, buffer, em, relationshipFilter)
+                    uc.mem_write(returnedLength, pack('<I', length))
                 except Exception as e:
                     print("Error: ", e, traceback.format_exc())
                 retVal = 0x1
