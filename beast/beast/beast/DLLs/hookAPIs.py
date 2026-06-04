@@ -10674,10 +10674,13 @@ class CustomWinAPIs():
             pNames = ['lpModuleName']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+            isCurrentProc=False
+            if pVals[0]==0:
+                isCurrentProc=True
             # Expand Possibly Make Function Similary to Load Library Research First
-
-            name = read_string(uc, pVals[0])
-            if name =="[NULL]":
+            else:
+                name = read_string(uc, pVals[0])
+            if isCurrentProc:
                 name=maps.peName
             retVal = resolveModuleHandleFromMaps(uc, em, name)
             if retVal==0xbad:
@@ -10700,45 +10703,60 @@ class CustomWinAPIs():
             # input()
 
     def GetModuleHandleW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # print ("GetModuleHandleW")
-        # input()
-        # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
-        pTypes = ['LPCWSTR']
-        pNames = ['lpModuleName']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        # print ("GetModuleHandleW", pVals[0])
-        # Expand Possibly Make Function Similary to Load Library Research First
-        name = read_unicode(uc, pVals[0])
-        # print ("GetModuleHandleW", name, hex(pVals[0]))
-        # input()
-        if name =="[NULL]":
-            name=maps.peName
-        retVal = resolveModuleHandleFromMaps(uc, em, name)
-        if retVal==0xbad:
-            succeed=loadModulePE(name,uc,em)
-            if succeed:
-                retVal = resolveModuleHandleFromMaps(uc, em, name)
+        try:
+            # print ("GetModuleHandleW")
+            # input()
+            # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
+            pTypes = ['LPCWSTR']
+            pNames = ['lpModuleName']
+            isCurrentProc=False
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            # print ("pVals[0]", pVals[0])
+            if pVals[0]==0:
+                isCurrentProc=True
             else:
-                retVal=0
-                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
+                # print ("GetModuleHandleW", pVals[0])
+                # Expand Possibly Make Function Similary to Load Library Research First
+                name = read_unicode(uc, pVals[0])
+            
+            if isCurrentProc:
+                name=maps.peName
+            retVal = resolveModuleHandleFromMaps(uc, em, name)
+            if retVal==0xbad:
+                succeed=loadModulePE(name,uc,em)
+                if succeed:
+                    retVal = resolveModuleHandleFromMaps(uc, em, name)
+                else:
+                    retVal=0
+                    emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ("GetModuleHandleW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+            # print ("GetModuleHandleW", name, hex(retVal))
+            # input()
+            logged_calls = ("GetModuleHandleW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e, traceback.format_exc())
 
     def GetModuleHandleExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
         pTypes = ['DWORD', 'LPCWSTR', 'HMODULE' ]
         pNames = ['dwFlags','lpModuleName','phModule']
+
+        isCurrentProc=False
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        # print ("pVals", pVals)
-        name = read_unicode(uc, pVals[1])
-        # print ("name",name)
-        if name =="[NULL]":
+        # print ("pVals[1]", pVals[1])
+        if pVals[1]==0:
+            isCurrentProc=True
+        else:
+            name = read_unicode(uc, pVals[1])
+        
+        if isCurrentProc:
             name=maps.peName
+
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         if retVal==0xbad:
             succeed=loadModulePE(name,uc,em)
@@ -10765,9 +10783,16 @@ class CustomWinAPIs():
         # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
         pTypes = ['DWORD', 'LPCWSTR', 'HMODULE' ]
         pNames = ['dwFlags','lpModuleName','phModule']
+        isCurrentProc=False
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        # print ("pVals", pVals)
-        name = read_string(uc, pVals[1])
+        # print ("pVals[1]", pVals[1])
+        if pVals[1]==0:
+            isCurrentProc=True
+        else:
+            name = read_string(uc, pVals[1])
+        if isCurrentProc:
+            name=maps.peName
+        
         # print ("name",name)
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         # print ("GetModuleHandleW retVal", hex(retVal))
