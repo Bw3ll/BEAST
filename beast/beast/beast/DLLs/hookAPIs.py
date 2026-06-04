@@ -11121,17 +11121,62 @@ class CustomWinAPIs():
                                  3: 'ComputerNameDnsFullyQualified', 4: 'ComputerNamePhysicalNetBIOS',
                                  5: 'ComputerNamePhysicalDnsHostname', 6: 'ComputerNamePhysicalDnsDomain',
                                  7: 'ComputerNamePhysicalDnsFullyQualified', 8: 'ComputerNameMax'}
-        # Possibly Implement Different Formats
-        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
+        
+        dnsDomain = emuSimVals.active_directory_dns
+        computerName = emuSimVals.computer_name
 
-        computerName = conr.simulatedValues_computer_name.encode('ascii')
-        uc.mem_write(pVals[1], pack(f'<{len(computerName) + 2}s', computerName))
-        uc.mem_write(pVals[2], pack('<I', len(computerName)))
+        formatValues = {
+            0: computerName[:15].upper(),
+            1: computerName,
+            2: dnsDomain,
+            3: f"{computerName}.{dnsDomain}",
+            4: computerName[:15].upper(),
+            5: computerName,
+            6: dnsDomain,
+            7: f"{computerName}.{dnsDomain}"
+        }
+
+        if pVals[0] in formatValues:
+            outputString = formatValues[pVals[0]]
+
+            if type(outputString) == int:
+                emuSimVals.setLastErrorCode( outputString )
+                retVal = 0x0
+                retValStr = 'FALSE'
+            else:
+                outputString = bytes(outputString + "\0", 'ascii')
+
+                inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                outputLength = len(outputString)
+
+                if inputBufferLength >= outputLength:
+                    uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                    retVal = 0x1
+                    retValStr = 'TRUE'
+                else: # fail and set error code
+                    emuSimVals.setLastErrorCode( 0xEA ) # ERROR_MORE_DATA
+                    
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+
+                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+        else:
+            emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+            retVal = 0x0
+            retValStr = 'FALSE'
+
+        # Possibly Implement Different Formats
+        # outputString = conr.simulatedValues_current_user.encode('ascii')
+        # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+        # uc.mem_write(pVals[2], pack('<I', len(outputString)))
+
+        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
+        # retVal = 0x1
+        # retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetComputerNameExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -11146,17 +11191,62 @@ class CustomWinAPIs():
                                  3: 'ComputerNameDnsFullyQualified', 4: 'ComputerNamePhysicalNetBIOS',
                                  5: 'ComputerNamePhysicalDnsHostname', 6: 'ComputerNamePhysicalDnsDomain',
                                  7: 'ComputerNamePhysicalDnsFullyQualified', 8: 'ComputerNameMax'}
-        # Possibly Implement Different Formats
-        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
+        
+        dnsDomain = emuSimVals.active_directory_dns
+        computerName = emuSimVals.computer_name
 
-        computerName = conr.simulatedValues_computer_name.encode('utf-16')[2:]
-        uc.mem_write(pVals[1], pack(f'<{len(computerName) + 2}s', computerName))
-        uc.mem_write(pVals[2], pack('<I', len(computerName)))
+        formatValues = {
+            0: computerName[:15].upper(),
+            1: computerName,
+            2: dnsDomain,
+            3: f"{computerName}.{dnsDomain}",
+            4: computerName[:15].upper(),
+            5: computerName,
+            6: dnsDomain,
+            7: f"{computerName}.{dnsDomain}"
+        }
+
+        if pVals[0] in formatValues:
+            outputString = formatValues[pVals[0]]
+
+            if type(outputString) == int:
+                emuSimVals.setLastErrorCode( outputString )
+                retVal = 0x0
+                retValStr = 'FALSE'
+            else:
+                outputString = bytes(outputString + "\0", 'utf-16le')
+
+                inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                outputLength = len(outputString)
+
+                if inputBufferLength >= outputLength:
+                    uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                    retVal = 0x1
+                    retValStr = 'TRUE'
+                else: # fail and set error code
+                    emuSimVals.setLastErrorCode( 0xEA ) # ERROR_MORE_DATA
+                    
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+
+                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+        else:
+            emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+            retVal = 0x0
+            retValStr = 'FALSE'
+
+        # Possibly Implement Different Formats
+        # outputString = conr.simulatedValues_current_user.encode('ascii')
+        # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+        # uc.mem_write(pVals[2], pack('<I', len(outputString)))
+
+        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
+        # retVal = 0x1
+        # retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetComputerNameExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -11703,17 +11793,75 @@ class CustomWinAPIs():
                                    6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
                                    10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
                                    14: 'NameSurname'}
+        
+        domainName = emuSimVals.active_directory_dns
+        givenName = emuSimVals.user_given_name
+        surName = emuSimVals.user_surname
+        userName = conr.simulatedValues_current_user
+        guid = emuSimVals.user_guid
+
+        samDomain = (domainName.split(".")[0]).upper()
+
+        displayName = f"{givenName} {surName}"
+
+        formatValues = {
+            0: 1317, # ERROR_NO_SUCH_USER
+            1: composeFQDN(domainName, "Accounts", displayName),
+            2: f"{samDomain}\\{userName}",
+            3: displayName,
+
+            6: "{" + emuSimVals.user_guid + "}",
+            7: f"{domainName}/Accounts/{displayName}",
+            8: f"{userName}@{domainName}",
+            9: f"{domainName}/Accounts\n{displayName}",
+            10: 1332, # ERROR_NONE_MAPPED,
+
+            12: f"{domainName.upper()}\\{userName}",
+            13: givenName,
+            14: surName
+        }
+
+        if pVals[0] in formatValues:
+            outputString = formatValues[pVals[0]]
+
+            if type(outputString) == int:
+                emuSimVals.setLastErrorCode( outputString )
+                retVal = 0x0
+                retValStr = 'FALSE'
+            else:
+                outputString = bytes(outputString + "\0", 'utf-16le')
+
+                inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                outputLength = len(outputString)
+
+                if inputBufferLength >= outputLength:
+                    uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                    retVal = 0x1
+                    retValStr = 'TRUE'
+                else: # fail and set error code
+                    emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                    
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+
+                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+        else:
+            emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+            retVal = 0x0
+            retValStr = 'FALSE'
+
         # Possibly Implement Different Formats
-        username = conr.simulatedValues_current_user.encode('utf-16')[2:]
-        uc.mem_write(pVals[1], pack(f'<{len(username) + 2}s', username))
-        uc.mem_write(pVals[2], pack('<I', len(username)))
+        # outputString = conr.simulatedValues_current_user.encode('ascii')
+        # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+        # uc.mem_write(pVals[2], pack('<I', len(outputString)))
 
         pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
+        # retVal = 0x1
+        # retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetUserNameExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -12792,12 +12940,12 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        str1 = read_string(uc, pVals[0])
-        str2 = read_string(uc, pVals[1])
+        str1 = read_string(uc, pVals[0], raw=True)
+        str2 = read_string(uc, pVals[1], raw=True)
 
         try:
-            finalStr = str1 + str2
-            uc.mem_write(pVals[0],pack(f'<{len(finalStr)+1}s', finalStr.encode('ascii')))
+            finalStr = bytes(str1 + str2 + "\0", 'ascii')
+            uc.mem_write(pVals[0],pack(f'<{len(finalStr)}s', finalStr))
         except:
             pass
 
@@ -12817,12 +12965,13 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        str1 = read_unicode(uc, pVals[0])
-        str2 = read_unicode(uc, pVals[1])
+        str1 = read_unicode(uc, pVals[0], raw=True)
+        breakpoint()
+        str2 = read_unicode(uc, pVals[1], raw=True)
 
         try:
-            finalStr = str1 + str2
-            uc.mem_write(pVals[0],pack(f'<{(len(finalStr)*2)+2}s', finalStr.encode('utf-16')))
+            finalStr = bytes(str1 + str2 + "\0", 'utf-16le')
+            uc.mem_write(pVals[0],pack(f'<{len(finalStr)}s', finalStr))
         except:
             pass
 
@@ -12843,7 +12992,7 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         
-        string2 = read_string(uc, pVals[1])
+        string2 = read_string(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{pVals[2]}s', string2.encode("ascii")))
         except:
@@ -12864,7 +13013,7 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2', 'iMaxLength'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        string2 = read_unicode(uc, pVals[1])
+        string2 = read_unicode(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{pVals[2]*2}s', string2.encode("utf-16")[2:]))
         except:
@@ -12885,9 +13034,9 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), 'little')
-        print(f"[lstrcpyA] esp=0x{esp:x}  ret_addr=0x{ret_addr:x}  "f"dest=0x{pVals[0]:x}  src=0x{pVals[1]:x}")
+        #print(f"[lstrcpyA] esp=0x{esp:x}  ret_addr=0x{ret_addr:x}  "f"dest=0x{pVals[0]:x}  src=0x{pVals[1]:x}")
         
-        string2 = read_string(uc, pVals[1])
+        string2 = read_string(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{len(string2)+1}s', string2.encode("ascii")))
         except:
@@ -12908,7 +13057,7 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        string2 = read_unicode(uc, pVals[1])
+        string2 = read_unicode(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{len(string2)*2+2}s', string2.encode("utf-16")[2:]))
         except:
