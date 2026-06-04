@@ -3042,6 +3042,14 @@ class CustomWinAPIs():
                     Geometry = geometry,
                     DiskSize = emuSimVals.drive_size
                 )
+            elif dwIoControlCode == ReverseLookUps.IoControlCode.IOCTL_STORAGE_READ_CAPACITY:
+                struct_out = STORAGE_READ_CAPACITY(
+                    Version = C.sizeof(STORAGE_READ_CAPACITY),
+                    Size = C.sizeof(STORAGE_READ_CAPACITY),
+                    BlockLength = 255*63*512,
+                    NumberOfBlocks = emuSimVals.drive_size // (255*63*512),
+                    DiskLength = emuSimVals.drive_size
+                )
 
             bytes_out = bytes(struct_out)
             if nOutBufferSize < len(bytes_out):

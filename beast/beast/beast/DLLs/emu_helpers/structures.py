@@ -1817,6 +1817,19 @@ class DISK_GEOMETRY_EX(LittleEndianStructure, metaclass=StructFieldsFromTypeHint
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
+class STORAGE_READ_CAPACITY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['ULONG', 'ULONG', 'ULONG', 'LARGE_INTEGER', 'LARGE_INTEGER']
+    lookUps = {1: ReverseLookUps.MEDIA_TYPE}
+
+    Version: ULONG
+    Size: ULONG
+    BlockLength: ULONG
+    NumberOfBlocks: LARGE_INTEGER
+    DiskLength: LARGE_INTEGER
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
 def hexdump(buf: bytes, width: int = 16) -> str:
     lines = []
     for off in range(0, len(buf), width):
