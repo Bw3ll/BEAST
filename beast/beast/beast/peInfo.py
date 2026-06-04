@@ -1056,8 +1056,10 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
 
 foundDLLAddresses32 = os.path.join(os.path.dirname(__file__), "foundDLLAddresses32.json")
 foundDLLAddrs =foundDLLAddresses32
+
 export_dict={}
 export_dict = readDLLsAddsFromFile(foundDLLAddrs, export_dict)
+
 reverseExports = {}
 forwarders={}
 
