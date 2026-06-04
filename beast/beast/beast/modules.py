@@ -2360,7 +2360,7 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
         allDlls.remove(n)
 
     print ("not_found", not_found)
-    exit()
+    # exit()
     t0 = time.perf_counter()
 
     # NEW: resolve non-system DLLs from the primary image's IAT into 'mods'
