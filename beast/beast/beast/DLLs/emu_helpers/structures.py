@@ -5134,66 +5134,89 @@ class MSG:
 # Alias Names: _SYSTEM_LOGICAL_PROCESSOR_INFORMATION
 # Alias Pointer Names:  *PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, *LPSYSTEM_LOGICAL_PROCESSOR_INFORMATION;
 
-def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
+def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(em: EMU):
+    payload = bytearray()
+
     if em.arch == 32:
-        info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32()
-        # Have a series of for loops that put processor descriptions of different kinds in memory and give us the length each time
-        # A real computer would have a number of processors of each kind, so we will mimic that
-        # 14 cache descriptors
-        objLength = 0
-        for i in range(1, 4):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=1, cacheType=1)
-        for i in range(1, 4):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=2, cacheType=2)
-        for i in range(1, 4):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=4, cacheType=3)
-        for i in range(1, 4):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=8, cacheType=4)
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=15, cacheType=4)
-
-        # Now, add in the other, non-cache entries to get a total of 19 processor entries
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=1) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=2) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=4) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=8) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=1, count=15) # NUMA Node
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=3, count=1) # ProcessorPackage
-
-        # print(dumpStruct(info, wordSize=4))
-        # print("RETURNED LENGTH IS: " + str(objLength))
-
-
-
-        return objLength
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
     else:
-        info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64()
-        # Have a series of for loops that put processor descriptions of different kinds in memory and give us the length each time
-        # A real computer would have a number of processors of each kind, so we will mimic that
-        # 14 cache descriptors
-        objLength = 0
-        for i in range(1, 4):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=1, cacheType=1)
-        for i in range(1, 4):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=2, cacheType=2)
-        for i in range(1, 4):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=4, cacheType=3)
-        for i in range(1, 4):
-            objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=8, cacheType=4)
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=2, count=15, cacheType=4)
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
 
-        # Now, add in the other, non-cache entries to get a total of 19 processor entries
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=1) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=2) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=4) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=8) # ProcessorCore
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=1, count=15) # NUMA Node
-        objLength += info.GetProcessorInfo(uc=uc, address=address, dummyType=3, count=1) # ProcessorPackage
+    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
+        entry = structClass()
+        entry.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
+        payload.extend(bytes(entry))
+
+    # Now we can define the topology
+    # First, start with the cores
+    addEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
+    addEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
+    addEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
+    addEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
+
+    # Secondly, the processor caches
+    for mask in [0x03, 0x0C, 0x30, 0xC0]:
+        addEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
+        addEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
+    addEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
+
+    # Finally, some containers
+    addEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
+    addEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
+
+    return len(payload)
+
+def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
+    currentAddress = address
+    totalLength = 0
+
+    # JUST FOR DEBUGGING
+    payload = bytearray()
+    # END DEBUGGING
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
+
+    def writeEntry(mask, relationship, cacheLevel=0, cacheSize=0):
+        # Make a processor instance, write it to memory, then update the address tracker and the total bytes counter
+        nonlocal currentAddress, totalLength
+        info = structClass()
+        entrySize = info.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
+
+        uc.mem_write(currentAddress, bytes(info))
+
+        # JUST FOR DEBUGGING
+        payload.extend(bytes(info))
+        # END DEBUGGING
 
 
-        #print(dumpStruct(info, wordSize=8))
-        #print(dump_ctypes_struct(info))
+        currentAddress += entrySize
+        totalLength += entrySize
 
-        return objLength
+    # Now we can define the topology
+    # First, start with the cores
+    writeEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
+    writeEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
+    writeEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
+    writeEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
+
+    # Secondly, the processor caches
+    for mask in [0x03, 0x0C, 0x30, 0xC0]:
+        writeEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
+        writeEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
+    writeEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
+
+    # Finally, some containers
+    writeEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
+    writeEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
+
+    # JUST FOR DEBUGGING
+    bytes(payload)
+    # END DEBUGGING
+
+    return totalLength
 
 # Struct Aliases:
 # get__SYSTEM_LOGICAL_PROCESSOR_INFORMATION = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION
@@ -5204,17 +5227,17 @@ def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
 # LPDISPLAY_32BIT = POINTER_32BIT
 # LPDISPLAY_64BIT = POINTER_64BIT
 
-class ProcessorCore(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+class ProcessorCore(LittleEndianStructure):
     _fields_ = [
         ("Flags", BYTE)
     ]
 
-class NumaNode(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+class NumaNode(LittleEndianStructure):
     _fields_ = [
         ("NodeNumber", DWORD)
     ]
 
-class CacheDescriptor(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+class CacheDescriptor(LittleEndianStructure):
     _fields_ = [
         ("Level", BYTE),
         ("Associativity", BYTE),
@@ -5223,7 +5246,7 @@ class CacheDescriptor(LittleEndianStructure, metaclass=StructFieldsFromTypeHints
         ("Type", INT)  # PROCESSOR_CACHE_TYPE enum
     ]
 
-class DUMMYUNIONNAME(LittleEndianUnion, metaclass=StructFieldsFromTypeHints):
+class DUMMYUNIONNAME(LittleEndianUnion):
     _fields_ = [
         ("ProcessorCore", ProcessorCore),
         ("NumaNode", NumaNode),
@@ -5232,14 +5255,36 @@ class DUMMYUNIONNAME(LittleEndianUnion, metaclass=StructFieldsFromTypeHints):
     ]
 
 class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class BASE:
+        # ARCH32 and ARCH64 will just inherit this GetProcessorInfo function and use it
+        def GetProcessorInfo(self, mask: int, relationship: int, cacheLevel=0, cacheSize=0):
+            self.ProcessorMask = mask
+            self.Relationship = relationship
+
+            if relationship == 0:
+                self.DummyUnionName.ProcessorCore.Flags = 1
+            elif relationship == 1:
+                self.DummyUnionName.NumaNode.NodeNumber = 0
+            elif relationship == 2:
+                self.DummyUnionName.Cache.Level = cacheLevel
+                self.DummyUnionName.Cache.Associativity = 8 if cacheLevel < 3 else 16
+                self.DummyUnionName.Cache.LineSize = 64
+                self.DummyUnionName.Cache.Size = cacheSize
+                self.DummyUnionName.Cache.Type = 1 if cacheLevel == 1 else 0
+            elif relationship == 3:
+                self.DummyUnionName.ProcessorCore.Flags = 0
+            return ctypes.sizeof(self)
+
+
+    class ARCH32(LittleEndianStructure, BASE):
         _fields_ = [
             ("ProcessorMask", ctypes.c_uint32),  # 32-bit ULONG_PTR
             ("Relationship", INT),  # LOGICAL_PROCESSOR_RELATIONSHIP enum
             ("DummyUnionName", DUMMYUNIONNAME),  # The 16-byte fixed classic union
         ]
 
-        def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
             self.ProcessorMask = ULONG_PTR_32BIT(count)
             uc.mem_write(address, pack('<I', self.ProcessorMask))
             # objLength will be added to with each variable to track the size of the overall object as it is formed
@@ -5332,14 +5377,14 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
                 pass
             return objLength
 
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH64(LittleEndianStructure, BASE):
         _fields_ = [
             ("ProcessorMask", ctypes.c_uint64),  # 64-bit ULONG_PTR
             ("Relationship", INT),  # LOGICAL_PROCESSOR_RELATIONSHIP enum
             ("DummyUnionName", DUMMYUNIONNAME),  # The 16-byte fixed classic union
         ]
 
-        def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
             # self.ProcessorMask = hex(count)
             self.ProcessorMask = ULONG_PTR_64BIT(count)
             uc.mem_write(address, pack('<I', self.ProcessorMask))
@@ -5433,64 +5478,90 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
                 pass
             return objLength
 
+KAFFINITY_32 = ctypes.c_uint32
+KAFFINITY_64 = ctypes.c_uint64
 
 class GroupAffinity:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
         _fields_ = [
-            ("Mask", ctypes.c_uint32),  # Auto-scales natively via 32-bit/64-bit execution contexts
+            ("Mask", KAFFINITY_32),  # Auto-scales natively via 32-bit/64-bit execution contexts
             ("Group", WORD),
             ("Reserved", WORD * 3)
         ]
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
         _fields_ = [
-            ("Mask", ctypes.c_uint64),  # Auto-scales natively via 32-bit/64-bit execution contexts
+            ("Mask", KAFFINITY_64),  # Auto-scales natively via 32-bit/64-bit execution contexts
             ("Group", WORD),
             ("Reserved", WORD * 3)
         ]
 
+class GroupMaskUnion_32(LittleEndianUnion):
+    _pack_ = 4
+    _fields_ = [
+        ("GroupMask", GroupAffinity.ARCH32),
+        ("GroupMasks", GroupAffinity.ARCH32 * 1)
+    ]
+
+class GroupMaskUnion_64(LittleEndianUnion):
+    _pack_ = 8
+    _fields_ = [
+        ("GroupMask", GroupAffinity.ARCH64),
+        ("GroupMasks", GroupAffinity.ARCH64 * 1)
+    ]
+
 class ProcessorRelationship:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
         _fields_ = [
             ("Flags", BYTE),
             ("EfficiencyClass", BYTE),
-            ("Reserved", BYTE * 21),  # Correct Windows SDK sizing
+            ("Reserved", BYTE * 20),  # Correct Windows SDK sizing
             ("GroupCount", WORD),
             ("GroupMask", GroupAffinity.ARCH32 * 1)  # Variable trailing array pattern
         ]
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
         _fields_ = [
             ("Flags", BYTE),
             ("EfficiencyClass", BYTE),
-            ("Reserved", BYTE * 21),  # Correct Windows SDK sizing
+            ("Reserved", BYTE * 20),  # Correct Windows SDK sizing
             ("GroupCount", WORD),
             ("GroupMask", GroupAffinity.ARCH64 * 1)  # Variable trailing array pattern
         ]
 
 class NumaNodeRelationship:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _anonymous_ = ("DUMMYUNIONNAME",)
         _fields_ = [
             ("NodeNumber", DWORD),
             ("Reserved", BYTE * 18),
             ("GroupCount", WORD),
-            ("GroupMask", GroupAffinity.ARCH32)
+            ("DUMMYUNIONNAME", GroupMaskUnion_32)
         ]
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _anonymous_ = ("DUMMYUNIONNAME",)
         _fields_ = [
             ("NodeNumber", DWORD),
             ("Reserved", BYTE * 18),
             ("GroupCount", WORD),
-            ("GroupMask", GroupAffinity.ARCH64)
+            ("DUMMYUNIONNAME", GroupMaskUnion_64)
         ]
 
 class ProcessorGroupInfo:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
         _fields_ = [
             ("MaximumProcessorCount", BYTE),
             ("ActiveProcessorCount", BYTE),
             ("Reserved", BYTE * 38),
-            ("ActiveProcessorMask", ctypes.c_uint32)
+            ("ActiveProcessorMask", KAFFINITY_32)
         ]
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
         _fields_ = [
             ("MaximumProcessorCount", BYTE),
             ("ActiveProcessorCount", BYTE),
@@ -5499,14 +5570,16 @@ class ProcessorGroupInfo:
         ]
 
 class GroupRelationship:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
         _fields_ = [
             ("MaximumGroupCount", WORD),
             ("ActiveGroupCount", WORD),
             ("Reserved", BYTE * 20),
             ("GroupInfo", ProcessorGroupInfo.ARCH32 * 1)
         ]
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
         _fields_ = [
             ("MaximumGroupCount", WORD),
             ("ActiveGroupCount", WORD),
@@ -5515,37 +5588,41 @@ class GroupRelationship:
         ]
 
 class CacheRelationship:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _anonymous_ = ("DUMMYUNIONNAME",)
         _fields_ = [
             ("Level", BYTE),
             ("Associativity", BYTE),
             ("LineSize", WORD),
             ("CacheSize", DWORD),
-            ("Type", INT),
-            ("Reserved", BYTE * 20),
+            ("Type", DWORD),
+            ("Reserved", BYTE * 18),
             ("GroupCount", WORD),
-            ("GroupMask", GroupAffinity.ARCH32 * 1)
+            ("DUMMYUNIONNAME", GroupMaskUnion_32)
         ]
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _anonymous_ = ("DUMMYUNIONNAME",)
         _fields_ = [
             ("Level", BYTE),
             ("Associativity", BYTE),
             ("LineSize", WORD),
             ("CacheSize", DWORD),
-            ("Type", INT),
-            ("Reserved", BYTE * 20),
+            ("Type", DWORD),
+            ("Reserved", BYTE * 18),
             ("GroupCount", WORD),
-            ("GroupMask", GroupAffinity.ARCH64 * 1)
+            ("DUMMYUNIONNAME", GroupMaskUnion_64)
         ]
 
-class DUMMYUNIONNAMEEX_32(LittleEndianUnion, metaclass=StructFieldsFromTypeHints):
+class DUMMYUNIONNAMEEX_32(LittleEndianUnion):
     _fields_ = [
         ("Processor", ProcessorRelationship.ARCH32),
         ("NumaNode", NumaNodeRelationship.ARCH32),
         ("Cache", CacheRelationship.ARCH32),
         ("Group", GroupRelationship.ARCH32)
     ]
-class DUMMYUNIONNAMEEX_64(LittleEndianUnion, metaclass=StructFieldsFromTypeHints):
+class DUMMYUNIONNAMEEX_64(LittleEndianUnion):
     _fields_ = [
         ("Processor", ProcessorRelationship.ARCH64),
         ("NumaNode", NumaNodeRelationship.ARCH64),
@@ -5554,14 +5631,66 @@ class DUMMYUNIONNAMEEX_64(LittleEndianUnion, metaclass=StructFieldsFromTypeHints
     ]
 
 class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class BASE:
+        def GetProcessorInfo(self, em: EMU, mask: int, relationship: int, cacheLevel=0, cacheSize=0):
+            self.Relationship = relationship
+
+            # Define some size maps to handle the dynamic size calculation
+            SizeMaps = {
+                32: {
+                    0: 44,  # Core
+                    1: 44,  # NumaNode
+                    2: 52,  # Cache
+                    3: 44,  # Package
+                    4: 76  # Group
+                },
+                64: {
+                    0: 48,  # Core
+                    1: 48,  # NumaNode
+                    2: 56,  # Cache
+                    3: 48,  # Package
+                    4: 80  # Group
+                }
+            }
+            self.Size = SizeMaps[em.arch].get(relationship, 32)
+
+            if relationship in (0,3):
+                self.DummyUnionName.Processor.Flags = 1 if relationship == 0 else 0
+                self.DummyUnionName.Processor.EfficiencyClass = 0
+                self.DummyUnionName.Processor.GroupCount = 1
+                self.DummyUnionName.Processor.GroupMask[0].Group = 0
+                self.DummyUnionName.Processor.GroupMask[0].Mask = mask
+            elif relationship == 1:
+                self.DummyUnionName.NumaNode.NodeNumber = 0
+                self.DummyUnionName.NumaNode.GroupCount = 1
+                self.DummyUnionName.NumaNode.Group = 0
+                self.DummyUnionName.NumaNode.Mask = mask
+            elif relationship == 2:
+                self.DummyUnionName.Cache.Level = cacheLevel
+                self.DummyUnionName.Cache.Associativity = 8 if cacheLevel < 3 else 16
+                self.DummyUnionName.Cache.LineSize = 64
+                self.DummyUnionName.Cache.CacheSize = cacheSize
+                self.DummyUnionName.Cache.Type = 1 if cacheLevel == 1 else 0
+                self.DummyUnionName.Cache.GroupCount = 1
+                self.DummyUnionName.Cache.GroupMask.Group = 0
+                self.DummyUnionName.Cache.GroupMask.Mask = mask
+            elif relationship == 4:
+                self.DummyUnionName.Group.MaximumGroupCount = 1
+                self.DummyUnionName.Group.ActiveGroupCount = 1
+                self.DummyUnionName.Group.GroupInfo[0].MaximumProcessorCount = 64
+                self.DummyUnionName.Group.GroupInfo[0].ActiveProcessorCount = bin(mask).count('1')
+                self.DummyUnionName.Group.GroupInfo[0].ActiveProcessorMask = mask
+            return self.Size
+
+
+    class ARCH32(LittleEndianStructure, BASE):
         # Struct Members
         _fields_ = [
             ("Relationship", INT),
             ("Size", DWORD),
             ("DummyUnionName", DUMMYUNIONNAMEEX_32)
         ]
-        def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
             #self.ProcessorMask = ULONG_PTR_32BIT(count)
             #uc.mem_write(address, pack('<I', self.ProcessorMask))
             # objLength will be added to with each variable to track the size of the overall object as it is formed
@@ -5669,13 +5798,13 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
             return self.Size
 
 
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH64(LittleEndianStructure, BASE):
         _fields_ = [
             ("Relationship", INT),
             ("Size", DWORD),
             ("DummyUnionName", DUMMYUNIONNAMEEX_64)
         ]
-        def GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
             # self.ProcessorMask = hex(count)
             self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
             if (dummyType == 0):  # RelationProcessorCore
@@ -5780,62 +5909,103 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
 
             return self.Size
 
-def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc: Uc, address: int, em: EMU):
+def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc: Uc, address: int, em: EMU, relationshipFilter):
 
     currentAddress = address
     totalLength = 0
 
+    # JUST FOR DEBUGGING
+    payload = bytearray()
+    # END DEBUGGING
+
+    RelationALL = 0xFFFF
+
     if em.arch == 32:
-        info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32()
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
     else:
-        info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64()
-    # Have a series of for loops that put processor descriptions of different kinds in memory and give us the length each time
-    # A real computer would have a number of processors of each kind, so we will mimic that
-    # 13 cache relationships
-    for i in range(1, 5):
-        objLength = info.GetProcessorInfo(uc=uc, address=currentAddress, dummyType=2, count=1, cacheType=1)
-        totalLength += objLength
-        currentAddress += objLength
-        currentAddress += objLength
-    for i in range(1, 5):
-        objLength = info.GetProcessorInfo(uc=uc, address=currentAddress, dummyType=2, count=2, cacheType=2)
-        totalLength += objLength
-        currentAddress += objLength
-    for i in range(1, 5):
-        objLength = info.GetProcessorInfo(uc=uc, address=currentAddress, dummyType=2, count=8, cacheType=4)
-        totalLength += objLength
-        currentAddress += objLength
-    objLength = info.GetProcessorInfo(uc=uc, address=currentAddress, dummyType=2, count=4, cacheType=3)
-    totalLength += objLength
-    currentAddress += objLength
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
 
-    # Now, add in the other, non-cache entries to get a total of 20 entries
-    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=1) # ProcessorCore
-    totalLength += objLength
-    currentAddress += objLength
-    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=2) # ProcessorCore
-    totalLength += objLength
-    currentAddress += objLength
-    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=3) # ProcessorCore
-    totalLength += objLength
-    currentAddress += objLength
-    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=0, count=4) # ProcessorCore
-    totalLength += objLength
-    currentAddress += objLength
-    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=1, count=15) # NUMA Node
-    totalLength += objLength
-    currentAddress += objLength
-    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=3, count=1) # ProcessorPackage
-    totalLength += objLength
-    currentAddress += objLength
-    objLength = info.GetProcessorInfo(uc=uc, address=address, dummyType=4, count=1) # Group
-    totalLength += objLength
-    currentAddress += objLength
+    def writeEntryEx(mask, relationship, cacheLevel=0, cacheSize=0):
+        nonlocal currentAddress, totalLength
+        if relationshipFilter == RelationALL or relationshipFilter == relationship:
+            info = structClass()
+            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
 
-    #print(dumpStruct(info, wordSize=8))
-    #print(dump_ctypes_struct(info))
+            serializedData = bytes(info)[:entrySize]
+
+            uc.mem_write(currentAddress, serializedData)
+
+            # JUST FOR DEBUGGING
+            payload.extend(serializedData)
+            # END DEBUGGING
+
+            currentAddress += entrySize
+            totalLength += entrySize
+
+    # Now, we define the topology
+    # First, we define core blocks
+    writeEntryEx(relationship=0, mask=0x03)
+    writeEntryEx(relationship=0, mask=0x0C)
+    writeEntryEx(relationship=0, mask=0x30)
+    writeEntryEx(relationship=0, mask=0xC0)
+
+    # Secondly, we define the cache blocks now
+    for m in [0x03, 0x0C, 0x30, 0xC0]:
+        writeEntryEx(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
+        writeEntryEx(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
+    writeEntryEx(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
+
+    # Finally, let's define the NUMA, Package, and Processor Group blocks
+    writeEntryEx(relationship=1, mask=0xFF)
+    writeEntryEx(relationship=3, mask=0xFF)
+    writeEntryEx(relationship=4, mask=0xFF)
+
+    # JUST FOR DEBUGGING
+    bytes(payload)
+    # END DEBUGGING
 
     return totalLength
+
+def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(em: EMU, relationshipFilter):
+    payload = bytearray()
+
+    RelationALL = 0xFFFF
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
+
+    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
+        if relationshipFilter == RelationALL or relationshipFilter == relationship:
+            info = structClass()
+            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
+
+            serializedData = bytes(info)[:entrySize]
+
+            # JUST FOR DEBUGGING
+            payload.extend(serializedData)
+            # END DEBUGGING
+
+    # Now, we define the topology
+    # First, we define core blocks
+    addEntry(relationship=0, mask=0x03)
+    addEntry(relationship=0, mask=0x0C)
+    addEntry(relationship=0, mask=0x30)
+    addEntry(relationship=0, mask=0xC0)
+
+    # Secondly, we define the cache blocks now
+    for m in [0x03, 0x0C, 0x30, 0xC0]:
+        addEntry(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
+        addEntry(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
+    addEntry(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
+
+    # Finally, let's define the NUMA, Package, and Processor Group blocks
+    addEntry(relationship=1, mask=0xFF)
+    addEntry(relationship=3, mask=0xFF)
+    addEntry(relationship=4, mask=0xFF)
+
+    return len(payload)
 
 class IpAdapterDnsSuffix(LittleEndianStructure):
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
