@@ -1379,6 +1379,7 @@ def hook_code(uc, address, size, user_data):
             cleanStackFlag = False
 
         extraAddrDoCleanup = False
+
 CPUID_SIZE = 2 # CPUID is 2 bytes long
 CPU_HYPERVISOR = (1 << 31)
 def hook_cpuid(uc: UcIntel, userdata):
@@ -3376,33 +3377,33 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         print("pctTotal:", pctTotal)
 
 
-        missingRanges = getUncoveredMainImageRanges(totalCovered)
-        printUncoveredRanges(missingRanges)
+        # missingRanges = getUncoveredMainImageRanges(totalCovered)
+        # printUncoveredRanges(missingRanges)
 
-        t=0
+        # t=0
 
-        print (red,"zeroRanges",res, len(zeroRanges))
-        for x in zeroRanges:
-            # print (x)
-            a,b,c=x
+        # print (red,"zeroRanges",res, len(zeroRanges))
+        # for x in zeroRanges:
+        #     # print (x)
+        #     a,b,c=x
 
-            print (hex(a), hex(b), c)
+        #     print (hex(a), hex(b), c)
             
-            t+=1
-            if t>30:
-                break
+        #     t+=1
+        #     if t>30:
+        #         break
 
-        print (red,"missing ranges",res, len(missingRanges))
-        t=0
-        print (len(missingRanges))
-        for x in missingRanges:
-            # print (x)
-            a,b,c=x
-            print (t,hex(a), hex(b), c)
-            t+=1
-            if t>40:
-                # exit()
-                break
+        # print (red,"missing ranges",res, len(missingRanges))
+        # t=0
+        # print (len(missingRanges))
+        # for x in missingRanges:
+        #     # print (x)
+        #     a,b,c=x
+        #     print (t,hex(a), hex(b), c)
+        #     t+=1
+        #     if t>40:
+        #         # exit()
+        #         break
 
 
         printRestartedCovObjErrors()
