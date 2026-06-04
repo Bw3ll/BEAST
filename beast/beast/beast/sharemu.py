@@ -704,7 +704,11 @@ def hook_code(uc, address, size, user_data):
 
     debug=True
     debug=False
-    
+    exceptions = exp.exceptionStack
+    # if exceptions:
+    #     info = exceptions[-1]
+    #     if info.in_filter:
+    #         print(f"[FILTER] EIP=0x{address:x}  bytes={bytes(uc.mem_read(address, 8)).hex()}")
     if exp.cached_security_cookie is None and exp.eh4cookieaddr is not None:
         print("cached cookie: ", exp.cached_security_cookie)
         print("addr:", exp.eh4cookieaddr)
@@ -1654,6 +1658,9 @@ def test_i386(mode, code):
                 exstack[-1].prev_pc = 0
                 eip = mu.reg_read(UC_X86_REG_EIP)
                 readable = bytes(mu.mem_read(eip, 8))
+                if exstack[-1].redirect_eip != 0:
+                    currentStart = exstack[-1].redirect_eip
+                    exstack[-1].redirect_eip = 0
                 print(readable)
                 mu.emu_start(currentStart, CODE_ADDR + len(code))
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
@@ -1767,6 +1774,9 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
                 eip = mu.reg_read(UC_X86_REG_EIP)
                 readable = bytes(mu.mem_read(eip, 8))
                 print(readable)
+                if exstack[-1].redirect_eip != 0:
+                    currentStart = exstack[-1].redirect_eip
+                    exstack[-1].redirect_eip = 0
                 mu.emu_start(currentStart, CODE_ADDR + len(code))
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
                 continue

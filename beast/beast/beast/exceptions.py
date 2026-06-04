@@ -106,6 +106,8 @@ class ExceptionDispatch:
     continuation: Optional[Callable] = None
     in_finally:   bool = False
 
+    # ---- internal emulator redirectt ---
+    redirect_eip: int = 0
 exceptionStack = []
 
 class WindowsException(UcError): ...
@@ -448,11 +450,13 @@ def decodeScopePtr(raw: int, cookie: int):
     return (raw ^ cookie) & 0xFFFFFFFF
 
 def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
+    info = exceptionStack[-1]
     eh4_va = getEH4VA()
     if not eh4_va:
         return False
 
     if handler_va == eh4_va:
+        info.is_eh4=True
         return True
 
     try:
@@ -461,6 +465,7 @@ def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
             iat_slot = int.from_bytes(stub[2:6], 'little')
             target   = int.from_bytes(bytes(uc.mem_read(iat_slot, 4)), 'little')
             if target == eh4_va:
+                info.is_eh4=True
                 return True
     except Exception:
         pass
@@ -484,6 +489,7 @@ def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
                 cookie  = getSecurityCookie(uc, em)
                 decoded = decodeScopePtr(raw_scope, cookie)
                 if cookie and inImage(decoded):
+                    info.is_eh4=True
                     return True
         except Exception as e:
             print(f"[EH4] structural check failed: {e}")
@@ -492,9 +498,11 @@ def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
 
 
 def isExceptHandler3(uc, handler_va: int, frame: int = 0, em=None) -> bool:
+    info = exceptionStack[-1]
     eh3_va = getEH3VA()
 
     if eh3_va and handler_va == eh3_va:
+        info.is_eh3 = True
         return True
 
     if eh3_va:
@@ -506,7 +514,8 @@ def isExceptHandler3(uc, handler_va: int, frame: int = 0, em=None) -> bool:
                 if target == eh3_va:
                     eh4_va = getEH4VA()
                     if eh4_va and target == eh4_va:
-                        return False  
+                        return False
+                    info.is_eh3 = True  
                     return True
         except Exception:
             pass
@@ -535,6 +544,7 @@ def isExceptHandler3(uc, handler_va: int, frame: int = 0, em=None) -> bool:
                         decoded = decodeScopePtr(raw_scope, cookie)
                         if inImage(decoded) and decoded != raw_scope:
                             return False
+                info.is_eh3 = True
                 return True
 
         except Exception as e:
@@ -814,6 +824,9 @@ def dispatchSEH(uc, em):
 
         info.frame = head
         reg = readExceptionRegistration(uc, head, em.arch)
+        is_eh4 = isExceptHandler4(uc, reg.Handler, frame=head, em=em)
+        is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=head, em=em)
+        print(f"[SEH] dispatchSEH: head=0x{head:x} Handler=0x{reg.Handler:x} is_eh4={is_eh4} is_eh3={is_eh3}")
         if isExceptHandler4(uc, reg.Handler, frame=head, em=em):
             handleEH4(uc, em, head)
         elif isExceptHandler3(uc, reg.Handler, frame=head, em=em):
@@ -990,6 +1003,7 @@ def continueSEH(uc, em):
 
 def handleEH3(uc, em, frame: int):
     try:
+        print(f"[EH3] handleEH3 entered  frame=0x{frame:x}")
         raw_scope_ptr = bytes(uc.mem_read(frame + 0x08, 4))
         scope_ptr     = int.from_bytes(raw_scope_ptr, 'little')
 
@@ -1016,6 +1030,7 @@ def handleEH3(uc, em, frame: int):
 def eh3TryScope(uc, em):
     visited = set()
     info = exceptionStack[-1]
+    print(f"[EH3] eh3TryScope entered  scope_ptr=0x{info.scope_ptr:x}  try_level={info.try_level}  entry_try_level={info.entry_try_level}")
     while True:
         level = info.try_level
         if level == EH3_TOPMOST_TRY_LEVEL:
@@ -1026,7 +1041,7 @@ def eh3TryScope(uc, em):
             return
         visited.add(level)
         entry = readScopeEntry(uc, info.scope_ptr, level)
-
+        print("FilterFunc: ",entry.FilterFunc)
         if entry.FilterFunc == 0:
             info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
             continue
@@ -1043,10 +1058,13 @@ def eh3TryScope(uc, em):
         uc.mem_write(esp, SEH_RETURN_ADDR.to_bytes(4, 'little'))
         uc.reg_write(UC_X86_REG_ESP, esp)
 
+        print(f"[EH3 FILTER] dispatching FilterFunc=0x{entry.FilterFunc:x}  "
+        f"HandlerFunc=0x{entry.HandlerFunc:x}  level={level}  "
+        f"in_filter will be True")
         from unicorn.x86_const import UC_X86_REG_EBP
         uc.reg_write(UC_X86_REG_EBP, saved_ebp)
         uc.reg_write(UC_X86_REG_EIP, entry.FilterFunc)
-
+        info.redirect_eip = entry.FilterFunc
         info.in_filter = True
 
         try:
@@ -1064,6 +1082,8 @@ def eh3FilterReturned(uc, em):
     filter_result = uc.reg_read(UC_X86_REG_EAX)
     level         = info.try_level
     entry         = readScopeEntry(uc, info.scope_ptr, level)
+    ret = uc.reg_read(UC_X86_REG_EAX)
+    print(f"[EH3] eh3FilterReturned entered  EAX=0x{ret:x}  try_level={info.try_level}")
 
     if filter_result > 0: #FILTER_EXECUTE_HANDLER
         eh3AcceptHandler(uc, em, entry)
@@ -1214,6 +1234,7 @@ def handleEH4(uc, em, frame: int):
 def eh4TryScope(uc, em):
     visited = set()
     info = exceptionStack[-1]
+    print("[EH4] Entered Eh4TryScope")
     while True:
         level = info.try_level
 
@@ -1227,6 +1248,9 @@ def eh4TryScope(uc, em):
         visited.add(level)
 
         entry = readScopeEntry(uc, info.scope_ptr, level)
+        print("[EH4] Filter Function: ", entry.FilterFunc)
+        print("[EH4] Try Level: ", info.try_level)
+        print("[EH4] Enclosing Level: ", entry.EnclosingLevel)
 
         if entry.FilterFunc == 0:
             info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
@@ -1247,7 +1271,7 @@ def eh4TryScope(uc, em):
         from unicorn.x86_const import UC_X86_REG_EBP
         uc.reg_write(UC_X86_REG_EBP, saved_ebp)
         uc.reg_write(UC_X86_REG_EIP, entry.FilterFunc)
-
+        info.redirect_eip = entry.FilterFunc
         info.in_filter = True
         try:
             p_ptrs_val   = int.from_bytes(bytes(uc.mem_read(slot_addr,    4)), 'little')
