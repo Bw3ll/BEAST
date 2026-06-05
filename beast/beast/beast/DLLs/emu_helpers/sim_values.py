@@ -224,6 +224,9 @@ class emulationSimulationValues:
         self.user_given_name = "System"
         self.user_surname = "Admin"
 
+        self.screenWidth  = 1920
+        self.screenHeight = 1080
+
         self.services : dict[Handle, Service_Info] = {} # Initialized later in the file with the _processes list, which contains the services as well as their parent processes
 
         # Created based off results from a physical CPU

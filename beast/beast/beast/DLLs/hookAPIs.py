@@ -60,6 +60,149 @@ FakeProcess = 0xbadd0000
 
 class CustomWinAPIs():
 
+    def GetCursorPos(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from math import cos, sin
+            pTypes = ['LPPOINT']
+            pNames = ['lpPoint']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpPoint = pVals[0]
+
+            screenWidth = emuSimVals.screenWidth
+            screenHeight = emuSimVals.screenHeight
+
+            diameter = 0.75 * min(screenWidth, screenHeight)
+
+            speed = 300 # pixels / sec
+
+            r = diameter / 2
+
+            time = em.currentTimeMs() / 1000
+
+            x = int(r * cos((speed * time) / r) + screenWidth / 2)
+            y = int(r * sin((speed * time) / r) + screenWidth / 2)
+
+            point = POINT(
+                x = x,
+                y = y
+            )
+
+            uc.mem_write(lpPoint, bytes(point))
+
+            regWriteEax(uc, em, 1)
+            retValStr = "TRUE"
+
+            pVals[0] = makeStructVals(uc, point, lpPoint)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetCursorPos", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetCursorPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def GetPhysicalCursorPos(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from math import cos, sin
+            pTypes = ['LPPOINT']
+            pNames = ['lpPoint']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpPoint = pVals[0]
+
+            screenWidth = emuSimVals.screenWidth
+            screenHeight = emuSimVals.screenHeight
+
+            diameter = 0.75 * min(screenWidth, screenHeight)
+
+            speed = 300 # pixels / sec
+
+            r = diameter / 2
+
+            time = em.currentTimeMs() / 1000
+
+            x = int(r * cos((speed * time) / r) + screenWidth / 2)
+            y = int(r * sin((speed * time) / r) + screenWidth / 2)
+
+            point = POINT(
+                x = x,
+                y = y
+            )
+
+            uc.mem_write(lpPoint, bytes(point))
+
+            regWriteEax(uc, em, 1)
+            retValStr = "TRUE"
+
+            pVals[0] = makeStructVals(uc, point, lpPoint)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetPhysicalCursorPos", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetPhysicalCursorPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def GetSystemMetrics(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['int']
+            pNames = ['nIndex']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            nIndex = pVals[0]
+
+            retVal = 0
+
+            if nIndex == ReverseLookUps.SystemMetric.SM_CMONITORS:
+                retVal = 1
+            elif nIndex == ReverseLookUps.SystemMetric.SM_CMOUSEBUTTONS:
+                retVal = 2
+            elif nIndex in [
+                ReverseLookUps.SystemMetric.SM_CXFULLSCREEN,
+                ReverseLookUps.SystemMetric.SM_CXMAXIMIZED,
+                ReverseLookUps.SystemMetric.SM_CXSCREEN,
+                ReverseLookUps.SystemMetric.SM_CXMAXTRACK,
+                ReverseLookUps.SystemMetric.SM_CXVIRTUALSCREEN
+            ]:
+                retVal = emuSimVals.screenWidth
+            elif nIndex in [
+                ReverseLookUps.SystemMetric.SM_CYFULLSCREEN,
+                ReverseLookUps.SystemMetric.SM_CYMAXIMIZED,
+                ReverseLookUps.SystemMetric.SM_CYSCREEN,
+                ReverseLookUps.SystemMetric.SM_CYMAXTRACK,
+                ReverseLookUps.SystemMetric.SM_CYVIRTUALSCREEN
+            ]:
+                retVal = emuSimVals.screenHeight
+            elif nIndex in [ReverseLookUps.SystemMetric.SM_DEBUG, ReverseLookUps.SystemMetric.SM_DBCSENABLED]:
+                retVal = False
+            elif nIndex in [ReverseLookUps.SystemMetric.SM_MOUSEPRESENT, ReverseLookUps.SystemMetric.SM_MOUSEWHEELPRESENT, ReverseLookUps.SystemMetric.SM_NETWORK]:
+                retVal = True
+
+            regWriteEax(uc, em, int(retVal))
+            if type(retVal) == bool:
+                retValStr = "TRUE" if retVal else "FALSE"
+            else:
+                retValStr = hex(retVal)
+
+            pVals[0] = getLookUpVal(nIndex, ReverseLookUps.SystemMetric)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetSystemMetrics", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetSystemMetrics EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
     def EnumServicesStatusExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
