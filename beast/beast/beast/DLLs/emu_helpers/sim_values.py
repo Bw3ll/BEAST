@@ -217,8 +217,9 @@ class emulationSimulationValues:
         self.debuggers = []
         self.numDebuggers = 0
 
-        # GetUserNameExA
+        # GetUserNameEx / GetComputerObjectName
         self.active_directory_dns = "example.com"
+        self.computer_guid = "38429446-c9bf-412c-b7d6-ad3d9207e9f0"
         self.user_guid = "8db7a948-fc1c-4b35-bfc4-9ad110075558"
         self.user_given_name = "System"
         self.user_surname = "Admin"
