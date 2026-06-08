@@ -214,8 +214,10 @@ class emulationSimulationValues:
         self.drive_size = 255 * (1024)**3 # 255 GB
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
         self.RAM = 8 * (1024)**3 #8 GB
+        self.logicalProcessorCount = 24
         self.debuggers = []
         self.numDebuggers = 0
+        self.kernelDebuggerPresent = False
 
         # GetUserNameEx / GetComputerObjectName
         self.active_directory_dns = "example.com"

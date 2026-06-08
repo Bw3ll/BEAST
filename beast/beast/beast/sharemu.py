@@ -1393,7 +1393,7 @@ def hook_cpuid(uc: UcIntel, userdata):
     leaf = uc.reg_read(UC_X86_REG_EAX)
     sub_leaf = uc.reg_read(UC_X86_REG_ECX)
 
-    logical_processors = 24 # max 255
+    logical_processors = emuSimVals.logicalProcessorCount # max 255
     cores = 16 # how many of the logical processors are cores
 
     hypervisorPresent = False # true in the case of many Windows 11 operating systems
@@ -1512,6 +1512,13 @@ def hook_sysCall(uc, address, size):
     # uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
     regWriteIP(uc,em, EXTRA_ADDR)
 
+
+def read_kuser_shared_data(uc: Uc, offset: int, size: int, ud: KUSER_SHARED_DATA):
+    ud.update_dynamic_fields(em)
+
+    result = bytes(ud._buffer[offset:offset+size])
+    breakpoint()
+    return int.from_bytes(result, byteorder='little', signed=False)
 
 
 def dumpEsp3(uc,debug=False):
@@ -2060,6 +2067,14 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
             mu.mem_map(0x00000000, 0x23050000)
         except:
             print("memory loading error")
+
+        try:
+            shared_data = KUSER_SHARED_DATA.create_page_buffer()
+            shared_data.set_static_fields()
+            mu.mmio_map(0x7FFE0000, 4096, read_kuser_shared_data, shared_data, None, None)
+        except Exception as e:
+            breakpoint()
+            print(f"KUSER_SHARED_DATA loading error: {traceback.format_exc()}")
         exp.initSEH(mu)
         mods = loadDlls(mu, fullPath, PE_path)
         mu.mem_write(CODE_ADDR, code)

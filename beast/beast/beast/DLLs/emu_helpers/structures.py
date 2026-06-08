@@ -1830,6 +1830,607 @@ class STORAGE_READ_CAPACITY(LittleEndianStructure, metaclass=StructFieldsFromTyp
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
+
+# ============================================================
+# KUSER_SHARED_DATA Structures
+# ============================================================
+
+class KSYSTEM_TIME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    _pack_ = 4
+
+    LowPart: ULONG
+    High1Time: LONG
+    High2Time: LONG
+
+    def from_time(self, time: int):
+        lowpart = time & 0xFFFF_FFFF
+        highpart = (time & 0xFFFF_FFFF_0000_0000) >> 32
+
+        self.LowPart = lowpart
+        self.High1Time = highpart
+        self.High2Time = highpart
+
+PROCESSOR_FEATURE_MAX = 64
+
+class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    _pack_ = 0
+
+    types = []
+    lookUps = {}
+
+    @classmethod
+    def create_page_buffer(cls):
+        base_buffer = bytearray(4096)
+        shared_data = cls.from_buffer(base_buffer)
+        shared_data._buffer = base_buffer
+
+        return shared_data
+
+    def set_static_fields(self):
+        from ...modules import giveOsMajorMinorVersions
+
+        self.NtMajorVersion, self.NtMinorVersion, buildNumHex = giveOsMajorMinorVersions()
+
+        self.NtBuildNumber = int(buildNumHex, base=16)
+
+        self.TickCountMultiplier = 0x0FA00000
+
+        self.ActiveConsoleId = 1
+        self.FullNumberOfPhysicalPages = emuSimVals.RAM // 4096
+        self.NumberOfPhysicalPages = min(self.FullNumberOfPhysicalPages, 0xFFFF_FFFF)
+
+        self.TestRetInstruction = 0xC3
+        self.BootId = 457 # Arbitrarily chosen high value
+
+        self.TimeZoneId = 0 # TIME_ZONE_ID_UNKNOWN
+        
+        self.NtProductType = 1 # NtProductWinNt: client OS
+        self.ProductTypeIsValid = 1
+
+        self.ActiveProcessorCount = emuSimVals.logicalProcessorCount
+
+        for i in range(0, PROCESSOR_FEATURE_MAX):
+            self.ProcessorFeatures[i] = 1
+
+        # TODO: TimeZoneBias
+        # EnclaveFeatureMask ; low priority
+
+    def update_dynamic_fields(self, emu: EMU):
+        self.InterruptTime.from_time(emu.currentTimeSinceBootNs() // 100)
+        self.SystemTime.from_time(emu.currentTimeNs() // 100)
+
+        tc = (emu.currentTimeTicks() << 0x18) // self.TickCountMultiplier
+        self.TickCount.from_time(tc)
+        self.LastSystemRITEventTickCount = tc # Just assume that there is always user input
+
+        self.KdDebuggerEnabled = 3 if emuSimVals.kernelDebuggerPresent else 0
+
+    #
+    # Current low 32-bit of tick count and tick count multiplier.
+    #
+    # N.B. The tick count is updated each time the clock ticks.
+    #
+
+    TickCountLowDeprecated : ULONG
+    TickCountMultiplier : ULONG
+
+    #
+    # Current 64-bit interrupt time in 100ns units.
+    #
+
+    InterruptTime : KSYSTEM_TIME
+
+    #
+    # Current 64-bit system time in 100ns units.
+    #
+
+    SystemTime : KSYSTEM_TIME
+
+    #
+    # Current 64-bit time zone bias.
+    #
+
+    TimeZoneBias : KSYSTEM_TIME
+
+    #
+    # Support image magic number range for the host system.
+    #
+    # N.B. This is an inclusive range.
+    #
+
+    ImageNumberLow : USHORT
+    ImageNumberHigh : USHORT
+
+    #
+    # Copy of system root in unicode.
+    #
+    # N.B. This field must be accessed via the RtlGetNtSystemRoot API for
+    #      an accurate result.
+    #
+
+    NtSystemRoot : WCHAR * 260
+
+    #
+    # Maximum stack trace depth if tracing enabled.
+    #
+
+    MaxStackTraceDepth : ULONG
+
+    #
+    # Crypto exponent value.
+    #
+
+    CryptoExponent : ULONG
+
+    #
+    # Time zone ID.
+    #
+
+    TimeZoneId : ULONG
+
+    #
+    # Minimum size of a large page on the system, in bytes.
+    #
+    # N.B. Returned by GetLargePageMinimum() function.
+    #
+
+    LargePageMinimum : ULONG
+
+    #
+    # This value controls the Application Impact Telemetry (AIT) Sampling rate.
+    #
+    # This value determines how frequently the system records AIT events,
+    # which are used by the Application Experience and compatibility
+    # subsystems to evaluate application behavior, performance, and
+    # potential compatibility issues.
+    #
+    # Lower values increase sampling frequency, while higher values reduce it.
+    # The kernel updates this field as part of its internal telemetry and
+    # heuristics logic.
+    #
+
+    AitSamplingValue : ULONG
+
+    #
+    # This value controls Application Compatibility (AppCompat) switchback processing.
+    #
+
+    AppCompatFlag : ULONG
+
+    #
+    # Current Kernel Root RNG state seed version
+    #
+
+    RNGSeedVersion : ULONGLONG
+
+    #
+    # This value controls assertion failure handling.
+    #
+    # Historically (prior to Windows 10), this value was also used by
+    # Code Integrity (CI), AppLocker, and related security components to
+    # determine the minimum validation requirements for executable images,
+    # drivers, and privileged operations.
+    #
+    # In modern Windows versions, this field is used primarily by the kernel's
+    # diagnostic and validation infrastructure to decide how assertion failures
+    # should be handled (e.g., logging, debugger break-in, or bugcheck).
+
+    GlobalValidationRunlevel : ULONG
+
+    #
+    # Monotonic stamp incremented by the kernel whenever the system's
+    # time zone bias value changes.
+    #
+    # N.B. This field must be accessed via the RtlGetSystemTimeAndBias API for
+    #      an accurate result.
+    # This value is read before and after accessing the bias fields to determine
+    # whether the time zone data changed during the read. If the stamp differs,
+    # the caller must re-read the bias values to ensure consistency.
+    #
+
+    TimeZoneBiasStamp : LONG
+
+    #
+    # The shared collective build number undecorated with C or F.
+    # GetVersionEx hides the real number
+    #
+
+    NtBuildNumber : ULONG
+
+    #
+    # Product type.
+    #
+    # N.B. This field must be accessed via the RtlGetNtProductType API for
+    #      an accurate result.
+    #
+
+    NtProductType : ULONG
+    ProductTypeIsValid : UCHAR
+    Reserved0 : UCHAR * 1
+
+    #
+    # Native hardware processor architecture of the running system.
+    #
+    # N.B. User-mode components read this field to determine the true system
+    # architecture, especially in WOW64 scenarios where the process architecture
+    # differs from the native one.
+    #
+
+    NativeProcessorArchitecture : USHORT
+
+    #
+    # The NT Version.
+    #
+    # N. B. Note that each process sees a version from its PEB, but if the
+    #       process is running with an altered view of the system version,
+    #       the following two fields are used to correctly identify the
+    #       version
+    #
+
+    NtMajorVersion : ULONG
+    NtMinorVersion : ULONG
+
+    #
+    # Processor features.
+    #
+
+    ProcessorFeatures : UCHAR * PROCESSOR_FEATURE_MAX
+
+    #
+    # Reserved fields - do not use.
+    #
+
+    MaximumUserModeAddressDeprecated : ULONG # Deprecated, use SystemBasicInformation instead.
+    SystemRangeStartDeprecated : ULONG # Deprecated, use SystemRangeStartInformation instead.
+
+    #
+    # Time slippage while in debugger.
+    #
+
+    TimeSlip : ULONG
+
+    #
+    # Alternative system architecture, e.g., NEC PC98xx on x86.
+    #
+
+    AlternativeArchitecture : ULONG
+
+    #
+    # Boot sequence, incremented for each boot attempt by the OS loader.
+    #
+
+    BootId : ULONG
+
+    #
+    # If the system is an evaluation unit, the following field contains the
+    # date and time that the evaluation unit expires. A value of 0 indicates
+    # that there is no expiration. A non-zero value is the UTC absolute time
+    # that the system expires.
+    #
+
+    SystemExpirationDate : LARGE_INTEGER
+
+    #
+    # Suite support.
+    #
+    # N.B. This field must be accessed via the RtlGetSuiteMask API for
+    #      an accurate result.
+    #
+
+    SuiteMask : ULONG
+
+    #
+    # TRUE if a kernel debugger is connected/enabled.
+    #
+
+    KdDebuggerEnabled : UCHAR
+
+    #
+    # Mitigation policies.
+    #
+
+    MitigationPolicies : UCHAR
+
+    #
+    # Measured duration of a single processor yield, in cycles. This is used by
+    # lock packages to determine how many times to spin waiting for a state
+    # change before blocking.
+    #
+
+    CyclesPerYield : USHORT
+
+    #
+    # Current console session Id. Always zero on non-TS systems.
+    #
+    # N.B. This field must be accessed via the RtlGetActiveConsoleId API for an
+    #      accurate result.
+    #
+
+    ActiveConsoleId : ULONG
+
+    #
+    # Force-dismounts cause handles to become invalid. Rather than always
+    # probe handles, a serial number of dismounts is maintained that clients
+    # can use to see if they need to probe handles.
+    #
+
+    DismountCount : ULONG
+
+    #
+    # This field indicates the status of the 64-bit COM+ package on the
+    # system. It indicates whether the Intermediate Language (IL) COM+
+    # images need to use the 64-bit COM+ runtime or the 32-bit COM+ runtime.
+    #
+
+    ComPlusPackage : ULONG
+
+    #
+    # Time in tick count for system-wide last user input across all terminal
+    # sessions. For MP performance, it is not updated all the time (e.g. once
+    # a minute per session). It is used for idle detection.
+    #
+
+    LastSystemRITEventTickCount : ULONG
+
+    #
+    # Number of physical pages in the system. This can dynamically change as
+    # physical memory can be added or removed from a running system.  This
+    # cell is too small to hold the non-truncated value on very large memory
+    # machines so code that needs the full value should access
+    # FullNumberOfPhysicalPages instead.
+    #
+
+    NumberOfPhysicalPages : ULONG
+
+    #
+    # True if the system was booted in safe boot mode.
+    #
+
+    SafeBootMode : UCHAR
+
+    #
+    # Virtualization flags.
+    #
+
+    VirtualizationFlags : UCHAR
+
+    #
+    # Reserved (available for reuse).
+    #
+
+    Reserved12 : UCHAR * 2
+
+    #
+    # This is a packed bitfield that contains various flags concerning
+    # the system state. They must be manipulated using interlocked
+    # operations.
+    #
+    # N.B. DbgMultiSessionSku must be accessed via the RtlIsMultiSessionSku
+    #      API for an accurate result
+    #
+
+    SharedDataFlags : ULONG
+
+    #
+    # Reserved padding field to preserve structure alignment and compatibility.
+    #
+
+    DataFlagsPad : ULONG * 1
+
+    #
+    # Depending on the processor, the code for fast system call will differ,
+    # Stub code is provided pointers below to access the appropriate code.
+    #
+    # N.B. The following field is only used on 32-bit systems.
+    #
+
+    TestRetInstruction : ULONGLONG
+
+    #
+    # Query-performance counter (QPC) frequency, in counts per second.
+    #
+    # N.B. This value represents the fixed frequency of the system's high-resolution
+    # performance counter. It is used by user-mode time routines to convert QPC
+    # ticks into elapsed time without requiring a system call. The frequency is
+    # constant for the lifetime of the system and reflects the hardware or
+    # virtualized timer source selected by the kernel.
+    #
+
+    QpcFrequency : LONGLONG
+
+    #
+    # On AMD64, this value is initialized to a nonzero value if the system
+    # operates with an altered view of the system service call mechanism.
+    #
+
+    SystemCall : ULONG
+
+    #
+    # Reserved field - do not use. Used to be UserCetAvailableEnvironments.
+    #
+
+    Reserved2 : ULONG
+
+    #
+    # Full 64 bit version of the number of physical pages in the system.
+    # This can dynamically change as physical memory can be added or removed
+    # from a running system.
+    #
+
+    FullNumberOfPhysicalPages : ULONGLONG
+
+    #
+    # Reserved, available for reuse.
+    #
+
+    SystemCallPad : ULONGLONG * 1
+
+    #
+    # The 64-bit tick count.
+    #
+
+    TickCount : KSYSTEM_TIME
+    #TickCountQuad : ULONG64
+
+    #
+    # Cookie for encoding pointers system wide.
+    #
+
+    Cookie : ULONG
+    CookiePad : ULONG * 1
+
+    #
+    # Client id of the process having the focus in the current
+    # active console session id.
+    #
+    # N.B. This field must be accessed via the
+    #      RtlGetConsoleSessionForegroundProcessId API for an accurate result.
+    #
+
+    ConsoleSessionForegroundProcessId : LONGLONG
+
+    #
+    # N.B. The following data is used to implement the precise time
+    #      services. It is aligned on a 64-byte cache-line boundary and
+    #      arranged in the order of typical accesses.
+    #
+    # Placeholder for the (internal) time update lock.
+    #
+
+    TimeUpdateLock : ULONGLONG
+
+    #
+    # The performance counter value used to establish the current system time.
+    #
+
+    BaselineSystemTimeQpc : ULONGLONG
+
+    #
+    # The performance counter value used to compute the last interrupt time.
+    #
+
+    BaselineInterruptTimeQpc : ULONGLONG
+
+    #
+    # The scaled number of system time seconds represented by a single
+    # performance count (this value may vary to achieve time synchronization).
+    #
+
+    QpcSystemTimeIncrement : ULONGLONG
+
+    #
+    # The scaled number of interrupt time seconds represented by a single
+    # performance count (this value is constant after the system is booted).
+    #
+
+    QpcInterruptTimeIncrement : ULONGLONG
+
+    #
+    # The scaling shift count applied to the performance counter system time
+    # increment.
+    #
+
+    QpcSystemTimeIncrementShift : UCHAR
+
+    #
+    # The scaling shift count applied to the performance counter interrupt time
+    # increment.
+    #
+
+    QpcInterruptTimeIncrementShift : UCHAR
+
+    #
+    # The count of unparked processors.
+    #
+
+    UnparkedProcessorCount : USHORT
+
+    #
+    # A bitmask of enclave features supported on this system.
+    #
+    # N.B. This field must be accessed via the RtlIsEnclaveFeaturePresent API for an
+    #      accurate result.
+    #
+
+    EnclaveFeatureMask : ULONG * 4
+
+    #
+    # Current coverage round for telemetry based coverage.
+    #
+
+    TelemetryCoverageRound : ULONG
+
+    #
+    # The following field is used for ETW user mode global logging
+    # (UMGL).
+    #
+
+    UserModeGlobalLogger : USHORT * 16
+
+    #
+    # Settings that can enable the use of Image File Execution Options
+    # from HKCU in addition to the original HKLM.
+    #
+
+    ImageFileExecutionOptions : ULONG
+
+    #
+    # Generation of the kernel structure holding system language information
+    #
+
+    LangGenerationCount : ULONG
+
+    #
+    # Reserved (available for reuse).
+    #
+
+    Reserved4 : ULONGLONG
+
+    #
+    # Current 64-bit interrupt time bias in 100ns units.
+    #
+
+    InterruptTimeBias : ULONGLONG
+
+    #
+    # Current 64-bit performance counter bias, in performance counter units
+    # before the shift is applied.
+    #
+
+    QpcBias : ULONGLONG
+
+    #
+    # Number of active logical processors.
+    #
+
+    ActiveProcessorCount : ULONG
+
+    #
+    # Number of active processor groups.
+    #
+    # N.B. This value is volatile because group membership and processor
+    # availability may change dynamically due to hot-add, hot-remove,
+    # or power management events.
+    #
+
+    ActiveGroupCount : UCHAR
+
+    #
+    # Reserved (available for re-use).
+    #
+
+    Reserved9 : UCHAR
+
+    QpcData : USHORT
+
+    #
+    # Reserved for future use.
+    #
+
+    TimeZoneBiasEffectiveStart : LARGE_INTEGER
+    TimeZoneBiasEffectiveEnd : LARGE_INTEGER
+
+
 def hexdump(buf: bytes, width: int = 16) -> str:
     lines = []
     for off in range(0, len(buf), width):
