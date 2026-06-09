@@ -323,16 +323,7 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
 	if debug:
 		print (mag,"addSingleImgToEmulation", cya,name,res)
 	global forwardedExports
-	"""
-	Map & write ALL sections for each PEInfo in peDict into Unicorn memory.
 
-	Rules:
-	- Identify primary via global peName (exact key in peDict).
-	- Non-primary (DLLs or others): never choose a new base; use maps (or existing info.emBase). If neither -> skip.
-	- Primary: if not mapped, choose once here and register in maps.
-	- Avoid computeImageSpan unless we actually need to add a missing entry to maps.
-	- Only non-system modules (not info.systemWin) get relocations / IAT resolution.
-	"""
 	info=peDict[name]
 	# print("addSingleImgToEmulation")
 	global saveForLater
@@ -617,7 +608,7 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
 				resolvedCount = resolveIAT(info, mu, reverseExports)
 				if debug:
 					print (yel,"start - name:",gre,info.peName,info.modName,res)
-					print(gre,f"\n[IAT] resolveIAT wrote {resolvedCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
+					print(gre,f"\n- [IAT] resolveIAT wrote {resolvedCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
 
 				# print (mag)
 				# auditIATPointers(info, mu, reverseExports, 1000)
@@ -749,8 +740,15 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
 		primaryName = None
 
 	for mod_name, info in peDict.items():
+		# if "simple" in mod_name:
+		# 	print ("it is there")
+
+		# continue
+
+
 		if mod_name=="main":
 			continue
+
 		try:
 			# ---------- decide base without redundant work ----------
 			isPrimary = (primaryName is not None and mod_name == primaryName)
@@ -1012,9 +1010,10 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
 
 			# ---------- (optional) imports for non-system) ----------
 			if not info.systemWin:
+			# if 1==1:
 				# print (yel,"start - name:",gre,info.peName,info.modName,res)
 				resolvedCount = resolveIAT(info, mu, reverseExports)
-				print(gre,f"\n[IAT] resolveIAT wrote {resolvedCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
+				print(gre,f"\n* [IAT] resolveIAT wrote {resolvedCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
 
 				print (mag)
 				# auditIATPointers(info, mu, reverseExports, 1000)
@@ -1022,13 +1021,27 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
 				# auditIATvsILT(info, mu, reverseExports, forwardedExports, limit=200)
 
 				resolvedDelayCount = resolveDelayIAT(info, mu, reverseExports)
-				print(yel,f"\n[IAT] resolveDelayIAT wrote {resolvedDelayCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
+				# print(yel,f"\n[IAT] resolveDelayIAT wrote {resolvedDelayCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
 				
 				
 				# printDllForwarders(info, reverseExports, forwardedExports, peDict, limit=50)
 
 				# print (mag, "start resolve forward")
-				resolveForwards(info, mu, reverseExports, forwardedExports, peDict,0)
+				# if "secur32" in mod_name:
+				# 	print("secur32")
+				if 1==1:
+					resolveForwards(info, mu, reverseExports, forwardedExports, peDict,0)
+					# try:
+					# 	if "simple" in mod_name:
+					# 		debugForwardedImportPatch(info, mu, forwardedExports, peDict, "secur32.dll", "GetUserNameExA")
+							# input()
+					# except Exception as e:
+						# print (e, traceback.format_exc)
+						# input()
+					# exit()
+				else:
+					resolveForwards(info, mu, reverseExports, forwardedExports, peDict,0)
+
 				
 
 				# print ("tls",gre)
@@ -1051,8 +1064,113 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
 			saveForLater += traceback.format_exc() + "\n"
 			continue
 	buildReverseExportsByName(st.liveExportDict)
-	# testingInfo(mu)
 
+	exeInfo =  peDict.get("main")
+	if exeInfo:
+		# print ("main")
+		resolveForwards(exeInfo, mu, reverseExports, forwardedExports, peDict, 80)
+		# debugForwardedImportPatch(exeInfo, mu, forwardedExports, peDict, "secur32.dll", "GetUserNameExA")
+		# input()
+	# exit()
+	# print (st.liveExportDict)
+	# testingInfo(mu)
+	# exit()		
+def debugForwardedImportPatch(info, mu, forwardedExports, peDict, dllLower, funcKey):
+	import struct
+
+	pe = getattr(info, "pe", None)
+	if not pe:
+		print("no pe on info")
+		return
+
+	is64 = (getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
+	packfmt = "<Q" if is64 else "<I"
+	ptrSize = 8 if is64 else 4
+	imgBase = int(pe.OPTIONAL_HEADER.ImageBase or 0)
+	emBase = int(getattr(info, "emBase", 0) or 0)
+
+	slotVa = None
+	tables = []
+
+	if hasattr(pe, "DIRECTORY_ENTRY_IMPORT") and pe.DIRECTORY_ENTRY_IMPORT:
+		tables.append(pe.DIRECTORY_ENTRY_IMPORT)
+
+	if hasattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT") and pe.DIRECTORY_ENTRY_DELAY_IMPORT:
+		tables.append(pe.DIRECTORY_ENTRY_DELAY_IMPORT)
+
+	def _thunk_rva(ent):
+		r = int(getattr(ent, "thunk_rva", 0) or 0)
+		if r:
+			return r
+
+		addrField = int(getattr(ent, "rva", 0) or 0)
+		if addrField == 0:
+			addrField = int(getattr(ent, "address", 0) or 0)
+
+		return addrField - imgBase if addrField >= imgBase else addrField
+
+	for table in tables:
+		for imp in table:
+			try:
+				curDllLower = imp.dll.decode(errors="ignore").lower()
+			except Exception:
+				curDllLower = str(imp.dll).lower()
+
+			if curDllLower != dllLower.lower():
+				continue
+
+			for ent in (getattr(imp, "imports", None) or []):
+				if not getattr(ent, "name", None):
+					continue
+
+				try:
+					curFuncKey = ent.name.decode(errors="ignore")
+				except Exception:
+					curFuncKey = str(ent.name)
+
+				if curFuncKey != funcKey:
+					continue
+
+				slotVa = emBase + _thunk_rva(ent)
+				break
+
+			if slotVa is not None:
+				break
+
+		if slotVa is not None:
+			break
+
+	print("\n=== debugForwardedImportPatch ===")
+	print("module:", getattr(info, "modName", getattr(info, "peName", "<?>")))
+	print("key:", (dllLower.lower(), funcKey))
+	print("slotVa:", hex(slotVa) if slotVa is not None else None)
+
+	fe = forwardedExports.get((dllLower.lower(), funcKey))
+	if fe is None:
+		print("forwardedExports entry: MISSING")
+		return
+
+	print("resolved:", fe.resolved)
+	print("resolvedDll:", fe.resolvedDll)
+	print("resolvedFunc:", fe.resolvedFunc)
+	print("resolvedRva:", hex(fe.resolvedRva) if isinstance(fe.resolvedRva, int) else fe.resolvedRva)
+	print("resolvedVa:", hex(fe.resolvedVa) if isinstance(fe.resolvedVa, int) else fe.resolvedVa)
+
+	if fe.resolvedDll and fe.resolvedDll.lower() in peDict and isinstance(fe.resolvedRva, int):
+		tgtInfo = peDict[fe.resolvedDll.lower()]
+		expectedTargetVa = int(getattr(tgtInfo, "emBase", 0) or 0) + int(fe.resolvedRva)
+		print("expectedTargetVa:", hex(expectedTargetVa))
+	else:
+		expectedTargetVa = None
+		print("expectedTargetVa: unavailable")
+
+	if slotVa is not None:
+		try:
+			raw = mu.mem_read(slotVa, ptrSize)
+			cur = struct.unpack(packfmt, raw)[0]
+			print("current slot value:", hex(cur))
+		except Exception as e:
+			print("slot read failed:", e)
 
 foundDLLAddresses32 = os.path.join(os.path.dirname(__file__), "foundDLLAddresses32.json")
 foundDLLAddrs =foundDLLAddresses32
@@ -1505,6 +1623,23 @@ class MemoryMap:
 		raise RuntimeError("allocateSlotsBlock: unable to reserve region")
 	# helper: decide if a module should be hookable
 	def _is_hookable_module(self, name):
+		try:
+			n = (name or "").lower()
+
+			if n.startswith("__forwarded"):
+				return True
+
+			info = peDict.get(n) or peDict.get(name) or peDict.get(n.upper())
+			if not info:
+				return False
+
+			if getattr(info, "systemWin", False):
+				return True
+		except Exception:
+			pass
+
+		return False
+	def _is_hookable_moduleOld(self, name):
 		# Uses global peDict; treat Windows system DLLs (info.systemWin) as hookable.
 		# Also include your forwarded-helper module(s) if present.
 		try:
@@ -2480,6 +2615,110 @@ def printDllForwarders(info, reverseExports, forwardedExports, peDict, limit=Non
 
 
 def resolveForwards(info, mu, reverseExports, forwardedExports, peDict, show_first=50):
+	import struct
+
+	pe = getattr(info, "pe", None)
+	if not pe:
+		return (0, 0)
+
+	is64 = (getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
+	packfmt = "<Q" if is64 else "<I"
+	ptr_sz = 8 if is64 else 4
+	hexw = 16 if is64 else 8
+	imgBase = int(pe.OPTIONAL_HEADER.ImageBase or 0)
+	emBase = int(getattr(info, "emBase", 0) or 0)
+	modName = getattr(info, "modName", getattr(info, "peName", "<??>"))
+
+	written = 0
+	missing = 0
+	shown = 0
+	missing_lines = []
+
+	def _patch_table(table, isDelay):
+		nonlocal written, missing, shown
+
+		for imp in table:
+			try:
+				dllLower = imp.dll.decode(errors="ignore").lower()
+			except Exception:
+				dllLower = str(imp.dll).lower()
+
+			if isDelay:
+				baseThunk = int(getattr(getattr(imp, "struct", None), "pIAT", 0) or 0)
+				if baseThunk == 0:
+					continue
+				baseThunk = baseThunk - imgBase if baseThunk >= imgBase else baseThunk
+			else:
+				baseThunk = int(getattr(getattr(imp, "struct", None), "FirstThunk", 0) or 0)
+				if baseThunk == 0:
+					continue
+
+			for idx, ent in enumerate(getattr(imp, "imports", None) or []):
+				if getattr(ent, "name", None):
+					try:
+						funcKey = ent.name.decode(errors="ignore")
+					except Exception:
+						funcKey = str(ent.name)
+				else:
+					try:
+						funcKey = f"ord_{int(getattr(ent, 'ordinal', 0))}"
+					except Exception:
+						continue
+
+				key = (dllLower, funcKey)
+				fe = forwardedExports.get(key)
+				if fe is None:
+					continue
+
+				iatRva = baseThunk + idx * ptr_sz
+				iatVa = emBase + iatRva
+
+				if not (fe.resolved and isinstance(fe.resolvedRva, int) and isinstance(fe.resolvedDll, str)):
+					missing += 1
+					missing_lines.append(f"  - {modName}: {dllLower}!{funcKey}  IAT@0x{iatVa:0{hexw}X}  [forwarder-unresolved]")
+					continue
+
+				tgtDllLower = fe.resolvedDll.lower()
+				tgtInfo = peDict.get(tgtDllLower)
+				if not tgtInfo:
+					missing += 1
+					missing_lines.append(f"  - {modName}: {dllLower}!{funcKey}  IAT@0x{iatVa:0{hexw}X}  [no-target-dll: {tgtDllLower}]")
+					continue
+
+				tgtBase = int(getattr(tgtInfo, "emBase", 0) or 0)
+				if not tgtBase:
+					missing += 1
+					missing_lines.append(f"  - {modName}: {dllLower}!{funcKey}  IAT@0x{iatVa:0{hexw}X}  [no-emBase: {tgtDllLower}]")
+					continue
+
+				targetVa = tgtBase + int(fe.resolvedRva)
+
+				try:
+					mu.mem_write(iatVa, struct.pack(packfmt, targetVa))
+					written += 1
+
+					if shown < show_first:
+						print(f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} (base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})")
+						shown += 1
+				except Exception as ex:
+					missing += 1
+					missing_lines.append(f"  - {modName}: {dllLower}!{funcKey}  IAT@0x{iatVa:0{hexw}X}  [write-failed: {ex}]")
+
+	if hasattr(pe, "DIRECTORY_ENTRY_IMPORT") and pe.DIRECTORY_ENTRY_IMPORT:
+		_patch_table(pe.DIRECTORY_ENTRY_IMPORT, False)
+
+	if hasattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT") and pe.DIRECTORY_ENTRY_DELAY_IMPORT:
+		_patch_table(pe.DIRECTORY_ENTRY_DELAY_IMPORT, True)
+
+	if missing_lines:
+		print("\n[IAT-FWD MISSING]")
+		for line in missing_lines:
+			print(line)
+
+	print(f"[IAT-FWD] {modName}: wrote={written} missing={missing}")
+	return (written, missing)
+
+def resolveForwardsOld(info, mu, reverseExports, forwardedExports, peDict, show_first=50):
 	"""
 	Patch ONLY forwarded imports (both normal & delay) for a module.
 	- Does NOT touch non-forwarded entries (skips anything not present in forwardedExports).
@@ -2610,7 +2849,7 @@ def resolveForwards(info, mu, reverseExports, forwardedExports, peDict, show_fir
 
 
 def resolveIAT(info, mu, reverseExports):
-	print("* resolveIAT()")
+	# print("* resolveIAT()")
 	import struct
 
 	pe = getattr(info, "pe", None)
@@ -2656,6 +2895,8 @@ def resolveIAT(info, mu, reverseExports):
 					funcKey = ent.name.decode(errors="ignore")
 				except Exception:
 					funcKey = str(ent.name)
+			if funcKey and (dllLower, funcKey) in forwardedExports:
+				continue
 			ordNum = getattr(ent, "ordinal", None)
 
 			exportRva = None

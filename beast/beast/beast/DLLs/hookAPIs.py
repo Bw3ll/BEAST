@@ -53,7 +53,7 @@ printOut = PrintingOutput()
 conr = Configuration()
 
 FakeProcess = 0xbadd0000
-
+RtlHeapAllocSizes = {}
 
 
 class CustomWinAPIs():
@@ -128,7 +128,71 @@ class CustomWinAPIs():
             print(f"RtlQueryProcessHeapInformation EXCEPTION: {e}")
             print(traceback.format_exc())
 
+    def RtlEnterCriticalSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PRTL_CRITICAL_SECTION']
+        pNames = ['CriticalSection']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        retVal = 0
+        retValStr = 'STATUS_SUCCESS'
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlEnterCriticalSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlLeaveCriticalSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PRTL_CRITICAL_SECTION']
+        pNames = ['CriticalSection']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        retVal = 0
+        retValStr = 'STATUS_SUCCESS'
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlLeaveCriticalSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlDeleteCriticalSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PRTL_CRITICAL_SECTION']
+        pNames = ['CriticalSection']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        retVal = 0
+        retValStr = 'STATUS_SUCCESS'
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlDeleteCriticalSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlInitializeSListHead(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PSLIST_HEADER']
+        pNames = ['ListHead']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        head = int(pVals[0] or 0)
+        hdrSize = 16 if em.arch == 64 else 8
+
+        if head != 0:
+            try:
+                uc.mem_write(head, b"\x00" * hdrSize)
+            except Exception as e:
+                print("RtlInitializeSListHead write failed:", e)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        retVal = 0
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlInitializeSListHead", hex(callAddr), 'VOID', 'VOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'OBJECT_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
@@ -1978,7 +2042,7 @@ class CustomWinAPIs():
             retVal = base
             retValStr=hex(base)
             regWriteEax(uc,em,retVal)     
-            print ("GetEnvironmentStringsW", hex(base))
+            # print ("GetEnvironmentStringsW", hex(base))
             ### future - list structs
             logged_calls= ("GetEnvironmentStringsW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -2190,25 +2254,117 @@ class CustomWinAPIs():
         logged_calls= ("ExpandEnvironemtnStringsA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def RtlAllocateHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PVOID', 'ULONG', 'SIZE_T']
+        pNames = ['HeapHandle', 'Flags', 'Size']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        flagsReverseLookUp = {
+            0x00000008: 'HEAP_ZERO_MEMORY',
+            0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
+            0x00000001: 'HEAP_NO_SERIALIZE'
+        }
+
+        pVals[2] = ((pVals[2] // 4096) + 1) * 4096
+
+        try:
+            heap = HeapsDict[pVals[0]]
+        except:
+            heap = Heap(uc, pVals[0], pVals[2])
+
+        allocation = heap.createAllocation(uc, pVals[2])
+
+        pVals[1] = getLookUpVal(pVals[1], flagsReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+        retVal = allocation.address
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlAllocateHeap", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlFreeHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PVOID', 'ULONG', 'PVOID']
+        pNames = ['HeapHandle', 'Flags', 'BaseAddress']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        flagsReverseLookUp = {
+            0x00000008: 'HEAP_ZERO_MEMORY',
+            0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
+            0x00000001: 'HEAP_NO_SERIALIZE'
+        }
+
+        try:
+            heap = HeapsDict[pVals[0]]
+            heap.free(uc, pVals[2])
+        except:
+            pass
+
+        pVals[1] = getLookUpVal(pVals[1], flagsReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+        retVal = 1
+        retValStr = 'TRUE'
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlFreeHeap", hex(callAddr), retValStr, 'BOOLEAN', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlReAllocateHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PVOID', 'ULONG', 'PVOID', 'SIZE_T']
+        pNames = ['HeapHandle', 'Flags', 'BaseAddress', 'Size']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        flagsReverseLookUp = {
+            0x00000010: 'HEAP_REALLOC_IN_PLACE_ONLY',
+            0x00000008: 'HEAP_ZERO_MEMORY',
+            0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
+            0x00000001: 'HEAP_NO_SERIALIZE'
+        }
+
+        pVals[3] = ((pVals[3] // 4096) + 1) * 4096
+
+        if pVals[0] in HeapsDict:
+            heap = HeapsDict[pVals[0]]
+
+            if pVals[2] == 0:
+                allocation = heap.createAllocation(uc, pVals[3])
+            else:
+                allocation = heap.reAlloc(uc, pVals[2], pVals[3])
+        else:
+            heap = Heap(uc, pVals[0], pVals[3])
+            allocation = heap.createAllocation(uc, pVals[3])
+
+        pVals[1] = getLookUpVal(pVals[1], flagsReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+        retVal = allocation.address
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlReAllocateHeap", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    
     def HeapCreate(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # HANDLE HeapCreate([in] DWORD  flOptions,[in] SIZE_T dwInitialSize,[in] SIZE_T dwMaximumSize);
         pTypes = ['DWORD', 'SIZE_T', 'SIZE_T']
         pNames = ['flOptions', 'dwInitialSize', 'dwMaximumSize']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        flOptionsReverseLookUp = {0x00040000: 'HEAP_CREATE_ENABLE_EXECUTE', 0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
-                                  0x00000001: 'HEAP_NO_SERIALIZE'}
+        flOptionsReverseLookUp = {0x00040000: 'HEAP_CREATE_ENABLE_EXECUTE', 0x00000004: 'HEAP_GENERATE_EXCEPTIONS', 0x00000001: 'HEAP_NO_SERIALIZE'}
 
-        heap = Heap(uc, 0, pVals[2])
+        heapSize = max(int(pVals[1] or 0), int(pVals[2] or 0), 0x1000)
+        heap = Heap(uc, 0, heapSize)
 
         pVals[0] = getLookUpVal(pVals[0], flOptionsReverseLookUp)
-
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-        
+
         retVal = heap.handle
         retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+        regWriteEax(uc, em, retVal)
 
-        logged_calls = ("HeapCreate", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+        logged_calls = ("HeapCreate", hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def HeapAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -9792,7 +9948,7 @@ class CustomWinAPIs():
             retValStr = hex(cmdW)
 
             logged_calls = ("GetCommandLineW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-            print("GetCommandLineW  ",retValStr,"\n\n\n\n\n", cmd_text)
+            # print("GetCommandLineW  ",retValStr,"\n\n\n\n\n", cmd_text)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print(e,traceback.format_exc())
@@ -17324,7 +17480,7 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
 
 
 def loadModulePE(name,mu,em):
-    print ("loadModulePE")
+    # print ("loadModulePE")
     try:
         # import modules as m1
         from ..modules import beastLoadDll

@@ -696,7 +696,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         push(uc, em.arch, ret)
     eip = uc.reg_read(UC_X86_REG_EIP)
     esp = uc.reg_read(UC_X86_REG_ESP)
-    # print (st.liveExportDict)
+  
+  
     try:
 
         funcAddress = int(funcAddress, 16) if isinstance(funcAddress, str) and funcAddress.startswith("0x") else int(funcAddress)
@@ -1972,14 +1973,14 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     verifyRuntimePointerTargets(mu, peDict["main"], em)
     dumpRuntimePointerSlots(mu, peDict["main"], 20)
 
-    # testingInfo(mu)
-    # exit()
     maps.buildMainImageHash()
     # text = disasmToText(mu, 0x401662, num_bytes=0x40, em=em)
     # print(text)
     # text = disasmToText(mu, 0x401662, end_va=0x4016ca,  em=em)
     # print(text)
   
+
+    # testingInfo(mu)
 
     # text = disasmToText(mu, 0x401662, end_va=0x4016ca, is64=False)
     # print(text)
