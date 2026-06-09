@@ -4,7 +4,7 @@ from __future__ import annotations
 from __future__ import print_function
 from beast.beast.helper.variable import Variables
 from unicorn import *
-from unicorn.unicorn_py3.arch.intel import UcIntel
+from unicorn.unicorn_py3.arch.intel import UcIntel, UcRegMMR
 from unicorn.x86_const import *
 from capstone import *
 from struct import pack, unpack
@@ -2059,6 +2059,20 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     cpu_model = UC_CPU_X86_HASWELL # to bypass cpuid brand checking anti-analysis
     mu = Uc(UC_ARCH_X86, mode, cpu_model)
     startLoc = CODE_ADDR + em.entryOffset
+
+    # Bypass GDT location checks
+    # NOTE: The GDT is currently uninitialized
+    mu.reg_write(UC_X86_REG_GDTR, UcRegMMR(
+        limit = 0x007f,
+        base = 0x4b590000
+    ).value)
+
+    # Bypass IDT location checks
+    # NOTE: The IDT is currently uninitialized
+    mu.reg_write(UC_X86_REG_IDTR, UcRegMMR(
+        limit = 0x0fff,
+        base = 0x0100
+    ).value)
 
     try:
         codeLen = len(code)
