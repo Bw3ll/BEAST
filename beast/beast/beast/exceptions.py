@@ -33,6 +33,7 @@ SEH_RETURN_ADDR               = 0x00DEAD00
 UNWIND_RETURN_ADDR            = 0x00DEAD10
 VEH_RETURN_ADDR               = 0x00DEAD20
 VCH_RETURN_ADDR               = 0x00DEAD30
+SEHOP_SENTINEL_DEFAULT        = 0x00DEAD40
 STATUS_GUARD_PAGE_VIOLATION   = 0x80000001
 STATUS_DATATYPE_MISALIGNMENT  = 0X80000002
 STATUS_BREAKPOINT             = 0x80000003
@@ -103,6 +104,7 @@ class ExceptionDispatch:
     queue:        list = field(default_factory=list)
     ret_eax:      int  = 0
     real_ret:     int  = 0
+    real_esp:     int  = 0
     continuation: Optional[Callable] = None
     in_finally:   bool = False
 
@@ -139,6 +141,9 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         record_ptr = parent_record
         except_flags |= 0x10
     try:
+        print("0x462720:", bytes(uc.mem_read(0x462720, 64)).hex(' '))
+        print("0x462744:", bytes(uc.mem_read(0x462744, 64)).hex(' '))
+        print("0x462700:", bytes(uc.mem_read(0x462700, 128)).hex(' '))  # wider context
 
         context = snapshotContext(uc, em.arch)
         if em.esp_override:
@@ -713,18 +718,31 @@ def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
 
     if not unwind_queue:
         uc.reg_write(UC_X86_REG_EAX, return_value & 0xFFFFFFFF)
-        print(f"[UNWIND] complete (no finally blocks), EAX=0x{return_value:x}")
+        
+        # Read return address from top of stack, do stdcall cleanup
+        ret_eip = int.from_bytes(bytes(uc.mem_read(hook_esp, 4)), 'little')
+        new_esp = hook_esp + 4 + 16   # pop return address + 4 stdcall args
+        
+        # target_ip overrides if provided
+        if target_ip != 0:
+            ret_eip = target_ip
+        
+        uc.reg_write(UC_X86_REG_EIP, ret_eip)
+        uc.reg_write(UC_X86_REG_ESP, new_esp)
+        
+        print(f"[UNWIND] complete (no finally blocks), EAX=0x{return_value:x}, "
+              f"resuming at 0x{ret_eip:x} ESP=0x{new_esp:x}")
         if pushed_synthetic:
             exceptionStack.pop()
         return
 
-    real_ret = int.from_bytes(bytes(uc.mem_read(hook_esp, 4)), 'little')
-    print(f"[UNWIND] real return addr = 0x{real_ret:x}, "
-          f"executing {len(unwind_queue)} finally block(s) first")
 
+    real_ret = int.from_bytes(bytes(uc.mem_read(hook_esp, 4)), 'little')
+    new_esp_after_finallys = hook_esp + 4 + 16   
     info.queue        = unwind_queue
     info.ret_eax      = return_value & 0xFFFFFFFF
     info.real_ret     = real_ret if target_ip == 0 else target_ip
+    info.real_esp     = new_esp_after_finallys   
     info.continuation = None
 
     unwindExecuteNext(uc, em)
@@ -745,8 +763,11 @@ def unwindExecuteNext(uc, em):
         # Existing real_ret resume path (used by RtlUnwind).
         print(f"[UNWIND] queue drained, resuming at 0x{info.real_ret:x}  "
               f"EAX=0x{info.ret_eax:x}")
+        if info.real_esp:
+            uc.reg_write(UC_X86_REG_ESP, info.real_esp)
         uc.reg_write(UC_X86_REG_EAX, info.ret_eax)
         uc.reg_write(UC_X86_REG_EIP, info.real_ret)
+        info.real_esp = 0
         info.queue      = []
         info.real_ret   = 0
         info.ret_eax    = 0
@@ -816,6 +837,17 @@ def dispatchSEH(uc, em):
         print("[SEH] 64-bit not yet implemented")
         return False
     try:
+        # SEHOP chain validation
+        valid, reason = validateSEHChain(uc, em)
+        if valid:
+            print(f"[SEHOP] OK: {reason}")
+        else:
+            print(f"[SEHOP] REJECT: {reason}")
+            if getattr(em, "sehop_enforce", False):
+                print(f"[SEHOP] enforcement enabled — terminating dispatch")
+                uc.emu_stop()
+                return False
+
         info = exceptionStack[-1]
         head = getSEHChainHead(uc, em.arch)
 
@@ -827,6 +859,16 @@ def dispatchSEH(uc, em):
         is_eh4 = isExceptHandler4(uc, reg.Handler, frame=head, em=em)
         is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=head, em=em)
         print(f"[SEH] dispatchSEH: head=0x{head:x} Handler=0x{reg.Handler:x} is_eh4={is_eh4} is_eh3={is_eh3}")
+        allowed, reason = validateSafeSEH(uc, em, reg.Handler)
+        if not allowed:
+            print(f"[SafeSEH] REJECT @ frame 0x{head:x}: {reason}")
+            if getattr(em, "safeseh_enforce", False):
+                print(f"[SafeSEH] enforcement enabled — terminating dispatch")
+                uc.emu_stop()
+                return False
+            # else: log-only, fall through and dispatch anyway
+        else:
+            print(f"[SafeSEH] OK @ frame 0x{head:x}: {reason}")
         if isExceptHandler4(uc, reg.Handler, frame=head, em=em):
             handleEH4(uc, em, head)
         elif isExceptHandler3(uc, reg.Handler, frame=head, em=em):
@@ -974,6 +1016,12 @@ def continueSEH(uc, em):
             else:
                 info.frame = next_frame
                 next_reg = readExceptionRegistration(uc, next_frame, em.arch)
+                allowed, reason = validateSafeSEH(uc, em, next_reg.Handler)
+                if not allowed:
+                    print(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
+                    if getattr(em, "safeseh_enforce", False):
+                        uc.emu_stop()
+                        return
                 if isExceptHandler4(uc, next_reg.Handler, frame=next_frame,em=em):
                     handleEH4(uc, em, next_frame)
                 elif isExceptHandler3(uc, next_reg.Handler, frame=next_frame, em=em):
@@ -1444,3 +1492,152 @@ def raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent=0):
                 except_flags   = 0x10,  # EXCEPTION_NESTED_EXCEPTION
                 except_address = prev_pc,
                 parent_record = parent)
+
+
+############# SAFE SEH / SEHOP ####################
+def validateSafeSEH(uc, em, handler_va: int):
+    from .peInfo import maps, peDict
+    
+    owner = maps.containsAddr(handler_va)
+    if not owner:
+        return False, f"handler 0x{handler_va:x} not in any loaded module"
+    
+    name = owner.get("name", "")
+    info = peDict.get(name) or peDict.get(name.lower())
+    if not info:
+        return False, f"handler 0x{handler_va:x} in unknown module '{name}'"
+    
+    if getattr(info, "no_seh", False):
+        return False, f"handler in '{name}' which has NO_SEH flag"
+    
+    if not getattr(info, "safeseh_enabled", False):
+        return True, f"image '{name}' opts out of SafeSEH"
+    
+    em_base = int(getattr(info, "emBase", 0) or 0)
+    if not em_base:
+        return True, f"image '{name}' has no emBase — cannot validate"
+    
+    handler_rva = handler_va - em_base
+    table = info.safeseh_table or set()
+    if handler_rva in table:
+        return True, f"handler RVA 0x{handler_rva:x} in SafeSEH table of '{name}'"
+    
+    return False, f"handler RVA 0x{handler_rva:x} not in SafeSEH table of '{name}'"
+
+def resolveSEHOPSentinel(uc, em):
+    """Return the address to use as the SEHOP chain terminator's Handler.
+    Tries to find the real ntdll!FinalExceptionHandler first; falls back to
+    the synthetic sentinel. The validator compares the chain's terminator
+    Handler against whatever this returns, so both paths work.
+    """
+    # Strategy 1: exported symbol (FinalExceptionHandler is not normally
+    # exported, but if some future ingest path harvests internal symbols
+    # this would pick them up for free).
+    try:
+        from .peInfo import findApi
+        entry = findApi('FinalExceptionHandler')
+        if entry and entry.get('va'):
+            va = int(entry['va'])
+            print(f"[SEHOP] using exported FinalExceptionHandler @ 0x{va:x}")
+            return va
+    except Exception:
+        pass
+
+    # Fallback: synthetic sentinel
+    print(f"[SEHOP] using synthetic sentinel 0x{SEHOP_SENTINEL_DEFAULT:x}")
+    return SEHOP_SENTINEL_DEFAULT
+
+
+def installSEHTerminator(uc, em, stack_top: int):
+    sentinel = resolveSEHOPSentinel(uc, em)
+    em.sehop_sentinel = sentinel
+    
+    # Write synthetic FinalExceptionHandler at the sentinel:
+    #   mov eax, 1   (B8 01 00 00 00)   ; ExceptionContinueSearch
+    #   ret          (C3)
+    FINAL_HANDLER_BYTES = b'\xB8\x01\x00\x00\x00\xC3'
+    try:
+        uc.mem_read(sentinel, 1)
+    except Exception:
+        pass  # already mapped; just write
+    try:
+        uc.mem_write(sentinel, FINAL_HANDLER_BYTES)
+    except Exception as e:
+        print(f"[SEHOP] could not write synthetic FinalExceptionHandler at 0x{sentinel:x}: {e}")
+    
+    terminator_addr = (stack_top - 8) & 0xFFFFFFFF
+    uc.mem_write(terminator_addr,     SEH_CHAIN_END_32.to_bytes(4, 'little'))
+    uc.mem_write(terminator_addr + 4, sentinel.to_bytes(4, 'little'))
+    
+    setSEHChainHead(uc, em.arch, terminator_addr)
+    
+    em.sehop_terminator = terminator_addr
+    print(f"[SEHOP] terminator installed at 0x{terminator_addr:x}, "
+          f"sentinel (synthetic FinalExceptionHandler)=0x{sentinel:x}")
+
+
+def validateSEHChain(uc, em):
+    """Walk fs:[0] -> ... -> terminator. Return (valid: bool, reason: str).
+
+    A valid chain:
+      - Each frame address is on the stack.
+      - Each frame's Next is either the chain-end marker, or strictly greater
+        than the current frame address (chain walks toward higher addresses
+        because the stack grows down and older frames sit higher).
+      - The terminator's Handler equals em.sehop_sentinel.
+    """
+    if em.arch != 32:
+        return True, "SEHOP not implemented for 64-bit"
+
+    head = getSEHChainHead(uc, em.arch)
+    if head in (SEH_CHAIN_END_32, 0):
+        return True, "empty chain (no SEH installed)"
+
+    sentinel     = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+    stack_top    = getattr(em, "stack_top", None)
+    stack_bottom = getattr(em, "stack_bottom", None)
+
+    visited = set()
+    frame = head
+    hops = 0
+    max_hops = 256
+
+    while hops < max_hops:
+        hops += 1
+
+        if frame in (SEH_CHAIN_END_32, 0):
+            return False, (f"chain ended at marker without reaching sentinel "
+                           f"(reached after {hops-1} frame(s))")
+
+        if frame in visited:
+            return False, f"chain cycle detected at frame 0x{frame:x}"
+        visited.add(frame)
+
+        # Frame address must be on the stack
+        if stack_top is not None and stack_bottom is not None:
+            if not (stack_bottom <= frame < stack_top):
+                return False, (f"frame 0x{frame:x} not on stack "
+                               f"[0x{stack_bottom:x}, 0x{stack_top:x})")
+
+        # Read the frame
+        try:
+            reg = readExceptionRegistration(uc, frame, em.arch)
+        except Exception as e:
+            return False, f"cannot read frame 0x{frame:x}: {e}"
+
+        # Is this the terminator?
+        if reg.Handler == sentinel:
+            if reg.Next not in (SEH_CHAIN_END_32, 0):
+                return False, (f"terminator at 0x{frame:x} has non-end "
+                               f"Next=0x{reg.Next:x}")
+            return True, f"chain valid ({hops} frame(s), terminator at 0x{frame:x})"
+
+        # Not the terminator: Next must walk toward higher stack addresses
+        if reg.Next not in (SEH_CHAIN_END_32, 0):
+            if reg.Next <= frame:
+                return False, (f"frame 0x{frame:x} Next=0x{reg.Next:x} does "
+                               f"not grow toward stack top")
+
+        frame = reg.Next
+
+    return False, f"chain walk exceeded {max_hops} hops"

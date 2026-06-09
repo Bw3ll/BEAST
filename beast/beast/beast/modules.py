@@ -18,6 +18,7 @@ from . import state
 
 platformType = platform.uname()[0]
 liveExportDict ={3:4}
+TLSSlots = set(range(64))
 
 class winReleases():        
     def __init__(self):
@@ -204,6 +205,59 @@ def getTIBAddr(arch:int):
 def getPEBAddr(arch:int):
     return 0x11017000 if arch==32 else 0x1101c000
 
+TLS_SLOT_COUNT_32  = 64
+TLS_SLOT_COUNT_64  = 64
+TLS_BASE_OFFSET_32 = 0xE10
+TLS_BASE_OFFSET_64 = 0x1480
+TLS_OUT_OF_INDEXES = 0xFFFFFFFF
+
+TLSSlots = set(range(64))
+
+def TlsAllocHelper():
+    if not TLSSlots:
+        return TLS_OUT_OF_INDEXES
+    slot = min(TLSSlots)
+    TLSSlots.discard(slot)
+    return slot
+
+def TlsFreeHelper(index):
+    if index >= 64:
+        return 0
+    if index in TLSSlots:
+        return 0          # already free
+    TLSSlots.add(index)
+    return 1
+
+def TlsGetValueHelper(uc, arch, index):
+    if index >= 64:
+        return 0
+    if arch == 32:
+        address = TLS_BASE_OFFSET_32 + index * 4
+        ptr_size = 4
+    else:
+        address = TLS_BASE_OFFSET_64 + index * 8
+        ptr_size = 8
+    try:
+        data = bytes(uc.mem_read(address, ptr_size))
+        return int.from_bytes(data, 'little')
+    except Exception:
+        return 0
+
+def TlsSetValueHelper(uc, arch, index, value):
+    if index >= 64:
+        return 0
+    try:
+        if arch == 32:
+            address = TLS_BASE_OFFSET_32 + index * 4
+            ptr_size = 4
+        else:
+            address = TLS_BASE_OFFSET_64 + index * 8
+            ptr_size = 8
+        uc.mem_write(address, int(value).to_bytes(ptr_size, 'little'))
+        return 1
+    except Exception:
+        return 0
+
 def getHeapAddr(uc, arch: int) -> int:
     ptr_size    = 8 if arch == 64 else 4
     ptr_address = 0x11017018 if arch == 32 else 0x1101c030
@@ -238,6 +292,9 @@ def allocateWinStructs32(mu, mods):
     mu.mem_write(wa.tib_addr+0xC0, pack("<I", wa.fast_addr))
     mu.mem_write((wa.peb_addr-10), b'\x4a\x41\x43\x4f\x42\x41\x41\x41\x41\x42')
     mu.mem_write(wa.fast_addr, b'\xC3')
+
+    #TLSSlot Initialization
+    mu.mem_write(wa.tib_addr+0xE10, b'\x00' * (64*4))
 
     # Create PEB data structure. Put pointer to ldr at offset 0xC
     mu.mem_write(wa.peb_addr + 0xc, pack("<I", wa.ldr_addr))
@@ -300,7 +357,6 @@ def allocateWinStructs32(mu, mods):
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
 
-#Alex note to self this is where you can edit the PEB
 def allocateWinStructs64(mu, mods):
     wa = Win64Addresses()
     # Put location of PEB at GS:60
@@ -313,6 +369,8 @@ def allocateWinStructs64(mu, mods):
     # Create PEB_LDR_DATA structure
     peb_ldr = PEB_LDR_DATA64(wa.ldr_addr, 0x24, 0x00000000, 0x00000000)
 
+    #TLSSlot Initialization
+    mu.mem_write(wa.tib_addr+0x1480, b'\x00' * (64*8))
 
     # Put location of OSmajorversion (0xa4), OSMinorVersion(0xa8), OSBuild(0xac)
     # print ("special", em.winVersion, em.winSP)
@@ -1428,9 +1486,10 @@ def beastLoadDll(name, genPeInfo1, mu ):
             "raw_ptr": int(s.PointerToRawData),
             "data": s.get_data() or b"",
         }
-        info.add_section(secDict)
+        info.addSection(secDict)
 
-    info.extract_cookie_from_load_config()
+    info.extractSEHCookie()
+    info.extractSafeSEH()
     # ---- choose base (no side effects) then register mapping ----
     # base, size = maps.chooseBase(info)
     # info.emBase = int(base)

@@ -12447,15 +12447,53 @@ class CustomWinAPIs():
         pTypes = ['DWORD']
         pNames = ['dwTlsIndex']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        index = pVals[0]
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)  ## The return value can be of 4 differnt things, what do i do in this situation?
-
+        from ..modules import TlsFreeHelper
+        retVal = TlsFreeHelper(index)
+        retValStr = "True" if retVal else "False"
+        regWriteEax(uc,em,retVal)  
         logged_calls = ("TlsFree", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def TlsAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pVals = []
+        pNames = []
+        from ..modules import TlsAllocHelper
+        retVal = TlsAllocHelper()
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)
+        logged_calls = ("TlsAlloc", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def TlsGetValue(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['DWORD']
+        pNames = ['dwTlsIndex']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        index = pVals[0]
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        from ..modules import TlsGetValueHelper
+        retVal = TlsGetValueHelper(uc, em.arch, index)
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)  
+        logged_calls = ("TlsGetValue", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def TlsSetValue(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['DWORD', 'LPVOID']
+        pNames = ['dwTlsIndex', 'lpTlsValue']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        index = pVals[0]
+        value = pVals[1]
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        from ..modules import TlsSetValueHelper
+        retVal = TlsSetValueHelper(uc, em.arch, index, value)
+        retValStr = "True" if retVal else "False"
+        regWriteEax(uc,em,retVal)
+        logged_calls = ("TlsSetValue", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     def FlsAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # print ("\n\n\n\nflsAlloc\n\n")

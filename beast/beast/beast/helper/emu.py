@@ -43,9 +43,14 @@ class EMU(metaclass=Singleton):
         self.esp_override = None
         self.vehHandlers = []
         self.vchHandlers = []
+        self.safeseh_enforce = False
+        self.stack_top = 0
+        self.stack_bottom = 0
+        self.sehop_enforce = False
 
         # Console output
         self.conout = bytes()
+
 
 
     def currentTimeNs(self) -> int:

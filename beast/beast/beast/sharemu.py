@@ -496,7 +496,7 @@ def breakLoopOld(uc, jmpFlag, jmpType, op_str, addr, size):
     if verbose:
         outFile.write("***** Breaking out of a loop at " + hex(addr) + " - going to " + hex(jmpLoc) + ".\n")
 
-def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None):
+def catch_windows_api(uc, addr, ret, size, funcAddress, valInstruction=None):
     global outFile
     # print ("catch_windows_api", hex(ret), size)
     global stopProcess
@@ -546,10 +546,6 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None):
         funcInfo, cleanBytes = getattr(WinAPI, funcName)(uc, eip, esp, st.liveExportDict, addr, em)
         if getattr(em, "api_control_transferred", False):
             em.api_control_transferred = False
-            # Leave EIP/ESP/EAX exactly as dispatch_seh / EH4 setup wrote them.
-            # Do not call stackCleanup.
-            # Do not write EAX.
-            # Do not jump to EXTRA_ADDR.
             return ret
         logCall(funcName, funcInfo)
         # print ("funcName", funcName)
@@ -580,7 +576,6 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None):
         print ("Stop: exitAPI, catch_windows_api")
 
     uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
-
     return ret
 
 
@@ -702,9 +697,10 @@ def hook_code(uc, address, size, user_data):
     global showInstructions
     global n2
 
+   
     debug=True
     debug=False
-    exceptions = exp.exceptionStack
+    # exceptions = exp.exceptionStack
     # if exceptions:
     #     info = exceptions[-1]
     #     if info.in_filter:
@@ -734,6 +730,10 @@ def hook_code(uc, address, size, user_data):
         exp.continueVEH(uc, em)
         return
     elif address == exp.VCH_RETURN_ADDR:
+        resetStackCleanup()
+        exp.continueVCH(uc, em)
+        return
+    elif address == exp.SEHOP_SENTINEL_DEFAULT:
         resetStackCleanup()
         exp.continueVCH(uc, em)
         return
@@ -1075,6 +1075,7 @@ def hook_code(uc, address, size, user_data):
     # If parameters were used in the function, we need to clean the stack
     if address == EXTRA_ADDR:
         cleanStackFlag = True
+
 
 CPUID_SIZE = 2 # CPUID is 2 bytes long
 CPU_HYPERVISOR = (1 << 31)
@@ -1734,6 +1735,10 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint):
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
         push(mu, em.arch, ENTRY_ADDR)
         mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90')
+        em.stack_top      = STACK_ADDR
+        em.stack_bottom   = STACK_ADDR - 0x10000   
+        em.sehop_enforce  = False                  
+        exp.installSEHTerminator(mu, em, STACK_ADDR)
         addImgsToEmulation(peDict, mu)
         if mode == UC_MODE_32:
             print(cya + "\n\t[*]" + res2 + " Emulating x86 PE file")
