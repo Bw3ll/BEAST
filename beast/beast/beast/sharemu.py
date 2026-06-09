@@ -1517,7 +1517,6 @@ def read_kuser_shared_data(uc: Uc, offset: int, size: int, ud: KUSER_SHARED_DATA
     ud.update_dynamic_fields(em)
 
     result = bytes(ud._buffer[offset:offset+size])
-    breakpoint()
     return int.from_bytes(result, byteorder='little', signed=False)
 
 

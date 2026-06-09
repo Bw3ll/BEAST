@@ -1868,11 +1868,13 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
 
     def set_static_fields(self):
         from ...modules import giveOsMajorMinorVersions
+        from ...parseconf import Configuration
 
         self.NtMajorVersion, self.NtMinorVersion, buildNumHex = giveOsMajorMinorVersions()
 
         self.NtBuildNumber = int(buildNumHex, base=16)
 
+        self.TickCountLowDeprecated = 0
         self.TickCountMultiplier = 0x0FA00000
 
         self.ActiveConsoleId = 1
@@ -1880,6 +1882,7 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
         self.NumberOfPhysicalPages = min(self.FullNumberOfPhysicalPages, 0xFFFF_FFFF)
 
         self.TestRetInstruction = 0xC3
+
         self.BootId = 457 # Arbitrarily chosen high value
 
         self.TimeZoneId = 0 # TIME_ZONE_ID_UNKNOWN
@@ -1887,13 +1890,91 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
         self.NtProductType = 1 # NtProductWinNt: client OS
         self.ProductTypeIsValid = 1
 
-        self.ActiveProcessorCount = emuSimVals.logicalProcessorCount
+        self.SharedDataFlags = 0x18e
+
+        self.UnparkedProcessorCount = self.ActiveProcessorCount = emuSimVals.logicalProcessorCount
+        self.ActiveGroupCount = 1
 
         for i in range(0, PROCESSOR_FEATURE_MAX):
             self.ProcessorFeatures[i] = 1
 
-        # TODO: TimeZoneBias
+        self.ConsoleSessionForegroundProcessId = emuSimVals.getCurrentProcessId()
+        self.EnclaveFeatureMask[0] = 0x100
+
+        tz = Configuration().simulatedValues_timezone
+        tz_hour, tz_min = tz[1:].split(":")
+        tz_hour, tz_min = int(tz_hour), int(tz_min)
+
+        tz_bias = int((tz_hour * 60 + tz_min) * 6e+8)
+
+        if tz[0] == "+":
+            tz_bias *= -1 # The sign is intentionally inversed because the bias is subtracted from SystemTime
+
+        self.TimeZoneBias.from_time(tz_bias)
+
         # EnclaveFeatureMask ; low priority
+
+        #
+        # Less anti-analysis important
+        #
+
+        self.ImageNumberLow = self.ImageNumberHigh = 0x8664
+        self.NtSystemRoot = "C:\\WINDOWS\0"
+        self.MaxStackTraceDepth = 0
+        self.CryptoExponent = 0
+        self.LargePageMinimum = 0x200000
+        self.AitSamplingValue = 0
+        self.AppCompatFlag = 0
+        self.RNGSeedVersion = 0x1e
+        self.GlobalValidationRunlevel = 0
+        self.TimeZoneBiasStamp = 6
+        self.Reserved0[0] = 0
+        self.NativeProcessorArchitecture = 9
+        self.MaximumUserModeAddressDeprecated = 0x7ffeffff
+        self.SystemRangeStartDeprecated = 0x80000000
+        self.TimeSlip = 0
+        self.AlternativeArchitecture = 0
+        self.SystemExpirationDate = 0
+        self.SuiteMask = 0x110
+        self.MitigationPolicies = 0xa
+        self.CyclesPerYield = 0x6b
+        self.DismountCount = 0
+        self.ComPlusPackage = 1 # Causes system to run suitable 32-bit programs as native 64-bit processes
+        self.SafeBootMode = 0
+        self.VirtualizationFlags = 0
+        self.Reserved12[0] = self.Reserved12[1] = 0
+        self.DataFlagsPad[0] = 0
+        self.QpcFrequency = 10000000
+        self.SystemCall = 0
+        self.Reserved2 = 0
+        self.SystemCallPad[0] = 0
+        self.TickCountPad[0] = 0
+        self.Cookie = 0x6337176e
+        self.CookiePad[0] = 0
+        self.TimeUpdateLock = 0x5d4b20
+
+        self.QpcSystemTimeIncrement = 0x8000_7571_3125_e893
+        self.QpcInterruptTimeIncrement = 0x8000_0000_0000_0000
+
+        self.QpcSystemTimeIncrementShift = 1
+        self.QpcInterruptTimeIncrementShift = 1
+
+        self.TelemetryCoverageRound = 1
+
+        for i in range(0,0x10):
+            self.UserModeGlobalLogger[i] = 0x0
+
+        self.ImageFileExecutionOptions = 0
+
+        self.LangGenerationCount = 1
+        self.Reserved4 = 0
+        self.InterruptTimeBias = 0x0000_003b_80c4_8214
+        self.QpcBias = 0x0000_003b_797a_765e
+        self.QpcData = 0x83
+        self.TimeZoneBiasEffectiveStart = 0x01dc_f7df_4fee_8271
+        self.TimeZoneBiasEffectiveEnd = 0x01dd_69ce_9c73_d800
+
+
 
     def update_dynamic_fields(self, emu: EMU):
         self.InterruptTime.from_time(emu.currentTimeSinceBootNs() // 100)
@@ -1904,6 +1985,11 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
         self.LastSystemRITEventTickCount = tc # Just assume that there is always user input
 
         self.KdDebuggerEnabled = 3 if emuSimVals.kernelDebuggerPresent else 0
+
+        # BaselineSystemTimeQpc
+        # BaselineInterruptTimeQpc
+
+
 
     #
     # Current low 32-bit of tick count and tick count multiplier.
@@ -2271,6 +2357,8 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
 
     TickCount : KSYSTEM_TIME
     #TickCountQuad : ULONG64
+
+    TickCountPad : ULONG * 1
 
     #
     # Cookie for encoding pointers system wide.
