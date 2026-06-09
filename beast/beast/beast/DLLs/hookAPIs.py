@@ -585,6 +585,36 @@ class CustomWinAPIs():
                             '13th Gen Intel(R) Core(TM) i7-13700KF'
                         ]
                     ),
+                    SMBIOS_CoolingDevice(
+                        type = 27,
+                        length = C.sizeof(SMBIOS_CoolingDevice),
+                        handle = 0x002B,
+                        temperature_probe_handle = 0xFFFF,
+                        device_type_and_status = 0x67,
+                        cooling_unit_group = 0x01,
+                        oem_defined = 0x0000,
+                        strings = []
+                    ),
+                    SMBIOS_CoolingDevice(
+                        type = 27,
+                        length = C.sizeof(SMBIOS_CoolingDevice),
+                        handle = 0x002E,
+                        temperature_probe_handle = 0xFFFF,
+                        device_type_and_status = 0x67,
+                        cooling_unit_group = 0x01,
+                        oem_defined = 0x0000,
+                        strings = []
+                    ),
+                    SMBIOS_CoolingDevice(
+                        type = 27,
+                        length = C.sizeof(SMBIOS_CoolingDevice),
+                        handle = 0x0036,
+                        temperature_probe_handle = 0xFFFF,
+                        device_type_and_status = 0x67,
+                        cooling_unit_group = 0x01,
+                        oem_defined = 0x0000,
+                        strings = []
+                    ),
                 ]
 
                 firmware_data = build_SMBIOS_tables(smbios_table)

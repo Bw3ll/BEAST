@@ -1712,6 +1712,20 @@ class SMBIOS_SystemSlots(C.Structure):
         ('characteristics',   UBYTE), # bit field
     ]
 
+class SMBIOS_CoolingDevice(C.Structure):
+    """Type 27"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',                    SMBIOS_Header),
+        ('temperature_probe_handle',  WORD),
+        ('device_type_and_status',    UBYTE), # bitfield
+        ('cooling_unit_group',        UBYTE),
+        ('oem_defined',               DWORD)
+    ]
+
 
 # ============================================================
 # Service Status Structures
