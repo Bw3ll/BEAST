@@ -11883,7 +11883,12 @@ class CustomWinAPIs():
 
         retVal = em.currentTimeTicks()
         retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+        # Handle 64-bit return values properly
+        if em.arch == 32:
+            regWriteEax(uc, em, retVal & 0xFFFF_FFFF)
+            uc.reg_write(UC_X86_REG_EDX, (retVal>>32) & 0xFFFF_FFFF)
+        else:
+            regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetTickCount64", hex(callAddr), (retValStr), 'ULONGLONG', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
