@@ -293,10 +293,36 @@ class PEInfo:
 			print(f"[LOADCFG] {self.peName}: none")
 			return
 
+		cfg = self.loadConfig
+
 		print(f"\n[LOADCFG] {self.peName}")
-		print(f"\tptrSize\t\t{self.loadConfig.get('ptrSize',0)}")
-		print(f"\tsize\t\t0x{int(self.loadConfig.get('size',0)):X}")
-		print(f"\tguardFlags\t0x{int(self.loadConfig.get('guardFlags',0)):X}")
+		print(f"\tptrSize\t\t{cfg.get('ptrSize', 0)}")
+		print(f"\tsize\t\t0x{int(cfg.get('size', 0)):X}")
+		print(f"\tguardFlags\t0x{int(cfg.get('guardFlags', 0)):X}")
+
+		if cfg.get("globalFlagsClear") is not None:
+			print(f"\tglobalFlagsClear\t0x{int(cfg['globalFlagsClear']):X}")
+
+		if cfg.get("globalFlagsSet") is not None:
+			print(f"\tglobalFlagsSet\t\t0x{int(cfg['globalFlagsSet']):X}")
+
+		if cfg.get("criticalSectionDefaultTimeout") is not None:
+			print(f"\tcriticalSectionDefaultTimeout\t0x{int(cfg['criticalSectionDefaultTimeout']):X}")
+
+		if cfg.get("processHeapFlags") is not None:
+			print(f"\tprocessHeapFlags\t0x{int(cfg['processHeapFlags']):X}")
+
+		if cfg.get("processAffinityMask") is not None:
+			print(f"\tprocessAffinityMask\t0x{int(cfg['processAffinityMask']):X}")
+
+		if cfg.get("dependentLoadFlags") is not None:
+			print(f"\tdependentLoadFlags\t0x{int(cfg['dependentLoadFlags']):X}")
+
+		if cfg.get("safeSehPresent"):
+			print(f"\tsafeSehPresent\t\tTrue")
+
+		if cfg.get("guardEhContinuationPresent"):
+			print(f"\tguardEhContinuationPresent\tTrue")
 
 		if self.runtimePointers:
 			print("\truntime pointer slots:")
@@ -315,6 +341,8 @@ class PEInfo:
 			for va in sorted(self.runtimeData.keys()):
 				x = self.runtimeData[va]
 				print(f"\t\t0x{va:08X}\t{x['name']}\t{x['kind']}\twidth={x['width']}")
+
+
 # global saveForLater retained from your earlier code
 saveForLater = ""
 

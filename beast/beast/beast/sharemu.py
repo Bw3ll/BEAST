@@ -697,7 +697,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     eip = uc.reg_read(UC_X86_REG_EIP)
     esp = uc.reg_read(UC_X86_REG_ESP)
   
-  
+
     try:
 
         funcAddress = int(funcAddress, 16) if isinstance(funcAddress, str) and funcAddress.startswith("0x") else int(funcAddress)
@@ -1867,6 +1867,72 @@ def test_i386(mode, code):
 
     return mu
 ourAutomaticEnd=0
+def buildSafeSehHandlerSet(peInfo, mu):
+    if not peInfo or not peInfo.loadConfig or not peInfo.loadConfig.get("present"):
+        return set()
+
+    tblVa = int(peInfo.loadConfig.get("fields", {}).get("SEHandlerTable", 0) or 0)
+    cnt = int(peInfo.loadConfig.get("fields", {}).get("SEHandlerCount", 0) or 0)
+    if tblVa == 0 or cnt == 0:
+        return set()
+
+    emuTblVa = imageVaToEmuVa(peInfo, tblVa)
+    if emuTblVa == 0:
+        return set()
+
+    handlers = set()
+
+    for i in range(cnt):
+        try:
+            rva = unpack("<I", mu.mem_read(emuTblVa + i * 4, 4))[0]
+            if rva:
+                handlers.add(int(peInfo.emBase) + int(rva))
+        except Exception:
+            break
+
+    return handlers
+
+def dumpSafeSehHandlers(peInfo, mu, limit=None):
+    handlers = sorted(buildSafeSehHandlerSet(peInfo, mu))
+
+    print(f"\n[SAFESEH] {peInfo.peName}")
+    print(f"\tcount: {len(handlers)}")
+
+    shown = 0
+    for va in handlers:
+        print(f"\t0x{int(va):08X}")
+        shown += 1
+        if limit and shown >= limit:
+            break
+# safeSet = buildSafeSehHandlerSet(peInfo, mu)
+# if handlerVa not in safeSet:
+#     # reject / fail  etc
+
+
+def applyLoadConfigPolicies(peInfo, em):
+    if not peInfo or not peInfo.loadConfig or not peInfo.loadConfig.get("present"):
+        return
+
+    cfg = peInfo.loadConfig
+
+    if cfg.get("globalFlagsSet") is not None:
+        em.globalFlags = int(getattr(em, "globalFlags", 0) or 0) | int(cfg["globalFlagsSet"])
+
+    if cfg.get("globalFlagsClear") is not None:
+        em.globalFlags = int(getattr(em, "globalFlags", 0) or 0) & ~int(cfg["globalFlagsClear"])
+
+    if cfg.get("processHeapFlags") is not None:
+        em.processHeapFlags = int(cfg["processHeapFlags"])
+
+    if cfg.get("dependentLoadFlags") is not None:
+        em.dependentLoadFlags = int(cfg["dependentLoadFlags"])
+
+    if not getattr(peInfo, "isDLL", False) and cfg.get("processAffinityMask") is not None:
+        em.processAffinityMask = int(cfg["processAffinityMask"])
+
+    if cfg.get("criticalSectionDefaultTimeout") is not None:
+        em.criticalSectionDefaultTimeout = int(cfg["criticalSectionDefaultTimeout"])
+
 def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
 
@@ -1967,11 +2033,11 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     
     initCount = initializeMainLoadConfigSlots(mu, peDict["main"], maps,em)
     print("[LOADCFG INIT]", peDict["main"].peName, "initialized slots:", initCount)
-    print (peDict["main"].runtimePointers)
+    # print (peDict["main"].runtimePointers)
     count = buildRuntimePointerTargets(mu, peDict["main"], maps, em)
-    print("[RUNTIME TARGETS] total initialized:", count)
-    verifyRuntimePointerTargets(mu, peDict["main"], em)
-    dumpRuntimePointerSlots(mu, peDict["main"], 20)
+    # print("[RUNTIME TARGETS] total initialized:", count)
+    # verifyRuntimePointerTargets(mu, peDict["main"], em)
+    # dumpRuntimePointerSlots(mu, peDict["main"], 20)
 
     maps.buildMainImageHash()
     # text = disasmToText(mu, 0x401662, num_bytes=0x40, em=em)
@@ -3033,7 +3099,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     print (totalUd2Bytes)
     print (totalTrapBytes)
 
-    main.showSections()
+    # main.showSections()
     # totalPaddingZeros, zeroRanges = countZeroBytesInRuns2(data, imageBase,minRunLen=2)
 
     # totalInt3Bytes, int3Ranges = countInt3BytesInRuns(data, imageBase+VirtualAdd, 2)
@@ -3053,7 +3119,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
 
     name="api-ms-win-core-synch-l1-2-0"
 
-
+    applyLoadConfigPolicies(peDict["main"], em)
     ourEntryPoint=findEmuStart(genPeInfo, peDict)
     if em.arch == 32:
         mu = test_i386PE(UC_MODE_32, data,fullPath, PE_path,ourEntryPoint,em)

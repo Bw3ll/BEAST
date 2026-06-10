@@ -696,11 +696,13 @@ def recordForwarder(origDllLower, funcKeyLower, targetDllLower, targetFuncKeyLow
             targetDll=targetDllLower,
             targetFunc=targetFuncKeyLower
         )
-forwardHelperAssignedRva = {}
 
 def makeForwardedHelperName(origDllLower, helperName="__forwarded.dll"):
     prefix = helperName[:-4] if helperName.lower().endswith(".dll") else helperName
     safe = origDllLower.replace(".", "_").replace("-", "_")
+
+    print ("safe")
+    input()
     return f"{prefix}__{safe}.dll"
 
 def sPrint(bPrint,val):
@@ -920,14 +922,23 @@ def dumpForwarderResolution(forwardedExports, limit=None):
         i += 1
         if limit and i >= limit: break
 
+
+FORWARDED_HELPER_SLOT_COUNT = 10000
+forwardHelperAssignedRva = {}
+forwardHelperNextIndex = 0
 def materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExports, helperName="__forwarded.dll", slotStride=16, verbose=False, onlyKeys=None):
+    global forwardHelperAssignedRva
+    global forwardHelperNextIndex
+
+    helperFile = helperName
+    helperKey = helperName.lower()
+    unresolved = []
+    added = 0
+
     if onlyKeys is None:
         keys = list(forwardedExports.keys())
     else:
         keys = list(onlyKeys)
-
-    groups = {}
-    added = 0
 
     for key in keys:
         fe = forwardedExports.get(key)
@@ -940,105 +951,110 @@ def materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExp
         if (oDllLower, funcExact) in reverseExports:
             continue
 
-        if (oDllLower, funcExact) in forwardHelperAssignedRva:
-            continue
+        unresolved.append((oDllLower, funcExact))
 
-        if oDllLower not in groups:
-            groups[oDllLower] = []
-
-        groups[oDllLower].append(funcExact)
-
-    if not groups:
+    if not unresolved:
         if verbose:
             print("[apihelper] nothing to materialize")
         return 0
 
-    for oDllLower, funcs in groups.items():
-        helperFile = makeForwardedHelperName(oDllLower, helperName)
-        helperKey = helperFile.lower()
+    if helperKey not in peDict:
+        slotCount = FORWARDED_HELPER_SLOT_COUNT
 
-        if helperKey not in peDict:
-            with mapsLock:
-                base, totalSize, stride = maps.allocateSlotsBlock(helperKey, len(funcs), slotStride=slotStride)
+        with mapsLock:
+            base, totalSize, stride = maps.allocateSlotsBlock(helperKey, slotCount, slotStride=slotStride)
 
-            info = PEInfo()
-            info.setPeName(helperFile)
-            info.setModName(helperFile)
-            info.setPe(None)
-            info.setIsDLL(True)
-            info.setExtracted(True)
-            info.setImageBase(base)
-            info.emBase = int(base)
+        info = PEInfo()
+        info.setPeName(helperFile)
+        info.setModName(helperFile)
+        info.setPe(None)
+        info.setIsDLL(True)
+        info.setExtracted(True)
+        info.setImageBase(base)
+        info.emBase = int(base)
+
+        try:
+            info.sizeOfImage = int(totalSize)
+        except Exception:
+            pass
+
+        info.sections = [{
+            "name": ".apis",
+            "rva": 0,
+            "va": int(base),
+            "vsize": int(totalSize),
+            "raw_size": 0,
+            "raw_ptr": 0,
+            "data": b""
+        }]
+
+        with peDictLock:
+            peDict[helperKey] = info
+
+        if mu is not None:
+            try:
+                mu.mem_map(base, totalSize)
+            except Exception:
+                try:
+                    _ = mu.mem_read(base, 1)
+                except Exception:
+                    raise
 
             try:
-                info.sizeOfImage = int(totalSize)
+                ret = b"\xC3"
+
+                for i in range(slotCount):
+                    mu.mem_write(base + i * slotStride, ret)
             except Exception:
                 pass
+    else:
+        base = int(peDict[helperKey].emBase)
+        stride = slotStride
 
-            info.sections = [{
-                "name": ".apis",
-                "rva": 0,
-                "va": int(base),
-                "vsize": int(totalSize),
-                "raw_size": 0,
-                "raw_ptr": 0,
-                "data": b""
-            }]
+    for oDllLower, funcExact in unresolved:
+        origKey = (oDllLower, funcExact)
 
-            with peDictLock:
-                peDict[helperKey] = info
-
-            if mu is not None:
-                try:
-                    mu.mem_map(base, totalSize)
-                except Exception:
-                    try:
-                        _ = mu.mem_read(base, 1)
-                    except Exception:
-                        raise
-
-                try:
-                    ret = b"\xC3"
-
-                    for i in range(len(funcs)):
-                        mu.mem_write(base + i * slotStride, ret)
-                except Exception:
-                    pass
+        if origKey in forwardHelperAssignedRva:
+            rva = forwardHelperAssignedRva[origKey]
         else:
-            base = int(peDict[helperKey].emBase)
-            stride = slotStride
+            existingRva = reverseExports.get((helperKey, funcExact))
 
-        for idx, funcExact in enumerate(funcs):
-            origKey = (oDllLower, funcExact)
-            rva = idx * stride
-            va = base + rva
+            if isinstance(existingRva, int):
+                rva = existingRva
+            else:
+                if forwardHelperNextIndex >= FORWARDED_HELPER_SLOT_COUNT:
+                    raise RuntimeError(f"{helperName} exhausted {FORWARDED_HELPER_SLOT_COUNT} synthetic slots")
+
+                rva = forwardHelperNextIndex * stride
+                forwardHelperNextIndex += 1
 
             forwardHelperAssignedRva[origKey] = rva
 
-            try:
-                reverseExports[(helperKey, funcExact)] = rva
-            except Exception as e:
-                print("errors1:", e)
+        va = base + rva
+        reverseExports[(helperKey, funcExact)] = rva
 
-            try:
-                fe = forwardedExports[origKey]
-                fe.resolved = True
-                fe.resolvedDll = helperKey
-                fe.resolvedFunc = funcExact
-                fe.resolvedRva = rva
-                fe.resolvedVa = va
-                fe.targetDll = helperKey
-                fe.targetFunc = funcExact
-                chain = getattr(fe, "chain", [f"{oDllLower}!{funcExact}"])
+        try:
+            fe = forwardedExports[origKey]
+            fe.resolved = True
+            fe.resolvedDll = helperKey
+            fe.resolvedFunc = funcExact
+            fe.resolvedRva = rva
+            fe.resolvedVa = va
+            fe.targetDll = helperKey
+            fe.targetFunc = funcExact
+
+            chain = getattr(fe, "chain", [f"{oDllLower}!{funcExact}"])
+
+            if not chain or chain[-1] != f"{helperKey}!{funcExact}":
                 fe.chain = chain + [f"{helperKey}!{funcExact}"]
                 fe.hops = len(fe.chain) - 1
-            except Exception as e:
-                print("errors2:", e)
+        except Exception as e:
+            print("errors2:", e)
 
-            added += 1
+        added += 1
 
-        if verbose:
-            print(f"[apihelper] materialized {len(funcs)} for {oDllLower} -> {helperFile} base=0x{base:X}, stride={stride}")
+    if verbose:
+        print(f"[apihelper] materialized {added} -> {helperName} base=0x{base:X}, stride={stride}, nextIndex={forwardHelperNextIndex}")
 
     return added
 
@@ -1206,11 +1222,11 @@ def _parseOneDll(dllName, sourcePath, savePath,mods):
             pe = pefile.PE(path, fast_load=True)
             pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
     except Exception as e:
-        print (cya,"return exception",e,res)
+        # print (cya,"return exception",e,res)
         return (key, {}, {},mods)
 
     if not getattr(pe, "DIRECTORY_ENTRY_EXPORT", None):
-        print (cya,"return not directory entry ",res)
+        # print (cya,"return not directory entry ",res)
         return (key, {}, {},mods)
 
     localReverse, localForward = {}, {}
@@ -1218,7 +1234,7 @@ def _parseOneDll(dllName, sourcePath, savePath,mods):
     for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
         if "secur32" in dllName:
             funcKey = (exp.name.decode(errors="ignore") if exp.name else f"ord_{exp.ordinal}")
-            print ("\t", funcKey)
+            # print ("\t", funcKey)
         funcKey = (exp.name.decode(errors="ignore") if exp.name else f"ord_{exp.ordinal}")
         if getattr(exp, "forwarder", None):
             try: fwd = exp.forwarder.decode(errors="ignore")
@@ -1228,8 +1244,8 @@ def _parseOneDll(dllName, sourcePath, savePath,mods):
             try: rva = int(exp.address or 0)
             except Exception: rva = 0
             localReverse[(key, funcKey)] = rva
-    if "secur32" in dllName:
-        print ("forwarder")
+    # if "secur32" in dllName:
+        # print ("forwarder")
         # print (localForward)
 
         # exit()
@@ -1383,8 +1399,8 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
     # harvest forwarders for this DLL
     try:
         addedFwd = harvestForwardersFromPe(pe, key)  # 'key' is dllFile.lower()
-        if addedFwd:
-            print(f"[forwarders] {dllFile}: {addedFwd} forwarded exports")
+        # if addedFwd:
+            # print(f"[forwarders] {dllFile}: {addedFwd} forwarded exports")
     except Exception as _e_harv:
         print(f"[forwarders] {dllFile}: harvest error: {_e_harv}")
 
@@ -1625,7 +1641,7 @@ def processReverseRVADict(dllName):
 
 
 def beastLoadDll(name, genPeInfo1, mu ):
-    print ("beastLoadDll",name)
+    # print ("beastLoadDll",name)
     try:
         debug= False
         if debug:
@@ -1872,9 +1888,13 @@ def beastLoadDll(name, genPeInfo1, mu ):
         # forwardedExports={}
         # print ("keys to retry")
         # print (len(keysToRetry))
+
         if keysToRetry:
             finalizeForwarders(reverseExports, forwardedExports, peDict, maxHops=32, materialize=True, verbose=False, onlyKeys=keysToRetry)
             materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExports, helperName="__forwarded.dll", slotStride=16, verbose=False, onlyKeys=keysToRetry)
+            resolveForwards(genPeInfo1, mu, reverseExports, forwardedExports, peDict)
+            # print ("resolved")
+            # input()
         
         # dumpNewForwarders(forwardedExports, newForwardKeys, title=f"new forwarders for {info.modName.lower()}")
         
@@ -2330,7 +2350,10 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost","SSPICLI", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform']
+               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform','SSPICLI']
+
+
+    # "SSPICLI"
 
     path32 = 'C:\\Windows\\SysWOW64\\'
     path64 = 'C:\\Windows\\System32\\'
