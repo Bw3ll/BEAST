@@ -1765,7 +1765,7 @@ def beastLoadDll(name, genPeInfo1, mu ):
             pe = pefile.PE(path, fast_load=True)
             pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
 
-                #Alex you can edit PEB here too
+                
         # ---- fill PEInfo (only existing methods/fields) ----
         info = PEInfo()
         info.setPeName(dllFile)
@@ -1804,21 +1804,8 @@ def beastLoadDll(name, genPeInfo1, mu ):
         #     # already mapped; keep existing registration
         #     pass
 
-    for s in pe.sections:
-        secName = (s.Name or b"").split(b"\x00", 1)[0].decode(errors="ignore")
-        secDict = {
-            "name": secName,
-            "rva": int(s.VirtualAddress),
-            "va": 0,    # stamped after emBase is chosen
-            "vsize": int(getattr(s, "Misc_VirtualSize", 0)),
-            "raw_size": int(s.SizeOfRawData),
-            "raw_ptr": int(s.PointerToRawData),
-            "data": s.get_data() or b"",
-        }
-        info.addSection(secDict)
-
-    info.extractSEHCookie()
-    info.extractSafeSEH()
+        info.extractSEHCookie()
+        info.extractSafeSEH()
     # ---- choose base (no side effects) then register mapping ----
     # base, size = maps.chooseBase(info)
     # info.emBase = int(base)
