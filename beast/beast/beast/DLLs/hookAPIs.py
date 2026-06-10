@@ -60,6 +60,149 @@ FakeProcess = 0xbadd0000
 
 class CustomWinAPIs():
 
+    def GetCursorPos(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from math import cos, sin
+            pTypes = ['LPPOINT']
+            pNames = ['lpPoint']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpPoint = pVals[0]
+
+            screenWidth = emuSimVals.screenWidth
+            screenHeight = emuSimVals.screenHeight
+
+            diameter = 0.75 * min(screenWidth, screenHeight)
+
+            speed = 300 # pixels / sec
+
+            r = diameter / 2
+
+            time = em.currentTimeMs() / 1000
+
+            x = int(r * cos((speed * time) / r) + screenWidth / 2)
+            y = int(r * sin((speed * time) / r) + screenWidth / 2)
+
+            point = POINT(
+                x = x,
+                y = y
+            )
+
+            uc.mem_write(lpPoint, bytes(point))
+
+            regWriteEax(uc, em, 1)
+            retValStr = "TRUE"
+
+            pVals[0] = makeStructVals(uc, point, lpPoint)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetCursorPos", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetCursorPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def GetPhysicalCursorPos(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from math import cos, sin
+            pTypes = ['LPPOINT']
+            pNames = ['lpPoint']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpPoint = pVals[0]
+
+            screenWidth = emuSimVals.screenWidth
+            screenHeight = emuSimVals.screenHeight
+
+            diameter = 0.75 * min(screenWidth, screenHeight)
+
+            speed = 300 # pixels / sec
+
+            r = diameter / 2
+
+            time = em.currentTimeMs() / 1000
+
+            x = int(r * cos((speed * time) / r) + screenWidth / 2)
+            y = int(r * sin((speed * time) / r) + screenWidth / 2)
+
+            point = POINT(
+                x = x,
+                y = y
+            )
+
+            uc.mem_write(lpPoint, bytes(point))
+
+            regWriteEax(uc, em, 1)
+            retValStr = "TRUE"
+
+            pVals[0] = makeStructVals(uc, point, lpPoint)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetPhysicalCursorPos", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetPhysicalCursorPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def GetSystemMetrics(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['int']
+            pNames = ['nIndex']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            nIndex = pVals[0]
+
+            retVal = 0
+
+            if nIndex == ReverseLookUps.SystemMetric.SM_CMONITORS:
+                retVal = 1
+            elif nIndex == ReverseLookUps.SystemMetric.SM_CMOUSEBUTTONS:
+                retVal = 2
+            elif nIndex in [
+                ReverseLookUps.SystemMetric.SM_CXFULLSCREEN,
+                ReverseLookUps.SystemMetric.SM_CXMAXIMIZED,
+                ReverseLookUps.SystemMetric.SM_CXSCREEN,
+                ReverseLookUps.SystemMetric.SM_CXMAXTRACK,
+                ReverseLookUps.SystemMetric.SM_CXVIRTUALSCREEN
+            ]:
+                retVal = emuSimVals.screenWidth
+            elif nIndex in [
+                ReverseLookUps.SystemMetric.SM_CYFULLSCREEN,
+                ReverseLookUps.SystemMetric.SM_CYMAXIMIZED,
+                ReverseLookUps.SystemMetric.SM_CYSCREEN,
+                ReverseLookUps.SystemMetric.SM_CYMAXTRACK,
+                ReverseLookUps.SystemMetric.SM_CYVIRTUALSCREEN
+            ]:
+                retVal = emuSimVals.screenHeight
+            elif nIndex in [ReverseLookUps.SystemMetric.SM_DEBUG, ReverseLookUps.SystemMetric.SM_DBCSENABLED]:
+                retVal = False
+            elif nIndex in [ReverseLookUps.SystemMetric.SM_MOUSEPRESENT, ReverseLookUps.SystemMetric.SM_MOUSEWHEELPRESENT, ReverseLookUps.SystemMetric.SM_NETWORK]:
+                retVal = True
+
+            regWriteEax(uc, em, int(retVal))
+            if type(retVal) == bool:
+                retValStr = "TRUE" if retVal else "FALSE"
+            else:
+                retValStr = hex(retVal)
+
+            pVals[0] = getLookUpVal(nIndex, ReverseLookUps.SystemMetric)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetSystemMetrics", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetSystemMetrics EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
     def EnumServicesStatusExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
@@ -441,6 +584,36 @@ class CustomWinAPIs():
                             'Intel(R) Corporation',
                             '13th Gen Intel(R) Core(TM) i7-13700KF'
                         ]
+                    ),
+                    SMBIOS_CoolingDevice(
+                        type = 27,
+                        length = C.sizeof(SMBIOS_CoolingDevice),
+                        handle = 0x002B,
+                        temperature_probe_handle = 0xFFFF,
+                        device_type_and_status = 0x67,
+                        cooling_unit_group = 0x01,
+                        oem_defined = 0x0000,
+                        strings = []
+                    ),
+                    SMBIOS_CoolingDevice(
+                        type = 27,
+                        length = C.sizeof(SMBIOS_CoolingDevice),
+                        handle = 0x002E,
+                        temperature_probe_handle = 0xFFFF,
+                        device_type_and_status = 0x67,
+                        cooling_unit_group = 0x01,
+                        oem_defined = 0x0000,
+                        strings = []
+                    ),
+                    SMBIOS_CoolingDevice(
+                        type = 27,
+                        length = C.sizeof(SMBIOS_CoolingDevice),
+                        handle = 0x0036,
+                        temperature_probe_handle = 0xFFFF,
+                        device_type_and_status = 0x67,
+                        cooling_unit_group = 0x01,
+                        oem_defined = 0x0000,
+                        strings = []
                     ),
                 ]
 
@@ -2590,7 +2763,8 @@ class CustomWinAPIs():
         loadOrderGroup = read_string(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
         dependencies = read_null_separated_string_array(uc, lpDependencies) if lpDependencies != 0 else []
 
-        peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
+        splitpath = split(binaryPathName, posix=False)
+        peName = PureWindowsPath(splitpath[0].strip('"')).name if len(splitpath) > 0 else ""
 
         groupDeps = []
         serviceDeps = []
@@ -2667,7 +2841,8 @@ class CustomWinAPIs():
             loadOrderGroup = read_unicode(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
             dependencies = read_null_separated_unicode_array(uc, lpDependencies) if lpDependencies != 0 else []
 
-            peName = PureWindowsPath(split(binaryPathName, posix=False)[0].strip('"')).name
+            splitpath = split(binaryPathName, posix=False)
+            peName = PureWindowsPath(splitpath[0].strip('"')).name if len(splitpath) > 0 else ""
 
             groupDeps = []
             serviceDeps = []
@@ -3039,6 +3214,14 @@ class CustomWinAPIs():
                 struct_out = DISK_GEOMETRY_EX(
                     Geometry = geometry,
                     DiskSize = emuSimVals.drive_size
+                )
+            elif dwIoControlCode == ReverseLookUps.IoControlCode.IOCTL_STORAGE_READ_CAPACITY:
+                struct_out = STORAGE_READ_CAPACITY(
+                    Version = C.sizeof(STORAGE_READ_CAPACITY),
+                    Size = C.sizeof(STORAGE_READ_CAPACITY),
+                    BlockLength = 255*63*512,
+                    NumberOfBlocks = emuSimVals.drive_size // (255*63*512),
+                    DiskLength = emuSimVals.drive_size
                 )
 
             bytes_out = bytes(struct_out)
@@ -11111,17 +11294,62 @@ class CustomWinAPIs():
                                  3: 'ComputerNameDnsFullyQualified', 4: 'ComputerNamePhysicalNetBIOS',
                                  5: 'ComputerNamePhysicalDnsHostname', 6: 'ComputerNamePhysicalDnsDomain',
                                  7: 'ComputerNamePhysicalDnsFullyQualified', 8: 'ComputerNameMax'}
-        # Possibly Implement Different Formats
-        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
+        
+        dnsDomain = emuSimVals.active_directory_dns
+        computerName = emuSimVals.computer_name
 
-        computerName = conr.simulatedValues_computer_name.encode('ascii')
-        uc.mem_write(pVals[1], pack(f'<{len(computerName) + 2}s', computerName))
-        uc.mem_write(pVals[2], pack('<I', len(computerName)))
+        formatValues = {
+            0: computerName[:15].upper(),
+            1: computerName,
+            2: dnsDomain,
+            3: f"{computerName}.{dnsDomain}",
+            4: computerName[:15].upper(),
+            5: computerName,
+            6: dnsDomain,
+            7: f"{computerName}.{dnsDomain}"
+        }
+
+        if pVals[0] in formatValues:
+            outputString = formatValues[pVals[0]]
+
+            if type(outputString) == int:
+                emuSimVals.setLastErrorCode( outputString )
+                retVal = 0x0
+                retValStr = 'FALSE'
+            else:
+                outputString = bytes(outputString + "\0", 'ascii')
+
+                inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                outputLength = len(outputString)
+
+                if inputBufferLength >= outputLength:
+                    uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                    retVal = 0x1
+                    retValStr = 'TRUE'
+                else: # fail and set error code
+                    emuSimVals.setLastErrorCode( 0xEA ) # ERROR_MORE_DATA
+                    
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+
+                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+        else:
+            emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+            retVal = 0x0
+            retValStr = 'FALSE'
+
+        # Possibly Implement Different Formats
+        # outputString = conr.simulatedValues_current_user.encode('ascii')
+        # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+        # uc.mem_write(pVals[2], pack('<I', len(outputString)))
+
+        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
+        # retVal = 0x1
+        # retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetComputerNameExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -11136,21 +11364,224 @@ class CustomWinAPIs():
                                  3: 'ComputerNameDnsFullyQualified', 4: 'ComputerNamePhysicalNetBIOS',
                                  5: 'ComputerNamePhysicalDnsHostname', 6: 'ComputerNamePhysicalDnsDomain',
                                  7: 'ComputerNamePhysicalDnsFullyQualified', 8: 'ComputerNameMax'}
-        # Possibly Implement Different Formats
-        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
+        
+        dnsDomain = emuSimVals.active_directory_dns
+        computerName = emuSimVals.computer_name
 
-        computerName = conr.simulatedValues_computer_name.encode('utf-16')[2:]
-        uc.mem_write(pVals[1], pack(f'<{len(computerName) + 2}s', computerName))
-        uc.mem_write(pVals[2], pack('<I', len(computerName)))
+        formatValues = {
+            0: computerName[:15].upper(),
+            1: computerName,
+            2: dnsDomain,
+            3: f"{computerName}.{dnsDomain}",
+            4: computerName[:15].upper(),
+            5: computerName,
+            6: dnsDomain,
+            7: f"{computerName}.{dnsDomain}"
+        }
+
+        if pVals[0] in formatValues:
+            outputString = formatValues[pVals[0]]
+
+            if type(outputString) == int:
+                emuSimVals.setLastErrorCode( outputString )
+                retVal = 0x0
+                retValStr = 'FALSE'
+            else:
+                outputString = bytes(outputString + "\0", 'utf-16le')
+
+                inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                outputLength = len(outputString)
+
+                if inputBufferLength >= outputLength:
+                    uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                    retVal = 0x1
+                    retValStr = 'TRUE'
+                else: # fail and set error code
+                    emuSimVals.setLastErrorCode( 0xEA ) # ERROR_MORE_DATA
+                    
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+
+                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+        else:
+            emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+            retVal = 0x0
+            retValStr = 'FALSE'
+
+        # Possibly Implement Different Formats
+        # outputString = conr.simulatedValues_current_user.encode('ascii')
+        # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+        # uc.mem_write(pVals[2], pack('<I', len(outputString)))
+
+        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
+        # retVal = 0x1
+        # retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetComputerNameExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetComputerObjectNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # BOOLEAN SEC_ENTRY GetComputerObjectNameA([in] EXTENDED_NAME_FORMAT NameFormat, [out] LPSTR lpNameBuffer, [in, out] PULONG nSize);
+        try:
+            pTypes = ['EXTENDED_NAME_FORMAT', 'LPSTR', 'PULONG']
+            pNames = ['NameFormat', 'lpNameBuffer', 'nSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
+                                    3: 'NameDisplay',
+                                    6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
+                                    10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
+                                    14: 'NameSurname'}
+
+            domainName = emuSimVals.active_directory_dns
+            computerName = emuSimVals.computer_name
+
+            samDomain = (domainName.split(".")[0]).upper()
+
+            netBiosName = computerName[:15].upper()
+
+            formatValues = {
+                0: 87, # ERROR_INVALID_PARAMETER
+                1: composeFQDN(domainName, "", f"Computers/{netBiosName}"),
+                2: f"{samDomain}\\{netBiosName}$",
+                3: netBiosName + "$",
+
+                4: 1332, # ERROR_NONE_MAPPED
+                5: 1332, # ERROR_NONE_MAPPED
+
+                6: "{" + emuSimVals.computer_guid + "}",
+                7: f"{domainName}/Computers/{netBiosName}",
+                8: 1332, # ERROR_NONE_MAPPED
+                9: f"{domainName}/Computers\n{netBiosName}",
+
+                10: 1332, # ERROR_NONE_MAPPED,
+            }
+
+            if pVals[0] in formatValues:
+                outputString = formatValues[pVals[0]]
+
+                if type(outputString) == int:
+                    emuSimVals.setLastErrorCode( outputString )
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+                else:
+                    outputString = bytes(outputString + "\0", 'utf-8', errors="ignore")
+
+                    inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                    outputLength = len(outputString)
+
+                    if inputBufferLength >= outputLength:
+                        uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                        retVal = 0x1
+                        retValStr = 'TRUE'
+                    else: # fail and set error code
+                        emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                        
+                        retVal = 0x0
+                        retValStr = 'FALSE'
+
+                    uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+            else:
+                emuSimVals.setLastErrorCode( 1317 ) # ERROR_NO_SUCH_USER
+                retVal = 0x0
+                retValStr = 'FALSE'
+
+            pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            
+            # retVal = 0x1
+            # retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("GetComputerObjectNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("GetComputerObjectNameA",e,traceback.format_exc())
+
+    def GetComputerObjectNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # BOOLEAN SEC_ENTRY GetComputerObjectNameW([in] EXTENDED_NAME_FORMAT NameFormat, [out] LPWSTR lpNameBuffer, [in, out] PULONG nSize);
+        try:
+            pTypes = ['EXTENDED_NAME_FORMAT', 'LPWSTR', 'PULONG']
+            pNames = ['NameFormat', 'lpNameBuffer', 'nSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
+                                    3: 'NameDisplay',
+                                    6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
+                                    10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
+                                    14: 'NameSurname'}
+
+            domainName = emuSimVals.active_directory_dns
+            computerName = emuSimVals.computer_name
+
+            samDomain = (domainName.split(".")[0]).upper()
+
+            netBiosName = computerName[:15].upper()
+
+            formatValues = {
+                0: 87, # ERROR_INVALID_PARAMETER
+                1: composeFQDN(domainName, "", f"Computers/{netBiosName}"),
+                2: f"{samDomain}\\{netBiosName}$",
+                3: netBiosName + "$",
+
+                4: 1332, # ERROR_NONE_MAPPED
+                5: 1332, # ERROR_NONE_MAPPED
+
+                6: "{" + emuSimVals.computer_guid + "}",
+                7: f"{domainName}/Computers/{netBiosName}",
+                8: 1332, # ERROR_NONE_MAPPED
+                9: f"{domainName}/Computers\n{netBiosName}",
+
+                10: 1332, # ERROR_NONE_MAPPED,
+            }
+
+            if pVals[0] in formatValues:
+                outputString = formatValues[pVals[0]]
+
+                if type(outputString) == int:
+                    emuSimVals.setLastErrorCode( outputString )
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+                else:
+                    outputString = bytes(outputString + "\0", 'utf-16le', errors="ignore")
+
+                    inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                    outputLength = len(outputString)
+
+                    if inputBufferLength*2 >= outputLength:
+                        uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                        retVal = 0x1
+                        retValStr = 'TRUE'
+                    else: # fail and set error code
+                        emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                        
+                        retVal = 0x0
+                        retValStr = 'FALSE'
+
+                    uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of computer object name
+            else:
+                emuSimVals.setLastErrorCode( 1317 ) # ERROR_NO_SUCH_USER
+                retVal = 0x0
+                retValStr = 'FALSE'
+
+            pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            
+            # retVal = 0x1
+            # retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("GetComputerObjectNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("GetComputerObjectNameW",e,traceback.format_exc())
 
     def gethostname(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # int gethostname([out] char *name,[in]  int  namelen);
@@ -11482,7 +11913,12 @@ class CustomWinAPIs():
 
         retVal = em.currentTimeTicks()
         retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+        # Handle 64-bit return values properly
+        if em.arch == 32:
+            regWriteEax(uc, em, retVal & 0xFFFF_FFFF)
+            uc.reg_write(UC_X86_REG_EDX, (retVal>>32) & 0xFFFF_FFFF)
+        else:
+            regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetTickCount64", hex(callAddr), (retValStr), 'ULONGLONG', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -11599,8 +12035,8 @@ class CustomWinAPIs():
         #print("\n\nGetUserNameExA start\n\n")
         # BOOLEAN SEC_ENTRY GetUserNameExA([in] EXTENDED_NAME_FORMAT NameFormat,[out] LPSTR lpNameBuffer,[in, out] PULONG nSize);
         try:
-            pTypes = ['EXTENDED_NAME_FORMAT', 'LPSTR', 'LPDWORD']
-            pNames = ['NameFormat', 'lpBuffer', 'pcbBuffer']
+            pTypes = ['EXTENDED_NAME_FORMAT', 'LPSTR', 'PULONG']
+            pNames = ['NameFormat', 'lpNameBuffer', 'nSize']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
                                     3: 'NameDisplay',
@@ -11685,25 +12121,83 @@ class CustomWinAPIs():
 
     def GetUserNameExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOLEAN SEC_ENTRY GetUserNameExW([in] EXTENDED_NAME_FORMAT NameFormat,[out] LPWSTR lpNameBuffer,[in, out] PULONG nSize);
-        pTypes = ['EXTENDED_NAME_FORMAT', 'LPWSTR', 'LPDWORD']
-        pNames = ['NameFormat', 'lpBuffer', 'pcbBuffer']
+        pTypes = ['EXTENDED_NAME_FORMAT', 'LPWSTR', 'PULONG']
+        pNames = ['NameFormat', 'lpNameBuffer', 'nSize']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
                                    3: 'NameDisplay',
                                    6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
                                    10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
                                    14: 'NameSurname'}
+        
+        domainName = emuSimVals.active_directory_dns
+        givenName = emuSimVals.user_given_name
+        surName = emuSimVals.user_surname
+        userName = conr.simulatedValues_current_user
+        guid = emuSimVals.user_guid
+
+        samDomain = (domainName.split(".")[0]).upper()
+
+        displayName = f"{givenName} {surName}"
+
+        formatValues = {
+            0: 1317, # ERROR_NO_SUCH_USER
+            1: composeFQDN(domainName, "Accounts", displayName),
+            2: f"{samDomain}\\{userName}",
+            3: displayName,
+
+            6: "{" + emuSimVals.user_guid + "}",
+            7: f"{domainName}/Accounts/{displayName}",
+            8: f"{userName}@{domainName}",
+            9: f"{domainName}/Accounts\n{displayName}",
+            10: 1332, # ERROR_NONE_MAPPED,
+
+            12: f"{domainName.upper()}\\{userName}",
+            13: givenName,
+            14: surName
+        }
+
+        if pVals[0] in formatValues:
+            outputString = formatValues[pVals[0]]
+
+            if type(outputString) == int:
+                emuSimVals.setLastErrorCode( outputString )
+                retVal = 0x0
+                retValStr = 'FALSE'
+            else:
+                outputString = bytes(outputString + "\0", 'utf-16le')
+
+                inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                outputLength = len(outputString)
+
+                if inputBufferLength*2 >= outputLength:
+                    uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                    retVal = 0x1
+                    retValStr = 'TRUE'
+                else: # fail and set error code
+                    emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                    
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+
+                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+        else:
+            emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+            retVal = 0x0
+            retValStr = 'FALSE'
+
         # Possibly Implement Different Formats
-        username = conr.simulatedValues_current_user.encode('utf-16')[2:]
-        uc.mem_write(pVals[1], pack(f'<{len(username) + 2}s', username))
-        uc.mem_write(pVals[2], pack('<I', len(username)))
+        # outputString = conr.simulatedValues_current_user.encode('ascii')
+        # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+        # uc.mem_write(pVals[2], pack('<I', len(outputString)))
 
         pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
+        # retVal = 0x1
+        # retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetUserNameExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -12028,7 +12522,8 @@ class CustomWinAPIs():
             # Expand Possibly Make Function Similary to Load Library Research First
 
             name = read_string(uc, pVals[0])
-
+            if name =="[NULL]":
+                name=maps.peName
             retVal = resolveModuleHandleFromMaps(uc, em, name)
             if retVal==0xbad:
                 succeed=loadModulePE(name,uc,em)
@@ -12050,14 +12545,19 @@ class CustomWinAPIs():
             # input()
 
     def GetModuleHandleW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # print ("GetModuleHandleW")
+        # input()
         # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
         pTypes = ['LPCWSTR']
         pNames = ['lpModuleName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        # print ("GetModuleHandleW", pVals[0])
         # Expand Possibly Make Function Similary to Load Library Research First
         name = read_unicode(uc, pVals[0])
-       
+        # print ("GetModuleHandleW", name, hex(pVals[0]))
+        # input()
+        if name =="[NULL]":
+            name=maps.peName
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         if retVal==0xbad:
             succeed=loadModulePE(name,uc,em)
@@ -12082,7 +12582,8 @@ class CustomWinAPIs():
         # print ("pVals", pVals)
         name = read_unicode(uc, pVals[1])
         # print ("name",name)
-
+        if name =="[NULL]":
+            name=maps.peName
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         if retVal==0xbad:
             succeed=loadModulePE(name,uc,em)
@@ -12110,12 +12611,13 @@ class CustomWinAPIs():
         pTypes = ['DWORD', 'LPCWSTR', 'HMODULE' ]
         pNames = ['dwFlags','lpModuleName','phModule']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        #print ("pVals", pVals)
+        # print ("pVals", pVals)
         name = read_string(uc, pVals[1])
-        #print ("name",name)
+        # print ("name",name)
         retVal = resolveModuleHandleFromMaps(uc, em, name)
-        #print ("GetModuleHandleW retVal", hex(retVal))
-        
+        # print ("GetModuleHandleW retVal", hex(retVal))
+        if name =="[NULL]":
+            name=maps.peName
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         if retVal==0xbad:
             succeed=loadModulePE(name,uc,em)
@@ -12812,12 +13314,12 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        str1 = read_string(uc, pVals[0])
-        str2 = read_string(uc, pVals[1])
+        str1 = read_string(uc, pVals[0], raw=True)
+        str2 = read_string(uc, pVals[1], raw=True)
 
         try:
-            finalStr = str1 + str2
-            uc.mem_write(pVals[0],pack(f'<{len(finalStr)+1}s', finalStr.encode('ascii')))
+            finalStr = bytes(str1 + str2 + "\0", 'ascii')
+            uc.mem_write(pVals[0],pack(f'<{len(finalStr)}s', finalStr))
         except:
             pass
 
@@ -12837,12 +13339,12 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        str1 = read_unicode(uc, pVals[0])
-        str2 = read_unicode(uc, pVals[1])
+        str1 = read_unicode(uc, pVals[0], raw=True)
+        str2 = read_unicode(uc, pVals[1], raw=True)
 
         try:
-            finalStr = str1 + str2
-            uc.mem_write(pVals[0],pack(f'<{(len(finalStr)*2)+2}s', finalStr.encode('utf-16')))
+            finalStr = bytes(str1 + str2 + "\0", 'utf-16le')
+            uc.mem_write(pVals[0],pack(f'<{len(finalStr)}s', finalStr))
         except:
             pass
 
@@ -12863,7 +13365,7 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         
-        string2 = read_string(uc, pVals[1])
+        string2 = read_string(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{pVals[2]}s', string2.encode("ascii")))
         except:
@@ -12884,7 +13386,7 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2', 'iMaxLength'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        string2 = read_unicode(uc, pVals[1])
+        string2 = read_unicode(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{pVals[2]*2}s', string2.encode("utf-16")[2:]))
         except:
@@ -12905,9 +13407,9 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), 'little')
-        print(f"[lstrcpyA] esp=0x{esp:x}  ret_addr=0x{ret_addr:x}  "f"dest=0x{pVals[0]:x}  src=0x{pVals[1]:x}")
+        #print(f"[lstrcpyA] esp=0x{esp:x}  ret_addr=0x{ret_addr:x}  "f"dest=0x{pVals[0]:x}  src=0x{pVals[1]:x}")
         
-        string2 = read_string(uc, pVals[1])
+        string2 = read_string(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{len(string2)+1}s', string2.encode("ascii")))
         except:
@@ -12928,7 +13430,7 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        string2 = read_unicode(uc, pVals[1])
+        string2 = read_unicode(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{len(string2)*2+2}s', string2.encode("utf-16")[2:]))
         except:
@@ -13632,22 +14134,59 @@ class CustomWinAPIs():
         logged_calls= ("EnumProcessModulesEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
     def IsProcessorFeaturePresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['DWORD'] 
-        pNames = ['ProcessorFeature'] 
+        pTypes = ['DWORD']
+        pNames = ['ProcessorFeature']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        ProcessorFeature_ReverseLookUp = {25: 'PF_ARM_64BIT_LOADSTORE_ATOMIC', 24: 'PF_ARM_DIVIDE_INSTRUCTION_AVAILABLE', 26: 'PF_ARM_EXTERNAL_CACHE_AVAILABLE', 27: 'PF_ARM_FMAC_INSTRUCTIONS_AVAILABLE', 18: 'PF_ARM_VFP_32_REGISTERS_AVAILABLE', 7: 'PF_3DNOW_INSTRUCTIONS_AVAILABLE', 16: 'PF_CHANNELS_ENABLED', 2:
- 'PF_COMPARE_EXCHANGE_DOUBLE', 14: 'PF_COMPARE_EXCHANGE128', 15: 'PF_COMPARE64_EXCHANGE128', 23: 'PF_FASTFAIL_AVAILABLE', 1: 'PF_FLOATING_POINT_EMULATED', 0: 'PF_FLOATING_POINT_PRECISION_ERRATA', 3: 'PF_MMX_INSTRUCTIONS_AVAILABLE', 12: 'PF_NX_ENABLED', 9: 'PF_PAE_ENABLED', 8: 'PF_RDTSC_INSTRUCTION_AVAILABLE', 22: 'PF_RDWRFSGSBASE_AVAILABLE', 20: 'PF_SECOND_LEVEL_ADDRESS_TRANSLATION', 13: 'PF_SSE3_INSTRUCTIONS_AVAILABLE', 21: 'PF_VIRT_FIRMWARE_ENABLED', 6: 'PF_XMMI_INSTRUCTIONS_AVAILABLE', 10: 'PF_XMMI64_INSTRUCTIONS_AVAILABLE', 17: 'PF_XSAVE_ENABLED', 29: 'PF_ARM_V8_INSTRUCTIONS_AVAILABLE', 30: 'PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE', 31: 'PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE', 34: 'PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE'}
+        featureInt = int(pVals[0])
+
+        ProcessorFeature_ReverseLookUp = {
+            25: 'PF_ARM_64BIT_LOADSTORE_ATOMIC',
+            24: 'PF_ARM_DIVIDE_INSTRUCTION_AVAILABLE',
+            26: 'PF_ARM_EXTERNAL_CACHE_AVAILABLE',
+            27: 'PF_ARM_FMAC_INSTRUCTIONS_AVAILABLE',
+            18: 'PF_ARM_VFP_32_REGISTERS_AVAILABLE',
+            7: 'PF_3DNOW_INSTRUCTIONS_AVAILABLE',
+            16: 'PF_CHANNELS_ENABLED',
+            2: 'PF_COMPARE_EXCHANGE_DOUBLE',
+            14: 'PF_COMPARE_EXCHANGE128',
+            15: 'PF_COMPARE64_EXCHANGE128',
+            23: 'PF_FASTFAIL_AVAILABLE',
+            1: 'PF_FLOATING_POINT_EMULATED',
+            0: 'PF_FLOATING_POINT_PRECISION_ERRATA',
+            3: 'PF_MMX_INSTRUCTIONS_AVAILABLE',
+            12: 'PF_NX_ENABLED',
+            9: 'PF_PAE_ENABLED',
+            8: 'PF_RDTSC_INSTRUCTION_AVAILABLE',
+            22: 'PF_RDWRFSGSBASE_AVAILABLE',
+            20: 'PF_SECOND_LEVEL_ADDRESS_TRANSLATION',
+            13: 'PF_SSE3_INSTRUCTIONS_AVAILABLE',
+            21: 'PF_VIRT_FIRMWARE_ENABLED',
+            6: 'PF_XMMI_INSTRUCTIONS_AVAILABLE',
+            10: 'PF_XMMI64_INSTRUCTIONS_AVAILABLE',
+            17: 'PF_XSAVE_ENABLED',
+            29: 'PF_ARM_V8_INSTRUCTIONS_AVAILABLE',
+            30: 'PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE',
+            31: 'PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE',
+            34: 'PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE'
+        }
 
         pVals[0] = getLookUpVal(pVals[0], ProcessorFeature_ReverseLookUp)
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-        
-        retVal = 0x1
-        retValStr = "SUPPORTED"
-        regWriteEax(uc,em,retVal)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
 
-        logged_calls= ("IsProcessorFeaturePresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        # do NOT claim every feature is present
+        if featureInt == 23:   # PF_FASTFAIL_AVAILABLE
+            retVal = 0
+            retValStr = "NOT_SUPPORTED"
+        else:
+            retVal = 1
+            retValStr = "SUPPORTED"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("IsProcessorFeaturePresent", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetFileAttributesW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -17456,6 +17995,7 @@ class CustomWinAPIs():
     # Place Others Above Nt Section
 
 
+
 class CustomWinSysCalls():
 
     def winApiToSyscall(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, syscall: Callable[[Uc,int,int,int,EMU],list]):
@@ -17511,7 +18051,7 @@ class CustomWinSysCalls():
             arg = uc.reg_read(UC_X86_REG_R9)
         else:
             if em.arch == 64:
-                arg = uc.mem_read(esp + (8 * (loc-4)), 8)
+                arg = uc.mem_read(esp + (8 * (loc)), 8) # before: arg = uc.mem_read(esp + (8 * (loc-4)), 8) 
                 arg = unpack('<Q', arg)[0]
             else:
                 arg = uc.mem_read(esp + (4 * loc), 4)
@@ -19001,7 +19541,7 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
         arg = uc.reg_read(UC_X86_REG_R9)
     else:
         if em.arch == 64:
-            arg = uc.mem_read(esp + (8 * (loc-4)), 8)
+            arg = uc.mem_read(esp + (8 * (loc)), 8)
             arg = unpack('<Q', arg)[0]
         else:
             arg = uc.mem_read(esp + (4 * loc), 4)
@@ -19010,17 +19550,21 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
     return arg
 
 
-def loadModulePE(name,mu,em):
+def loadModulePE(name: str,mu,em):
+    print ("loadModulePE")
     try:
         # import modules as m1
         from ..modules import beastLoadDll
         beastLoadDll(name,em,mu)
         from ..peInfo import addSingleImgToEmulation
+        if '.' not in name:
+            name += ".dll"
         # import peInfo as pInfo
-        addSingleImgToEmulation(name+".dll",mu)
+        addSingleImgToEmulation(name,mu)
         # print ("module loaded")
         return True
-    except:
+    except Exception as e:
+        print (e, traceback.format_exc())
         return False
 
 # def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
@@ -19037,13 +19581,14 @@ def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
 
 def stackCleanup(uc: Uc, em: EMU, esp: int, numParams: int):
     if em.arch == 32:
-        bytes = numParams * 4
+        numBytes = numParams * 4
     else:
-        bytes = numParams * 8
-        bytes -= 32
-        if bytes < 0:
-            bytes = 0
-    return bytes
+        numBytes=0
+        # numBytes = numParams * 8
+        # numBytes -= 32
+        # if numBytes < 0:
+        #     numBytes = 0
+    return numBytes
     # uc.reg_write(UC_X86_REG_ESP, esp + bytes)
 
 def findStringsParms(uc: Uc, pTypes: 'list[str]', pVals: 'list', skip: 'list[int]'):
@@ -19174,7 +19719,7 @@ def read_unicode(uc: Uc, address: int, raw = False):
         ret += chr(unpack('<H', c)[0])
         read_bytes += 2
 
-    #ret = ret.rstrip('\x00')
+    ret = ret.rstrip('\x00')
     return ret
 
 def read_null_separated_string_array(uc: Uc, address: int) -> list[str]:
@@ -19475,7 +20020,7 @@ def composeFQDN(domain: str, path: str, name: str):
     for CN in name_list:
         composed_name += f"CN={CN},"
     
-    path_list = path.split("/")[::-1]
+    path_list = path.split("/")[::-1] if path != "" else []
 
     for OU in path_list:
         composed_name += f"OU={OU},"

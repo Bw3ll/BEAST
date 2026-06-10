@@ -214,14 +214,20 @@ class emulationSimulationValues:
         self.drive_size = 255 * (1024)**3 # 255 GB
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
         self.RAM = 8 * (1024)**3 #8 GB
+        self.logicalProcessorCount = 24
         self.debuggers = []
         self.numDebuggers = 0
+        self.kernelDebuggerPresent = False
 
-        # GetUserNameExA
+        # GetUserNameEx / GetComputerObjectName
         self.active_directory_dns = "example.com"
+        self.computer_guid = "38429446-c9bf-412c-b7d6-ad3d9207e9f0"
         self.user_guid = "8db7a948-fc1c-4b35-bfc4-9ad110075558"
         self.user_given_name = "System"
         self.user_surname = "Admin"
+
+        self.screenWidth  = 1920
+        self.screenHeight = 1080
 
         self.services : dict[Handle, Service_Info] = {} # Initialized later in the file with the _processes list, which contains the services as well as their parent processes
 

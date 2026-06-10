@@ -116,7 +116,8 @@ class StructFieldsFromTypeHints(type(LittleEndianStructure)):
 
         annotations = get_type_hints(AnnotationDummy)
         namespace["_fields_"] = list(annotations.items())
-        namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
+        if "_pack_" not in namespace:
+            namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianStructure).__new__(cls, name, bases, namespace)
 
 # Union Meta Class
