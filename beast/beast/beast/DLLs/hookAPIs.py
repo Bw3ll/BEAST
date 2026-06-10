@@ -13957,6 +13957,78 @@ class CustomWinAPIs():
         logged_calls= ("OpenClipboard", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def IsClipboardFormatAvailable(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes =['UINT'] 
+        pNames = ['format'] 
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        FormatReverseLookUp = {2: 'CF_BITMAP', 8: 'CF_DIB', 17: 'CF_DIBV5', 5: 'CF_DIF', 130: 'CF_DSPBITMAP', 142: 'CF_DSPENHMETAFILE', 131: 'CF_DSPMETAFILEPICT', 129: 'CF_DSPTEXT', 14: 'CF_ENHMETAFILE', 768: 'CF_GDIOBJFIRST', 1023: 'CF_GDIOBJLAST', 15: 'CF_HDROP', 16: 'CF_LOCALE', 3: 'CF_METAFILEPICT', 7: 'CF_OEMTEXT', 128: 'CF_OWNERDISPLAY', 9: 'CF_PALETTE', 10: 'CF_PENDATA', 512: 'CF_PRIVATEFIRST', 767: 'CF_PRIVATELAST', 11: 'CF_RIFF', 4: 'CF_SYLK', 1: 'CF_TEXT', 6: 'CF_TIFF', 13: 'CF_UNICODETEXT', 12: 'CF_WAVE'}
+
+        pVals[0] = getLookUpVal(pVals[0], FormatReverseLookUp)
+
+        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
+        
+        retVal = 0x1
+        retValStr = "TRUE"
+        regWriteEax(uc,em,retVal)
+
+        logged_calls= ("IsClipboardFormatAvailable", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def EnumClipboardFormats(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes =['UINT'] 
+        pNames = ['format'] 
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        FormatReverseLookUp = {2: 'CF_BITMAP', 8: 'CF_DIB', 17: 'CF_DIBV5', 5: 'CF_DIF', 130: 'CF_DSPBITMAP', 142: 'CF_DSPENHMETAFILE', 131: 'CF_DSPMETAFILEPICT', 129: 'CF_DSPTEXT', 14: 'CF_ENHMETAFILE', 768: 'CF_GDIOBJFIRST', 1023: 'CF_GDIOBJLAST', 15: 'CF_HDROP', 16: 'CF_LOCALE', 3: 'CF_METAFILEPICT', 7: 'CF_OEMTEXT', 128: 'CF_OWNERDISPLAY', 9: 'CF_PALETTE', 10: 'CF_PENDATA', 512: 'CF_PRIVATEFIRST', 767: 'CF_PRIVATELAST', 11: 'CF_RIFF', 4: 'CF_SYLK', 1: 'CF_TEXT', 6: 'CF_TIFF', 13: 'CF_UNICODETEXT', 12: 'CF_WAVE'}
+        
+        # NOTE: A program attempting to enumerate every clipboard format could end up infinitely looping
+
+        retVal = pVals[0] + 1
+        
+        pVals[0] = getLookUpVal(pVals[0], FormatReverseLookUp)
+        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
+        
+        retValStr = getLookUpVal(retVal, FormatReverseLookUp)
+        regWriteEax(uc,em,retVal)
+
+        logged_calls= ("EnumClipboardFormats", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetPriorityClipboardFormat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes =['UINT*', 'int'] 
+            pNames = ['paFormatPriorityList', 'cFormats'] 
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            FormatReverseLookUp = {2: 'CF_BITMAP', 8: 'CF_DIB', 17: 'CF_DIBV5', 5: 'CF_DIF', 130: 'CF_DSPBITMAP', 142: 'CF_DSPENHMETAFILE', 131: 'CF_DSPMETAFILEPICT', 129: 'CF_DSPTEXT', 14: 'CF_ENHMETAFILE', 768: 'CF_GDIOBJFIRST', 1023: 'CF_GDIOBJLAST', 15: 'CF_HDROP', 16: 'CF_LOCALE', 3: 'CF_METAFILEPICT', 7: 'CF_OEMTEXT', 128: 'CF_OWNERDISPLAY', 9: 'CF_PALETTE', 10: 'CF_PENDATA', 512: 'CF_PRIVATEFIRST', 767: 'CF_PRIVATELAST', 11: 'CF_RIFF', 4: 'CF_SYLK', 1: 'CF_TEXT', 6: 'CF_TIFF', 13: 'CF_UNICODETEXT', 12: 'CF_WAVE'}
+            
+            paFormatPriorityList = pVals[0]
+            cFormats = C.c_int32(pVals[1]).value
+
+            formatList = None
+            retVal = -1
+
+            if paFormatPriorityList != 0 and cFormats >= 0:
+                formatList = (c_uint32 * cFormats).from_buffer_copy(uc.mem_read(paFormatPriorityList, cFormats*4))
+                if cFormats > 0:
+                    retVal = formatList[0]
+
+            if formatList is None:
+                pVals[0] = "NULL"
+            else:
+                formatList = [getLookUpVal(form, FormatReverseLookUp) for form in formatList]
+                pVals[0] = str(formatList).replace("\"", "").replace("\'", "")
+            
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
+            
+            retValStr = getLookUpVal(retVal, FormatReverseLookUp)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls= ("GetPriorityClipboardFormat", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GetPriorityClipboardFormat EXCEPTION: {e}")
+            print(traceback.format_exc())
+            breakpoint()
+
     def SendMessage(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['HWND', 'UINT', 'WPARAM', 'LPARAM'] 
         pNames = ['hWnd', 'Msg', 'wParam', 'lParam'] 
@@ -16354,7 +16426,7 @@ class CustomWinAPIs():
 
         #need to somehow identify the different data formats in the clipboard
         #for now just is returning a non zero number to indicate success
-        numberOfDatatypes = 1
+        numberOfDatatypes = 5
         
 
         retVal = numberOfDatatypes
