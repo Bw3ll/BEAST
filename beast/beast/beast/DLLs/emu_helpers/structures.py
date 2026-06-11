@@ -4794,162 +4794,208 @@ def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, sys
 
     return 0
 
-class DevModeA:
-    dmDeviceName : BYTE * 32   # Uses CHAR
-    dmSize : WORD
-    dmPelsWidth : DWORD
-    dmPelsHeight : DWORD
-    dmBitsPerPel : DWORD
-    dmDisplayFrequency : DWORD
-    dmDisplayOrientation : DWORD
-    dmFields : DWORD
+class PrinterStruct(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmOrientation", ctypes.c_int16),
+        ("dmPaperSize", ctypes.c_int16),
+        ("dmPaperLength", ctypes.c_int16),
+        ("dmPaperWidth", ctypes.c_int16),
+        ("dmScale", ctypes.c_int16),
+        ("dmCopies", ctypes.c_int16),
+        ("dmDefaultSource", ctypes.c_int16),
+        ("dmPrintQuality", ctypes.c_int16)
+    ]
 
-class DevModeW:
-    dmDeviceName: BYTE * 64     # Uses WCHAR instead of CHAR
-    dmSize: WORD
-    dmPelsWidth: DWORD
-    dmPelsHeight: DWORD
-    dmBitsPerPel: DWORD
-    dmDisplayFrequency: DWORD
-    dmDisplayOrientation: DWORD
-    dmFields: DWORD
+class POINTL(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [("x", LONG), ("y", LONG)]
+
+class DisplayStruct(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDisplayOrientation", DWORD),
+        ("dmDisplayFixedOutput", DWORD)
+    ]
+
+class DevmodeUnion1(LittleEndianUnion):
+    _pack_ = 1
+    _fields_ = [
+        ("printer", PrinterStruct),
+        ("dmPosition", POINTL),
+        ("display", DisplayStruct)
+    ]
+
+class DevmodeUnion2(LittleEndianUnion):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDisplayFlags", DWORD),
+        ("dmNup", DWORD)
+    ]
+
+class DevModeA(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDeviceName", ctypes.c_char * 32),
+        ("dmSpecVersion", WORD),
+        ("dmDriverVersion", WORD),
+        ("dmSize", WORD),
+        ("dmDriverExtra", WORD),
+        ("dmFields", DWORD),
+        ("u1", DevmodeUnion1),
+        ("dmColor", ctypes.c_int16),
+        ("dmDuplex", ctypes.c_int16),
+        ("dmYResolution", ctypes.c_int16),
+        ("dmTTOption", ctypes.c_int16),
+        ("dmCollate", ctypes.c_int16),
+        ("dmFormName", ctypes.c_char * 32),
+        ("dmLogPixels", WORD),
+        ("dmBitsPerPel", DWORD),
+        ("dmPelsWidth", DWORD),
+        ("dmPelsHeight", DWORD),
+        ("u2", DevmodeUnion2),
+        ("dmDisplayFrequency", DWORD),
+        ("dmICMMethod", DWORD),
+        ("dmICMIntent", DWORD),
+        ("dmMediaType", DWORD),
+        ("dmDitherType", DWORD),
+        ("dmReserved1", DWORD),
+        ("dmReserved2", DWORD),
+        ("dmPanningWidth", DWORD),
+        ("dmPanningHeight", DWORD)
+    ]
+
+
+class DevModeW(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDeviceName", ctypes.c_wchar * 32),
+        ("dmSpecVersion", WORD),
+        ("dmDriverVersion", WORD),
+        ("dmSize", WORD),
+        ("dmDriverExtra", WORD),
+        ("dmFields", DWORD),
+        ("u1", DevmodeUnion1),
+        ("dmColor", ctypes.c_int16),
+        ("dmDuplex", ctypes.c_int16),
+        ("dmYResolution", ctypes.c_int16),
+        ("dmTTOption", ctypes.c_int16),
+        ("dmCollate", ctypes.c_int16),
+        ("dmFormName", ctypes.c_wchar * 32),
+        ("dmLogPixels", WORD),
+        ("dmBitsPerPel", DWORD),
+        ("dmPelsWidth", DWORD),
+        ("dmPelsHeight", DWORD),
+        ("u2", DevmodeUnion2),
+        ("dmDisplayFrequency", DWORD),
+        ("dmICMMethod", DWORD),
+        ("dmICMIntent", DWORD),
+        ("dmMediaType", DWORD),
+        ("dmDitherType", DWORD),
+        ("dmReserved1", DWORD),
+        ("dmReserved2", DWORD),
+        ("dmPanningWidth", DWORD),
+        ("dmPanningHeight", DWORD)
+    ]
     # These structures should all be 220 bytes long on both 32 and 64 bit architectures
     # DevModeW may be different from 220 bytes since it uses WChar for the strings instead;
     # The byte array for DevModeA is 32 bytes long, while DevModeW is 64 bytes long
 
 def get_DisplaySettingsA(uc: Uc, address: int, deviceName, em: EMU):
 
-    devInfo = DevModeA
+    devInfo = DevModeA()
+
+    devInfo.dmSpecVersion = 0x0400
+    devInfo.dmSize = sizeof(devInfo)
+    devInfo.dmDriverExtra = 0
+    devInfo.dmFields = 0x80000 | 0x100000 | 0x40000 | 0x400000 | 0x80
+
+    devInfo.dmFormName = b"Letter"
 
     # Based on the iModeNum, make an instance of one out of three monitor options
-    if deviceName == "DISPLAY1" or deviceName == "":
-        devInfo.dmDeviceName = "DISPLAY1"
-        devInfo.dmSize = 220
-        devInfo.dmPelsWidth = 1920
-        devInfo.dmPelsHeight = 1080
-        devInfo.dmBitsPerPel = 32
-        devInfo.dmDisplayFrequency = 144
-        devInfo.dmDisplayOrientation = 0
     if deviceName == "DISPLAY2" :
-        devInfo.dmDeviceName = "DISPLAY2"
-        devInfo.dmSize = 220
+        devInfo.dmDeviceName = b"DISPLAY2"
         devInfo.dmPelsWidth = 2560
         devInfo.dmPelsHeight = 1440
         devInfo.dmBitsPerPel = 24
         devInfo.dmDisplayFrequency = 60
-        devInfo.dmDisplayOrientation = 1
-    if deviceName == "DISPLAY3":
-        devInfo.dmDeviceName = "DISPLAY3"
-        devInfo.dmSize = 220
+        #devInfo.dmDisplayOrientation = 1
+        devInfo.u1.display.dmDisplayOrientation = 1
+    elif deviceName == "DISPLAY3":
+        devInfo.dmDeviceName = b"DISPLAY3"
         devInfo.dmPelsWidth = 1280
         devInfo.dmPelsHeight = 720
         devInfo.dmBitsPerPel = 16
         devInfo.dmDisplayFrequency = 75
-        devInfo.dmDisplayOrientation = 0
+        devInfo.u1.display.dmDisplayOrientation = 0
+        #devInfo.dmDisplayOrientation = 0
+    else:
+        devInfo.dmDeviceName = b"DISPLAY1"
+        devInfo.dmPelsWidth = 1920
+        devInfo.dmPelsHeight = 1080
+        devInfo.dmBitsPerPel = 32
+        devInfo.dmDisplayFrequency = 144
+        devInfo.u1.display.dmDisplayOrientation = 0
+            #dmDisplayOrientation = 0
 
     # OR for mask   #WIDTH      HEIGHT   BITSPER     FREQ      ORIENTATION
-    fieldsBitmask = 0x80000 | 0x100000 | 0x40000 |0x400000 | 0x80
+    #fieldsBitmask = 0x80000 | 0x100000 | 0x40000 |0x400000 | 0x80
     # Should be 0x5C0080
-    devInfo.dmFields = fieldsBitmask
-    # Now, write all that new info back to the buffer provided
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmPanningHeight
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmPanningWidth
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmReserved2
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmReserved1
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmDitherType
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmMediaType
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmICMIntent
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmICMMethod
-    uc.mem_write(address, pack('<l', devInfo.dmDisplayFrequency))
-    uc.mem_write(address, pack('<l', 0x00000000))       #Union struct
-    uc.mem_write(address, pack('<l', devInfo.dmPelsHeight))
-    uc.mem_write(address, pack('<l', devInfo.dmPelsWidth))
-    uc.mem_write(address, pack('<l', devInfo.dmBitsPerPel))
-    uc.mem_write(address, pack('<l', devInfo.dmFields))
-    uc.mem_write(address, pack('<h', 0x0060))   # dmLogPixels
-    uc.mem_write(address, pack('<32s', "Letter\0".encode(encoding="cp1252")))
-    uc.mem_write(address, pack('<h', 0x0000))   # dmCollate
-    uc.mem_write(address, pack('<h', 0x0000))   # dmTTOption
-    uc.mem_write(address, pack('<h', 0x0000))   # dmYResolution
-    uc.mem_write(address, pack('<h', 0x0001))   # dmDuplex
-    uc.mem_write(address, pack('<h', 0x0001))   # dmColor
-    uc.mem_write(address, pack('<l', 0x0000))   # dmDisplayFixedOutput
-    uc.mem_write(address, pack('<l', devInfo.dmDisplayOrientation))
-    uc.mem_write(address, pack('<8B', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))       # dmPosition
-    uc.mem_write(address, pack('<l', devInfo.dmFields))
-    uc.mem_write(address, pack('<h', 0x0C00))   # dmDriverExtra
-    uc.mem_write(address, pack('<h', devInfo.dmSize))   # Should be 0x9C = 156
-    uc.mem_write(address, pack('<h', 0x0C00))   # dmDriverVersion
-    uc.mem_write(address, pack('<h', 0x0110))   # dmSpecVersion
+    #devInfo.dmFields = fieldsBitmask
 
-    uc.mem_write(address, pack('<32s', devInfo.dmDeviceName.encode(encoding="cp1252")))
+    devInfo.u1.dmPosition.x = 0
+    devInfo.u1.dmPosition.y = 0
+
+    uc.mem_write(address, bytes(devInfo))
+
     return
 
 def get_DisplaySettingsW(uc: Uc, address: int, deviceName, em: EMU):
 
-    devInfo = DevModeW
+    devInfo = DevModeW()
+
+    devInfo.dmSpecVersion = 0x0400
+    devInfo.dmSize = sizeof(devInfo)
+    devInfo.dmDriverExtra = 0
+    devInfo.dmFields = 0x80000 | 0x100000 | 0x40000 | 0x400000 | 0x80
+
+    devInfo.dmFormName = "Letter"
 
     # Based on the iModeNum, make an instance of one out of three monitor options
-    if deviceName == "DISPLAY1" or deviceName == "":
-        devInfo.dmDeviceName = "DISPLAY1"
-        devInfo.dmSize = 220
-        devInfo.dmPelsWidth = 1920
-        devInfo.dmPelsHeight = 1080
-        devInfo.dmBitsPerPel = 32
-        devInfo.dmDisplayFrequency = 144
-        devInfo.dmDisplayOrientation = 0
     if deviceName == "DISPLAY2":
         devInfo.dmDeviceName = "DISPLAY2"
-        devInfo.dmSize = 220
         devInfo.dmPelsWidth = 2560
         devInfo.dmPelsHeight = 1440
         devInfo.dmBitsPerPel = 24
         devInfo.dmDisplayFrequency = 60
-        devInfo.dmDisplayOrientation = 1
-    if deviceName == "DISPLAY3":
+        # devInfo.dmDisplayOrientation = 1
+        devInfo.u1.display.dmDisplayOrientation = 1
+    elif deviceName == "DISPLAY3":
         devInfo.dmDeviceName = "DISPLAY3"
-        devInfo.dmSize = 220
         devInfo.dmPelsWidth = 1280
         devInfo.dmPelsHeight = 720
         devInfo.dmBitsPerPel = 16
         devInfo.dmDisplayFrequency = 75
-        devInfo.dmDisplayOrientation = 0
+        devInfo.u1.display.dmDisplayOrientation = 0
+        # devInfo.dmDisplayOrientation = 0
+    else:
+        devInfo.dmDeviceName = "DISPLAY1"
+        devInfo.dmPelsWidth = 1920
+        devInfo.dmPelsHeight = 1080
+        devInfo.dmBitsPerPel = 32
+        devInfo.dmDisplayFrequency = 144
+        devInfo.u1.display.dmDisplayOrientation = 0
+        # dmDisplayOrientation = 0
 
     # OR for mask   #WIDTH      HEIGHT   BITSPER     FREQ      ORIENTATION
-    fieldsBitmask = 0x80000 | 0x100000 | 0x40000 | 0x400000 | 0x80
+    # fieldsBitmask = 0x80000 | 0x100000 | 0x40000 |0x400000 | 0x80
     # Should be 0x5C0080
-    devInfo.dmFields = fieldsBitmask
-    # Now, write all that new info back to the buffer provided
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmPanningHeight
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmPanningWidth
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmReserved2
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmReserved1
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmDitherType
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmMediaType
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmICMIntent
-    uc.mem_write(address, pack('<l', 0x00000000))   # dmICMMethod
-    uc.mem_write(address, pack('<l', devInfo.dmDisplayFrequency))
-    uc.mem_write(address, pack('<l', 0x00000000))       #Union struct
-    uc.mem_write(address, pack('<l', devInfo.dmPelsHeight))
-    uc.mem_write(address, pack('<l', devInfo.dmPelsWidth))
-    uc.mem_write(address, pack('<l', devInfo.dmBitsPerPel))
-    uc.mem_write(address, pack('<l', devInfo.dmFields))
-    uc.mem_write(address, pack('<h', 0x0060))   # dmLogPixels
-    uc.mem_write(address, pack('<64s', "Letter\0".encode(encoding="utf-8")))
-    uc.mem_write(address, pack('<h', 0x0000))   # dmCollate
-    uc.mem_write(address, pack('<h', 0x0000))   # dmTTOption
-    uc.mem_write(address, pack('<h', 0x0000))   # dmYResolution
-    uc.mem_write(address, pack('<h', 0x0001))   # dmDuplex
-    uc.mem_write(address, pack('<h', 0x0001))   # dmColor
-    uc.mem_write(address, pack('<l', 0x0000))   # dmDisplayFixedOutput
-    uc.mem_write(address, pack('<l', devInfo.dmDisplayOrientation))
-    uc.mem_write(address, pack('<8B', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))       # dmPosition
-    uc.mem_write(address, pack('<l', devInfo.dmFields))
-    uc.mem_write(address, pack('<h', 0x0C00))   # dmDriverExtra
-    uc.mem_write(address, pack('<h', devInfo.dmSize))   # Should be 0x9C = 156
-    uc.mem_write(address, pack('<h', 0x0C00))   # dmDriverVersion
-    uc.mem_write(address, pack('<h', 0x0110))   # dmSpecVersion
-    uc.mem_write(address, pack('<64s', devInfo.dmDeviceName.encode(encoding="utf-8")))
+    # devInfo.dmFields = fieldsBitmask
+
+    devInfo.u1.dmPosition.x = 0
+    devInfo.u1.dmPosition.y = 0
+
+    uc.mem_write(address, bytes(devInfo))
     return
 
     # Primary Monitor (User-Modified)
