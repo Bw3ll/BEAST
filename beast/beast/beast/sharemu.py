@@ -826,12 +826,84 @@ def check_guard_pages(uc, address, size, user_data) -> bool:
         return False
 
 
+def diagSnapshot(uc, trigger_addr, n_prev=32, n_next=32, n_stack=16):
+    """
+    Print disassembly: n_prev instructions before trigger_addr,
+    n_next instructions starting at trigger_addr,
+    plus the top n_stack dwords of the stack.
+
+    Assumes Capstone is available via the module-level `cs` (Intel x86 mode).
+    For 64-bit, swap to UC_X86_REG_RSP/RIP and Capstone CS_MODE_64.
+    """
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+    from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_EIP
+
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+
+    # --- Disasm BEFORE the trigger ---
+    # x86 has variable-length instructions, so we can't seek backward
+    # exactly. Trick: start ~5*n_prev bytes earlier, disasm forward, keep
+    # the last n_prev that end at or before trigger_addr.
+    backscan_bytes = max(64, n_prev * 8)
+    start = max(0, trigger_addr - backscan_bytes)
+    try:
+        buf = bytes(uc.mem_read(start, backscan_bytes))
+    except Exception as e:
+        print(f"[diag] could not read pre-bytes @ 0x{start:x}: {e}")
+        buf = b''
+    insns_before = [i for i in md.disasm(buf, start) if i.address < trigger_addr]
+    insns_before = insns_before[-n_prev:]
+
+    # --- Disasm AT and AFTER the trigger ---
+    forward_bytes = max(64, n_next * 8)
+    try:
+        buf2 = bytes(uc.mem_read(trigger_addr, forward_bytes))
+    except Exception as e:
+        print(f"[diag] could not read post-bytes @ 0x{trigger_addr:x}: {e}")
+        buf2 = b''
+    insns_after = list(md.disasm(buf2, trigger_addr))[:n_next]
+
+    # --- Stack snapshot ---
+    esp = uc.reg_read(UC_X86_REG_ESP)
+    eip = uc.reg_read(UC_X86_REG_EIP)
+    stack_dwords = []
+    for i in range(n_stack):
+        try:
+            data = bytes(uc.mem_read(esp + i*4, 4))
+            stack_dwords.append((esp + i*4, int.from_bytes(data, 'little')))
+        except Exception as e:
+            stack_dwords.append((esp + i*4, None))
+
+    # --- Print ---
+    print(f"\n{'='*72}")
+    print(f"[diag snapshot]  trigger=0x{trigger_addr:x}  EIP=0x{eip:x}  ESP=0x{esp:x}")
+    print(f"{'='*72}")
+
+    print(f"--- {len(insns_before)} instruction(s) before 0x{trigger_addr:x} ---")
+    for i in insns_before:
+        print(f"  0x{i.address:08x}: {i.mnemonic:<6} {i.op_str}")
+
+    print(f"--- {len(insns_after)} instruction(s) from 0x{trigger_addr:x} ---")
+    for i in insns_after:
+        marker = " <-- HERE" if i.address == trigger_addr else ""
+        print(f"  0x{i.address:08x}: {i.mnemonic:<6} {i.op_str}{marker}")
+
+    print(f"--- stack (top {n_stack} dwords at ESP=0x{esp:x}) ---")
+    for addr, val in stack_dwords:
+        if val is None:
+            print(f"  0x{addr:08x}: <unreadable>")
+        else:
+            print(f"  0x{addr:08x}: 0x{val:08x}")
+    print(f"{'='*72}\n")
+
 def hook_mem_access(uc, access, address, size, value, user_data):
     # print ("hook mem access!!!!!!!!!!!!!")
     if access == UC_MEM_WRITE:
         # print(">>> Memory is being WRITE at 0x%x, data size = %u, data value = 0x%x" \
         #         %(address, size, value))
         # if address > 0x12000000 and address <0x12990070:
+        # if address == 0x00000000:
+        #     diagSnapshot(uc, address)
         if 1==1:
 
             if address in bAddWrite:
@@ -942,10 +1014,10 @@ def hook_code(uc, address, size, user_data):
          stopProcess=True
          print ("special end", hex(address))
 
-   
+
     debug=True
     debug=False
-    # exceptions = exp.exceptionStack
+    exceptions = exp.exceptionStack
     # if exceptions:
     #     info = exceptions[-1]
     #     if info.in_filter:
@@ -2105,7 +2177,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
         em.stack_top      = STACK_ADDR
         em.stack_bottom   = STACK_ADDR - 0x10000   
-        em.sehop_enforce  = True                  
+        em.sehop_enforce  = False                  
         exp.installSEHTerminator(mu, em, STACK_ADDR)
         addImgsToEmulation(peDict, mu)
 

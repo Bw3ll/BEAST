@@ -294,8 +294,8 @@ def allocateWinStructs32(mu, mods):
     mu.mem_write((wa.peb_addr-10), b'\x4a\x41\x43\x4f\x42\x41\x41\x41\x41\x42')
     mu.mem_write(wa.fast_addr, b'\xC3')
 
-    #TLSSlot Initialization
-    mu.mem_write(wa.tib_addr+0xE10, b'\x00' * (64*4))
+    mu.mem_write(wa.tib_addr + 0x04, pack("<I", 0x19000000))   # StackBase
+    mu.mem_write(wa.tib_addr + 0x08, pack("<I", 0x18FF0000))   # StackLimit
 
     # Create PEB data structure. Put pointer to ldr at offset 0xC
     mu.mem_write(wa.peb_addr + 0xc, pack("<I", wa.ldr_addr))
@@ -366,12 +366,11 @@ def allocateWinStructs64(mu, mods):
 
     # Create PEB data structure. Put pointer to ldr at offset 0x18
     mu.mem_write(wa.peb_addr, b'\x00'*0x18 + pack("<Q", wa.ldr_addr))
+    mu.mem_write(wa.tib_addr + 0x08, pack("<Q", 0x19000000))   # StackBase (TIB+0x08)
+    mu.mem_write(wa.tib_addr + 0x10, pack("<Q", 0x18FF0000))   # StackLimit (TIB+0x10)
 
     # Create PEB_LDR_DATA structure
     peb_ldr = PEB_LDR_DATA64(wa.ldr_addr, 0x24, 0x00000000, 0x00000000)
-
-    #TLSSlot Initialization
-    mu.mem_write(wa.tib_addr+0x1480, b'\x00' * (64*8))
 
     # Put location of OSmajorversion (0xa4), OSMinorVersion(0xa8), OSBuild(0xac)
     # print ("special", em.winVersion, em.winSP)

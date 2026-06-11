@@ -34,6 +34,8 @@ UNWIND_RETURN_ADDR            = 0x00DEAD10
 VEH_RETURN_ADDR               = 0x00DEAD20
 VCH_RETURN_ADDR               = 0x00DEAD30
 SEHOP_SENTINEL_DEFAULT        = 0x00DEAD40
+SEH_DISPATCHER_MARKER_HANDLER = 0x00DEAD50  # stub: returns ExceptionContinueSearch
+SEH_DISPATCHER_MARKER_FRAME   = 0x00DEAD60  # synthetic EXCEPTION_REGISTRATION_RECORD
 STATUS_GUARD_PAGE_VIOLATION   = 0x80000001
 STATUS_DATATYPE_MISALIGNMENT  = 0X80000002
 STATUS_BREAKPOINT             = 0x80000003
@@ -110,6 +112,11 @@ class ExceptionDispatch:
 
     # ---- internal emulator redirectt ---
     redirect_eip: int = 0
+
+    # --- dispatcher marker (NT-style fs:[0] shadow for generic handler calls) ---
+    dispatcher_marker_active:    bool = False
+    dispatcher_marker_saved_fs0: int  = 0
+
 exceptionStack = []
 
 class WindowsException(UcError): ...
@@ -126,6 +133,10 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
     print(f"[VEH]   except_flags   = 0x{except_flags:08X}")
     print(f"[VEH]   except_address = 0x{except_address:08X}")
     print(f"[VEH]   handler count  = {len(handlers)}")
+    ebp = uc.reg_read(UC_X86_REG_EBP)
+    ebp_minus_18 = (ebp - 0x18) & 0xFFFFFFFF
+    stored_esp = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little') 
+    print("ESP: ", hex(stored_esp))
     for i, hv in enumerate(handlers):
         h = HandlesDict.get(hv)
         if h is None:
@@ -141,9 +152,6 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         record_ptr = parent_record
         except_flags |= 0x10
     try:
-        print("0x462720:", bytes(uc.mem_read(0x462720, 64)).hex(' '))
-        print("0x462744:", bytes(uc.mem_read(0x462744, 64)).hex(' '))
-        print("0x462700:", bytes(uc.mem_read(0x462700, 128)).hex(' '))  # wider context
 
         context = snapshotContext(uc, em.arch)
         if em.esp_override:
@@ -704,7 +712,7 @@ def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
                     uc.mem_write(p_exc_record, bytes(rec))
                 except Exception as e:
                     print(f"[UNWIND] could not flag unwinding on record: {e}")
-                callSEHHandler(uc, em, reg.Handler, p_exc_record, frame, info.p_context)
+                callSEHHandler(uc, em, reg.Handler)
 
         frame = reg.Next
 
@@ -832,12 +840,99 @@ def initSEH(mu):
             except Exception as e:
                 print(f"[SEH] failed to initialize {label}: {e}")
 
+    # Dispatcher marker stub. NT's exception dispatcher pushes a marker
+    # registration record onto fs:[0] before invoking each handler;
+    # _UnwindNestedFrames (in __CxxFrameHandler3) captures fs:[0] at entry,
+    # lets RtlUnwind set fs:[0]=target frame, then relinks:
+    #     [saved_fs0].Next = current_fs0
+    # If saved_fs0 IS the target frame, that becomes target.Next = target —
+    # a self-loop. We mirror NT by pushing a marker with a no-op handler
+    # before every generic callSEHHandler invocation.
+    #
+    # Stub bytes: mov eax, 1 ; ret 16   (B8 01 00 00 00 C2 10 00)
+    # Returns EXCEPTION_CONTINUE_SEARCH for the stdcall 4-arg signature.
+    try:
+        mu.mem_write(SEH_DISPATCHER_MARKER_HANDLER,
+                     b'\xB8\x01\x00\x00\x00\xC2\x10\x00')
+    except Exception as e:
+        print(f"[SEH] failed to initialize dispatcher marker stub: {e}")
+
+def pushDispatcherMarker(uc, em, info, frame: int = None):
+    """Install the dispatcher marker as fs:[0] before invoking a generic
+    SEH handler. The marker shadows whichever chain frame is about to be
+    dispatched, so _UnwindNestedFrames' relink writes to the marker's Next
+    field instead of corrupting the catch frame's Next.
+
+    Skipped on 64-bit (table-based EH, no fs:[0] chain) and on re-entry
+    where a marker is already at fs:[0] (nested exception during a handler).
+    """
+    if em.arch != 32:
+        return
+    if frame is None:
+        frame = getSEHChainHead(uc, em.arch)
+    if frame == SEH_DISPATCHER_MARKER_FRAME:
+        # Outer marker still in place — don't double-install.
+        info.dispatcher_marker_active = False
+        return
+    try:
+        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME,
+                     frame.to_bytes(4, 'little'))
+        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME + 4,
+                     SEH_DISPATCHER_MARKER_HANDLER.to_bytes(4, 'little'))
+        setSEHChainHead(uc, em.arch, SEH_DISPATCHER_MARKER_FRAME)
+    except Exception as e:
+        print(f"[SEH] _pushDispatcherMarker write failed: {e}")
+        info.dispatcher_marker_active = False
+        return
+    info.dispatcher_marker_active    = True
+    info.dispatcher_marker_saved_fs0 = frame
+    print(f"[SEH] marker pushed  shadows frame=0x{frame:x}")
+
+
+def popDispatcherMarker(uc, em, info):
+    """Restore fs:[0] to its pre-push value if a marker was installed.
+
+    Called at the top of continueSEH. If control transferred away from the
+    dispatch loop (catch body via NLG, etc.), continueSEH doesn't fire and
+    the marker stays at fs:[0] until user code's function epilogue
+    overwrites it from its own saved Next — harmless because the marker
+    frame has a fixed address and a no-op handler.
+    """
+    if not getattr(info, 'dispatcher_marker_active', False):
+        return
+    saved = info.dispatcher_marker_saved_fs0
+    try:
+        setSEHChainHead(uc, em.arch, saved)
+    except Exception as e:
+        print(f"[SEH] _popDispatcherMarker failed: {e}")
+        return
+    info.dispatcher_marker_active    = False
+    info.dispatcher_marker_saved_fs0 = 0
+    print(f"[SEH] marker popped  fs:[0] restored to 0x{saved:x}")
+
+
 def dispatchSEH(uc, em):
     if em.arch != 32:
         print("[SEH] 64-bit not yet implemented")
         return False
     try:
+        info = exceptionStack[-1]
+        head = getSEHChainHead(uc, em.arch)
         # SEHOP chain validation
+        print(f"[SEH-CHAIN-DUMP] fs:[0] = {hex(head)}")
+        frame = head
+        depth = 0
+        while frame != 0xFFFFFFFF and depth < 10:
+            try:
+                data = bytes(uc.mem_read(frame, 8))
+                next_ptr = int.from_bytes(data[0:4], 'little')
+                handler = int.from_bytes(data[4:8], 'little')
+                print(f"  frame[{depth}] @ {hex(frame)}: Next={hex(next_ptr)} Handler={hex(handler)}")
+            except Exception as e:
+                print(f"  frame[{depth}] @ {hex(frame)}: read failed: {e}")
+                break
+            frame = next_ptr
+            depth += 1
         valid, reason = validateSEHChain(uc, em)
         if valid:
             print(f"[SEHOP] OK: {reason}")
@@ -847,15 +942,14 @@ def dispatchSEH(uc, em):
                 print(f"[SEHOP] enforcement enabled — terminating dispatch")
                 uc.emu_stop()
                 return False
-
-        info = exceptionStack[-1]
-        head = getSEHChainHead(uc, em.arch)
-
         if head == SEH_CHAIN_END_32 or head == 0:
             return dispatchUnhandled(uc, em)
 
         info.frame = head
         reg = readExceptionRegistration(uc, head, em.arch)
+        sentinel = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+        if reg.Handler == sentinel:
+            return dispatchUnhandled(uc, em)
         is_eh4 = isExceptHandler4(uc, reg.Handler, frame=head, em=em)
         is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=head, em=em)
         print(f"[SEH] dispatchSEH: head=0x{head:x} Handler=0x{reg.Handler:x} is_eh4={is_eh4} is_eh3={is_eh3}")
@@ -866,7 +960,6 @@ def dispatchSEH(uc, em):
                 print(f"[SafeSEH] enforcement enabled — terminating dispatch")
                 uc.emu_stop()
                 return False
-            # else: log-only, fall through and dispatch anyway
         else:
             print(f"[SafeSEH] OK @ frame 0x{head:x}: {reason}")
         if isExceptHandler4(uc, reg.Handler, frame=head, em=em):
@@ -874,6 +967,7 @@ def dispatchSEH(uc, em):
         elif isExceptHandler3(uc, reg.Handler, frame=head, em=em):
             handleEH3(uc, em, head)
         else:
+            pushDispatcherMarker(uc, em, info, frame=head)
             callSEHHandler(uc, em, reg.Handler)
         return True
 
@@ -910,6 +1004,7 @@ def dispatchUnhandled(uc, em) -> bool:
     if em.unhandled_exception_filter == 0:
         print("[SEH] no UnhandledExceptionFilter registered - stopping")
         discarded = exceptionStack.pop()
+        uc.emu_stop()
         return False
     info = exceptionStack[-1]
     ctx = readContext(uc, info.p_context, em.arch)
@@ -936,7 +1031,19 @@ def continueSEH(uc, em):
         return
     info = exceptionStack[-1]
     eh4 = info.is_eh4
+    popDispatcherMarker(uc, em, info)
     in_filter = info.in_filter
+    ret_val = uc.reg_read(UC_X86_REG_EAX)
+    esp = uc.reg_read(UC_X86_REG_ESP)
+    head = getSEHChainHead(uc, em.arch)
+    print(f"[continueSEH] EAX=0x{ret_val:x}  ESP=0x{esp:x}  fs:[0]=0x{head:x}  "
+          f"frame=0x{info.frame:x}")
+    try:
+        next_ptr = int.from_bytes(bytes(uc.mem_read(info.frame,     4)), 'little')
+        handler  = int.from_bytes(bytes(uc.mem_read(info.frame + 4, 4)), 'little')
+        print(f"[continueSEH] frame contents: Next=0x{next_ptr:x}  Handler=0x{handler:x}")
+    except Exception as e:
+        print(f"[continueSEH] could not read frame: {e}")
     try:
         
         if in_filter and not eh4:
@@ -1016,6 +1123,11 @@ def continueSEH(uc, em):
             else:
                 info.frame = next_frame
                 next_reg = readExceptionRegistration(uc, next_frame, em.arch)
+                sentinel = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+                if next_reg.Handler == sentinel and next_reg.Next in (SEH_CHAIN_END_32, 0):
+                    print(f"[SEH] next frame 0x{next_frame:x} is SEHOP terminator — unhandled")
+                    dispatchUnhandled(uc, em)
+                    return
                 allowed, reason = validateSafeSEH(uc, em, next_reg.Handler)
                 if not allowed:
                     print(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
@@ -1027,6 +1139,7 @@ def continueSEH(uc, em):
                 elif isExceptHandler3(uc, next_reg.Handler, frame=next_frame, em=em):
                     handleEH3(uc, em, next_frame)
                 else:
+                    pushDispatcherMarker(uc, em, info, frame=next_frame)
                     callSEHHandler(uc, em, next_reg.Handler)
         elif ret_val in (2, 3): # 2 - NestedException, 3 - Collided Unwind, no special behavior added yet
             reg        = readExceptionRegistration(uc, info.frame, em.arch)
@@ -1209,15 +1322,29 @@ def eh3AcceptHandler(uc, em, entry):
         try:
             stored_esp = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
         except Exception:
-            stored_esp = frame + 0x18   # fallback to old behavior
+            stored_esp = frame + 0x18
+
+        print(f"[EH3 jump] frame=0x{frame:x}  saved_ebp=0x{saved_ebp:x}  "
+              f"ebp_minus_18=0x{ebp_minus_18:x}  stored_esp=0x{stored_esp:x}  "
+              f"frame_addr=0x{frame:x}  "
+              f"stored_esp_vs_frame={'ABOVE(ok)' if stored_esp > frame else 'BELOW/EQUAL(BUG)'}")
+
+        # The handling frame must remain below stored_esp on the stack.
+        # If stored_esp <= frame, the frame record is in free stack space
+        # and will get clobbered by the next function's prologue.
+        if stored_esp <= frame:
+            print(f"[EH3 jump] WARNING: stored_esp 0x{stored_esp:x} <= frame 0x{frame:x} "
+                  f"— clamping to frame+0x10 to preserve SEH record")
+            stored_esp = frame + 0x10  # keep the frame record intact
+
         uc.mem_write(frame + 0x0C, enclosing_level.to_bytes(4, 'little'))
         uc.reg_write(UC_X86_REG_EBP, saved_ebp)
         uc.reg_write(UC_X86_REG_ESP, stored_esp)
         uc.reg_write(UC_X86_REG_EIP, handler_addr)
         from .sharemu import resetStackCleanup
         resetStackCleanup()
-        print(f"[EH3 jump] frame+0x18=0x{frame+0x18:x}  "
-            f"[ebp-0x18]=0x{stored_esp:x}  saved_ebp=0x{saved_ebp:x}")
+        print(f"[EH3 jump] → handler 0x{handler_addr:x}  ESP=0x{stored_esp:x}  "
+              f"EBP=0x{saved_ebp:x}  TryLevel now={enclosing_level}")
         exceptionStack.pop()
     
     if not unwind_queue:
@@ -1497,7 +1624,8 @@ def raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent=0):
 ############# SAFE SEH / SEHOP ####################
 def validateSafeSEH(uc, em, handler_va: int):
     from .peInfo import maps, peDict
-    
+    if handler_va == SEH_DISPATCHER_MARKER_HANDLER:
+        return True, f"0x{handler_va:x} is an emulator sentinel"
     owner = maps.containsAddr(handler_va)
     if not owner:
         return False, f"handler 0x{handler_va:x} not in any loaded module"
@@ -1555,7 +1683,7 @@ def installSEHTerminator(uc, em, stack_top: int):
     # Write synthetic FinalExceptionHandler at the sentinel:
     #   mov eax, 1   (B8 01 00 00 00)   ; ExceptionContinueSearch
     #   ret          (C3)
-    FINAL_HANDLER_BYTES = b'\xB8\x01\x00\x00\x00\xC3'
+    FINAL_HANDLER_BYTES = b'\xB8\x01\x00\x00\x00\xC2\x10\x00'
     try:
         uc.mem_read(sentinel, 1)
     except Exception:
@@ -1614,10 +1742,11 @@ def validateSEHChain(uc, em):
         visited.add(frame)
 
         # Frame address must be on the stack
-        if stack_top is not None and stack_bottom is not None:
-            if not (stack_bottom <= frame < stack_top):
-                return False, (f"frame 0x{frame:x} not on stack "
-                               f"[0x{stack_bottom:x}, 0x{stack_top:x})")
+        if frame != SEH_DISPATCHER_MARKER_FRAME:
+            if stack_top is not None and stack_bottom is not None:
+                if not (stack_bottom <= frame < stack_top):
+                    return False, (f"frame 0x{frame:x} not on stack "
+                                   f"[0x{stack_bottom:x}, 0x{stack_top:x})")
 
         # Read the frame
         try:

@@ -730,7 +730,7 @@ class CustomWinAPIs():
             from beast.beast.exceptions import rtlUnwindChain
             rtlUnwindChain(uc, em, target_frame, p_exc_record, return_value, esp,target_ip)
             em.api_control_transferred = True
-            return logged_calls, None
+            return logged_calls, 0
 
         except Exception as e:
             print(f"RtlUnwind EXCEPTION: {e}")
@@ -776,7 +776,7 @@ class CustomWinAPIs():
         if handled:
             em.api_control_transferred = True
             
-        return logged_calls, None
+        return logged_calls, 0
 
 
 
@@ -825,7 +825,7 @@ class CustomWinAPIs():
             if handled:
                 em.api_control_transferred = True
                 
-            return logged_calls, None
+            return logged_calls, 0
         except Exception as e:
             print(e)
             print(traceback.format_exc())
@@ -872,7 +872,7 @@ class CustomWinAPIs():
                 "RtlRestoreContext", hex(callAddr), "void",
                 "void", pVals, pTypes, pNames, False
             )
-            return logged_calls, None
+            return logged_calls, 0
         except Exception as e:
             print(e)
             print(traceback.format_exc())
@@ -893,7 +893,7 @@ class CustomWinAPIs():
             "NtContinue", hex(callAddr), "0x0",
             "NTSTATUS", pVals, pTypes, pNames, False
         )
-        return logged_calls, None
+        return logged_calls, 0
 
 
     def NtRaiseException(self, uc, eip, esp, export_dict, callAddr, em):
@@ -975,7 +975,7 @@ class CustomWinAPIs():
 
             if handled:
                 em.api_control_transferred = True
-            return logged_calls, None
+            return logged_calls, 0
         except Exception as e:
             print(e)
             print(traceback.format_exc())
@@ -1007,7 +1007,7 @@ class CustomWinAPIs():
         )
         if handled:
             em.api_control_transferred = True
-        return logged_calls, None
+        return logged_calls, 0
 
     def RtlAddVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
@@ -12685,7 +12685,7 @@ class CustomWinAPIs():
 
             logged_calls = ("UnhandledExceptionFilter", hex(callAddr),
                             "<tail call>", "LONG", pVals, pTypes, pNames, False)
-            return logged_calls, None
+            return logged_calls, 0
 
         # No filter registered → return EXCEPTION_EXECUTE_HANDLER (1).
         regWriteEax(uc, em, 1)

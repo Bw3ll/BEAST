@@ -46,10 +46,10 @@ class EMU(metaclass=Singleton):
         self.esp_override = None
         self.vehHandlers = []
         self.vchHandlers = []
-        self.safeseh_enforce = False
+        self.safeseh_enforce = True
         self.stack_top = 0
         self.stack_bottom = 0
-        self.sehop_enforce = False
+        self.sehop_enforce = True
 
         # Console output
         self.conout = bytes()
