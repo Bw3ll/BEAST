@@ -58,6 +58,70 @@ RtlHeapAllocSizes = {}
 
 class CustomWinAPIs():
 
+
+    ##########Teijen in progress###########################################
+    def GetLogicalDrives(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            #make a dictionary A -Z mapping
+            abcs = "abcdefghijklmnopqrstuvwxyz"
+            pwr = abcs.index(emuSimVals.drive_letter[0].lower())
+
+            if pwr == -1:
+                retVal = 0
+            else:
+                retVal = 2 ** pwr  # TRUE
+            
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("GetLogicalDrives", hex(callAddr), retValStr, 
+                          'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+
+    def GetLogicalDriveStringsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["DWORD", "LPSTR"]
+            pNames = ['nBufferLength', 'lpBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            nBufferLength = pVals[0]
+            lpBuffer = pVals[1]
+            # uc.mem_write(address: int, data: bytes)
+
+            drive_names = emuSimVals.drive_letter + "\\" + "\0"
+
+            writedata = bytes(drive_names + "\0", encoding = 'utf-8', errors="replace")
+
+
+            if len(drive_names) > nBufferLength or nBufferLength == 0:
+                retVal = len(drive_names)
+            else:
+                try:
+                    uc.mem_write(lpBuffer, writedata)
+                    retVal = len(drive_names)
+                except:
+                    retVal = 0
+            
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("GetLogicalDriveStringsA", hex(callAddr), retValStr, 
+                            'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+
+
+
     ##########AW in progress ##############################################
 
 
@@ -12935,19 +12999,7 @@ class CustomWinAPIs():
         logged_calls= ("GetIpNetTable", hex(callAddr), (retValStr), 'ULONG', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def xxGetLogicalDrives(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= []
-        pNames= []
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
-        retVal = 0x88888888
-        retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("GetLogicalDrives", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
 
     def OpenThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #todo return value should be open handle to the sepcified thead!
