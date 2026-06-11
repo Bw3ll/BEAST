@@ -15531,56 +15531,36 @@ class CustomWinAPIs():
             pNames = ['lpClassName', 'lpWindowName']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            windowSim = makeWindowSimulation()
-            hWnd = None
-            # If className is not NULL
-            if(pVals[0] != 0):
-                className = read_string(uc, pVals[0])
+            class_ptr, title_ptr = pVals[0], pVals[1]
+            className = read_string(uc, class_ptr) if class_ptr != 0 else None
+            windowTitle = read_string(uc, title_ptr) if title_ptr != 0 else None
 
-                window = windowSim.searchOpenWindows(className=className)
-                if window:
-                    # Window class provided exists, now see if window title passed is NULL or a match
-                    if pVals[1] == 0 or window.windowTitle.casefold() == read_string(uc, pVals[1]).casefold():
-                        hWnd = window.hWnd
-                    else:
-                        # Window title provided does not match
-                        retVal = 0
-                        retValStr = "NULL"
-                else:
-                    # window is none => class name provided does not match
-                    retVal = 0
-                    retValStr = "NULL"
+            try:
+                pTypes = ['LPCSTR', 'LPCSTR']
+                pNames = ['lpClassName', 'lpWindowName']
+                pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            # else:
-            #     # Match based on the WindowName
-            #     pass
+                class_ptr, title_ptr = pVals[0], pVals[1]
+                className = read_string(uc, class_ptr) if class_ptr != 0 else None
+                windowTitle = read_string(uc, title_ptr) if title_ptr != 0 else None
 
-            elif(pVals[1] != 0):
-                # Class name must be NULL, so match by window title
-                windowTitle = read_string(uc, pVals[1])
+                windowSim = WindowSimulation()
+                retVal = 0
+                retValStr = "NULL"
 
-                window = windowSim.searchOpenWindows(windowTitle=windowTitle)
-                if window:
-                    hWnd = window.hWnd
-                else:
-                    retVal = 0
-                    retValStr = "NULL"
+                # Win32 Rule: Both parameters being NULL results in immediate failure
+                if className or windowTitle:
+                    matched_hWnd = windowSim.searchOpenWindows(className=className, windowTitle=windowTitle)
+                    if matched_hWnd:
+                        retVal = matched_hWnd.value
+                        retValStr = hex(retVal)
 
-            else:
-                # Both class name and window title must be NULL, so match on the first window
-                openWindows = windowSim.getCurrentOpenWindows()
-                windows = openWindows.keys()
-                window = next(iter(windows), None)
-                if window:
-                    hWnd = window.hWnd
-                else:
-                    retVal = 0
-                    retValStr = "NULL"
+                regWriteEax(uc, em, retVal)
+                logged_calls = ("FindWindowA", hex(callAddr), retValStr, 'HWND', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-            if hWnd:
-                # If hWnd was set at some point, we will want that value; otherwise, retVal and retValStr were NULLed
-                retVal = hWnd.value
-                retValStr = hex(retVal)
+            except Exception as e:
+                print("Error in FindWindowA Hook: ", e, traceback.format_exc())
 
             regWriteEax(uc, em, retVal)
             logged_calls= ("FindWindowA", hex(callAddr), (retValStr), 'HWND', pVals, pTypes, pNames, False)
@@ -15596,54 +15576,26 @@ class CustomWinAPIs():
 
             windowSim = makeWindowSimulation()
             hWnd = None
-            # If className is not NULL
-            if(pVals[0] != 0):
-                className = read_unicode(uc, pVals[0])
 
-                window = windowSim.searchOpenWindows(className=className)
-                if window:
-                    # Window class provided exists, now see if window title passed is NULL or a match
-                    if pVals[1] == 0 or window.windowTitle.casefold() == read_unicode(uc, pVals[1]).casefold():
-                        hWnd = window.hWnd
-                    else:
-                        # Window title provided does not match
-                        retVal = 0
-                        retValStr = "NULL"
-                else:
-                    # window is none => class name provided does not match
-                    retVal = 0
-                    retValStr = "NULL"
+            class_ptr = pVals[0]
+            title_ptr = pVals[1]
 
-            # else:
-            #     # Match based on the WindowName
-            #     pass
+            className = read_unicode(uc, class_ptr) if class_ptr != 0 else None
+            windowTitle = read_unicode(uc, title_ptr) if title_ptr != 0 else None
 
-            elif(pVals[1] != 0):
-                # Class name must be NULL, so match by window title
-                windowTitle = read_unicode(uc, pVals[1])
+            windowSim = WindowSimulation()
+            retVal = 0
+            retValStr = "NULL"
 
-                window = windowSim.searchOpenWindows(windowTitle=windowTitle)
-                if window:
-                    hWnd = window.hWnd
-                else:
-                    retVal = 0
-                    retValStr = "NULL"
+            # Win32 Rule: Both parameters being NULL results in immediate failure
+            if className or windowTitle:
+                # searchOpenWindows now does the matching and directly returns the handle/integer
+                matched_handle = windowSim.searchOpenWindows(className=className, windowTitle=windowTitle)
 
-            else:
-                # Both class name and window title must be NULL, so match on the first window
-                openWindows = windowSim.getCurrentOpenWindows()
-                windows = openWindows.keys()
-                window = next(iter(windows), None)
-                if window:
-                    hWnd = window.hWnd
-                else:
-                    retVal = 0
-                    retValStr = "NULL"
-
-            if hWnd:
-                # If hWnd was set at some point, we will want that value; otherwise, retVal and retValStr were NULLed
-                retVal = hWnd.value
-                retValStr = hex(retVal)
+                if matched_handle:
+                    # Safely extract the integer whether it's a Handle object or already a raw int
+                    retVal = matched_handle.value if hasattr(matched_handle, 'value') else matched_handle
+                    retValStr = hex(retVal)
 
             uc.reg_write(UC_X86_REG_EAX, retVal)
 
@@ -15661,106 +15613,26 @@ class CustomWinAPIs():
             windowSim = makeWindowSimulation()
             hWnd = None
 
-            # hWndParent provided
-            if(pVals[0] != 0):
-                # Verify that the provided handle is an open Window and get its corresponding Window
-                parentWindow = windowSim.searchOpenWindows(hWnd=pVals[0])
-                if parentWindow:
-                    openWindows = windowSim.getCurrentOpenWindows()
-                    if (pVals[2] != 0):
-                        className = read_string(uc, pVals[2])
 
-                        window = windowSim.searchOpenWindowsOfParent(parentWindow=parentWindow, className=className)
-                        if window:
-                            # Window class provided exists, now see if window title passed is NULL or a match
-                            if pVals[3] == 0 or window.windowTitle.casefold() == read_string(uc, pVals[3]).casefold():
-                                hWnd = window.hWnd
-                            else:
-                                # Window title provided does not match
-                                retVal = 0
-                                retValStr = "NULL"
-                        else:
-                            # window is none => class name provided does not match
-                            retVal = 0
-                            retValStr = "NULL"
+            class_ptr = pVals[2]
+            title_ptr = pVals[3]
 
-                    # else:
-                    #     # Match based on the WindowName
-                    #     pass
+            className = read_string(uc, class_ptr) if class_ptr != 0 else None
+            windowTitle = read_string(uc, title_ptr) if title_ptr != 0 else None
 
-                    elif (pVals[3] != 0):
-                        # Class name must be NULL, so match by window title
-                        windowTitle = read_string(uc, pVals[3])
+            # Let the WindowSimulation do all the matching simultaneously
+            matched_handle = windowSim.searchOpenWindowsOfParent(
+                parentWindow=pVals[0],  # pVals[0]
+                className=className,
+                windowTitle=windowTitle
+            )
 
-                        window = windowSim.searchOpenWindowsOfParent(parentWindow=parentWindow, windowTitle=windowTitle)
-                        if window:
-                            hWnd = window.hWnd
-                        else:
-                            retVal = 0
-                            retValStr = "NULL"
+            retVal = 0
+            retValStr = "NULL"
 
-                    else:
-                        # Both class name and window title must be NULL, so match on the first window
-                        openWindows = windowSim.getCurrentOpenWindows()
-                        # windows = openWindows[parentWindow].values()
-                        windows = openWindows[parentWindow]
-                        window = next(iter(windows), None)
-                        if window:
-                            hWnd = window.hWnd
-                        else:
-                            retVal = 0
-                            retValStr = "NULL"
-                else:
-                    retVal = 0
-                    retValStr = "NULL"
-
-            else:
-                # If className is not NULL
-                if(pVals[2] != 0):
-                    className = read_string(uc, pVals[2])
-
-                    window = windowSim.searchOpenWindows(className=className)
-                    if window:
-                        # Window class provided exists, now see if window title passed is NULL or a match
-                        if pVals[3] == 0 or window.windowTitle.casefold() == read_string(uc, pVals[3]).casefold():
-                            hWnd = window.hWnd
-                        else:
-                            # Window title provided does not match
-                            retVal = 0
-                            retValStr = "NULL"
-                    else:
-                        # window is none => class name provided does not match
-                        retVal = 0
-                        retValStr = "NULL"
-
-                # else:
-                #     # Match based on the WindowName
-                #     pass
-
-                elif(pVals[3] != 0):
-                    # Class name must be NULL, so match by window title
-                    windowTitle = read_string(uc, pVals[3])
-
-                    window = windowSim.searchOpenWindows(windowTitle=windowTitle)
-                    if window:
-                        hWnd = window.hWnd
-                    else:
-                        retVal = 0
-                        retValStr = "NULL"
-
-                else:
-                    # Both class name and window title must be NULL, so match on the first window
-                    openWindows = windowSim.getCurrentOpenWindows()
-                    windows = openWindows.keys()
-                    window = next(iter(windows), None)
-                    if window:
-                        hWnd = window.hWnd
-                    else:
-                        retVal = 0
-                        retValStr = "NULL"
-            if hWnd:
-                # If hWnd was set at some point, we will want that value; otherwise, retVal and retValStr were NULLed
-                retVal = hWnd.value
+            if matched_handle:
+                # matched_handle is a Handle object, so we safely grab its integer value
+                retVal = matched_handle.value
                 retValStr = hex(retVal)
 
             uc.reg_write(UC_X86_REG_EAX, retVal)
@@ -15776,110 +15648,29 @@ class CustomWinAPIs():
             pNames = ['hWndParent', 'hWndChildAfter', 'lpszClass', 'lpszWindow']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-
             windowSim = makeWindowSimulation()
             hWnd = None
+            parentWindow = windowSim.searchOpenWindows(hWnd=pVals[0])
 
-            # hWndParent provided
-            if(pVals[0] != 0):
-                # Verify that the provided handle is an open Window and get its corresponding Window
-                parentWindow = windowSim.searchOpenWindows(hWnd=pVals[0])
-                if parentWindow:
-                    openWindows = windowSim.getCurrentOpenWindows()
-                    if (pVals[2] != 0):
-                        className = read_unicode(uc, pVals[2])
+            class_ptr = pVals[2]
+            title_ptr = pVals[3]
 
-                        window = windowSim.searchOpenWindowsOfParent(parentWindow=parentWindow, className=className)
-                        if window:
-                            # Window class provided exists, now see if window title passed is NULL or a match
-                            if pVals[3] == 0 or window.windowTitle.casefold() == read_unicode(uc, pVals[3]).casefold():
-                                hWnd = window.hWnd
-                            else:
-                                # Window title provided does not match
-                                retVal = 0
-                                retValStr = "NULL"
-                        else:
-                            # window is none => class name provided does not match
-                            retVal = 0
-                            retValStr = "NULL"
+            className = read_unicode(uc, class_ptr) if class_ptr != 0 else None
+            windowTitle = read_unicode(uc, title_ptr) if title_ptr != 0 else None
 
-                    # else:
-                    #     # Match based on the WindowName
-                    #     pass
+            # Let the WindowSimulation do all the matching simultaneously
+            matched_handle = windowSim.searchOpenWindowsOfParent(
+                parentWindow=parentWindow,  # pVals[0]
+                className=className,
+                windowTitle=windowTitle
+            )
 
-                    elif (pVals[3] != 0):
-                        # Class name must be NULL, so match by window title
-                        windowTitle = read_unicode(uc, pVals[3])
+            retVal = 0
+            retValStr = "NULL"
 
-                        window = windowSim.searchOpenWindowsOfParent(parentWindow=parentWindow, windowTitle=windowTitle)
-                        if window:
-                            hWnd = window.hWnd
-                        else:
-                            retVal = 0
-                            retValStr = "NULL"
-
-                    else:
-                        # Both class name and window title must be NULL, so match on the first window
-                        openWindows = windowSim.getCurrentOpenWindows()
-                        # windows = openWindows[parentWindow].values()
-                        windows = openWindows[parentWindow]
-                        window = next(iter(windows), None)
-                        if window:
-                            hWnd = window.hWnd
-                        else:
-                            retVal = 0
-                            retValStr = "NULL"
-                else:
-                    retVal = 0
-                    retValStr = "NULL"
-
-            else:
-                # If className is not NULL
-                if(pVals[2] != 0):
-                    className = read_unicode(uc, pVals[2])
-
-                    window = windowSim.searchOpenWindows(className=className)
-                    if window:
-                        # Window class provided exists, now see if window title passed is NULL or a match
-                        if pVals[3] == 0 or window.windowTitle.casefold() == read_unicode(uc, pVals[3]).casefold():
-                            hWnd = window.hWnd
-                        else:
-                            # Window title provided does not match
-                            retVal = 0
-                            retValStr = "NULL"
-                    else:
-                        # window is none => class name provided does not match
-                        retVal = 0
-                        retValStr = "NULL"
-
-                # else:
-                #     # Match based on the WindowName
-                #     pass
-
-                elif(pVals[3] != 0):
-                    # Class name must be NULL, so match by window title
-                    windowTitle = read_unicode(uc, pVals[3])
-
-                    window = windowSim.searchOpenWindows(windowTitle=windowTitle)
-                    if window:
-                        hWnd = window.hWnd
-                    else:
-                        retVal = 0
-                        retValStr = "NULL"
-
-                else:
-                    # Both class name and window title must be NULL, so match on the first window
-                    openWindows = windowSim.getCurrentOpenWindows()
-                    windows = openWindows.keys()
-                    window = next(iter(windows), None)
-                    if window:
-                        hWnd = window.hWnd
-                    else:
-                        retVal = 0
-                        retValStr = "NULL"
-            if hWnd:
-                # If hWnd was set at some point, we will want that value; otherwise, retVal and retValStr were NULLed
-                retVal = hWnd.value
+            if matched_handle:
+                # matched_handle is a Handle object, so we safely grab its integer value
+                retVal = matched_handle.value
                 retValStr = hex(retVal)
 
 
@@ -15993,13 +15784,7 @@ class CustomWinAPIs():
 
         nIndex = pVals[0]
 
-        try:
-            if systemMetrics[nIndex]:
-                retVal = systemMetrics[nIndex]
-            else:
-                retVal = 0
-        except:
-            retVal = 0
+        retVal = systemMetrics.get(nIndex.lower(), 0)
 
 
         retValStr = str(retVal)
@@ -16056,16 +15841,14 @@ class CustomWinAPIs():
         }
 
         index = pVals[1]
-        try:
-            if deviceCapsValues[index]:
-                retVal = deviceCapsValues[index]
-            else:
-                retVal = 0
-        except:
-            retVal = 0
+        # Normalize index to a lowercase hex string
+        indexHex = hex(index).lower() if isinstance(index, int) else str(index).lower()
+
+        # Safely retrieve the metric, default to 0 if unsupported
+        retVal = deviceCapsValues.get(indexHex, 0)
 
         retValStr = str(retVal)
-        regWriteEax(uc,em,retVal)
+        regWriteEax(uc, em, retVal)
 
         logged_calls = ("GetDeviceCaps", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -16075,12 +15858,17 @@ class CustomWinAPIs():
         pNames = ["hMonitor", "lpmi"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        lpmiBuffer = getPointerVal(uc, pVals[1])
-        getMonitorInfo(uc, lpmiBuffer, em)
+        #lpmiBuffer = getPointerVal(uc, pVals[1])
+        # Make sure that the pointer is not null before writing in to the buffer
+        lpmiBuffer = pVals[1]
+        if lpmiBuffer != 0:
+            getMonitorInfo(uc, lpmiBuffer, em, isWide=False)
+            retVal = 1
+        else:
+            retVal = 0
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retVal = 1
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
 
@@ -16092,12 +15880,15 @@ class CustomWinAPIs():
         pNames = ["hMonitor", "lpmi"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        lpmiBuffer = getPointerVal(uc, pVals[1])
-        getMonitorInfo(uc, lpmiBuffer, em)
+        lpmiBuffer = pVals[1]
+        if lpmiBuffer != 0:
+            getMonitorInfo(uc, lpmiBuffer, em, isWide=True)
+            retVal = 1
+        else:
+            retVal = 0
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retVal = 1
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
 
