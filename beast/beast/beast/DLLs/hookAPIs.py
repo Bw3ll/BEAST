@@ -77,6 +77,8 @@ class CustomWinAPIs():
             retValStr = hex(retVal)
             regWriteEax(uc, em, retVal)
 
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
             logged_calls = ("GetLogicalDrives", hex(callAddr), retValStr, 
                           'DWORD', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -112,6 +114,8 @@ class CustomWinAPIs():
             retValStr = hex(retVal)
             regWriteEax(uc, em, retVal)
 
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
             logged_calls = ("GetLogicalDriveStringsA", hex(callAddr), retValStr, 
                             'DWORD', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -119,7 +123,351 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
 
+    def GetLogicalDriveStringsW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["DWORD", "LPWSTR"]
+            pNames = ['nBufferLength', 'lpBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            nBufferLength = pVals[0]
+            lpBuffer = pVals[1]
+            # uc.mem_write(address: int, data: bytes)
+            drive_names = emuSimVals.drive_letter + "\\" + "\0"
 
+            writedata = bytes(drive_names + "\0", encoding = 'utf-16LE', errors="replace")
+
+
+            if len(drive_names) > nBufferLength or nBufferLength == 0:
+                retVal = len(drive_names)
+            else:
+                try:
+                    uc.mem_write(lpBuffer, writedata)
+                    retVal = len(drive_names)
+                except:
+                    retVal = 0
+            
+            # uc.mem_read(address: int, size: int) -> bytes
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("GetLogicalDriveStringsW", hex(callAddr), retValStr, 
+                            'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+    # def GetDiskFreeSpaceExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    #     try:
+    #         pTypes = ["LPCSTR", "PULARGE_INTEGER","PULARGE_INTEGER","PULARGE_INTEGER"]
+    #         pNames = ['lpDirectoryName', 'lpFreeBytesAvailableToCaller', 'lpTotalNumberOfBytes', 'lpTotalNumberOfFreeBytes']
+    #         pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+    #         vars = dict(zip(pNames, pVals))
+    #         # uc.mem_write(address: int, data: bytes)
+
+
+    #         retVal = len(drive_names)
+            
+            
+    #         # uc.mem_read(address: int, size: int) -> bytes
+    #         retValStr = hex(retVal)
+    #         regWriteEax(uc, em, retVal)
+
+    #         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+    #         logged_calls = ("GetDiskFreeSpaceExA", hex(callAddr), retValStr, 
+    #                         'DWORD', pVals, pTypes, pNames, False)
+    #         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    #     except Exception as e:
+    #         print(e)
+    #         print(traceback.format_exc())
+
+    def GetCurrentDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["DWORD", "LPSTR"]
+            pNames = ['nBufferLength', 'lpBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            nBufferLength = pVals[0]
+            lpBuffer = pVals[1]
+            # uc.mem_write(address: int, data: bytes)
+
+            directory = SimFileSystem.currentDirPath + "\0"
+
+            writedata = bytes(directory + "\0", encoding = 'utf-8', errors="replace")
+
+
+            if len(directory) > nBufferLength or nBufferLength == 0:
+                retVal = len(directory)
+            else:
+                try:
+                    uc.mem_write(lpBuffer, writedata)
+                    retVal = len(directory)
+                except:
+                    retVal = 0
+            
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("GetCurrentDirectoryA", hex(callAddr), retValStr, 
+                            'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+    def GetCurrentDirectoryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["DWORD", "LPWSTR"]
+            pNames = ['nBufferLength', 'lpBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            nBufferLength = pVals[0]
+            lpBuffer = pVals[1]
+            # uc.mem_write(address: int, data: bytes)
+
+            directory = SimFileSystem.currentDirPath + "\0"
+
+            writedata = bytes(directory + "\0", encoding = 'utf-16LE', errors="replace")
+
+
+            if len(directory) > nBufferLength or nBufferLength == 0:
+                retVal = len(directory)
+            else:
+                try:
+                    uc.mem_write(lpBuffer, writedata)
+                    retVal = len(directory)
+                except:
+                    retVal = 0
+            
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("GetCurrentDirectoryW", hex(callAddr), retValStr, 
+                            'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+
+    def GetFullPathNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["LPCSTR", "DWORD", "LPSTR", "LPSTR"]
+            pNames = ['lpFileName', 'nBufferLength', 'lpBuffer','*lpFilePart']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            lpFileName = pVals[0]
+            nBufferLength = pVals[1]
+            lpBuffer = pVals[2]
+            lpFilePartPtr = pVals[3]
+
+            # uc.mem_write(address: int, data: bytes)
+            current = SimFileSystem.currentDirPath
+            if isinstance(lpFileName, int):
+                try:
+                    raw = uc.mem_read(lpFileName, 260)  # max path size
+                    lpFileName = raw.split(b"\x00")[0].decode("utf-8", errors="replace")
+                except:
+                    lpFileName = ""
+            elif isinstance(lpFileName, (bytes, bytearray)):
+                lpFileName = lpFileName.split(b"\x00")[0].decode("utf-8", errors="replace")
+            else:
+                lpFileName = str(lpFileName)
+
+
+            fileNameStr = lpFileName
+            if fileNameStr.startswith(("\\", "/")) or ":" in fileNameStr:
+                fullPathStr = fileNameStr
+            else:
+                fullPathStr = current + "\\" + fileNameStr
+
+            # Windows-style return length (excluding null)
+            required_len = len(fullPathStr)
+
+            # UTF-8 encoded buffer 
+            fullPathBytes = fullPathStr.encode("utf-8") + b"\x00"
+
+
+            if nBufferLength == 0 or nBufferLength < len(fullPathBytes):
+                retVal = required_len + 1
+            else:
+                try:
+                    uc.mem_write(lpBuffer, fullPathBytes)
+                    retVal = required_len
+
+                    # -----------------------------
+                    # 4. lpFilePart handling
+                    # -----------------------------
+                    if lpFilePartPtr != 0:
+                        file_part = fileNameStr.split("\\")[-1]
+                        start_index = fullPathStr.rfind(file_part)
+
+                        if start_index != -1:
+
+                            # CHAR index -> BYTE offset (UTF-8 safe)
+                            byte_offset = len(fullPathStr[:start_index].encode("utf-8"))
+
+                            # pointer arithmetic
+                            file_part_addr = lpBuffer + byte_offset
+
+                            # ctypes ABI pointer (replaces to_bytes packing)
+                            PTR = ctypes.c_uint64 if em.arch == 64 else ctypes.c_uint32
+                            ptr_bytes = bytes(PTR(file_part_addr))
+
+                            uc.mem_write(lpFilePartPtr, ptr_bytes)
+
+                            #fix logging resolution with nested pointer
+                            lpFilePart_addr = int.from_bytes(uc.mem_read(lpFilePartPtr, 8 if em.arch == 64 else 4), "little")
+                            pVals[3] = uc.mem_read(lpFilePart_addr, 260).split(b"\x00")[0].decode("utf-8", errors="replace")
+
+                        else:
+                            # Windows-style NULL pointer (ctypes ABI consistent)
+                            PTR = ctypes.c_uint64 if em.arch == 64 else ctypes.c_uint32
+                            ptr_bytes = bytes(PTR(0))
+
+                            uc.mem_write(lpFilePartPtr, ptr_bytes)
+                            lpFilePart_addr = int.from_bytes(uc.mem_read(lpFilePartPtr, 8 if em.arch == 64 else 4), "little")
+                            pVals[3] = uc.mem_read(lpFilePart_addr, 260).split(b"\x00")[0].decode("utf-8", errors="replace")
+
+                
+                except Exception as e:
+                    print("GetFullPathNameA failed")
+                    print("Error:", e)
+                    print(traceback.format_exc())
+
+                    print("lpFileName:", lpFileName)
+                    print("lpBuffer:", hex(lpBuffer) if isinstance(lpBuffer, int) else lpBuffer)
+                    print("nBufferLength:", nBufferLength)
+
+                    retVal = 0
+                
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("GetFullPathNameA", hex(callAddr), retValStr, 
+                            'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+
+    #still slightly broken
+    def GetFullPathNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["LPCWSTR", "DWORD", "LPWSTR", "LPWSTR"]
+            pNames = ['lpFileName', 'nBufferLength', 'lpBuffer','*lpFilePart']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            lpFileName = pVals[0]
+            nBufferLength = pVals[1]
+            lpBuffer = pVals[2]
+            lpFilePartPtr = pVals[3]
+
+            input()
+            # uc.mem_write(address: int, data: bytes)
+            current = SimFileSystem.currentDirPath
+            if isinstance(lpFileName, int):
+                try:
+                    raw = uc.mem_read(lpFileName, 260 * 2)  # max path size
+                    lpFileName = raw.split(b"\x00\x00")[0].decode("utf-16le", errors="replace")
+                except:
+                    lpFileName = ""
+            elif isinstance(lpFileName, (bytes, bytearray)):
+                lpFileName = lpFileName.split(b"\x00\x00")[0].decode("utf-16le", errors="replace")
+            else:
+                lpFileName = str(lpFileName)
+
+
+            fileNameStr = lpFileName
+            if fileNameStr.startswith(("\\", "/")) or ":" in fileNameStr:
+                fullPathStr = fileNameStr
+            else:
+                fullPathStr = current + "\\" + fileNameStr
+
+            # Windows-style return length (excluding null)
+            required_len = len(fullPathStr)
+
+            # encoded buffer 
+            fullPathBytes = fullPathStr.encode("utf-16le") + b"\x00\x00"
+
+
+            if nBufferLength == 0 or nBufferLength < len(fullPathBytes):
+                retVal = required_len + 1
+            else:
+                try:
+                    uc.mem_write(lpBuffer, fullPathBytes)
+                    retVal = required_len
+
+                    # -----------------------------
+                    # 4. lpFilePart handling
+                    # -----------------------------
+                    if lpFilePartPtr != 0:
+                        file_part = fileNameStr.split("\\")[-1]
+                        start_index = fullPathStr.rfind(file_part)
+
+                        if start_index != -1:
+
+                            # CHAR index -> BYTE offset (UTF-8 safe)
+                            byte_offset = start_index * 2
+
+                            # pointer arithmetic
+                            file_part_addr = lpBuffer + byte_offset
+
+                            # ctypes ABI pointer (replaces to_bytes packing)
+                            PTR = ctypes.c_uint64 if em.arch == 64 else ctypes.c_uint32
+                            ptr_bytes = bytes(PTR(file_part_addr))
+
+                            uc.mem_write(lpFilePartPtr, ptr_bytes)
+
+                            #fix logging resolution with nested pointer
+                            lpFilePart_addr = int.from_bytes(uc.mem_read(lpFilePartPtr, 8 if em.arch == 64 else 4), "little")
+                            pVals[3] = uc.mem_read(lpFilePart_addr, 260 * 2).split(b"\x00\x00")[0].decode("utf-16le", errors="replace")
+
+                        else:
+                            # Windows-style NULL pointer (ctypes ABI consistent)
+                            PTR = ctypes.c_uint64 if em.arch == 64 else ctypes.c_uint32
+                            ptr_bytes = bytes(PTR(0))
+
+                            uc.mem_write(lpFilePartPtr, ptr_bytes)
+                            lpFilePart_addr = int.from_bytes(uc.mem_read(lpFilePartPtr, 8 if em.arch == 64 else 4), "little")
+                            pVals[3] = uc.mem_read(lpFilePart_addr, 260 * 2).split(b"\x00\x00")[0].decode("utf-16le", errors="replace")
+
+                
+                except Exception as e:
+                    print("GetFullPathNameA failed")
+                    print("Error:", e)
+                    print(traceback.format_exc())
+
+                    print("lpFileName:", lpFileName)
+                    print("lpBuffer:", hex(lpBuffer) if isinstance(lpBuffer, int) else lpBuffer)
+                    print("nBufferLength:", nBufferLength)
+
+                    retVal = 0
+                
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("GetFullPathNameW", hex(callAddr), retValStr, 
+                            'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+        
 
 
     ##########AW in progress ##############################################
