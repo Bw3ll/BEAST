@@ -650,7 +650,7 @@ _CMDLINE_W_ADDR = 0   # wchar_t* for GetCommandLineW
 
 
 def build_process_cmdline(uc):
-    print ("build_process_cmdline")
+    # print ("build_process_cmdline")
     """
     Ensure the process command line exists in guest memory and return:
         (cmdline_text, cmdlineA_addr, cmdlineW_addr)

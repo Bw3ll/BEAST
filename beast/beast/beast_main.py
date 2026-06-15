@@ -1652,6 +1652,235 @@ def Extraction2():
 		print(e_outer)
 		print(traceback.format_exc())
 
+_LC_FIELD_END_32 = {
+	"GlobalFlagsClear": 0x10,
+	"GlobalFlagsSet": 0x14,
+	"CriticalSectionDefaultTimeout": 0x18,
+	"ProcessHeapFlags": 0x30,
+	"ProcessAffinityMask": 0x34,
+	"DependentLoadFlags": 0x38,
+	"SecurityCookie": 0x40,
+	"SEHandlerTable": 0x44,
+	"SEHandlerCount": 0x48,
+	"GuardCFCheckFunctionPointer": 0x4C,
+	"GuardCFDispatchFunctionPointer": 0x50,
+	"GuardCFFunctionTable": 0x54,
+	"GuardCFFunctionCount": 0x58,
+	"GuardFlags": 0x5C,
+	"CodeIntegrity": 0x68,
+	"GuardAddressTakenIatEntryTable": 0x6C,
+	"GuardAddressTakenIatEntryCount": 0x70,
+	"GuardLongJumpTargetTable": 0x74,
+	"GuardLongJumpTargetCount": 0x78,
+	"DynamicValueRelocTable": 0x7C,
+	"CHPEMetadataPointer": 0x80,
+	"GuardRFFailureRoutine": 0x84,
+	"GuardRFFailureRoutineFunctionPointer": 0x88,
+	"GuardRFVerifyStackPointerFunctionPointer": 0x94,
+	"EnclaveConfigurationPointer": 0xA0,
+	"VolatileMetadataPointer": 0xA4,
+	"GuardEHContinuationTable": 0xA8,
+	"GuardEHContinuationCount": 0xAC,
+	"GuardXFGCheckFunctionPointer": 0xB0,
+	"GuardXFGDispatchFunctionPointer": 0xB4,
+	"GuardXFGTableDispatchFunctionPointer": 0xB8,
+	"CastGuardOsDeterminedFailureMode": 0xBC,
+	"GuardMemcpyFunctionPointer": 0xC0,
+	"UmaFunctionPointers": 0xC4,
+}
+
+_LC_FIELD_END_64 = {
+	"GlobalFlagsClear": 0x10,
+	"GlobalFlagsSet": 0x14,
+	"CriticalSectionDefaultTimeout": 0x18,
+	"ProcessAffinityMask": 0x48,
+	"ProcessHeapFlags": 0x4C,
+	"DependentLoadFlags": 0x50,
+	"SecurityCookie": 0x60,
+	"SEHandlerTable": 0x68,
+	"SEHandlerCount": 0x70,
+	"GuardCFCheckFunctionPointer": 0x78,
+	"GuardCFDispatchFunctionPointer": 0x80,
+	"GuardCFFunctionTable": 0x88,
+	"GuardCFFunctionCount": 0x90,
+	"GuardFlags": 0x94,
+	"CodeIntegrity": 0xA0,
+	"GuardAddressTakenIatEntryTable": 0xA8,
+	"GuardAddressTakenIatEntryCount": 0xB0,
+	"GuardLongJumpTargetTable": 0xB8,
+	"GuardLongJumpTargetCount": 0xC0,
+	"DynamicValueRelocTable": 0xC8,
+	"CHPEMetadataPointer": 0xD0,
+	"GuardRFFailureRoutine": 0xD8,
+	"GuardRFFailureRoutineFunctionPointer": 0xE0,
+	"GuardRFVerifyStackPointerFunctionPointer": 0xF0,
+	"EnclaveConfigurationPointer": 0x100,
+	"VolatileMetadataPointer": 0x108,
+	"GuardEHContinuationTable": 0x110,
+	"GuardEHContinuationCount": 0x118,
+	"GuardXFGCheckFunctionPointer": 0x120,
+	"GuardXFGDispatchFunctionPointer": 0x128,
+	"GuardXFGTableDispatchFunctionPointer": 0x130,
+	"CastGuardOsDeterminedFailureMode": 0x138,
+	"GuardMemcpyFunctionPointer": 0x140,
+	"UmaFunctionPointers": 0x148,
+}
+
+def _lcHasField(loadCfgInfo, fieldName):
+	ends = _LC_FIELD_END_64 if loadCfgInfo["ptrSize"] == 8 else _LC_FIELD_END_32
+	need = ends.get(fieldName)
+	return bool(need) and int(loadCfgInfo.get("size", 0) or 0) >= int(need)
+
+def _lcReadIntIfPresent(lc, loadCfgInfo, fieldName):
+	if not _lcHasField(loadCfgInfo, fieldName):
+		return None
+	return _lcGetInt(lc, fieldName)
+
+def _lcStoreScalar(lc, loadCfgInfo, fieldName, outKey):
+	val = _lcReadIntIfPresent(lc, loadCfgInfo, fieldName)
+	if val is None:
+		return None
+	loadCfgInfo[outKey] = val
+	loadCfgInfo["fields"][fieldName] = val
+	return val
+
+def _lcStoreRuntimePointer(lc, loadCfgInfo, peInfo, fieldName, symbolName, ptrSize):
+	va = _lcReadIntIfPresent(lc, loadCfgInfo, fieldName)
+	if not va:
+		return 0
+	peInfo.addRuntimePointer(va, symbolName, "guard_funcptr_slot", ptrSize)
+	loadCfgInfo["fields"][fieldName] = va
+	return va
+
+def _lcStoreRuntimeData(lc, loadCfgInfo, peInfo, fieldName, symbolName, ptrSize):
+	va = _lcReadIntIfPresent(lc, loadCfgInfo, fieldName)
+	if not va:
+		return 0
+	peInfo.addRuntimeData(va, symbolName, "loadcfg_data", ptrSize)
+	loadCfgInfo["fields"][fieldName] = va
+	return va
+
+def _lcStoreRuntimeTable(lc, loadCfgInfo, peInfo, fieldName, symbolName, countField, entrySize):
+	va = _lcReadIntIfPresent(lc, loadCfgInfo, fieldName)
+	if not va:
+		return 0
+	cnt = _lcReadIntIfPresent(lc, loadCfgInfo, countField)
+	if cnt is None:
+		cnt = 0
+	peInfo.addRuntimeTable(va, symbolName, "loadcfg_table", entrySize, cnt)
+	loadCfgInfo["fields"][fieldName] = va
+	loadCfgInfo["fields"][countField] = cnt
+	return va
+
+def parseLoadConfigInfo(peObj, peInfo):
+	magic = int(peObj.OPTIONAL_HEADER.Magic or 0)
+	ptrSize = 8 if magic == 0x20B else 4
+
+	loadCfgInfo = {
+		"present": False,
+		"ptrSize": ptrSize,
+		"size": 0,
+		"timeDateStamp": 0,
+		"majorVersion": 0,
+		"minorVersion": 0,
+		"guardFlags": 0,
+		"globalFlagsClear": None,
+		"globalFlagsSet": None,
+		"criticalSectionDefaultTimeout": None,
+		"processHeapFlags": None,
+		"processAffinityMask": None,
+		"dependentLoadFlags": None,
+		"safeSehPresent": False,
+		"guardEhContinuationPresent": False,
+		"fields": {},
+		"codeIntegrity": {},
+	}
+
+	try:
+		loadDir = getattr(peObj, "DIRECTORY_ENTRY_LOAD_CONFIG", None)
+		if not loadDir or not getattr(loadDir, "struct", None):
+			peInfo.setLoadConfig(loadCfgInfo)
+			return loadCfgInfo
+
+		lc = loadDir.struct
+		loadCfgInfo["present"] = True
+		loadCfgInfo["size"] = _lcGetInt(lc, "Size")
+		loadCfgInfo["timeDateStamp"] = _lcGetInt(lc, "TimeDateStamp")
+		loadCfgInfo["majorVersion"] = _lcGetInt(lc, "MajorVersion")
+		loadCfgInfo["minorVersion"] = _lcGetInt(lc, "MinorVersion")
+
+		gf = _lcReadIntIfPresent(lc, loadCfgInfo, "GuardFlags")
+		loadCfgInfo["guardFlags"] = 0 if gf is None else gf
+		if gf is not None:
+			loadCfgInfo["fields"]["GuardFlags"] = gf
+
+		_lcStoreScalar(lc, loadCfgInfo, "GlobalFlagsClear", "globalFlagsClear")
+		_lcStoreScalar(lc, loadCfgInfo, "GlobalFlagsSet", "globalFlagsSet")
+		_lcStoreScalar(lc, loadCfgInfo, "CriticalSectionDefaultTimeout", "criticalSectionDefaultTimeout")
+		_lcStoreScalar(lc, loadCfgInfo, "ProcessHeapFlags", "processHeapFlags")
+		_lcStoreScalar(lc, loadCfgInfo, "ProcessAffinityMask", "processAffinityMask")
+		_lcStoreScalar(lc, loadCfgInfo, "DependentLoadFlags", "dependentLoadFlags")
+
+		slotFields = {
+			"GuardCFCheckFunctionPointer": "__guard_check_icall_fptr",
+			"GuardCFDispatchFunctionPointer": "__guard_dispatch_icall_fptr",
+			"GuardXFGCheckFunctionPointer": "__guard_xfg_check_icall_fptr",
+			"GuardXFGDispatchFunctionPointer": "__guard_xfg_dispatch_icall_fptr",
+			"GuardXFGTableDispatchFunctionPointer": "__guard_xfg_table_dispatch_icall_fptr",
+			"GuardRFFailureRoutine": "GuardRFFailureRoutine",
+			"GuardRFFailureRoutineFunctionPointer": "GuardRFFailureRoutineFunctionPointer",
+			"GuardRFVerifyStackPointerFunctionPointer": "GuardRFVerifyStackPointerFunctionPointer",
+			"GuardMemcpyFunctionPointer": "GuardMemcpyFunctionPointer",
+		}
+
+		for fieldName, symbolName in slotFields.items():
+			_lcStoreRuntimePointer(lc, loadCfgInfo, peInfo, fieldName, symbolName, ptrSize)
+
+		dataFields = {
+			"SecurityCookie": "__security_cookie",
+			"DynamicValueRelocTable": "__dynamic_value_reloc_table",
+			"CHPEMetadataPointer": "__chpe_metadata",
+		}
+
+		for fieldName, symbolName in dataFields.items():
+			_lcStoreRuntimeData(lc, loadCfgInfo, peInfo, fieldName, symbolName, ptrSize)
+
+		tableFields = {
+			"SEHandlerTable": ("__safe_se_handler_table", "SEHandlerCount", 4),
+			"GuardCFFunctionTable": ("__guard_fids_table", "GuardCFFunctionCount", ptrSize),
+			"GuardAddressTakenIatEntryTable": ("__guard_iat_table", "GuardAddressTakenIatEntryCount", ptrSize),
+			"GuardLongJumpTargetTable": ("__guard_longjmp_table", "GuardLongJumpTargetCount", ptrSize),
+			"GuardEHContinuationTable": ("__guard_eh_cont_table", "GuardEHContinuationCount", ptrSize),
+		}
+
+		for fieldName, (symbolName, countField, entrySize) in tableFields.items():
+			_lcStoreRuntimeTable(lc, loadCfgInfo, peInfo, fieldName, symbolName, countField, entrySize)
+
+		loadCfgInfo["safeSehPresent"] = bool(loadCfgInfo["fields"].get("SEHandlerTable") and loadCfgInfo["fields"].get("SEHandlerCount"))
+		loadCfgInfo["guardEhContinuationPresent"] = bool(loadCfgInfo["fields"].get("GuardEHContinuationTable") and loadCfgInfo["fields"].get("GuardEHContinuationCount"))
+
+		if _lcHasField(loadCfgInfo, "CodeIntegrity"):
+			try:
+				ci = getattr(lc, "CodeIntegrity", None)
+				if ci:
+					loadCfgInfo["codeIntegrity"] = {
+						"flags": int(getattr(ci, "Flags", 0) or 0),
+						"catalog": int(getattr(ci, "Catalog", 0) or 0),
+						"catalogOffset": int(getattr(ci, "CatalogOffset", 0) or 0),
+						"reserved": int(getattr(ci, "Reserved", 0) or 0),
+					}
+			except Exception:
+				pass
+
+		peInfo.setLoadConfig(loadCfgInfo)
+		return loadCfgInfo
+
+	except Exception as e:
+		print("[LOADCFG] parse error", e)
+		print(traceback.format_exc())
+		peInfo.setLoadConfig(loadCfgInfo)
+		return loadCfgInfo
+
 def _lcGetInt(loadConfig, fieldName):
 	try:
 		return int(getattr(loadConfig, fieldName, 0) or 0)
@@ -1659,7 +1888,7 @@ def _lcGetInt(loadConfig, fieldName):
 		return 0
 
 
-def parseLoadConfigInfo(peObj, peInfo):
+def parseLoadConfigInfoOld(peObj, peInfo):
 	magic = int(peObj.OPTIONAL_HEADER.Magic or 0)
 	ptrSize = 8 if magic == 0x20B else 4
 
@@ -21351,7 +21580,7 @@ def special():
 	print ("start sy")
 	print (len(sBy.bytesType))
 	initDisassemblyByteArrays(peDict[n].data, 0)
-	print (len(sBy.bytesType))
+	print (len(sBy.bytesType)) 
 
 	startEmuPE(peDict[n].data, True,fullPath, PE_path,n,sBy,em)
 
