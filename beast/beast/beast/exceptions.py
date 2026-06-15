@@ -393,7 +393,7 @@ def removableHandle(handle):
 
 
 def continueVCH(uc, em):
-    ret_val = uc.reg_read(UC_X86_REG_EAX) 
+    ret_val = C.c_int32(uc.reg_read(UC_X86_REG_EAX)).value
     info = exceptionStack[-1]
     if ret_val < 0: # FILTER_CONTINUE_EXECUTION
         record = readExceptionRecord(uc, info.p_record, em.arch)
@@ -1240,7 +1240,7 @@ def eh3TryScope(uc, em):
 def eh3FilterReturned(uc, em):
     info =exceptionStack[-1]
     info.in_filter = False
-    filter_result = uc.reg_read(UC_X86_REG_EAX)
+    filter_result = C.c_int32(uc.reg_read(UC_X86_REG_EAX)).value
     level         = info.try_level
     entry         = readScopeEntry(uc, info.scope_ptr, level)
     ret = uc.reg_read(UC_X86_REG_EAX)
@@ -1531,7 +1531,7 @@ def eh4AcceptHandler(uc, em, entry):
 def eh4FilterReturned(uc, em):
     info = exceptionStack[-1] 
     info.in_filter = False
-    filter_result = uc.reg_read(UC_X86_REG_EAX)
+    filter_result = C.c_int32(uc.reg_read(UC_X86_REG_EAX)).value
     level         = info.try_level
     entry         = readScopeEntry(uc, info.scope_ptr, level)
 
