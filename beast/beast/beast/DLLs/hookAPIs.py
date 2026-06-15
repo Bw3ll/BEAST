@@ -19731,8 +19731,6 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
     return arg
 
 
-def loadModulePE(name,mu,em):
-    # print ("loadModulePE")
 def loadModulePE(name: str,mu,em):
     print ("loadModulePE")
     try:
