@@ -2236,13 +2236,12 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         except Exception as e:
             breakpoint()
             print(f"KUSER_SHARED_DATA loading error: {traceback.format_exc()}")
-        exp.initSEH(mu)
         mods = loadDlls(mu, fullPath, PE_path)
+        exp.initSEH(mu)
         mu.mem_write(CODE_ADDR, code)
         mu.mem_write(EXTRA_ADDR, b'\xC3')
         mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 600)
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
-        em.stack_top      = STACK_ADDR
         em.stack_bottom   = STACK_ADDR - 0x10000   
         em.sehop_enforce  = False                  
         exp.installSEHTerminator(mu, em, STACK_ADDR)
@@ -2250,6 +2249,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
 
         # initialize stack
         stackTop = STACK_ADDR - 0x600
+        em.stack_top      = stackTop
         # stackTopEBP = STACK_ADDR
 
         if mode == UC_MODE_32:
@@ -2258,6 +2258,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         elif mode == UC_MODE_64:
             stackTop &= ~0xF
             stackTop -= 0x20    # shadow space
+            em.stack_top      = stackTop
             # stackTopEBP &= ~0xF
             # stackTopEBP -= 0x20    # shadow space
             mu.reg_write(UC_X86_REG_RSP, stackTop)
@@ -2379,7 +2380,9 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                     print(f"[SEH] restarting from 0x{currentStart:x}")
                     continue
                 else:
-                    print(f"[SEH] unhandled exception at 0x{eip:x} - stopping")
+                    outFile.write("[SEH] no UnhandledExceptionFilter registered - stopping")
+                    print("[SEH] no UnhandledExceptionFilter registered - stopping")
+                    uc.emu_stop()
                     break
             else:
                 print("Emulation error: ", e)

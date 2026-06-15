@@ -912,6 +912,7 @@ def popDispatcherMarker(uc, em, info):
 
 
 def dispatchSEH(uc, em):
+    global outFile
     if em.arch != 32:
         print("[SEH] 64-bit not yet implemented")
         return False
@@ -940,6 +941,7 @@ def dispatchSEH(uc, em):
             print(f"[SEHOP] REJECT: {reason}")
             if getattr(em, "sehop_enforce", False):
                 print(f"[SEHOP] enforcement enabled — terminating dispatch")
+                outFile.write(f"[SEHOP] enforcement enabled — terminating dispatch")
                 uc.emu_stop()
                 return False
         if head == SEH_CHAIN_END_32 or head == 0:
@@ -958,6 +960,7 @@ def dispatchSEH(uc, em):
             print(f"[SafeSEH] REJECT @ frame 0x{head:x}: {reason}")
             if getattr(em, "safeseh_enforce", False):
                 print(f"[SafeSEH] enforcement enabled — terminating dispatch")
+                outFile.write(f"[SafeSEH] enforcement enabled — terminating dispatch")
                 uc.emu_stop()
                 return False
         else:
@@ -1001,7 +1004,9 @@ def callSEHHandler(uc, em, handler: int):
 # dispatchUnhandled
 # ============================================================
 def dispatchUnhandled(uc, em) -> bool:
+    global outFile
     if em.unhandled_exception_filter == 0:
+        outFile.write("[SEH] no UnhandledExceptionFilter registered - stopping")
         print("[SEH] no UnhandledExceptionFilter registered - stopping")
         discarded = exceptionStack.pop()
         uc.emu_stop()
@@ -1026,6 +1031,7 @@ def dispatchUnhandled(uc, em) -> bool:
 
 
 def continueSEH(uc, em):
+    global outFile
     if em.arch != 32:
         print("[SEH] 64-bit continueSEH not yet implemented")
         return
@@ -1081,10 +1087,12 @@ def continueSEH(uc, em):
 
             elif ret_val == 0x0:       # EXCEPTION_CONTINUE_SEARCH — nothing handled it
                 print("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
+                outFile.write("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 discarded = exceptionStack.pop()
                 uc.emu_stop()
             else:                      # EXCEPTION_EXECUTE_HANDLER (1) — crash dialog / terminate
                 print(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
+                outFile.write(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 discarded = exceptionStack.pop()
                 uc.emu_stop()
             return
@@ -1132,6 +1140,7 @@ def continueSEH(uc, em):
                 if not allowed:
                     print(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
                     if getattr(em, "safeseh_enforce", False):
+                        outFile.write(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
                         uc.emu_stop()
                         return
                 if isExceptHandler4(uc, next_reg.Handler, frame=next_frame,em=em):
@@ -1576,6 +1585,7 @@ def eh4EmitContinue(uc):
 
 def hook_interrupt(uc, intnum, user_data):
     """UC_HOOK_INTR callback - handles INT3, INT2D, single step."""
+    global outFile
     em = user_data
     eip = uc.reg_read(UC_X86_REG_EIP)
     print(f"[SEH] hook_interrupt: intnum=0x{intnum:x}  EIP=0x{eip:x}")
@@ -1605,6 +1615,7 @@ def hook_interrupt(uc, intnum, user_data):
     elif intnum == 0x29:
         ecx = uc.reg_read(UC_X86_REG_ECX)
         print(f"[FASTFAIL] code=0x{ecx:x} at EIP=0x{eip:x} — terminating")
+        outFile.write(f"[FASTFAIL] code=0x{ecx:x} at EIP=0x{eip:x} — terminating")
         uc.emu_stop()
         return
 
