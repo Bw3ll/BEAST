@@ -96,6 +96,7 @@ class HandleType(Enum):
     StdError = auto()
     VectoredExceptionHandler = auto()
     VectoredContinueHandler = auto()
+    HDEVINFO = auto()
 
 
 # Process-wide standard handle table (created on first use)

@@ -4255,6 +4255,107 @@ class GUID(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
+    @classmethod
+    def define(cls, Data1, Data2, Data3, *args, **kw):
+        return cls(Data1, Data2, Data3, (UCHAR * 8)(*args), **kw)
+
+    def __int__(self):
+        value = self.Data1
+        value <<= 16
+        value |= self.Data2
+        value <<= 16
+        value |= self.Data3
+        for byte in self.Data4:
+            value <<= 8
+            value |= byte
+        # value <<= 64
+        # value |= self.Data4
+        return value
+    
+    def __eq__(self, value):
+        if value is None:
+            return False
+        return int(self).__eq__(int(value))
+
+    def __hash__(self):
+        return int(self).__hash__()
+
+    def to_ansi(self) -> str:
+        """Return ANSI string representation with curly braces: {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}"""
+        # Data4 is 8 bytes: first two bytes -> fourth group (4 hex), remaining 6 bytes -> fifth group (12 hex)
+        d1 = f"{int(self.Data1):08X}"
+        d2 = f"{int(self.Data2):04X}"
+        d3 = f"{int(self.Data3):04X}"
+        d4_0 = f"{int(self.Data4[0]):02X}{int(self.Data4[1]):02X}"
+        d4_1 = ''.join(f"{int(b):02X}" for b in self.Data4[2:])
+        return "{" + f"{d1}-{d2}-{d3}-{d4_0}-{d4_1}" + "}"
+
+    @classmethod
+    def from_ansi(cls, s: str):
+        """Parse ANSI GUID string (with or without braces) and return GUID instance."""
+        if not isinstance(s, str):
+            raise TypeError("GUID string must be str")
+        s = s.strip()
+        if s.startswith('{') and s.endswith('}'):
+            s = s[1:-1]
+        parts = s.split('-')
+        if len(parts) != 5:
+            raise ValueError("Invalid GUID format")
+        p1, p2, p3, p4, p5 = parts
+        if not (len(p1) == 8 and len(p2) == 4 and len(p3) == 4 and len(p4) == 4 and len(p5) == 12):
+            raise ValueError("Invalid GUID parts lengths")
+        Data1 = int(p1, 16)
+        Data2 = int(p2, 16)
+        Data3 = int(p3, 16)
+        # p4 -> two bytes
+        b4 = [int(p4[i:i+2], 16) for i in (0, 2)]
+        # p5 -> six bytes
+        b5 = [int(p5[i:i+2], 16) for i in range(0, 12, 2)]
+        data4_bytes = b4 + b5
+        return cls(Data1, Data2, Data3, (UCHAR * 8)(*data4_bytes))
+    
+class DEVPROPKEY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    fmtid: GUID
+    pid: ULONG
+
+    @classmethod
+    def define(cls, Data1, Data2, Data3, *args, **kw):
+        return cls(GUID(Data1, Data2, Data3, (UCHAR * 8)(*args[:8])), args[-1], **kw)
+
+    def __int__(self):
+        value = int(self.fmtid)
+        value <<= 32
+        value |= self.pid
+        return value
+    
+    def __eq__(self, value):
+        return int(self).__eq__(int(value))
+
+    def __hash__(self):
+        return int(self).__hash__()
+
+
+class SP_DEVINFO_DATA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["DWORD", "GUID", "DWORD", "ULONG_PTR"]
+        lookUps = {}
+
+        cbSize: DWORD
+        ClassGuid: GUID
+        DevInst: DWORD
+        Reserved: ULONG_PTR_32BIT
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["DWORD", "GUID", "DWORD", "ULONG_PTR"]
+        lookUps = {}
+
+        cbSize: DWORD
+        ClassGuid: GUID
+        DevInst: DWORD
+        Reserved: ULONG_PTR_64BIT
+
+
+    
 
 # Struct SECURITY_ATTRIBUTES
 # Alias Names: _SECURITY_ATTRIBUTES
