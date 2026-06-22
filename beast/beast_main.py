@@ -1508,8 +1508,7 @@ def Extraction2():
 				sec_dict["hash_md5"] = None
 
 			# register into PEInfo
-			peDict[n].add_section(sec_dict)
-			#peDict[n].extract_cookie_from_load_config()
+			peDict[n].addSection(sec_dict)
 
 		# Backwards-compatible: pick a 'primary' code section
 		# Prefer .text/.code, else first section

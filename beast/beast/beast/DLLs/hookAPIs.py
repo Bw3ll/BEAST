@@ -55,7 +55,7 @@ printOut = PrintingOutput()
 conr = Configuration()
 
 FakeProcess = 0xbadd0000
-
+RtlHeapAllocSizes = {}
 
 
 class CustomWinAPIs():
@@ -1605,7 +1605,7 @@ class CustomWinAPIs():
             from beast.beast.exceptions import rtlUnwindChain
             rtlUnwindChain(uc, em, target_frame, p_exc_record, return_value, esp,target_ip)
             em.api_control_transferred = True
-            return logged_calls, None
+            return logged_calls, 0
 
         except Exception as e:
             print(f"RtlUnwind EXCEPTION: {e}")
@@ -1651,7 +1651,7 @@ class CustomWinAPIs():
         if handled:
             em.api_control_transferred = True
             
-        return logged_calls, None
+        return logged_calls, 0
 
 
 
@@ -1700,7 +1700,7 @@ class CustomWinAPIs():
             if handled:
                 em.api_control_transferred = True
                 
-            return logged_calls, None
+            return logged_calls, 0
         except Exception as e:
             print(e)
             print(traceback.format_exc())
@@ -1747,7 +1747,7 @@ class CustomWinAPIs():
                 "RtlRestoreContext", hex(callAddr), "void",
                 "void", pVals, pTypes, pNames, False
             )
-            return logged_calls, None
+            return logged_calls, 0
         except Exception as e:
             print(e)
             print(traceback.format_exc())
@@ -1768,7 +1768,7 @@ class CustomWinAPIs():
             "NtContinue", hex(callAddr), "0x0",
             "NTSTATUS", pVals, pTypes, pNames, False
         )
-        return logged_calls, None
+        return logged_calls, 0
 
 
     def NtRaiseException(self, uc, eip, esp, export_dict, callAddr, em):
@@ -1850,7 +1850,7 @@ class CustomWinAPIs():
 
             if handled:
                 em.api_control_transferred = True
-            return logged_calls, None
+            return logged_calls, 0
         except Exception as e:
             print(e)
             print(traceback.format_exc())
@@ -1882,7 +1882,7 @@ class CustomWinAPIs():
         )
         if handled:
             em.api_control_transferred = True
-        return logged_calls, None
+        return logged_calls, 0
 
     def RtlAddVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
@@ -2168,7 +2168,71 @@ class CustomWinAPIs():
             print(f"RtlQueryProcessHeapInformation EXCEPTION: {e}")
             print(traceback.format_exc())
 
+    def RtlEnterCriticalSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PRTL_CRITICAL_SECTION']
+        pNames = ['CriticalSection']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        retVal = 0
+        retValStr = 'STATUS_SUCCESS'
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlEnterCriticalSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlLeaveCriticalSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PRTL_CRITICAL_SECTION']
+        pNames = ['CriticalSection']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        retVal = 0
+        retValStr = 'STATUS_SUCCESS'
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlLeaveCriticalSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlDeleteCriticalSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PRTL_CRITICAL_SECTION']
+        pNames = ['CriticalSection']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        retVal = 0
+        retValStr = 'STATUS_SUCCESS'
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlDeleteCriticalSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlInitializeSListHead(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PSLIST_HEADER']
+        pNames = ['ListHead']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        head = int(pVals[0] or 0)
+        hdrSize = 16 if em.arch == 64 else 8
+
+        if head != 0:
+            try:
+                uc.mem_write(head, b"\x00" * hdrSize)
+            except Exception as e:
+                print("RtlInitializeSListHead write failed:", e)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        retVal = 0
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlInitializeSListHead", hex(callAddr), 'VOID', 'VOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'OBJECT_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
@@ -4249,7 +4313,7 @@ class CustomWinAPIs():
             retVal = base
             retValStr=hex(base)
             regWriteEax(uc,em,retVal)     
-            #print ("GetEnvironmentStringsW", hex(base))
+            # print ("GetEnvironmentStringsW", hex(base))
             ### future - list structs
             logged_calls= ("GetEnvironmentStringsW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -4464,25 +4528,117 @@ class CustomWinAPIs():
         logged_calls= ("ExpandEnvironemtnStringsA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def RtlAllocateHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PVOID', 'ULONG', 'SIZE_T']
+        pNames = ['HeapHandle', 'Flags', 'Size']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        flagsReverseLookUp = {
+            0x00000008: 'HEAP_ZERO_MEMORY',
+            0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
+            0x00000001: 'HEAP_NO_SERIALIZE'
+        }
+
+        pVals[2] = ((pVals[2] // 4096) + 1) * 4096
+
+        try:
+            heap = HeapsDict[pVals[0]]
+        except:
+            heap = Heap(uc, pVals[0], pVals[2])
+
+        allocation = heap.createAllocation(uc, pVals[2])
+
+        pVals[1] = getLookUpVal(pVals[1], flagsReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+        retVal = allocation.address
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlAllocateHeap", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlFreeHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PVOID', 'ULONG', 'PVOID']
+        pNames = ['HeapHandle', 'Flags', 'BaseAddress']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        flagsReverseLookUp = {
+            0x00000008: 'HEAP_ZERO_MEMORY',
+            0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
+            0x00000001: 'HEAP_NO_SERIALIZE'
+        }
+
+        try:
+            heap = HeapsDict[pVals[0]]
+            heap.free(uc, pVals[2])
+        except:
+            pass
+
+        pVals[1] = getLookUpVal(pVals[1], flagsReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+        retVal = 1
+        retValStr = 'TRUE'
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlFreeHeap", hex(callAddr), retValStr, 'BOOLEAN', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlReAllocateHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PVOID', 'ULONG', 'PVOID', 'SIZE_T']
+        pNames = ['HeapHandle', 'Flags', 'BaseAddress', 'Size']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        flagsReverseLookUp = {
+            0x00000010: 'HEAP_REALLOC_IN_PLACE_ONLY',
+            0x00000008: 'HEAP_ZERO_MEMORY',
+            0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
+            0x00000001: 'HEAP_NO_SERIALIZE'
+        }
+
+        pVals[3] = ((pVals[3] // 4096) + 1) * 4096
+
+        if pVals[0] in HeapsDict:
+            heap = HeapsDict[pVals[0]]
+
+            if pVals[2] == 0:
+                allocation = heap.createAllocation(uc, pVals[3])
+            else:
+                allocation = heap.reAlloc(uc, pVals[2], pVals[3])
+        else:
+            heap = Heap(uc, pVals[0], pVals[3])
+            allocation = heap.createAllocation(uc, pVals[3])
+
+        pVals[1] = getLookUpVal(pVals[1], flagsReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+        retVal = allocation.address
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("RtlReAllocateHeap", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    
     def HeapCreate(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # HANDLE HeapCreate([in] DWORD  flOptions,[in] SIZE_T dwInitialSize,[in] SIZE_T dwMaximumSize);
         pTypes = ['DWORD', 'SIZE_T', 'SIZE_T']
         pNames = ['flOptions', 'dwInitialSize', 'dwMaximumSize']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        flOptionsReverseLookUp = {0x00040000: 'HEAP_CREATE_ENABLE_EXECUTE', 0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
-                                  0x00000001: 'HEAP_NO_SERIALIZE'}
+        flOptionsReverseLookUp = {0x00040000: 'HEAP_CREATE_ENABLE_EXECUTE', 0x00000004: 'HEAP_GENERATE_EXCEPTIONS', 0x00000001: 'HEAP_NO_SERIALIZE'}
 
-        heap = Heap(uc, 0, pVals[2])
+        heapSize = max(int(pVals[1] or 0), int(pVals[2] or 0), 0x1000)
+        heap = Heap(uc, 0, heapSize)
 
         pVals[0] = getLookUpVal(pVals[0], flOptionsReverseLookUp)
-
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-        
+
         retVal = heap.handle
         retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+        regWriteEax(uc, em, retVal)
 
-        logged_calls = ("HeapCreate", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+        logged_calls = ("HeapCreate", hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def HeapAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -12090,7 +12246,7 @@ class CustomWinAPIs():
             retValStr = hex(cmdW)
 
             logged_calls = ("GetCommandLineW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-            #print("GetCommandLineW  ",retValStr,"\n\n\n\n\n", cmd_text)
+            # print("GetCommandLineW  ",retValStr,"\n\n\n\n\n", cmd_text)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print(e,traceback.format_exc())
@@ -13394,10 +13550,13 @@ class CustomWinAPIs():
             pNames = ['lpModuleName']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+            isCurrentProc=False
+            if pVals[0]==0:
+                isCurrentProc=True
             # Expand Possibly Make Function Similary to Load Library Research First
-
-            name = read_string(uc, pVals[0])
-            if name =="[NULL]":
+            else:
+                name = read_string(uc, pVals[0])
+            if isCurrentProc:
                 name=maps.peName
             retVal = resolveModuleHandleFromMaps(uc, em, name)
             if retVal==0xbad:
@@ -13420,45 +13579,60 @@ class CustomWinAPIs():
             # input()
 
     def GetModuleHandleW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # print ("GetModuleHandleW")
-        # input()
-        # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
-        pTypes = ['LPCWSTR']
-        pNames = ['lpModuleName']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        # print ("GetModuleHandleW", pVals[0])
-        # Expand Possibly Make Function Similary to Load Library Research First
-        name = read_unicode(uc, pVals[0])
-        # print ("GetModuleHandleW", name, hex(pVals[0]))
-        # input()
-        if name =="[NULL]":
-            name=maps.peName
-        retVal = resolveModuleHandleFromMaps(uc, em, name)
-        if retVal==0xbad:
-            succeed=loadModulePE(name,uc,em)
-            if succeed:
-                retVal = resolveModuleHandleFromMaps(uc, em, name)
+        try:
+            # print ("GetModuleHandleW")
+            # input()
+            # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
+            pTypes = ['LPCWSTR']
+            pNames = ['lpModuleName']
+            isCurrentProc=False
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            # print ("pVals[0]", pVals[0])
+            if pVals[0]==0:
+                isCurrentProc=True
             else:
-                retVal=0
-                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
+                # print ("GetModuleHandleW", pVals[0])
+                # Expand Possibly Make Function Similary to Load Library Research First
+                name = read_unicode(uc, pVals[0])
+            
+            if isCurrentProc:
+                name=maps.peName
+            retVal = resolveModuleHandleFromMaps(uc, em, name)
+            if retVal==0xbad:
+                succeed=loadModulePE(name,uc,em)
+                if succeed:
+                    retVal = resolveModuleHandleFromMaps(uc, em, name)
+                else:
+                    retVal=0
+                    emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ("GetModuleHandleW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+            # print ("GetModuleHandleW", name, hex(retVal))
+            # input()
+            logged_calls = ("GetModuleHandleW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e, traceback.format_exc())
 
     def GetModuleHandleExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
         pTypes = ['DWORD', 'LPCWSTR', 'HMODULE' ]
         pNames = ['dwFlags','lpModuleName','phModule']
+
+        isCurrentProc=False
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        # print ("pVals", pVals)
-        name = read_unicode(uc, pVals[1])
-        # print ("name",name)
-        if name =="[NULL]":
+        # print ("pVals[1]", pVals[1])
+        if pVals[1]==0:
+            isCurrentProc=True
+        else:
+            name = read_unicode(uc, pVals[1])
+        
+        if isCurrentProc:
             name=maps.peName
+
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         if retVal==0xbad:
             succeed=loadModulePE(name,uc,em)
@@ -13485,9 +13659,16 @@ class CustomWinAPIs():
         # GetModuleHandleW': (1, ['LPCWSTR'], ['lpModuleName'], 'HMODULE'),
         pTypes = ['DWORD', 'LPCWSTR', 'HMODULE' ]
         pNames = ['dwFlags','lpModuleName','phModule']
+        isCurrentProc=False
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        # print ("pVals", pVals)
-        name = read_string(uc, pVals[1])
+        # print ("pVals[1]", pVals[1])
+        if pVals[1]==0:
+            isCurrentProc=True
+        else:
+            name = read_string(uc, pVals[1])
+        if isCurrentProc:
+            name=maps.peName
+        
         # print ("name",name)
         retVal = resolveModuleHandleFromMaps(uc, em, name)
         # print ("GetModuleHandleW retVal", hex(retVal))
@@ -13560,7 +13741,7 @@ class CustomWinAPIs():
 
             logged_calls = ("UnhandledExceptionFilter", hex(callAddr),
                             "<tail call>", "LONG", pVals, pTypes, pNames, False)
-            return logged_calls, None
+            return logged_calls, 0
 
         # No filter registered → return EXCEPTION_EXECUTE_HANDLER (1).
         regWriteEax(uc, em, 1)
@@ -13824,15 +14005,53 @@ class CustomWinAPIs():
         pTypes = ['DWORD']
         pNames = ['dwTlsIndex']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        index = pVals[0]
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)  ## The return value can be of 4 differnt things, what do i do in this situation?
-
+        from ..modules import TlsFreeHelper
+        retVal = TlsFreeHelper(index)
+        retValStr = "True" if retVal else "False"
+        regWriteEax(uc,em,retVal)  
         logged_calls = ("TlsFree", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def TlsAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pVals = []
+        pNames = []
+        from ..modules import TlsAllocHelper
+        retVal = TlsAllocHelper()
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)
+        logged_calls = ("TlsAlloc", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def TlsGetValue(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['DWORD']
+        pNames = ['dwTlsIndex']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        index = pVals[0]
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        from ..modules import TlsGetValueHelper
+        retVal = TlsGetValueHelper(uc, em.arch, index)
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)  
+        logged_calls = ("TlsGetValue", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def TlsSetValue(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['DWORD', 'LPVOID']
+        pNames = ['dwTlsIndex', 'lpTlsValue']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        index = pVals[0]
+        value = pVals[1]
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        from ..modules import TlsSetValueHelper
+        retVal = TlsSetValueHelper(uc, em.arch, index, value)
+        retValStr = "True" if retVal else "False"
+        regWriteEax(uc,em,retVal)
+        logged_calls = ("TlsSetValue", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     def FlsAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # print ("\n\n\n\nflsAlloc\n\n")

@@ -706,7 +706,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         push(uc, em.arch, ret)
     eip = uc.reg_read(UC_X86_REG_EIP)
     esp = uc.reg_read(UC_X86_REG_ESP)
-    # print (st.liveExportDict)
+  
+
     try:
 
         funcAddress = int(funcAddress, 16) if isinstance(funcAddress, str) and funcAddress.startswith("0x") else int(funcAddress)
@@ -747,10 +748,6 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         funcInfo, cleanBytes = getattr(WinAPI, funcName)(uc, eip, esp, st.liveExportDict, addr, em)
         if getattr(em, "api_control_transferred", False):
             em.api_control_transferred = False
-            # Leave EIP/ESP/EAX exactly as dispatch_seh / EH4 setup wrote them.
-            # Do not call stackCleanup.
-            # Do not write EAX.
-            # Do not jump to EXTRA_ADDR.
             return ret
         logCall(funcName, funcInfo)
         # print ("funcName", funcName)
@@ -830,12 +827,84 @@ def check_guard_pages(uc, address, size, user_data) -> bool:
         return False
 
 
+def diagSnapshot(uc, trigger_addr, n_prev=32, n_next=32, n_stack=16):
+    """
+    Print disassembly: n_prev instructions before trigger_addr,
+    n_next instructions starting at trigger_addr,
+    plus the top n_stack dwords of the stack.
+
+    Assumes Capstone is available via the module-level `cs` (Intel x86 mode).
+    For 64-bit, swap to UC_X86_REG_RSP/RIP and Capstone CS_MODE_64.
+    """
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+    from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_EIP
+
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+
+    # --- Disasm BEFORE the trigger ---
+    # x86 has variable-length instructions, so we can't seek backward
+    # exactly. Trick: start ~5*n_prev bytes earlier, disasm forward, keep
+    # the last n_prev that end at or before trigger_addr.
+    backscan_bytes = max(64, n_prev * 8)
+    start = max(0, trigger_addr - backscan_bytes)
+    try:
+        buf = bytes(uc.mem_read(start, backscan_bytes))
+    except Exception as e:
+        print(f"[diag] could not read pre-bytes @ 0x{start:x}: {e}")
+        buf = b''
+    insns_before = [i for i in md.disasm(buf, start) if i.address < trigger_addr]
+    insns_before = insns_before[-n_prev:]
+
+    # --- Disasm AT and AFTER the trigger ---
+    forward_bytes = max(64, n_next * 8)
+    try:
+        buf2 = bytes(uc.mem_read(trigger_addr, forward_bytes))
+    except Exception as e:
+        print(f"[diag] could not read post-bytes @ 0x{trigger_addr:x}: {e}")
+        buf2 = b''
+    insns_after = list(md.disasm(buf2, trigger_addr))[:n_next]
+
+    # --- Stack snapshot ---
+    esp = uc.reg_read(UC_X86_REG_ESP)
+    eip = uc.reg_read(UC_X86_REG_EIP)
+    stack_dwords = []
+    for i in range(n_stack):
+        try:
+            data = bytes(uc.mem_read(esp + i*4, 4))
+            stack_dwords.append((esp + i*4, int.from_bytes(data, 'little')))
+        except Exception as e:
+            stack_dwords.append((esp + i*4, None))
+
+    # --- Print ---
+    print(f"\n{'='*72}")
+    print(f"[diag snapshot]  trigger=0x{trigger_addr:x}  EIP=0x{eip:x}  ESP=0x{esp:x}")
+    print(f"{'='*72}")
+
+    print(f"--- {len(insns_before)} instruction(s) before 0x{trigger_addr:x} ---")
+    for i in insns_before:
+        print(f"  0x{i.address:08x}: {i.mnemonic:<6} {i.op_str}")
+
+    print(f"--- {len(insns_after)} instruction(s) from 0x{trigger_addr:x} ---")
+    for i in insns_after:
+        marker = " <-- HERE" if i.address == trigger_addr else ""
+        print(f"  0x{i.address:08x}: {i.mnemonic:<6} {i.op_str}{marker}")
+
+    print(f"--- stack (top {n_stack} dwords at ESP=0x{esp:x}) ---")
+    for addr, val in stack_dwords:
+        if val is None:
+            print(f"  0x{addr:08x}: <unreadable>")
+        else:
+            print(f"  0x{addr:08x}: 0x{val:08x}")
+    print(f"{'='*72}\n")
+
 def hook_mem_access(uc, access, address, size, value, user_data):
     # print ("hook mem access!!!!!!!!!!!!!")
     if access == UC_MEM_WRITE:
         # print(">>> Memory is being WRITE at 0x%x, data size = %u, data value = 0x%x" \
         #         %(address, size, value))
         # if address > 0x12000000 and address <0x12990070:
+        # if address == 0x00000000:
+        #     diagSnapshot(uc, address)
         if 1==1:
 
             if address in bAddWrite:
@@ -946,9 +1015,14 @@ def hook_code(uc, address, size, user_data):
          stopProcess=True
          print ("special end", hex(address))
 
+
     debug=True
     debug=False
-    
+    exceptions = exp.exceptionStack
+    # if exceptions:
+    #     info = exceptions[-1]
+    #     if info.in_filter:
+    #         print(f"[FILTER] EIP=0x{address:x}  bytes={bytes(uc.mem_read(address, 8)).hex()}")
     if exp.cached_security_cookie is None and exp.eh4cookieaddr is not None:
         #print("cached cookie: ", exp.cached_security_cookie)
         #print("addr:", exp.eh4cookieaddr)
@@ -974,6 +1048,10 @@ def hook_code(uc, address, size, user_data):
         exp.continueVEH(uc, em)
         return
     elif address == exp.VCH_RETURN_ADDR:
+        resetStackCleanup()
+        exp.continueVCH(uc, em)
+        return
+    elif address == exp.SEHOP_SENTINEL_DEFAULT:
         resetStackCleanup()
         exp.continueVCH(uc, em)
         return
@@ -1386,6 +1464,7 @@ def hook_code(uc, address, size, user_data):
             cleanStackFlag = False
 
         extraAddrDoCleanup = False
+
 
 CPUID_SIZE = 2 # CPUID is 2 bytes long
 CPU_HYPERVISOR = (1 << 31)
@@ -2000,6 +2079,9 @@ def test_i386(mode, code):
                 exstack[-1].prev_pc = 0
                 eip = mu.reg_read(UC_X86_REG_EIP)
                 readable = bytes(mu.mem_read(eip, 8))
+                if exstack[-1].redirect_eip != 0:
+                    currentStart = exstack[-1].redirect_eip
+                    exstack[-1].redirect_eip = 0
                 print(readable)
                 mu.emu_start(currentStart, CODE_ADDR + len(code))
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
@@ -2044,6 +2126,72 @@ def test_i386(mode, code):
     findArtifacts()
     return mu
 ourAutomaticEnd=0
+def buildSafeSehHandlerSet(peInfo, mu):
+    if not peInfo or not peInfo.loadConfig or not peInfo.loadConfig.get("present"):
+        return set()
+
+    tblVa = int(peInfo.loadConfig.get("fields", {}).get("SEHandlerTable", 0) or 0)
+    cnt = int(peInfo.loadConfig.get("fields", {}).get("SEHandlerCount", 0) or 0)
+    if tblVa == 0 or cnt == 0:
+        return set()
+
+    emuTblVa = imageVaToEmuVa(peInfo, tblVa)
+    if emuTblVa == 0:
+        return set()
+
+    handlers = set()
+
+    for i in range(cnt):
+        try:
+            rva = unpack("<I", mu.mem_read(emuTblVa + i * 4, 4))[0]
+            if rva:
+                handlers.add(int(peInfo.emBase) + int(rva))
+        except Exception:
+            break
+
+    return handlers
+
+def dumpSafeSehHandlers(peInfo, mu, limit=None):
+    handlers = sorted(buildSafeSehHandlerSet(peInfo, mu))
+
+    print(f"\n[SAFESEH] {peInfo.peName}")
+    print(f"\tcount: {len(handlers)}")
+
+    shown = 0
+    for va in handlers:
+        print(f"\t0x{int(va):08X}")
+        shown += 1
+        if limit and shown >= limit:
+            break
+# safeSet = buildSafeSehHandlerSet(peInfo, mu)
+# if handlerVa not in safeSet:
+#     # reject / fail  etc
+
+
+def applyLoadConfigPolicies(peInfo, em):
+    if not peInfo or not peInfo.loadConfig or not peInfo.loadConfig.get("present"):
+        return
+
+    cfg = peInfo.loadConfig
+
+    if cfg.get("globalFlagsSet") is not None:
+        em.globalFlags = int(getattr(em, "globalFlags", 0) or 0) | int(cfg["globalFlagsSet"])
+
+    if cfg.get("globalFlagsClear") is not None:
+        em.globalFlags = int(getattr(em, "globalFlags", 0) or 0) & ~int(cfg["globalFlagsClear"])
+
+    if cfg.get("processHeapFlags") is not None:
+        em.processHeapFlags = int(cfg["processHeapFlags"])
+
+    if cfg.get("dependentLoadFlags") is not None:
+        em.dependentLoadFlags = int(cfg["dependentLoadFlags"])
+
+    if not getattr(peInfo, "isDLL", False) and cfg.get("processAffinityMask") is not None:
+        em.processAffinityMask = int(cfg["processAffinityMask"])
+
+    if cfg.get("criticalSectionDefaultTimeout") is not None:
+        em.criticalSectionDefaultTimeout = int(cfg["criticalSectionDefaultTimeout"])
+
 def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
 
@@ -2092,6 +2240,13 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         mods = loadDlls(mu, fullPath, PE_path)
         mu.mem_write(CODE_ADDR, code)
         mu.mem_write(EXTRA_ADDR, b'\xC3')
+        mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 600)
+        mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
+        em.stack_top      = STACK_ADDR
+        em.stack_bottom   = STACK_ADDR - 0x10000   
+        em.sehop_enforce  = False                  
+        exp.installSEHTerminator(mu, em, STACK_ADDR)
+        addImgsToEmulation(peDict, mu)
 
         # initialize stack
         stackTop = STACK_ADDR - 0x600
@@ -2149,12 +2304,23 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
 
     initCount = initializeMainLoadConfigSlots(mu, peDict["main"], maps,em)
     print("[LOADCFG INIT]", peDict["main"].peName, "initialized slots:", initCount)
-    print (peDict["main"].runtimePointers)
+    # print (peDict["main"].runtimePointers)
     count = buildRuntimePointerTargets(mu, peDict["main"], maps, em)
-    print("[RUNTIME TARGETS] total initialized:", count)
-    verifyRuntimePointerTargets(mu, peDict["main"], em)
-    dumpRuntimePointerSlots(mu, peDict["main"], 20)
-    
+    # print("[RUNTIME TARGETS] total initialized:", count)
+    # verifyRuntimePointerTargets(mu, peDict["main"], em)
+    # dumpRuntimePointerSlots(mu, peDict["main"], 20)
+
+    maps.buildMainImageHash()
+    # text = disasmToText(mu, 0x401662, num_bytes=0x40, em=em)
+    # print(text)
+    # text = disasmToText(mu, 0x401662, end_va=0x4016ca,  em=em)
+    # print(text)
+  
+
+    # testingInfo(mu)
+
+    # text = disasmToText(mu, 0x401662, end_va=0x4016ca, is64=False)
+    # print(text)
     if mode == UC_MODE_32:
         disasmInteractive(mu, ourEntryPoint, False,30,100)
     elif mode == UC_MODE_64:
@@ -2173,6 +2339,9 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                 eip = mu.reg_read(UC_X86_REG_EIP)
                 readable = bytes(mu.mem_read(eip, 8))
                 print(readable)
+                if exstack[-1].redirect_eip != 0:
+                    currentStart = exstack[-1].redirect_eip
+                    exstack[-1].redirect_eip = 0
                 mu.emu_start(currentStart, CODE_ADDR + len(code))
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
                 continue
@@ -3236,7 +3405,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     print (totalUd2Bytes)
     print (totalTrapBytes)
 
-    main.showSections()
+    # main.showSections()
     # totalPaddingZeros, zeroRanges = countZeroBytesInRuns2(data, imageBase,minRunLen=2)
 
     # totalInt3Bytes, int3Ranges = countInt3BytesInRuns(data, imageBase+VirtualAdd, 2)
@@ -3256,7 +3425,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
 
     name="api-ms-win-core-synch-l1-2-0"
 
-
+    applyLoadConfigPolicies(peDict["main"], em)
     ourEntryPoint=findEmuStart(genPeInfo, peDict)
     if em.arch == 32:
         mu = test_i386PE(UC_MODE_32, data,fullPath, PE_path,ourEntryPoint,em)
