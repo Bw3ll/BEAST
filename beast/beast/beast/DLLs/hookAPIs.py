@@ -695,7 +695,7 @@ class CustomWinAPIs():
     ##########AW in progress ##############################################
 
 
-    #Possibly worth supporting in the future 
+    #Some worth supporting in the future 
     # #KiUserExceptionDispatcher (entry point from kernel)
     # KiUserApcDispatcher, KiUserCallbackDispatcher (related dispatch entry points the kernel also uses)
     # RtlDispatchException
@@ -706,6 +706,52 @@ class CustomWinAPIs():
     # RtlpExecuteHandlerForException, RtlpExecuteHandlerForUnwind 
     # RtlEncodePointer, RtlDecodePointer (and the process cookie at PEB->ProcessCookie)
     # RtlGuardCheckLongJumpTarget and the CFG bitmap for modeling Windows 10+ binaries that use guarded longjmp inside __except
+
+
+
+    def RtlUnwindEx(self, uc, eip, esp, export_dict, callAddr, em):
+        try: 
+            # x64 fastcall: args 1-4 in registers, args 5-6 on stack
+            # VOID RtlUnwindEx(
+            #   PVOID               TargetFrame,       // RCX
+            #   PVOID               TargetIp,          // RDX
+            #   PEXCEPTION_RECORD   ExceptionRecord,   // R8
+            #   PVOID               ReturnValue,       // R9
+            #   PCONTEXT            OriginalContext,   // [RSP+0x28]
+            #   PUNWIND_HISTORY_TABLE HistoryTable     // [RSP+0x30]  (may be NULL)
+            # );
+            target_frame  = uc.reg_read(UC_X86_REG_RCX)
+            target_ip     = uc.reg_read(UC_X86_REG_RDX)
+            p_exc_record  = uc.reg_read(UC_X86_REG_R8)
+            return_value  = uc.reg_read(UC_X86_REG_R9)
+            rsp           = uc.reg_read(UC_X86_REG_RSP)
+ 
+            print(f"[RtlUnwindEx] target_frame=0x{target_frame:016X}  "
+                  f"target_ip=0x{target_ip:016X}  "
+                  f"p_exc_record=0x{p_exc_record:016X}  "
+                  f"return_value=0x{return_value:016X}")
+ 
+            pTypes = ['PVOID', 'PVOID', 'PEXCEPTION_RECORD', 'PVOID',
+                      'PCONTEXT', 'PUNWIND_HISTORY_TABLE']
+            pNames = ['TargetFrame', 'TargetIp', 'ExceptionRecord',
+                      'ReturnValue', 'OriginalContext', 'HistoryTable']
+            pVals  = [target_frame, target_ip, p_exc_record,
+                      return_value, 0, 0]
+ 
+            from beast.beast.exceptions import rtlUnwindChain
+            rtlUnwindChain(uc, em, target_frame, p_exc_record,
+                           return_value, rsp, target_ip)
+            em.api_control_transferred = True
+ 
+            logged_calls = (
+                "RtlUnwindEx", hex(callAddr), hex(target_frame),
+                "void", pVals, pTypes, pNames, False
+            )
+            return logged_calls, 0
+ 
+        except Exception as e:
+            print(f"RtlUnwindEx EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def RtlUnwind(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:

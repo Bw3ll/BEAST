@@ -808,23 +808,18 @@ bReadListTuple=[]
 bWriteListTuple=[]
 
 def check_guard_pages(uc, address, size, user_data) -> bool:
-    """Returns False if the page is guarded, causing an exception"""
-
     page_info = maps.perms.getInfo(address)
-
     if not page_info:
         return True
-
     perms = page_info["perm_bits"]
-
-    #print(f"Address: 0x{address:X}\tPerms: {maps.perms._permBitsToText(perms)}")
-    #input()
-
-    if (perms & PERM_G) != 0: # Has PAGE_GUARD protection
-        page_info["perm_bits"] = perms & ~PERM_G # Unset the protection
-        raise exp.WindowsException(exp.STATUS_GUARD_PAGE_VIOLATION)
-        # TODO: SET ERROR CODE
-        return False
+    if (perms & PERM_G) != 0:
+        page_info["perm_bits"] = perms & ~PERM_G
+        raise exp.WindowsException(
+            exp.STATUS_GUARD_PAGE_VIOLATION,
+            address=address,
+            info=[0, address]   # ExceptionInformation[0]=0 (read), [1]=fault VA
+        )
+    return True
 
 
 def diagSnapshot(uc, trigger_addr, n_prev=32, n_next=32, n_stack=16):
@@ -1035,7 +1030,7 @@ def hook_code(uc, address, size, user_data):
                 print("[SEH] Failed to read security cookie:", e)
     
 
-    if address == exp.SEH_RETURN_ADDR:
+    if address == exp.SEH_RETURN_ADDR or address == exp.SEH_RETURN_ADDR_64:
         resetStackCleanup()
         exp.continueSEH(uc, em)
         return
@@ -2192,6 +2187,22 @@ def applyLoadConfigPolicies(peInfo, em):
     if cfg.get("criticalSectionDefaultTimeout") is not None:
         em.criticalSectionDefaultTimeout = int(cfg["criticalSectionDefaultTimeout"])
 
+def debugCheckMapping(mu, va, peDict):
+    try:
+        b = bytes(mu.mem_read(va, 1))
+        print(f"0x{va:X} = {b.hex()}")
+    except Exception as e:
+        print(f"0x{va:X} unmapped: {e}")
+
+    for mod_name, info in peDict.items():
+        if 'exception' not in mod_name.lower():
+            continue
+        for s in info.sections:
+            sec_va = s.get('va', 0)
+            vsize  = s.get('vsize', 0)
+            raw_sz = s.get('raw_size', 0)
+            print(f"  {s.get('name','?'):12s} va=0x{sec_va:x}  end=0x{sec_va+vsize:x}  raw={raw_sz:#x}")
+
 def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
 
@@ -2337,12 +2348,17 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
             if exstack and exstack[-1].prev_pc != 0:
                 currentStart = exstack[-1].prev_pc
                 exstack[-1].prev_pc = 0
-                eip = mu.reg_read(UC_X86_REG_EIP)
-                readable = bytes(mu.mem_read(eip, 8))
+                if mode == UC_MODE_32:
+                    eip = mu.reg_read(UC_X86_REG_EIP)
+                    readable = bytes(mu.mem_read(eip, 8))
+                else:
+                    rip = mu.reg_read(UC_X86_REG_RIP)
+                    readable = bytes(mu.mem_read(rip, 16))
                 print(readable)
                 if exstack[-1].redirect_eip != 0:
                     currentStart = exstack[-1].redirect_eip
                     exstack[-1].redirect_eip = 0
+                debugCheckMapping(mu, 0x1400016C6, peDict)
                 mu.emu_start(currentStart, CODE_ADDR + len(code))
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
                 continue
@@ -2352,38 +2368,86 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
 
         except UcError as e:
             if isinstance(e, exp.WindowsException) or e.errno == UC_ERR_EXCEPTION:
-                eip = mu.reg_read(UC_X86_REG_EIP)
-                print(f"[SEH] UC_ERR_EXCEPTION at 0x{eip:x} - attempting dispatch")
-                try:
-                    instr = bytes(mu.mem_read(eip, 1))
-                except:
-                    instr = b''
+                if mode == UC_MODE_32:
+                    eip = mu.reg_read(UC_X86_REG_EIP)
+                    print(f"[SEH] UC_ERR_EXCEPTION at 0x{eip:x} - attempting dispatch")
+                    try:
+                        instr = bytes(mu.mem_read(eip, 1))
+                    except:
+                        instr = b''
+                    exc_info       = None
+                    if isinstance(e, exp.WindowsException):
+                        except_code    = e.errno
+                        except_address = getattr(e, 'fault_address', None) or eip
+                        exc_info       = getattr(e, 'exception_information', None)
+                    elif instr == b'\xcc':        # INT3
+                        except_code = exp.STATUS_BREAKPOINT
+                    elif instr == b'\xf4':      # HLT
+                        print(f"[SEH] HLT at 0x{eip:x} - stopping")
+                        break
+                    else:
+                        except_code = exp.STATUS_ILLEGAL_INSTRUCTION
 
-                if isinstance(e, exp.WindowsException):
-                    except_code = e.errno
-                elif instr == b'\xcc':        # INT3
-                    except_code = exp.STATUS_BREAKPOINT
-                elif instr == b'\xf4':      # HLT
-                    print(f"[SEH] HLT at 0x{eip:x} - stopping")
-                    break
+                    handled = exp.dispatchVEH(
+                        mu, em,
+                        except_code=except_code,
+                        except_address=eip
+                    )
+
+                    if handled:
+                        currentStart = mu.reg_read(UC_X86_REG_EIP)
+                        print(f"[SEH] restarting from 0x{currentStart:x}")
+                        continue
+                    else:
+                        outFile.write("[SEH] no UnhandledExceptionFilter registered - stopping")
+                        print("[SEH] no UnhandledExceptionFilter registered - stopping")
+                        uc.emu_stop()
+                        break
                 else:
-                    except_code = exp.STATUS_ILLEGAL_INSTRUCTION
+                    rip = mu.reg_read(UC_X86_REG_RIP)
+                    print(f"[SEH64] UC_ERR_EXCEPTION at 0x{rip:x} - attempting dispatch")
+                    try:
+                        instr = bytes(mu.mem_read(rip, 1))
+                    except:
+                        instr = b''
+                    exc_info       = None
+                    if isinstance(e, exp.WindowsException):
+                        except_code    = e.errno
+                        except_address = getattr(e, 'fault_address', None) or rip
+                        exc_info       = getattr(e, 'exception_information', None)
+                    elif instr == b'\xcc':        # INT3
+                        except_code = exp.STATUS_BREAKPOINT
+                    elif instr == b'\xf4':      # HLT
+                        print(f"[SEH64] HLT at 0x{rip:x} - stopping")
+                        break
+                    else:
+                        except_code = exp.STATUS_ILLEGAL_INSTRUCTION
 
-                handled = exp.dispatchVEH(
-                    mu, em,
-                    except_code=except_code,
-                    except_address=eip
-                )
+                    handled = exp.dispatchVEH(
+                        mu, em,
+                        except_code=except_code,
+                        except_address=rip,
+                        exception_information = exc_info,
+                    )
 
-                if handled:
-                    currentStart = mu.reg_read(UC_X86_REG_EIP)
-                    print(f"[SEH] restarting from 0x{currentStart:x}")
-                    continue
-                else:
-                    outFile.write("[SEH] no UnhandledExceptionFilter registered - stopping")
-                    print("[SEH] no UnhandledExceptionFilter registered - stopping")
-                    uc.emu_stop()
-                    break
+                    if handled:
+                        currentStart = mu.reg_read(UC_X86_REG_RIP)
+                        print(f"[SEH64] restarting from 0x{currentStart:x}")
+                        continue
+                    else:
+                        outFile.write("[SEH64] no UnhandledExceptionFilter registered - stopping")
+                        print("[SEH64] no UnhandledExceptionFilter registered - stopping")
+                        uc.emu_stop()
+                        break
+            elif e.errno == UC_ERR_FETCH_UNMAPPED:
+                        rsp = mu.reg_read(UC_X86_REG_RSP)
+                        rip = mu.reg_read(UC_X86_REG_RIP)
+                        print(f"[FETCH UNMAPPED] RIP=0x{rip:016X}  RSP=0x{rsp:016X}")
+                        try:
+                            retaddr = int.from_bytes(bytes(mu.mem_read(rsp, 8)), 'little')
+                            print(f"[FETCH UNMAPPED] [RSP]=0x{retaddr:016X}  (this becomes new RIP)")
+                        except Exception as e2:
+                            print(f"[FETCH UNMAPPED] cannot read [RSP=0x{rsp:016X}]: {e2}")
             else:
                 print("Emulation error: ", e)
                 print("Last address:", hex(finalAddress))

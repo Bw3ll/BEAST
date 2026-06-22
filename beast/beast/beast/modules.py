@@ -269,20 +269,13 @@ def setWinDebugState(mu: Uc, arch:int, debugged: bool):
     #Update if the same offset regardless of arch
     heapAddr = 0x00500000
     setHeapDebugState(mu, 0x00500000, arch, debugged) #HeapFlags
-    #Set up offsets for different archs
-    if arch == 32:
-        ntgf_offset = 0x68
-    else:
-        ntgf_offset = 0xBC
+    #Set up offsets for different archs if any
 
     #Set values based on debug state
     if debugged:
-        mu.mem_write(wa.peb_addr+ntgf_offset, pack("<I", 0x70)) #NTGlobalFlags
         mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x1)) #BeingDebugged
     else:
-        mu.mem_write(wa.peb_addr+ntgf_offset, pack("<I", 0x0))
         mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0)) #BeingDebugged
-            
 
 def allocateWinStructs32(mu, mods):
     wa = Win32Addresses()
@@ -1807,9 +1800,8 @@ def beastLoadDll(name, genPeInfo1, mu ):
                 "raw_ptr": int(s.PointerToRawData),
                 "data": s.get_data() or b"",
             }
-            info.add_section(secDict)
+            info.addSection(secDict)
 
-        info.extract_cookie_from_load_config()
         # ---- choose base (no side effects) then register mapping ----
         # base, size = maps.chooseBase(info)
         # info.emBase = int(base)
@@ -1821,6 +1813,8 @@ def beastLoadDll(name, genPeInfo1, mu ):
 
         info.extractSEHCookie()
         info.extractSafeSEH()
+        info.extractExceptionsDirectory()
+
     # ---- choose base (no side effects) then register mapping ----
     # base, size = maps.chooseBase(info)
     # info.emBase = int(base)

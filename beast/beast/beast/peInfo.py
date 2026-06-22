@@ -107,6 +107,7 @@ class PEInfo:
 			"codeIntegrity": {},
 		}
 
+
 	def extractSEHCookie(self):
 	    try:
 	        pe = self.pe
@@ -174,6 +175,146 @@ class PEInfo:
 		except Exception as e:
 			print(f"[SafeSEH] {self.modName}: parse error: {e}")
 
+	def extractExceptionsDirectory(self):
+	    """
+	    Parse IMAGE_DIRECTORY_ENTRY_EXCEPTION (x64/IA64 only — pefile returns None
+	    for x86, where this directory doesn't exist; x86 SEH is the fs:[0] chain
+	    already handled elsewhere).
+
+	    Populates:
+	        self.pdata_entries     sorted list of dicts, one per RUNTIME_FUNCTION,
+	                                sorted by begin_rva for binary-search lookup
+	        self.pdata_by_begin    dict: begin_rva -> entry (for chain-following
+	                                without re-searching)
+	        self.pdata_present     bool
+	    """
+	    self.pdata_entries  = []
+	    self.pdata_by_begin = {}
+	    self.pdata_present  = False
+
+	    try:
+	        pe = self.pe
+	        if pe is None:
+	            return
+	        machine = int(getattr(pe.FILE_HEADER, "Machine", 0) or 0)
+	        # IMAGE_FILE_MACHINE_AMD64 = 0x8664, IMAGE_FILE_MACHINE_IA64 = 0x200
+	        if machine not in (0x8664, 0x200):
+	            print(f"[PDATA] {self.modName}: not x64/IA64 (machine=0x{machine:x}) — no .pdata to parse")
+	            return
+
+	        if not hasattr(pe, "DIRECTORY_ENTRY_EXCEPTION"):
+	            print(f"[PDATA] {self.modName}: no DIRECTORY_ENTRY_EXCEPTION present")
+	            return
+
+	        rt_funcs = pe.DIRECTORY_ENTRY_EXCEPTION
+	        if not rt_funcs:
+	            print(f"[PDATA] {self.modName}: exception directory empty")
+	            return
+
+	        entries = []
+	        for rf in rt_funcs:
+	            try:
+	                begin_rva = int(rf.struct.BeginAddress)
+	                end_rva   = int(rf.struct.EndAddress)
+	                unwind_field = int(rf.struct.UnwindData)
+	            except Exception as e:
+	                print(f"[PDATA] {self.modName}: malformed RUNTIME_FUNCTION: {e}")
+	                continue
+
+	            entry = {
+	                "begin_rva":  begin_rva,
+	                "end_rva":    end_rva,
+	                "unwind_rva": unwind_field & ~0x1,
+	                "version": None,
+	                "flags": None,
+	                "has_ehandler": False,
+	                "has_uhandler": False,
+	                "has_chaininfo": False,
+	                "frame_register": None,
+	                "frame_offset": None,
+	                "size_of_prolog": None,
+	                "count_of_codes": None,
+	                "exception_handler_rva": None,
+	                "chain_function_rva": None,
+	            }
+
+	            ui = getattr(rf, "unwindinfo", None)
+	            if ui is None and (unwind_field & 0x1):
+	                print(f"[PDATA] {self.modName}: WARNING entry @ begin_rva=0x{begin_rva:x} "
+	                      f"has odd UnwindData=0x{unwind_field:x} and no parsed UNWIND_INFO "
+	                      f"— unexercised path, verify against real binary")
+	            
+	            entry = {
+				    "begin_rva":  begin_rva,
+				    "end_rva":    end_rva,
+				    "unwind_rva": unwind_field & ~0x1,
+				    "_unwind_info_obj": ui,    # ← add this
+				    "version": None,
+				    "flags": None,
+				    "has_ehandler": False,
+				    "has_uhandler": False,
+				    "has_chaininfo": False,
+				    "frame_register": None,
+				    "frame_offset": None,
+				    "size_of_prolog": None,
+				    "count_of_codes": None,
+				    "exception_handler_rva": None,
+				    "chain_function_rva": None,
+				}
+
+	            if ui is not None:
+	                entry["version"]        = int(getattr(ui, "Version", 0) or 0)
+	                entry["flags"]          = int(getattr(ui, "Flags", 0) or 0)
+	                entry["has_ehandler"]   = bool(getattr(ui, "UNW_FLAG_EHANDLER", False))
+	                entry["has_uhandler"]   = bool(getattr(ui, "UNW_FLAG_UHANDLER", False))
+	                entry["has_chaininfo"]  = bool(getattr(ui, "UNW_FLAG_CHAININFO", False))
+	                entry["frame_register"] = int(getattr(ui, "FrameRegister", 0) or 0)
+	                entry["frame_offset"]   = int(getattr(ui, "FrameOffset", 0) or 0)
+	                entry["size_of_prolog"] = int(getattr(ui, "SizeOfProlog", 0) or 0)
+	                entry["count_of_codes"] = int(getattr(ui, "CountOfCodes", 0) or 0)
+
+	                if entry["has_chaininfo"]:
+	                    entry["chain_function_rva"] = int(getattr(ui, "FunctionEntry", 0) or 0)
+	                elif entry["has_ehandler"] or entry["has_uhandler"]:
+	                    entry["exception_handler_rva"] = int(getattr(ui, "ExceptionHandler", 0) or 0)
+
+	            entries.append(entry)
+
+	        entries.sort(key=lambda e: e["begin_rva"])
+
+	        self.pdata_entries  = entries
+	        self.pdata_by_begin = {e["begin_rva"]: e for e in entries}
+	        self.pdata_present  = True
+
+	        nHandlers = sum(1 for e in entries if e["exception_handler_rva"])
+	        nChained  = sum(1 for e in entries if e["has_chaininfo"])
+	        print(f"[PDATA] {self.modName}: {len(entries)} RUNTIME_FUNCTION entries, "
+	              f"{nHandlers} with exception handler, {nChained} chained")
+
+	    except Exception as e:
+	        print(f"[PDATA] {self.modName}: parse error: {e}")
+	        import traceback
+	        print(traceback.format_exc())
+
+	def findRuntimeFunction(self, rva):
+	    """
+	    Binary search self.pdata_entries (sorted by begin_rva) for the entry
+	    whose [begin_rva, end_rva) contains rva. Returns the entry dict, or
+	    None if rva isn't covered by any RUNTIME_FUNCTION.
+	    """
+	    if not getattr(self, "pdata_present", False) or not self.pdata_entries:
+	        return None
+
+	    import bisect
+	    begins = [e["begin_rva"] for e in self.pdata_entries]
+	    idx = bisect.bisect_right(begins, rva) - 1
+	    if idx < 0:
+	        return None
+
+	    entry = self.pdata_entries[idx]
+	    if entry["begin_rva"] <= rva < entry["end_rva"]:
+	        return entry
+	    return None
 	def addSection(self, sec_dict):
 		"""Append a section dictionary and register by name (if name present)."""
 		self.sections.append(sec_dict)

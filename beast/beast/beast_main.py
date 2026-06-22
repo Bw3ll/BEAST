@@ -1554,7 +1554,8 @@ def Extraction2():
 			peDict[n].addSection(sec_dict)
 		
 		peDict[n].extractSEHCookie()
-		peDict[n].extractSafeSEH()	
+		peDict[n].extractSafeSEH()
+		peDict[n].extractExceptionsDirectory()
 
 		# Backwards-compatible: pick a 'primary' code section
 		# Prefer .text/.code, else first section
