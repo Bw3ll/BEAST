@@ -1,9 +1,11 @@
-from ctypes import LittleEndianStructure, c_byte, c_char, c_double, c_float, c_int16, c_int32, c_int64, c_ubyte, c_uint16, c_uint32, c_uint64, c_ushort, c_wchar
+from ctypes import LittleEndianStructure, c_byte, c_char, c_double, c_float, c_int16, c_int32, c_int64, c_ubyte, c_uint16, c_uint32, c_uint64, c_ushort, c_wchar, sizeof, Structure, _SimpleCData
 from struct import unpack
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandlesDict
 import traceback
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from ..helper.emuHelpers import Uc
+from typing import TypeVar, Generic
+import typing
 
 # Window C Type Mappings
 # Inspired by WinTypes from cTypes
@@ -133,8 +135,24 @@ class UnionFieldsFromTypeHints(type(LittleEndianUnion)):
         namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianUnion).__new__(cls, name, bases, namespace)
 
+CData = TypeVar("T", bound=typing.Union[_SimpleCData,Structure])
 
+class ptr(Generic[CData]):
+    value: typing.Union[CData, None]
+    def __init__(self, uc: Uc, address: int, type: type[CData]):
+        self.uc = uc
+        self.address = address
+        self.type = type
+        self.value = None
+        pass
 
+    def __enter__(self) -> CData:
+        self.value = None if self.address == 0 else self.type.from_buffer_copy(self.uc.mem_read(self.address, sizeof(self.type)))
+        return self.value
+    
+    def __exit__(self, exc_type, exc, tb):
+        if self.address != 0 and self.value is not None:
+            self.uc.mem_write(self.address, bytes(self.value))
 
 # Helpers
 def read_string(uc: Uc, address: int):
