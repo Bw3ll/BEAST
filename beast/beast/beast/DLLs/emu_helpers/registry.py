@@ -2,7 +2,7 @@ from enum import Enum
 from struct import pack
 
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType, HandlesDict
-from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
+#from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from beast.beast.parseconf import Configuration
 from ...helper.emuHelpers import Uc
 

@@ -6,7 +6,7 @@ from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from unicorn.x86_const import *
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from beast.beast.helper.emu import EMU
-from beast.beast.helper.structHelpers import BOOL, BYTE, DWORD, DWORD_PTR_32BIT, DWORD_PTR_64BIT, HANDLE_32BIT, HANDLE_64BIT, HBITMAP_32BIT, HBITMAP_64BIT, HBRUSH_32BIT, HBRUSH_64BIT, HINSTANCE_32BIT, HINSTANCE_64BIT, HKEY_32BIT, HKEY_64BIT, HMENU_32BIT, HMENU_64BIT, HWND_32BIT, HWND_64BIT, INT, LMSTR, LONG, LONGLONG, LPARAM_32BIT, LPARAM_64BIT, LPBYTE_32BIT, LPBYTE_64BIT, LPCSTR_32BIT, LPCSTR_64BIT, LPCWSTR_32BIT, LPCWSTR_64BIT, LPPROC_THREAD_ATTRIBUTE_LIST_32BIT, LPPROC_THREAD_ATTRIBUTE_LIST_64BIT, LPSTR_32BIT, LPSTR_64BIT, LPVOID_32BIT, LPVOID_64BIT, LPWSTR_32BIT, LPWSTR_64BIT, MAX_PATH, PCHAR_32BIT, PCHAR_64BIT, POINTER_32BIT, POINTER_64BIT, PVOID_32BIT, PVOID_64BIT, PWSTR_32BIT, PWSTR_64BIT, QWORD, SECURITY_DESCRIPTOR_CONTROL, SIZE_T_32BIT, SIZE_T_64BIT, UCHAR, UINT, ULONG, ULONG64, ULONG_PTR_32BIT, ULONG_PTR_64BIT, ULONGLONG, USHORT, WCHAR, WORD, CHAR, WPARAM_32BIT, WPARAM_64BIT, StructFieldsFromTypeHints, UnionFieldsFromTypeHints
+from beast.beast.helper.structHelpers import BOOL, BYTE, UBYTE, DWORD, DWORD64, DWORD_PTR_32BIT, DWORD_PTR_64BIT, HANDLE_32BIT, HANDLE_64BIT, HBITMAP_32BIT, HBITMAP_64BIT, HBRUSH_32BIT, HBRUSH_64BIT, HINSTANCE_32BIT, HINSTANCE_64BIT, HKEY_32BIT, HKEY_64BIT, HMENU_32BIT, HMENU_64BIT, HWND_32BIT, HWND_64BIT, INT, LMSTR, LONG, LONGLONG, LPARAM_32BIT, LPARAM_64BIT, LPBYTE_32BIT, LPBYTE_64BIT, LPCSTR_32BIT, LPCSTR_64BIT, LPCWSTR_32BIT, LPCWSTR_64BIT, LPPROC_THREAD_ATTRIBUTE_LIST_32BIT, LPPROC_THREAD_ATTRIBUTE_LIST_64BIT, LPSTR_32BIT, LPSTR_64BIT, LPVOID_32BIT, LPVOID_64BIT, LPWSTR_32BIT, LPWSTR_64BIT, MAX_PATH, PCHAR_32BIT, PCHAR_64BIT, POINTER_32BIT, POINTER_64BIT, PVOID_32BIT, PVOID_64BIT, PWSTR_32BIT, PWSTR_64BIT, QWORD, SECURITY_DESCRIPTOR_CONTROL, SIZE_T_32BIT, SIZE_T_64BIT, UCHAR, UINT, ULONG, ULONG64, ULONG_PTR_32BIT, ULONG_PTR_64BIT, ULONGLONG, USHORT, WCHAR, WORD, CHAR, WPARAM_32BIT, WPARAM_64BIT, StructFieldsFromTypeHints, UnionFieldsFromTypeHints
 # from beast.beast.peInfo import maps
 from ...helper.emuHelpers import Uc
 import ctypes as C
@@ -24,6 +24,745 @@ import struct
 
 SIGNED   = {C.c_int8, C.c_int16, C.c_int32, C.c_int64}
 UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
+
+
+
+
+
+
+
+################## EXCEPTION HANDLING STRUCTURES ##########################################
+from unicorn.x86_const import (
+    UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX,
+    UC_X86_REG_ESI, UC_X86_REG_EDI, UC_X86_REG_ESP, UC_X86_REG_EBP,
+    UC_X86_REG_EIP, UC_X86_REG_EFLAGS,
+    UC_X86_REG_DR0, UC_X86_REG_DR1, UC_X86_REG_DR2, UC_X86_REG_DR3,
+    UC_X86_REG_DR6, UC_X86_REG_DR7,
+    UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX,
+    UC_X86_REG_RSI, UC_X86_REG_RDI, UC_X86_REG_RSP, UC_X86_REG_RBP,
+    UC_X86_REG_RIP,
+    UC_X86_REG_R8,  UC_X86_REG_R9,  UC_X86_REG_R10, UC_X86_REG_R11,
+    UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15,
+    UC_X86_REG_MXCSR,
+)
+
+
+# ============================================================
+# M128A
+# ============================================================
+class M128A(C.Structure):
+    _fields_ = [
+        ("Low",  C.c_uint64),   # 0x00
+        ("High", C.c_int64),    # 0x08
+    ]                           # 0x10 total
+
+    def __int__(self):
+        return int.from_bytes(bytes(self), 'little', signed=False)
+
+    def to_x87_FPR(self):
+        from unicorn.unicorn_py3.arch.intel import UcRegFPR
+        value = int(self)
+        mantissa = value & 0x7FFFFFFFFFFFFFFF
+        exponent = (value >> 64) & 0x7FFF
+        return UcRegFPR(exponent= exponent, mantissa=mantissa).value
+
+
+# ============================================================
+# NEON128
+# ============================================================
+class NEON128(C.Structure):
+    _fields_ = [
+        ("Low",  C.c_uint64),   # 0x00
+        ("High", C.c_uint64),   # 0x08
+    ]                           # 0x10 total
+
+    def __int__(self):
+        return int.from_bytes(bytes(self), 'little', signed=False)
+
+# ============================================================
+# X87_FLOATING_REGISTER # not a windows type but used by CPU
+# ============================================================
+
+class X87_FLOATING_REGISTER(C.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("Data", C.c_ubyte * 10)
+    ]
+
+    def __int__(self):
+        return int.from_bytes(bytes(self), 'little', signed=False)
+
+    def register_type(self):
+        from unicorn.unicorn_py3.arch.intel import UcRegFPR
+        value = int(self)
+        mantissa = value & 0x7FFFFFFFFFFFFFFF
+        exponent = (value >> 64) & 0xFFFF
+        return UcRegFPR(exponent= exponent, mantissa=mantissa).value
+
+# ============================================================
+# FLOATING_SAVE_AREA
+# ============================================================
+class FLOATING_SAVE_AREA(C.Structure):
+    types = ['DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','BYTE[80]','DWORD']
+    lookUps = {}
+    _fields_ = [
+        ("ControlWord",   C.c_uint32),      # 0x00
+        ("StatusWord",    C.c_uint32),      # 0x04
+        ("TagWord",       C.c_uint32),      # 0x08
+        ("ErrorOffset",   C.c_uint32),      # 0x0C
+        ("ErrorSelector", C.c_uint32),      # 0x10
+        ("DataOffset",    C.c_uint32),      # 0x14
+        ("DataSelector",  C.c_uint32),      # 0x18
+        ("RegisterArea",  C.c_uint8 * 80),  # 0x1C
+        ("Cr0NpxState",   C.c_uint32),      # 0x6C
+    ]                                       # 0x70 total
+
+
+# ============================================================
+# XMM_SAVE_AREA32
+# ============================================================
+class XMM_SAVE_AREA32(C.Structure):
+    types = ['WORD','WORD','BYTE','BYTE','WORD','DWORD','WORD','WORD','DWORD','WORD','WORD','DWORD','DWORD','M128A[8]','M128A[16]','BYTE[96]']
+    lookUps = {}
+    _fields_ = [
+        ("ControlWord",    C.c_uint16),        # 0x00
+        ("StatusWord",     C.c_uint16),        # 0x02
+        ("TagWord",        C.c_uint8),         # 0x04
+        ("Reserved1",      C.c_uint8),         # 0x05
+        ("ErrorOpcode",    C.c_uint16),        # 0x06
+        ("ErrorOffset",    C.c_uint32),        # 0x08
+        ("ErrorSelector",  C.c_uint16),        # 0x0C
+        ("Reserved2",      C.c_uint16),        # 0x0E
+        ("DataOffset",     C.c_uint32),        # 0x10
+        ("DataSelector",   C.c_uint16),        # 0x14
+        ("Reserved3",      C.c_uint16),        # 0x16
+        ("MxCsr",          C.c_uint32),        # 0x18
+        ("MxCsr_Mask",     C.c_uint32),        # 0x1C
+        ("FloatRegisters", M128A * 8),         # 0x20
+        ("XmmRegisters",   M128A * 16),        # 0xA0
+        ("Reserved4",      C.c_uint8 * 96),    # 0x1A0
+    ]                                          # 0x200 total
+
+
+# ============================================================
+# CONTEXT64 float/vector union
+# ============================================================
+class CONTEXT64_FLT_UNION(C.Union):
+    _fields_ = [
+        ("FltSave", XMM_SAVE_AREA32),
+        ("Q",       NEON128 * 16),
+        ("D",       C.c_uint64 * 32),
+        ("S",       C.c_uint32 * 128),
+    ]
+
+
+# ============================================================
+# EXCEPTION_RECORD
+# ============================================================
+class EXCEPTION_RECORD:
+    class EXCEPTION_RECORD32(C.Structure):
+        _fields_ = [
+            ("ExceptionCode",        C.c_uint32),       # 0x00
+            ("ExceptionFlags",       C.c_uint32),       # 0x04
+            ("ExceptionRecord",      C.c_uint32),       # 0x08
+            ("ExceptionAddress",     C.c_uint32),       # 0x0C
+            ("NumberParameters",     C.c_uint32),       # 0x10
+            ("ExceptionInformation", C.c_uint32 * 15),  # 0x14
+        ]                                               # 0x50 total
+
+    class EXCEPTION_RECORD64(C.Structure):
+        _fields_ = [
+            ("ExceptionCode",        C.c_uint32),       # 0x00
+            ("ExceptionFlags",       C.c_uint32),       # 0x04
+            ("ExceptionRecord",      C.c_uint64),       # 0x08
+            ("ExceptionAddress",     C.c_uint64),       # 0x10
+            ("NumberParameters",     C.c_uint32),       # 0x18
+            ("unusedAlignment",      C.c_uint32),       # 0x1C
+            ("ExceptionInformation", C.c_uint64 * 15),  # 0x20
+        ]                                               # 0x98 total
+
+
+# ============================================================
+# EXCEPTION_REGISTRATION
+# ============================================================
+class EXCEPTION_REGISTRATION:
+    class EXCEPTION_REGISTRATION32(C.Structure):
+        _fields_ = [
+            ("Next",    C.c_uint32),    # 0x00
+            ("Handler", C.c_uint32),    # 0x04
+        ]                               # 0x08 total
+
+    class EXCEPTION_REGISTRATION64(C.Structure):
+        _fields_ = [
+            ("Next",    C.c_uint64),    # 0x00
+            ("Handler", C.c_uint64),    # 0x08
+        ]                               # 0x10 total
+
+
+# ============================================================
+# EXCEPTION_POINTERS
+# ============================================================
+class EXCEPTION_POINTERS:
+    class EXCEPTION_POINTERS32(C.Structure):
+        _fields_ = [
+            ("ExceptionRecord", C.c_uint32),    # 0x00
+            ("ContextRecord",   C.c_uint32),    # 0x04
+        ]                                       # 0x08 total
+
+    class EXCEPTION_POINTERS64(C.Structure):
+        _fields_ = [
+            ("ExceptionRecord", C.c_uint64),    # 0x00
+            ("ContextRecord",   C.c_uint64),    # 0x08
+        ]                                       # 0x10 total
+
+
+# ============================================================
+# CONTEXT
+# ============================================================
+class CONTEXT:
+    class CONTEXT32(C.Structure):
+        types = ['DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','FLOATING_SAVE_AREA','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','BYTE']
+        lookUps = {0: ReverseLookUps.ThreadContextFlags}
+        _fields_ = [
+            ("ContextFlags",      C.c_uint32),          # 0x00
+            ("Dr0",               C.c_uint32),          # 0x04
+            ("Dr1",               C.c_uint32),          # 0x08
+            ("Dr2",               C.c_uint32),          # 0x0C
+            ("Dr3",               C.c_uint32),          # 0x10
+            ("Dr6",               C.c_uint32),          # 0x14
+            ("Dr7",               C.c_uint32),          # 0x18
+            ("FloatSave",         FLOATING_SAVE_AREA),  # 0x1C
+            ("SegGs",             C.c_uint32),          # 0x8C
+            ("SegFs",             C.c_uint32),          # 0x90
+            ("SegEs",             C.c_uint32),          # 0x94
+            ("SegDs",             C.c_uint32),          # 0x98
+            ("Edi",               C.c_uint32),          # 0x9C
+            ("Esi",               C.c_uint32),          # 0xA0
+            ("Ebx",               C.c_uint32),          # 0xA4
+            ("Edx",               C.c_uint32),          # 0xA8
+            ("Ecx",               C.c_uint32),          # 0xAC
+            ("Eax",               C.c_uint32),          # 0xB0
+            ("Ebp",               C.c_uint32),          # 0xB4
+            ("Eip",               C.c_uint32),          # 0xB8
+            ("SegCs",             C.c_uint32),          # 0xBC
+            ("EFlags",            C.c_uint32),          # 0xC0
+            ("Esp",               C.c_uint32),          # 0xC4
+            ("SegSs",             C.c_uint32),          # 0xC8
+            ("ExtendedRegisters", C.c_uint8 * 512),     # 0xCC
+        ]                                               # 0x2CC total
+
+    class CONTEXT64(C.Structure):
+        types = ['DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD', 'DWORD', 'WORD', 'WORD', 'WORD', 'WORD', 'WORD', 'WORD', 'DWORD', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'XMM_SAVE_AREA32', 'M128A[26]', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64']
+        lookUps = {6: ReverseLookUps.ThreadContextFlags}
+        _fields_ = [
+            ("P1Home",               C.c_uint64),           # 0x00
+            ("P2Home",               C.c_uint64),           # 0x08
+            ("P3Home",               C.c_uint64),           # 0x10
+            ("P4Home",               C.c_uint64),           # 0x18
+            ("P5Home",               C.c_uint64),           # 0x20
+            ("P6Home",               C.c_uint64),           # 0x28
+            ("ContextFlags",         C.c_uint32),           # 0x30
+            ("MxCsr",                C.c_uint32),           # 0x34
+            ("SegCs",                C.c_uint16),           # 0x38
+            ("SegDs",                C.c_uint16),           # 0x3A
+            ("SegEs",                C.c_uint16),           # 0x3C
+            ("SegFs",                C.c_uint16),           # 0x3E
+            ("SegGs",                C.c_uint16),           # 0x40
+            ("SegSs",                C.c_uint16),           # 0x42
+            ("EFlags",               C.c_uint32),           # 0x44
+            ("Dr0",                  C.c_uint64),           # 0x48
+            ("Dr1",                  C.c_uint64),           # 0x50
+            ("Dr2",                  C.c_uint64),           # 0x58
+            ("Dr3",                  C.c_uint64),           # 0x60
+            ("Dr6",                  C.c_uint64),           # 0x68
+            ("Dr7",                  C.c_uint64),           # 0x70
+            ("Rax",                  C.c_uint64),           # 0x78
+            ("Rcx",                  C.c_uint64),           # 0x80
+            ("Rdx",                  C.c_uint64),           # 0x88
+            ("Rbx",                  C.c_uint64),           # 0x90
+            ("Rsp",                  C.c_uint64),           # 0x98
+            ("Rbp",                  C.c_uint64),           # 0xA0
+            ("Rsi",                  C.c_uint64),           # 0xA8
+            ("Rdi",                  C.c_uint64),           # 0xB0
+            ("R8",                   C.c_uint64),           # 0xB8
+            ("R9",                   C.c_uint64),           # 0xC0
+            ("R10",                  C.c_uint64),           # 0xC8
+            ("R11",                  C.c_uint64),           # 0xD0
+            ("R12",                  C.c_uint64),           # 0xD8
+            ("R13",                  C.c_uint64),           # 0xE0
+            ("R14",                  C.c_uint64),           # 0xE8
+            ("R15",                  C.c_uint64),           # 0xF0
+            ("Rip",                  C.c_uint64),           # 0xF8
+            ("FltSave",              CONTEXT64_FLT_UNION),  # 0x100
+            ("VectorRegister",       M128A * 26),           # 0x300
+            ("VectorControl",        C.c_uint64),           # 0x4A0
+            ("DebugControl",         C.c_uint64),           # 0x4A8
+            ("LastBranchToRip",      C.c_uint64),           # 0x4B0
+            ("LastBranchFromRip",    C.c_uint64),           # 0x4B8
+            ("LastExceptionToRip",   C.c_uint64),           # 0x4C0
+            ("LastExceptionFromRip", C.c_uint64),           # 0x4C8
+        ]                                                    # 0x4D0 total
+
+
+# ============================================================
+# SCOPETABLE_ENTRY  (EH3 / EH4 scope table entry)
+# ============================================================
+class SCOPETABLE_ENTRY(C.Structure):
+    _fields_ = [
+        ("EnclosingLevel", C.c_int32),   # 0x00  signed; -1 = outermost
+        ("FilterFunc",     C.c_uint32),  # 0x04  0 = __finally block
+        ("HandlerFunc",    C.c_uint32),  # 0x08
+    ]                                    # 0x0C total
+
+# ============================================================
+# CONTEXT helpers
+# ============================================================
+
+def snapshotContext(uc, arch: int):
+    """Snapshot current Unicorn register state into a CONTEXT structure."""
+    if arch == 32:
+        ctx              = CONTEXT.CONTEXT32()
+        ctx.ContextFlags = 0x10007      # CONTEXT_FULL
+        ctx.Eax          = uc.reg_read(UC_X86_REG_EAX)
+        ctx.Ebx          = uc.reg_read(UC_X86_REG_EBX)
+        ctx.Ecx          = uc.reg_read(UC_X86_REG_ECX)
+        ctx.Edx          = uc.reg_read(UC_X86_REG_EDX)
+        ctx.Esi          = uc.reg_read(UC_X86_REG_ESI)
+        ctx.Edi          = uc.reg_read(UC_X86_REG_EDI)
+        ctx.Esp          = uc.reg_read(UC_X86_REG_ESP)
+        ctx.Ebp          = uc.reg_read(UC_X86_REG_EBP)
+        ctx.Eip          = uc.reg_read(UC_X86_REG_EIP)
+        ctx.EFlags       = uc.reg_read(UC_X86_REG_EFLAGS)
+        ctx.Dr0          = uc.reg_read(UC_X86_REG_DR0)
+        ctx.Dr1          = uc.reg_read(UC_X86_REG_DR1)
+        ctx.Dr2          = uc.reg_read(UC_X86_REG_DR2)
+        ctx.Dr3          = uc.reg_read(UC_X86_REG_DR3)
+        ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
+        ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
+        return ctx
+    else:
+        ctx              = CONTEXT.CONTEXT64()
+        ctx.ContextFlags = 0x10007
+        ctx.Rax          = uc.reg_read(UC_X86_REG_RAX)
+        ctx.Rbx          = uc.reg_read(UC_X86_REG_RBX)
+        ctx.Rcx          = uc.reg_read(UC_X86_REG_RCX)
+        ctx.Rdx          = uc.reg_read(UC_X86_REG_RDX)
+        ctx.Rsi          = uc.reg_read(UC_X86_REG_RSI)
+        ctx.Rdi          = uc.reg_read(UC_X86_REG_RDI)
+        ctx.Rsp          = uc.reg_read(UC_X86_REG_RSP)
+        ctx.Rbp          = uc.reg_read(UC_X86_REG_RBP)
+        ctx.R8           = uc.reg_read(UC_X86_REG_R8)
+        ctx.R9           = uc.reg_read(UC_X86_REG_R9)
+        ctx.R10          = uc.reg_read(UC_X86_REG_R10)
+        ctx.R11          = uc.reg_read(UC_X86_REG_R11)
+        ctx.R12          = uc.reg_read(UC_X86_REG_R12)
+        ctx.R13          = uc.reg_read(UC_X86_REG_R13)
+        ctx.R14          = uc.reg_read(UC_X86_REG_R14)
+        ctx.R15          = uc.reg_read(UC_X86_REG_R15)
+        ctx.Rip          = uc.reg_read(UC_X86_REG_RIP)
+        ctx.EFlags       = uc.reg_read(UC_X86_REG_EFLAGS)
+        ctx.Dr0          = uc.reg_read(UC_X86_REG_DR0)
+        ctx.Dr1          = uc.reg_read(UC_X86_REG_DR1)
+        ctx.Dr2          = uc.reg_read(UC_X86_REG_DR2)
+        ctx.Dr3          = uc.reg_read(UC_X86_REG_DR3)
+        ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
+        ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
+        ctx.MxCsr        = uc.reg_read(UC_X86_REG_MXCSR)
+        return ctx
+
+
+def restoreContext(uc, ctx, arch: int):
+    """Restore Unicorn register state from a CONTEXT structure."""
+    if arch == 32:
+        uc.reg_write(UC_X86_REG_EAX,    ctx.Eax)
+        uc.reg_write(UC_X86_REG_EBX,    ctx.Ebx)
+        uc.reg_write(UC_X86_REG_ECX,    ctx.Ecx)
+        uc.reg_write(UC_X86_REG_EDX,    ctx.Edx)
+        uc.reg_write(UC_X86_REG_ESI,    ctx.Esi)
+        uc.reg_write(UC_X86_REG_EDI,    ctx.Edi)
+        uc.reg_write(UC_X86_REG_ESP,    ctx.Esp)
+        uc.reg_write(UC_X86_REG_EBP,    ctx.Ebp)
+        uc.reg_write(UC_X86_REG_EIP,    ctx.Eip)
+        uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
+    else:
+        uc.reg_write(UC_X86_REG_RAX,    ctx.Rax)
+        uc.reg_write(UC_X86_REG_RBX,    ctx.Rbx)
+        uc.reg_write(UC_X86_REG_RCX,    ctx.Rcx)
+        uc.reg_write(UC_X86_REG_RDX,    ctx.Rdx)
+        uc.reg_write(UC_X86_REG_RSI,    ctx.Rsi)
+        uc.reg_write(UC_X86_REG_RDI,    ctx.Rdi)
+        uc.reg_write(UC_X86_REG_RSP,    ctx.Rsp)
+        uc.reg_write(UC_X86_REG_RBP,    ctx.Rbp)
+        uc.reg_write(UC_X86_REG_R8,     ctx.R8)
+        uc.reg_write(UC_X86_REG_R9,     ctx.R9)
+        uc.reg_write(UC_X86_REG_R10,    ctx.R10)
+        uc.reg_write(UC_X86_REG_R11,    ctx.R11)
+        uc.reg_write(UC_X86_REG_R12,    ctx.R12)
+        uc.reg_write(UC_X86_REG_R13,    ctx.R13)
+        uc.reg_write(UC_X86_REG_R14,    ctx.R14)
+        uc.reg_write(UC_X86_REG_R15,    ctx.R15)
+        uc.reg_write(UC_X86_REG_RIP,    ctx.Rip)
+        uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
+
+
+def writeContext(uc, address: int, arch: int, ctx=None) -> int:
+    """
+    Write a CONTEXT to emulated memory.
+    If ctx is None, snapshots current Unicorn register state first.
+    Returns the address written.
+    """
+    if ctx is None:
+        ctx = snapshotContext(uc, arch)
+    uc.mem_write(address, bytes(ctx))
+    return address
+
+
+def readContext(uc, address: int, arch: int):
+    """Read CONTEXT from emulated memory."""
+    if arch == 32:
+        buf = bytes(uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT32)))
+        return CONTEXT.CONTEXT32.from_buffer_copy(buf)
+    else:
+        buf = bytes(uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT64)))
+        return CONTEXT.CONTEXT64.from_buffer_copy(buf)
+
+
+def copyContext(src, arch: int):
+    """
+    Return a deep copy of a CONTEXT struct.
+    Useful when you need to modify fields without mutating the original.
+    """
+    if arch == 32:
+        return CONTEXT.CONTEXT32.from_buffer_copy(bytes(src))
+    else:
+        return CONTEXT.CONTEXT64.from_buffer_copy(bytes(src))
+
+
+# ============================================================
+# SEH chain helpers
+# ============================================================
+
+def getSEHChainHead(uc, arch: int) -> int:
+    """Read fs:[0] to get the head of the SEH chain."""
+    from beast.beast.modules import getTIBAddr
+    tib      = getTIBAddr(arch)
+    ptr_size = 4 if arch == 32 else 8
+    raw      = bytes(uc.mem_read(tib, ptr_size))
+    return int.from_bytes(raw, 'little')
+
+
+def setSEHChainHead(uc, arch: int, address: int):
+    """Write fs:[0] to update the head of the SEH chain."""
+    from beast.beast.modules import getTIBAddr
+    tib      = getTIBAddr(arch)
+    ptr_size = 4 if arch == 32 else 8
+    uc.mem_write(tib, address.to_bytes(ptr_size, 'little'))
+
+
+def dumpSEHChain(uc, arch: int):
+    """Walk and print the full SEH chain."""
+    end_sentinel = 0xFFFFFFFF if arch == 32 else 0xFFFFFFFFFFFFFFFF
+    head    = getSEHChainHead(uc, arch)
+    current = head
+    depth   = 0
+    print(f"SEH Chain (fs:[0] = 0x{head:x}):")
+    while current not in (end_sentinel, 0) and depth < 32:
+        try:
+            reg = readExceptionRegistration(uc, current, arch)
+            print(f"  [{depth}] addr=0x{current:x}  handler=0x{reg.Handler:x}  next=0x{reg.Next:x}")
+            current = reg.Next
+            depth  += 1
+        except Exception as e:
+            print(f"  [{depth}] failed to read at 0x{current:x}: {e}")
+            break
+    if depth == 32:
+        print("  [!] chain depth limit reached - possible corruption")
+
+
+# ============================================================
+# EXCEPTION_RECORD helpers
+# ============================================================
+
+def writeExceptionRecord(uc, address: int, arch: int,
+                          exception_code: int,
+                          exception_flags: int,
+                          exception_address: int,
+                          exception_record_ptr: int = 0,
+                          number_parameters: int = 0,
+                          exception_information: list = None) -> int:
+    """Write EXCEPTION_RECORD to emulated memory. Returns bytes written."""
+    if arch == 32:
+        rec                      = EXCEPTION_RECORD.EXCEPTION_RECORD32()
+        rec.ExceptionCode        = exception_code
+        rec.ExceptionFlags       = exception_flags
+        rec.ExceptionRecord      = exception_record_ptr
+        rec.ExceptionAddress     = exception_address
+        rec.NumberParameters     = number_parameters
+        if exception_information:
+            for i, val in enumerate(exception_information[:15]):
+                rec.ExceptionInformation[i] = val
+        uc.mem_write(address, bytes(rec))
+        return C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32)
+    else:
+        rec                      = EXCEPTION_RECORD.EXCEPTION_RECORD64()
+        rec.ExceptionCode        = exception_code
+        rec.ExceptionFlags       = exception_flags
+        rec.ExceptionRecord      = exception_record_ptr
+        rec.ExceptionAddress     = exception_address
+        rec.NumberParameters     = number_parameters
+        if exception_information:
+            for i, val in enumerate(exception_information[:15]):
+                rec.ExceptionInformation[i] = val
+        uc.mem_write(address, bytes(rec))
+        return C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64)
+
+
+def readExceptionRecord(uc, address: int, arch: int):
+    """Read EXCEPTION_RECORD from emulated memory."""
+    if arch == 32:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32)))
+        return EXCEPTION_RECORD.EXCEPTION_RECORD32.from_buffer_copy(buf)
+    else:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64)))
+        return EXCEPTION_RECORD.EXCEPTION_RECORD64.from_buffer_copy(buf)
+
+
+def updateExceptionRecord(uc, address: int, arch: int, **fields) -> None:
+    """
+    Read an EXCEPTION_RECORD from memory, update named fields, write it back.
+    Example: updateExceptionRecord(uc, addr, 32, ExceptionFlags=1)
+    """
+    rec = readExceptionRecord(uc, address, arch)
+    for name, val in fields.items():
+        setattr(rec, name, val)
+    uc.mem_write(address, bytes(rec))
+
+
+# ============================================================
+# EXCEPTION_REGISTRATION helpers
+# ============================================================
+
+def writeExceptionRegistration(uc, address: int, arch: int,
+                                next_ptr: int,
+                                handler_ptr: int) -> int:
+    """
+    Write EXCEPTION_REGISTRATION node to emulated memory.
+    Returns bytes written.
+    """
+    if arch == 32:
+        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32()
+        reg.Next    = next_ptr
+        reg.Handler = handler_ptr
+        uc.mem_write(address, bytes(reg))
+        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)
+    else:
+        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64()
+        reg.Next    = next_ptr
+        reg.Handler = handler_ptr
+        uc.mem_write(address, bytes(reg))
+        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)
+
+
+def readExceptionRegistration(uc, address: int, arch: int):
+    """Read EXCEPTION_REGISTRATION node from emulated memory."""
+    if arch == 32:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)))
+        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32.from_buffer_copy(buf)
+    else:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)))
+        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64.from_buffer_copy(buf)
+
+
+def updateExceptionRegistration(uc, address: int, arch: int, **fields) -> None:
+    """Read an EXCEPTION_REGISTRATION, update named fields, write it back."""
+    reg = readExceptionRegistration(uc, address, arch)
+    for name, val in fields.items():
+        setattr(reg, name, val)
+    uc.mem_write(address, bytes(reg))
+
+
+# ============================================================
+# EXCEPTION_POINTERS helpers
+# ============================================================
+
+def writeExceptionPointers(uc, address: int, arch: int,
+                            exception_record_ptr: int,
+                            context_ptr: int) -> int:
+    """Write EXCEPTION_POINTERS to emulated memory. Returns bytes written."""
+    if arch == 32:
+        ptrs                 = EXCEPTION_POINTERS.EXCEPTION_POINTERS32()
+        ptrs.ExceptionRecord = exception_record_ptr
+        ptrs.ContextRecord   = context_ptr
+        uc.mem_write(address, bytes(ptrs))
+        return C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32)
+    else:
+        ptrs                 = EXCEPTION_POINTERS.EXCEPTION_POINTERS64()
+        ptrs.ExceptionRecord = exception_record_ptr
+        ptrs.ContextRecord   = context_ptr
+        uc.mem_write(address, bytes(ptrs))
+        return C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64)
+
+
+def readExceptionPointers(uc, address: int, arch: int):
+    """Read EXCEPTION_POINTERS from emulated memory."""
+    if arch == 32:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32)))
+        return EXCEPTION_POINTERS.EXCEPTION_POINTERS32.from_buffer_copy(buf)
+    else:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64)))
+        return EXCEPTION_POINTERS.EXCEPTION_POINTERS64.from_buffer_copy(buf)
+
+
+def updateExceptionPointers(uc, address: int, arch: int, **fields) -> None:
+    """Read EXCEPTION_POINTERS, update named fields, write it back."""
+    ptrs = readExceptionPointers(uc, address, arch)
+    for name, val in fields.items():
+        setattr(ptrs, name, val)
+    uc.mem_write(address, bytes(ptrs))
+
+
+# ============================================================
+# SCOPETABLE_ENTRY helpers
+# ============================================================
+
+def readScopeEntry(uc, scope_ptr: int, index: int) -> SCOPETABLE_ENTRY:
+    """Read SCOPETABLE_ENTRY[index] from emulated memory."""
+    entry_addr = scope_ptr + index * C.sizeof(SCOPETABLE_ENTRY)
+    buf        = bytes(uc.mem_read(entry_addr, C.sizeof(SCOPETABLE_ENTRY)))
+    return SCOPETABLE_ENTRY.from_buffer_copy(buf)
+
+
+def writeScopeEntry(uc, scope_ptr: int, index: int,
+                    enclosing_level: int,
+                    filter_func: int,
+                    handler_func: int) -> None:
+    """Write a single SCOPETABLE_ENTRY[index] to emulated memory."""
+    entry              = SCOPETABLE_ENTRY()
+    entry.EnclosingLevel = enclosing_level
+    entry.FilterFunc     = filter_func
+    entry.HandlerFunc    = handler_func
+    entry_addr = scope_ptr + index * C.sizeof(SCOPETABLE_ENTRY)
+    uc.mem_write(entry_addr, bytes(entry))
+
+
+def writeScopeTable(uc, scope_ptr: int,
+                    entries: list) -> int:
+    """
+    Write a full scope table to emulated memory.
+    entries is a list of (enclosing_level, filter_func, handler_func) tuples.
+    Returns total bytes written.
+    """
+    total = 0
+    for i, (enc, filt, hand) in enumerate(entries):
+        writeScopeEntry(uc, scope_ptr, i, enc, filt, hand)
+        total += C.sizeof(SCOPETABLE_ENTRY)
+    return total
+
+
+def readScopeTable(uc, scope_ptr: int, count: int) -> list:
+    """
+    Read `count` SCOPETABLE_ENTRYs from emulated memory.
+    Returns list of SCOPETABLE_ENTRY objects.
+    """
+    return [readScopeEntry(uc, scope_ptr, i) for i in range(count)]
+
+
+# ============================================================
+# Struct size constants (convenience)
+# ============================================================
+
+SIZEOF_EXCEPTION_RECORD32      = C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32)
+SIZEOF_EXCEPTION_RECORD64      = C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64)
+SIZEOF_EXCEPTION_REGISTRATION32 = C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)
+SIZEOF_EXCEPTION_REGISTRATION64 = C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)
+SIZEOF_EXCEPTION_POINTERS32    = C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32)
+SIZEOF_EXCEPTION_POINTERS64    = C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64)
+SIZEOF_CONTEXT32               = C.sizeof(CONTEXT.CONTEXT32)
+SIZEOF_CONTEXT64               = C.sizeof(CONTEXT.CONTEXT64)
+SIZEOF_SCOPETABLE_ENTRY        = C.sizeof(SCOPETABLE_ENTRY)
+
+
+###########################################################################################
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#############################TIME STRUCTURES################################################
+
+class SYSTEMTIME(C.Structure):
+    _fields_ = [
+        ("wYear",         C.c_uint16),  # 0x00
+        ("wMonth",        C.c_uint16),  # 0x02  1=January, 12=December
+        ("wDayOfWeek",    C.c_uint16),  # 0x04  0=Sunday, 6=Saturday
+        ("wDay",          C.c_uint16),  # 0x06
+        ("wHour",         C.c_uint16),  # 0x08
+        ("wMinute",       C.c_uint16),  # 0x0A
+        ("wSecond",       C.c_uint16),  # 0x0C
+        ("wMilliseconds", C.c_uint16),  # 0x0E
+    ]                                   # 0x10 total
+
+
+def systemTimeFromNs(timeNs: int) -> SYSTEMTIME:
+    """
+    Convert a nanosecond timestamp (Windows epoch, Jan 1 1601)
+    to a SYSTEMTIME structure.
+    Uses em.currentDateTime() convention of subtracting WINDOWS_EPOCH_OFFSET_NS
+    to get a Unix timestamp for localtime conversion.
+    """
+    import time as _time
+
+    unix_ns  = timeNs - WINDOWS_EPOCH_OFFSET_NS
+    unix_sec = unix_ns / 1_000_000_000
+    ms       = (unix_ns % 1_000_000_000) // 1_000_000
+
+    t = _time.localtime(unix_sec)
+
+    st = SYSTEMTIME()
+    st.wYear         = t.tm_year
+    st.wMonth        = t.tm_mon
+    st.wDayOfWeek    = (t.tm_wday + 1) % 7  # Python: 0=Mon, Windows: 0=Sun
+    st.wDay          = t.tm_mday
+    st.wHour         = t.tm_hour
+    st.wMinute       = t.tm_min
+    st.wSecond       = t.tm_sec
+    st.wMilliseconds = ms
+
+    return st
+
+
+def writeSystemTime(uc: Uc, buffer: int, timeNs: int):
+    """
+    Write a SYSTEMTIME structure into emulated memory.
+    timeNs is nanoseconds since Windows epoch (Jan 1 1601).
+    """
+    from ctypes import sizeof
+
+    st = systemTimeFromNs(timeNs)
+    uc.mem_write(buffer, bytes(st))
+
+    print(f"DEBUG: writeSystemTime at 0x{buffer:x}: "
+          f"{st.wYear}-{st.wMonth:02d}-{st.wDay:02d} "
+          f"{st.wHour:02d}:{st.wMinute:02d}:{st.wSecond:02d}.{st.wMilliseconds:03d} "
+          f"DoW={st.wDayOfWeek}")
+
+    return sizeof(SYSTEMTIME)
+
+
+############################################################################################
+
 
 
 
@@ -811,9 +1550,987 @@ class RTL_PROCESS_LOCKS(C.Structure):
 #################################  END EventPairHandles ############################################
 
 
+# ============================================================
+# MEMORYSTATUSEX
+# ============================================================
+
+class MEMORYSTATUSEX(C.Structure):
+    types = ['DWORD', 'DWORD', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG']
+    lookUps = {}
+    _fields_ = [
+        ("dwLength",                C.c_int32), # DWORD
+        ("dwMemoryLoad",            C.c_int32), # DWORD
+        ("ullTotalPhys",            C.c_int64), # DWORDLONG
+        ("ullAvailPhys",            C.c_int64), # DWORDLONG
+        ("ullTotalPageFile",        C.c_int64), # DWORDLONG
+        ("ullAvailPageFile",        C.c_int64), # DWORDLONG
+        ("ullTotalVirtual",         C.c_int64), # DWORDLONG
+        ("ullAvailVirtual",         C.c_int64), # DWORDLONG
+        ("ullAvailExtendedVirtual", C.c_int64)  # DWORDLONG
+    ]
+
+# ======================================================
+# SMBIOS Data
+# ======================================================
+
+class RawSMBIOSData(C.Structure):
+    _fields_ = [
+        ('Used20CallingMethod', UBYTE),
+        ('SMBIOSMajorVersion',  UBYTE),
+        ('SMBIOSMinorVersion',  UBYTE),
+        ('DmiRevsion',          UBYTE),
+        ('Length',              DWORD),
+        # data gets appended
+    ]
+
+# SMBIOS Standard: https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.3.0.pdf
+
+class SMBIOS_Header(C.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("type",   UBYTE), # BYTE : 00h
+        ("length", UBYTE), # BYTE : 01h
+        ("handle", C.c_uint16) # WORD : 02h
+    ]
+
+class SMBIOS_BIOSInfo(C.Structure):
+    """Type 0"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',                SMBIOS_Header),
+        ('vendor',                UBYTE), # STRING
+        ('version',               UBYTE), # STRING
+        ('start_address_segment', WORD),
+        ('release_date',          UBYTE), # STRING
+        ('rom_size',              UBYTE),
+        ('characteristics',       QWORD),
+    ]
+
+class SMBIOS_SystemInfo(C.Structure):
+    """Type 1"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',        SMBIOS_Header),
+        ('manufacturer',  UBYTE), # STRING
+        ('product_name',  UBYTE), # STRING
+        ('version',       UBYTE), # STRING
+        ('serial_number', UBYTE), # STRING
+    ]
+
+class SMBIOS_BaseboardInfo(C.Structure):
+    """Type 2; Optional"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',           SMBIOS_Header),
+        ('manufacturer',     UBYTE), # STRING
+        ('product_name',     UBYTE), # STRING
+        ('version',          UBYTE), # STRING
+        ('serial_number',    UBYTE), # STRING
+        ('asset_tag',        UBYTE), # STRING
+        ('feature_flags',    UBYTE), # Bit Field
+        ('chassis_location', UBYTE), # STRING
+        ('chassis_handle',   WORD),
+        ('board_type',       UBYTE), # Enum
+    ]
+
+class SMBIOS_SystemEnclosure(C.Structure):
+    """Type 3"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',           SMBIOS_Header),
+        ('manufacturer',     UBYTE), # STRING
+        ('enclosure_type',   UBYTE),
+        ('version',          UBYTE), # STRING
+        ('serial_number',    UBYTE), # STRING
+        ('asset_tag',        UBYTE), # STRING
+    ]
+
+class SMBIOS_ProcessorInfo(C.Structure):
+    """Type 4"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',             SMBIOS_Header),
+        ('socket_designation', UBYTE), # STRING
+        ('processor_type',     UBYTE), # enum
+        ('processor_family',   UBYTE), # enum
+        ('manufacturer',       UBYTE), # STRING
+        ('processor_id',       QWORD),
+        ('version',            UBYTE), # STRING
+        ('voltage',            UBYTE),
+        ('external_clock',     WORD),  # MHz
+        ('max_speed',          WORD),  # MHz
+        ('current_speed',      WORD),  # MHz
+        ('status',             UBYTE), # bit field
+        ('processor_upgrade',  UBYTE), # enum
+    ]
+
+class SMBIOS_CacheInformation(C.Structure):
+    """Type 7"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',              SMBIOS_Header),
+        ('socket_designation',  UBYTE), # STRING
+        ('configuration',       WORD),
+        ('max_size',            WORD),
+        ('installed_size',      WORD),
+        ('supported_sram_type', WORD), # bit field
+        ('current_sram_type',   WORD), # Bit field
+    ]
+
+class SMBIOS_SystemSlots(C.Structure):
+    """Type 9"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',            SMBIOS_Header),
+        ('slot_designation',  UBYTE), # STRING
+        ('slot_type',         UBYTE), # enum
+        ('bus_width',         UBYTE), # enum
+        ('current_usage',     UBYTE), # enum
+        ('slot_length',       UBYTE), # enum
+        ('slot_id',           WORD),
+        ('characteristics',   UBYTE), # bit field
+    ]
+
+class SMBIOS_CoolingDevice(C.Structure):
+    """Type 27"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',                    SMBIOS_Header),
+        ('temperature_probe_handle',  WORD),
+        ('device_type_and_status',    UBYTE), # bitfield
+        ('cooling_unit_group',        UBYTE),
+        ('oem_defined',               DWORD)
+    ]
+
+
+# ============================================================
+# Service Status Structures
+# ============================================================
+
+class SERVICE_STATUS_PROCESS(C.Structure):
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    error_codes = ReverseLookUps.ErrorCodes | {0: "NO_ERROR"}
+    lookUps = {0: ReverseLookUps.Service.TYPE, 1: ReverseLookUps.Service.STATE, 2: ReverseLookUps.Service.ACCEPTED_CONTROLS, 3: error_codes, 4: error_codes, 8: ReverseLookUps.Service.SERVICE_FLAGS}
+    _fields_ = [
+        ("dwServiceType",               DWORD),
+        ("dwCurrentState",              DWORD),
+        ("dwControlsAccepted",          DWORD),
+        ("dwWin32ExitCode",             DWORD),
+        ("dwServiceSpecificExitCode",   DWORD),
+        ("dwCheckPoint",                DWORD),
+        ("dwWaitHint",                  DWORD),
+        ("dwProcessId",                 DWORD),
+        ("dwServiceFlags",              DWORD),
+    ]
+
+class ENUM_SERVICE_STATUS_PROCESSA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPSTR', 'LPSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPSTR_32BIT
+        lpDisplayName: LPSTR_32BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPSTR', 'LPSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPSTR_64BIT
+        lpDisplayName: LPSTR_64BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+class ENUM_SERVICE_STATUS_PROCESSW:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPWSTR', 'LPWSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPWSTR_32BIT
+        lpDisplayName: LPWSTR_32BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPWSTR', 'LPWSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPWSTR_64BIT
+        lpDisplayName: LPWSTR_64BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+# ============================================================
+# DeviceIoCtrl Structures
+# ============================================================
+
+LARGE_INTEGER = C.c_int64 # Signed 64-bit integer
+
+class GET_LENGTH_INFORMATION(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['LARGE_INTEGER']
+    lookUps = {}
+
+    Length: LARGE_INTEGER
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+class DISK_GEOMETRY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['LARGE_INTEGER', 'MEDIA_TYPE', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {1: ReverseLookUps.MEDIA_TYPE}
+
+    Cylinders: LARGE_INTEGER
+    MediaType: DWORD # MEDIA_TYPE
+    TracksPerCylinder: DWORD
+    SectorsPerTrack: DWORD
+    BytesPerSector: DWORD
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+class DISK_GEOMETRY_EX(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['DISK_GEOMETRY', 'LARGE_INTEGER']
+    lookUps = {1: ReverseLookUps.MEDIA_TYPE}
+
+    Geometry: DISK_GEOMETRY
+    DiskSize: LARGE_INTEGER
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+class STORAGE_READ_CAPACITY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['ULONG', 'ULONG', 'ULONG', 'LARGE_INTEGER', 'LARGE_INTEGER']
+    lookUps = {1: ReverseLookUps.MEDIA_TYPE}
+
+    Version: ULONG
+    Size: ULONG
+    BlockLength: ULONG
+    NumberOfBlocks: LARGE_INTEGER
+    DiskLength: LARGE_INTEGER
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+
+# ============================================================
+# KUSER_SHARED_DATA Structures
+# ============================================================
+
+class KSYSTEM_TIME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    _pack_ = 4
+
+    LowPart: ULONG
+    High1Time: LONG
+    High2Time: LONG
+
+    def from_time(self, time: int):
+        lowpart = time & 0xFFFF_FFFF
+        highpart = (time & 0xFFFF_FFFF_0000_0000) >> 32
+
+        self.LowPart = lowpart
+        self.High1Time = highpart
+        self.High2Time = highpart
+
+PROCESSOR_FEATURE_MAX = 64
+
+class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    _pack_ = 0
+
+    types = []
+    lookUps = {}
+
+    @classmethod
+    def create_page_buffer(cls):
+        base_buffer = bytearray(4096)
+        shared_data = cls.from_buffer(base_buffer)
+        shared_data._buffer = base_buffer
+
+        return shared_data
+
+    def set_static_fields(self):
+        from ...modules import giveOsMajorMinorVersions
+        from ...parseconf import Configuration
+
+        self.NtMajorVersion, self.NtMinorVersion, buildNumHex = giveOsMajorMinorVersions()
+
+        self.NtBuildNumber = int(buildNumHex, base=16)
+
+        self.TickCountLowDeprecated = 0
+        self.TickCountMultiplier = 0x0FA00000
+
+        self.ActiveConsoleId = 1
+        self.FullNumberOfPhysicalPages = emuSimVals.RAM // 4096
+        self.NumberOfPhysicalPages = min(self.FullNumberOfPhysicalPages, 0xFFFF_FFFF)
+
+        self.TestRetInstruction = 0xC3
+
+        self.BootId = 457 # Arbitrarily chosen high value
+
+        self.TimeZoneId = 0 # TIME_ZONE_ID_UNKNOWN
+        
+        self.NtProductType = 1 # NtProductWinNt: client OS
+        self.ProductTypeIsValid = 1
+
+        self.SharedDataFlags = 0x18e
+
+        self.UnparkedProcessorCount = self.ActiveProcessorCount = emuSimVals.logicalProcessorCount
+        self.ActiveGroupCount = 1
+
+        for i in range(0, PROCESSOR_FEATURE_MAX):
+            self.ProcessorFeatures[i] = 1
+
+        self.ConsoleSessionForegroundProcessId = emuSimVals.getCurrentProcessId()
+        self.EnclaveFeatureMask[0] = 0x100
+
+        tz = Configuration().simulatedValues_timezone
+        tz_hour, tz_min = tz[1:].split(":")
+        tz_hour, tz_min = int(tz_hour), int(tz_min)
+
+        tz_bias = int((tz_hour * 60 + tz_min) * 6e+8)
+
+        if tz[0] == "+":
+            tz_bias *= -1 # The sign is intentionally inversed because the bias is subtracted from SystemTime
+
+        self.TimeZoneBias.from_time(tz_bias)
+
+        # EnclaveFeatureMask ; low priority
+
+        #
+        # Less anti-analysis important
+        #
+
+        self.ImageNumberLow = self.ImageNumberHigh = 0x8664
+        self.NtSystemRoot = "C:\\WINDOWS\0"
+        self.MaxStackTraceDepth = 0
+        self.CryptoExponent = 0
+        self.LargePageMinimum = 0x200000
+        self.AitSamplingValue = 0
+        self.AppCompatFlag = 0
+        self.RNGSeedVersion = 0x1e
+        self.GlobalValidationRunlevel = 0
+        self.TimeZoneBiasStamp = 6
+        self.Reserved0[0] = 0
+        self.NativeProcessorArchitecture = 9
+        self.MaximumUserModeAddressDeprecated = 0x7ffeffff
+        self.SystemRangeStartDeprecated = 0x80000000
+        self.TimeSlip = 0
+        self.AlternativeArchitecture = 0
+        self.SystemExpirationDate = 0
+        self.SuiteMask = 0x110
+        self.MitigationPolicies = 0xa
+        self.CyclesPerYield = 0x6b
+        self.DismountCount = 0
+        self.ComPlusPackage = 1 # Causes system to run suitable 32-bit programs as native 64-bit processes
+        self.SafeBootMode = 0
+        self.VirtualizationFlags = 0
+        self.Reserved12[0] = self.Reserved12[1] = 0
+        self.DataFlagsPad[0] = 0
+        self.QpcFrequency = 10000000
+        self.SystemCall = 0
+        self.Reserved2 = 0
+        self.SystemCallPad[0] = 0
+        self.TickCountPad[0] = 0
+        self.Cookie = 0x6337176e
+        self.CookiePad[0] = 0
+        self.TimeUpdateLock = 0x5d4b20
+
+        self.QpcSystemTimeIncrement = 0x8000_7571_3125_e893
+        self.QpcInterruptTimeIncrement = 0x8000_0000_0000_0000
+
+        self.QpcSystemTimeIncrementShift = 1
+        self.QpcInterruptTimeIncrementShift = 1
+
+        self.TelemetryCoverageRound = 1
+
+        for i in range(0,0x10):
+            self.UserModeGlobalLogger[i] = 0x0
+
+        self.ImageFileExecutionOptions = 0
+
+        self.LangGenerationCount = 1
+        self.Reserved4 = 0
+        self.InterruptTimeBias = 0x0000_003b_80c4_8214
+        self.QpcBias = 0x0000_003b_797a_765e
+        self.QpcData = 0x83
+        self.TimeZoneBiasEffectiveStart = 0x01dc_f7df_4fee_8271
+        self.TimeZoneBiasEffectiveEnd = 0x01dd_69ce_9c73_d800
 
 
 
+    def update_dynamic_fields(self, emu: EMU):
+        self.InterruptTime.from_time(emu.currentTimeSinceBootNs() // 100)
+        self.SystemTime.from_time(emu.currentTimeNs() // 100)
+
+        tc = (emu.currentTimeTicks() << 0x18) // self.TickCountMultiplier
+        self.TickCount.from_time(tc)
+        self.LastSystemRITEventTickCount = tc # Just assume that there is always user input
+
+        self.KdDebuggerEnabled = 3 if emuSimVals.kernelDebuggerPresent else 0
+
+        # BaselineSystemTimeQpc
+        # BaselineInterruptTimeQpc
+
+
+
+    #
+    # Current low 32-bit of tick count and tick count multiplier.
+    #
+    # N.B. The tick count is updated each time the clock ticks.
+    #
+
+    TickCountLowDeprecated : ULONG
+    TickCountMultiplier : ULONG
+
+    #
+    # Current 64-bit interrupt time in 100ns units.
+    #
+
+    InterruptTime : KSYSTEM_TIME
+
+    #
+    # Current 64-bit system time in 100ns units.
+    #
+
+    SystemTime : KSYSTEM_TIME
+
+    #
+    # Current 64-bit time zone bias.
+    #
+
+    TimeZoneBias : KSYSTEM_TIME
+
+    #
+    # Support image magic number range for the host system.
+    #
+    # N.B. This is an inclusive range.
+    #
+
+    ImageNumberLow : USHORT
+    ImageNumberHigh : USHORT
+
+    #
+    # Copy of system root in unicode.
+    #
+    # N.B. This field must be accessed via the RtlGetNtSystemRoot API for
+    #      an accurate result.
+    #
+
+    NtSystemRoot : WCHAR * 260
+
+    #
+    # Maximum stack trace depth if tracing enabled.
+    #
+
+    MaxStackTraceDepth : ULONG
+
+    #
+    # Crypto exponent value.
+    #
+
+    CryptoExponent : ULONG
+
+    #
+    # Time zone ID.
+    #
+
+    TimeZoneId : ULONG
+
+    #
+    # Minimum size of a large page on the system, in bytes.
+    #
+    # N.B. Returned by GetLargePageMinimum() function.
+    #
+
+    LargePageMinimum : ULONG
+
+    #
+    # This value controls the Application Impact Telemetry (AIT) Sampling rate.
+    #
+    # This value determines how frequently the system records AIT events,
+    # which are used by the Application Experience and compatibility
+    # subsystems to evaluate application behavior, performance, and
+    # potential compatibility issues.
+    #
+    # Lower values increase sampling frequency, while higher values reduce it.
+    # The kernel updates this field as part of its internal telemetry and
+    # heuristics logic.
+    #
+
+    AitSamplingValue : ULONG
+
+    #
+    # This value controls Application Compatibility (AppCompat) switchback processing.
+    #
+
+    AppCompatFlag : ULONG
+
+    #
+    # Current Kernel Root RNG state seed version
+    #
+
+    RNGSeedVersion : ULONGLONG
+
+    #
+    # This value controls assertion failure handling.
+    #
+    # Historically (prior to Windows 10), this value was also used by
+    # Code Integrity (CI), AppLocker, and related security components to
+    # determine the minimum validation requirements for executable images,
+    # drivers, and privileged operations.
+    #
+    # In modern Windows versions, this field is used primarily by the kernel's
+    # diagnostic and validation infrastructure to decide how assertion failures
+    # should be handled (e.g., logging, debugger break-in, or bugcheck).
+
+    GlobalValidationRunlevel : ULONG
+
+    #
+    # Monotonic stamp incremented by the kernel whenever the system's
+    # time zone bias value changes.
+    #
+    # N.B. This field must be accessed via the RtlGetSystemTimeAndBias API for
+    #      an accurate result.
+    # This value is read before and after accessing the bias fields to determine
+    # whether the time zone data changed during the read. If the stamp differs,
+    # the caller must re-read the bias values to ensure consistency.
+    #
+
+    TimeZoneBiasStamp : LONG
+
+    #
+    # The shared collective build number undecorated with C or F.
+    # GetVersionEx hides the real number
+    #
+
+    NtBuildNumber : ULONG
+
+    #
+    # Product type.
+    #
+    # N.B. This field must be accessed via the RtlGetNtProductType API for
+    #      an accurate result.
+    #
+
+    NtProductType : ULONG
+    ProductTypeIsValid : UCHAR
+    Reserved0 : UCHAR * 1
+
+    #
+    # Native hardware processor architecture of the running system.
+    #
+    # N.B. User-mode components read this field to determine the true system
+    # architecture, especially in WOW64 scenarios where the process architecture
+    # differs from the native one.
+    #
+
+    NativeProcessorArchitecture : USHORT
+
+    #
+    # The NT Version.
+    #
+    # N. B. Note that each process sees a version from its PEB, but if the
+    #       process is running with an altered view of the system version,
+    #       the following two fields are used to correctly identify the
+    #       version
+    #
+
+    NtMajorVersion : ULONG
+    NtMinorVersion : ULONG
+
+    #
+    # Processor features.
+    #
+
+    ProcessorFeatures : UCHAR * PROCESSOR_FEATURE_MAX
+
+    #
+    # Reserved fields - do not use.
+    #
+
+    MaximumUserModeAddressDeprecated : ULONG # Deprecated, use SystemBasicInformation instead.
+    SystemRangeStartDeprecated : ULONG # Deprecated, use SystemRangeStartInformation instead.
+
+    #
+    # Time slippage while in debugger.
+    #
+
+    TimeSlip : ULONG
+
+    #
+    # Alternative system architecture, e.g., NEC PC98xx on x86.
+    #
+
+    AlternativeArchitecture : ULONG
+
+    #
+    # Boot sequence, incremented for each boot attempt by the OS loader.
+    #
+
+    BootId : ULONG
+
+    #
+    # If the system is an evaluation unit, the following field contains the
+    # date and time that the evaluation unit expires. A value of 0 indicates
+    # that there is no expiration. A non-zero value is the UTC absolute time
+    # that the system expires.
+    #
+
+    SystemExpirationDate : LARGE_INTEGER
+
+    #
+    # Suite support.
+    #
+    # N.B. This field must be accessed via the RtlGetSuiteMask API for
+    #      an accurate result.
+    #
+
+    SuiteMask : ULONG
+
+    #
+    # TRUE if a kernel debugger is connected/enabled.
+    #
+
+    KdDebuggerEnabled : UCHAR
+
+    #
+    # Mitigation policies.
+    #
+
+    MitigationPolicies : UCHAR
+
+    #
+    # Measured duration of a single processor yield, in cycles. This is used by
+    # lock packages to determine how many times to spin waiting for a state
+    # change before blocking.
+    #
+
+    CyclesPerYield : USHORT
+
+    #
+    # Current console session Id. Always zero on non-TS systems.
+    #
+    # N.B. This field must be accessed via the RtlGetActiveConsoleId API for an
+    #      accurate result.
+    #
+
+    ActiveConsoleId : ULONG
+
+    #
+    # Force-dismounts cause handles to become invalid. Rather than always
+    # probe handles, a serial number of dismounts is maintained that clients
+    # can use to see if they need to probe handles.
+    #
+
+    DismountCount : ULONG
+
+    #
+    # This field indicates the status of the 64-bit COM+ package on the
+    # system. It indicates whether the Intermediate Language (IL) COM+
+    # images need to use the 64-bit COM+ runtime or the 32-bit COM+ runtime.
+    #
+
+    ComPlusPackage : ULONG
+
+    #
+    # Time in tick count for system-wide last user input across all terminal
+    # sessions. For MP performance, it is not updated all the time (e.g. once
+    # a minute per session). It is used for idle detection.
+    #
+
+    LastSystemRITEventTickCount : ULONG
+
+    #
+    # Number of physical pages in the system. This can dynamically change as
+    # physical memory can be added or removed from a running system.  This
+    # cell is too small to hold the non-truncated value on very large memory
+    # machines so code that needs the full value should access
+    # FullNumberOfPhysicalPages instead.
+    #
+
+    NumberOfPhysicalPages : ULONG
+
+    #
+    # True if the system was booted in safe boot mode.
+    #
+
+    SafeBootMode : UCHAR
+
+    #
+    # Virtualization flags.
+    #
+
+    VirtualizationFlags : UCHAR
+
+    #
+    # Reserved (available for reuse).
+    #
+
+    Reserved12 : UCHAR * 2
+
+    #
+    # This is a packed bitfield that contains various flags concerning
+    # the system state. They must be manipulated using interlocked
+    # operations.
+    #
+    # N.B. DbgMultiSessionSku must be accessed via the RtlIsMultiSessionSku
+    #      API for an accurate result
+    #
+
+    SharedDataFlags : ULONG
+
+    #
+    # Reserved padding field to preserve structure alignment and compatibility.
+    #
+
+    DataFlagsPad : ULONG * 1
+
+    #
+    # Depending on the processor, the code for fast system call will differ,
+    # Stub code is provided pointers below to access the appropriate code.
+    #
+    # N.B. The following field is only used on 32-bit systems.
+    #
+
+    TestRetInstruction : ULONGLONG
+
+    #
+    # Query-performance counter (QPC) frequency, in counts per second.
+    #
+    # N.B. This value represents the fixed frequency of the system's high-resolution
+    # performance counter. It is used by user-mode time routines to convert QPC
+    # ticks into elapsed time without requiring a system call. The frequency is
+    # constant for the lifetime of the system and reflects the hardware or
+    # virtualized timer source selected by the kernel.
+    #
+
+    QpcFrequency : LONGLONG
+
+    #
+    # On AMD64, this value is initialized to a nonzero value if the system
+    # operates with an altered view of the system service call mechanism.
+    #
+
+    SystemCall : ULONG
+
+    #
+    # Reserved field - do not use. Used to be UserCetAvailableEnvironments.
+    #
+
+    Reserved2 : ULONG
+
+    #
+    # Full 64 bit version of the number of physical pages in the system.
+    # This can dynamically change as physical memory can be added or removed
+    # from a running system.
+    #
+
+    FullNumberOfPhysicalPages : ULONGLONG
+
+    #
+    # Reserved, available for reuse.
+    #
+
+    SystemCallPad : ULONGLONG * 1
+
+    #
+    # The 64-bit tick count.
+    #
+
+    TickCount : KSYSTEM_TIME
+    #TickCountQuad : ULONG64
+
+    TickCountPad : ULONG * 1
+
+    #
+    # Cookie for encoding pointers system wide.
+    #
+
+    Cookie : ULONG
+    CookiePad : ULONG * 1
+
+    #
+    # Client id of the process having the focus in the current
+    # active console session id.
+    #
+    # N.B. This field must be accessed via the
+    #      RtlGetConsoleSessionForegroundProcessId API for an accurate result.
+    #
+
+    ConsoleSessionForegroundProcessId : LONGLONG
+
+    #
+    # N.B. The following data is used to implement the precise time
+    #      services. It is aligned on a 64-byte cache-line boundary and
+    #      arranged in the order of typical accesses.
+    #
+    # Placeholder for the (internal) time update lock.
+    #
+
+    TimeUpdateLock : ULONGLONG
+
+    #
+    # The performance counter value used to establish the current system time.
+    #
+
+    BaselineSystemTimeQpc : ULONGLONG
+
+    #
+    # The performance counter value used to compute the last interrupt time.
+    #
+
+    BaselineInterruptTimeQpc : ULONGLONG
+
+    #
+    # The scaled number of system time seconds represented by a single
+    # performance count (this value may vary to achieve time synchronization).
+    #
+
+    QpcSystemTimeIncrement : ULONGLONG
+
+    #
+    # The scaled number of interrupt time seconds represented by a single
+    # performance count (this value is constant after the system is booted).
+    #
+
+    QpcInterruptTimeIncrement : ULONGLONG
+
+    #
+    # The scaling shift count applied to the performance counter system time
+    # increment.
+    #
+
+    QpcSystemTimeIncrementShift : UCHAR
+
+    #
+    # The scaling shift count applied to the performance counter interrupt time
+    # increment.
+    #
+
+    QpcInterruptTimeIncrementShift : UCHAR
+
+    #
+    # The count of unparked processors.
+    #
+
+    UnparkedProcessorCount : USHORT
+
+    #
+    # A bitmask of enclave features supported on this system.
+    #
+    # N.B. This field must be accessed via the RtlIsEnclaveFeaturePresent API for an
+    #      accurate result.
+    #
+
+    EnclaveFeatureMask : ULONG * 4
+
+    #
+    # Current coverage round for telemetry based coverage.
+    #
+
+    TelemetryCoverageRound : ULONG
+
+    #
+    # The following field is used for ETW user mode global logging
+    # (UMGL).
+    #
+
+    UserModeGlobalLogger : USHORT * 16
+
+    #
+    # Settings that can enable the use of Image File Execution Options
+    # from HKCU in addition to the original HKLM.
+    #
+
+    ImageFileExecutionOptions : ULONG
+
+    #
+    # Generation of the kernel structure holding system language information
+    #
+
+    LangGenerationCount : ULONG
+
+    #
+    # Reserved (available for reuse).
+    #
+
+    Reserved4 : ULONGLONG
+
+    #
+    # Current 64-bit interrupt time bias in 100ns units.
+    #
+
+    InterruptTimeBias : ULONGLONG
+
+    #
+    # Current 64-bit performance counter bias, in performance counter units
+    # before the shift is applied.
+    #
+
+    QpcBias : ULONGLONG
+
+    #
+    # Number of active logical processors.
+    #
+
+    ActiveProcessorCount : ULONG
+
+    #
+    # Number of active processor groups.
+    #
+    # N.B. This value is volatile because group membership and processor
+    # availability may change dynamically due to hot-add, hot-remove,
+    # or power management events.
+    #
+
+    ActiveGroupCount : UCHAR
+
+    #
+    # Reserved (available for re-use).
+    #
+
+    Reserved9 : UCHAR
+
+    QpcData : USHORT
+
+    #
+    # Reserved for future use.
+    #
+
+    TimeZoneBiasEffectiveStart : LARGE_INTEGER
+    TimeZoneBiasEffectiveEnd : LARGE_INTEGER
 
 
 def hexdump(buf: bytes, width: int = 16) -> str:
@@ -2538,6 +4255,107 @@ class GUID(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
+    @classmethod
+    def define(cls, Data1, Data2, Data3, *args, **kw):
+        return cls(Data1, Data2, Data3, (UCHAR * 8)(*args), **kw)
+
+    def __int__(self):
+        value = self.Data1
+        value <<= 16
+        value |= self.Data2
+        value <<= 16
+        value |= self.Data3
+        for byte in self.Data4:
+            value <<= 8
+            value |= byte
+        # value <<= 64
+        # value |= self.Data4
+        return value
+    
+    def __eq__(self, value):
+        if value is None:
+            return False
+        return int(self).__eq__(int(value))
+
+    def __hash__(self):
+        return int(self).__hash__()
+
+    def to_ansi(self) -> str:
+        """Return ANSI string representation with curly braces: {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}"""
+        # Data4 is 8 bytes: first two bytes -> fourth group (4 hex), remaining 6 bytes -> fifth group (12 hex)
+        d1 = f"{int(self.Data1):08X}"
+        d2 = f"{int(self.Data2):04X}"
+        d3 = f"{int(self.Data3):04X}"
+        d4_0 = f"{int(self.Data4[0]):02X}{int(self.Data4[1]):02X}"
+        d4_1 = ''.join(f"{int(b):02X}" for b in self.Data4[2:])
+        return "{" + f"{d1}-{d2}-{d3}-{d4_0}-{d4_1}" + "}"
+
+    @classmethod
+    def from_ansi(cls, s: str):
+        """Parse ANSI GUID string (with or without braces) and return GUID instance."""
+        if not isinstance(s, str):
+            raise TypeError("GUID string must be str")
+        s = s.strip()
+        if s.startswith('{') and s.endswith('}'):
+            s = s[1:-1]
+        parts = s.split('-')
+        if len(parts) != 5:
+            raise ValueError("Invalid GUID format")
+        p1, p2, p3, p4, p5 = parts
+        if not (len(p1) == 8 and len(p2) == 4 and len(p3) == 4 and len(p4) == 4 and len(p5) == 12):
+            raise ValueError("Invalid GUID parts lengths")
+        Data1 = int(p1, 16)
+        Data2 = int(p2, 16)
+        Data3 = int(p3, 16)
+        # p4 -> two bytes
+        b4 = [int(p4[i:i+2], 16) for i in (0, 2)]
+        # p5 -> six bytes
+        b5 = [int(p5[i:i+2], 16) for i in range(0, 12, 2)]
+        data4_bytes = b4 + b5
+        return cls(Data1, Data2, Data3, (UCHAR * 8)(*data4_bytes))
+    
+class DEVPROPKEY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    fmtid: GUID
+    pid: ULONG
+
+    @classmethod
+    def define(cls, Data1, Data2, Data3, *args, **kw):
+        return cls(GUID(Data1, Data2, Data3, (UCHAR * 8)(*args[:8])), args[-1], **kw)
+
+    def __int__(self):
+        value = int(self.fmtid)
+        value <<= 32
+        value |= self.pid
+        return value
+    
+    def __eq__(self, value):
+        return int(self).__eq__(int(value))
+
+    def __hash__(self):
+        return int(self).__hash__()
+
+
+class SP_DEVINFO_DATA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["DWORD", "GUID", "DWORD", "ULONG_PTR"]
+        lookUps = {}
+
+        cbSize: DWORD
+        ClassGuid: GUID
+        DevInst: DWORD
+        Reserved: ULONG_PTR_32BIT
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["DWORD", "GUID", "DWORD", "ULONG_PTR"]
+        lookUps = {}
+
+        cbSize: DWORD
+        ClassGuid: GUID
+        DevInst: DWORD
+        Reserved: ULONG_PTR_64BIT
+
+
+    
 
 # Struct SECURITY_ATTRIBUTES
 # Alias Names: _SECURITY_ATTRIBUTES

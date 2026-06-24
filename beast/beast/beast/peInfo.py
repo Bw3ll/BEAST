@@ -11,7 +11,7 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 from .helper.moduleHelpers import *
 from .modules import *
 from . import state as st
-
+from . import exceptions as exp
 
 platformType = platform.uname()[0]
 
@@ -86,6 +86,10 @@ class PEInfo:
 		self.IAT=set()
 		self.tls = None		# {"present":bool, "raw_rva":int, "raw_size":int, "zerofill":int,
 							#  "index_rva":int, "callbacks_rva":int, "callbacks":[int], "characteristics":int}
+		self.safeseh_table = None
+		self.safeseh_enabled = False
+		self.safeseh_count = 0
+		self.no_seh = False
 		self.runtimeSymbols = {}	# va -> label
 		self.runtimePointers = {}	# va -> {"name","kind","width","target"}
 		self.runtimeTables = {}		# va -> {"name","kind","entry_size","count"}
@@ -103,9 +107,74 @@ class PEInfo:
 			"codeIntegrity": {},
 		}
 
+	def extractSEHCookie(self):
+	    try:
+	        pe = self.pe
 
+	        if hasattr(pe, "DIRECTORY_ENTRY_LOAD_CONFIG"):
+	            lcd = pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct
+	            cookie_va = getattr(lcd, "SecurityCookie", 0)
 
-	def add_section(self, sec_dict):
+	            if cookie_va:
+	                print(f"[PE] Security cookie VA: {hex(cookie_va)}")
+	                exp.eh4cookieaddr = cookie_va
+	                
+	    except Exception as e:
+	        print(f"[PE] Load config cookie read failed: {e}")
+
+	def extractSafeSEH(self):
+		self.safeseh_table = None
+		self.safeseh_enabled = False
+		self.safeseh_count = 0
+		self.no_seh = False
+
+		try:
+			pe = self.pe
+			if pe is None:
+				return
+
+			# NO_SEH flag (IMAGE_DLLCHARACTERISTICS_NO_SEH = 0x0400)
+			dll_chars = int(getattr(pe.OPTIONAL_HEADER, "DllCharacteristics", 0) or 0)
+			self.no_seh = bool(dll_chars & 0x0400)
+			if self.no_seh:
+				print(f"[SafeSEH] {self.modName}: NO_SEH flag set — no handlers allowed in this image")
+				return
+
+			if not hasattr(pe, "DIRECTORY_ENTRY_LOAD_CONFIG"):
+				return
+
+			lcd = pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct
+			seh_table_va = int(getattr(lcd, "SEHandlerTable", 0) or 0)
+			seh_count    = int(getattr(lcd, "SEHandlerCount", 0) or 0)
+
+			if not (seh_table_va and seh_count):
+				return  # /SAFESEH not used; image opts out
+
+			img_base = int(pe.OPTIONAL_HEADER.ImageBase or 0)
+			if seh_table_va < img_base:
+				print(f"[SafeSEH] {self.modName}: malformed SEHandlerTable VA 0x{seh_table_va:x}")
+				return
+			table_rva = seh_table_va - img_base
+
+			try:
+				data = pe.get_data(table_rva, seh_count * 4)
+			except Exception as e:
+				print(f"[SafeSEH] {self.modName}: cannot read SEH table @ rva 0x{table_rva:x}: {e}")
+				return
+
+			handlers = set()
+			for i in range(seh_count):
+				rva = int.from_bytes(data[i*4:(i+1)*4], 'little')
+				handlers.add(rva)
+
+			self.safeseh_table = handlers
+			self.safeseh_count = seh_count
+			self.safeseh_enabled = True
+			print(f"[SafeSEH] {self.modName}: {seh_count} handler RVA(s) registered")
+		except Exception as e:
+			print(f"[SafeSEH] {self.modName}: parse error: {e}")
+
+	def addSection(self, sec_dict):
 		"""Append a section dictionary and register by name (if name present)."""
 		self.sections.append(sec_dict)
 		try:
@@ -3459,7 +3528,7 @@ _SYSTEM_BASENAMES = {
 	"powrprof.dll","wtsapi32.dll","wininet.dll","winhttp.dll","urlmon.dll","oleacc.dll","imm32.dll","uxtheme.dll",
 	"version.dll","dbghelp.dll","mpr.dll","pdh.dll","odbc32.dll","advpack.dll","usp10.dll","wldap32.dll",
 	"msi.dll","websocket.dll","virtdisk.dll","iscsidsc.dll","httpapi.dll","netapi32.dll","netutils.dll","samcli.dll",
-	"wkscli.dll","clfsw32.dll","mprapi.dll","cabinet.dll","kernel.appcore.dll","api-ms-win-crt-runtime-l1-1-0.dll",
+	"wkscli.dll","clfsw32.dll","mprapi.dll","cabinet.dll","kernel.appcore.dll","api-ms-win-crt-runtime-l1-1-0.dll","setupapi.dll"
 }
 
 def dllFileName(dllName):

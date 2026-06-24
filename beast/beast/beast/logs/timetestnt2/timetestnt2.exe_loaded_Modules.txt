@@ -1,0 +1,12 @@
+
+Loaded Modules
+
+timetestnt2.exe	
+ntdll.dll	C:\Windows\SYSTEM32\ntdll.dll from IAT
+KERNEL32.dll	C:\Windows\System32\KERNEL32.DLL from IAT
+KERNELBASE.dll	C:\Windows\System32\KERNELBASE.dll from IAT
+USER32.dll	C:\Windows\System32\USER32.dll from IAT
+win32u.dll	C:\Windows\System32\win32u.dll from USER32.dll
+GDI32.dll	C:\Windows\System32\GDI32.dll from USER32.dll
+
+Total: 7

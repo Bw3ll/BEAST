@@ -28,6 +28,8 @@ from beast.beast.helper.structHelpers import *
 from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
 
+from unicorn import Uc
+from unicorn.unicorn_const import *
 from unicorn.x86_const import *
 from struct import pack, unpack
 from ..helper.emuHelpers import Uc
@@ -470,47 +472,2085 @@ class CustomWinAPIs():
         
 
 
+    def SetupDiGetClassDevsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            from .emu_helpers.devices import DeviceManager
+            pTypes = ['GUID*', 'PCSTR', 'HWND', 'DWORD']
+            pNames = ['ClassGuid', 'Enumerator', "hwndParent", "Flags"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class DIGCF_Flags(Bitfield):
+                DIGCF_DEFAULT           = 0x00000001
+                DIGCF_PRESENT           = 0x00000002
+                DIGCF_ALLCLASSES        = 0x00000004
+                DIGCF_PROFILE           = 0x00000008
+                DIGCF_DEVICEINTERFACE   = 0x00000010
+
+            pClassGuid  = pVals[0]
+            pEnumerator = pVals[1]
+            hwndParent  = pVals[2]
+            Flags       = pVals[3]
+
+            classGuid = GUID() if pClassGuid == 0 else get_GUID(uc, pClassGuid, em)
+
+            if Flags & DIGCF_Flags.DIGCF_ALLCLASSES:
+                classGuid = None
+
+            enumerator = None
+            instanceID = None
+            interfaceGUID = None
+            deviceGUID = None
+
+            if Flags & DIGCF_Flags.DIGCF_DEVICEINTERFACE:
+                interfaceGUID = classGuid
+                instanceID = None if pEnumerator == 0 else read_string(uc, pEnumerator, raw = True)
+            else:
+                deviceGUID = classGuid
+                enumerator = None if pEnumerator == 0 else read_string(uc, pEnumerator, raw = True)
+
+            devices = list(DeviceManager.findDevices(classGUID=deviceGUID, enumerator=enumerator, interface=interfaceGUID, instanceID=instanceID))
+
+            if Flags & DIGCF_Flags.DIGCF_DEFAULT:
+                devices = devices[:1] # Just take the first one as the default device
+
+            handleData = {"classGUID": deviceGUID, "devices": devices}
+
+            hDevInfo = Handle(HandleType.HDEVINFO, data = handleData, name = "HDEVINFO")
+
+            regWriteEax(uc, em, hDevInfo.value)
+            retValStr = hex(hDevInfo.value)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("SetupDiGetClassDevsA", hex(callAddr), retValStr, 'HDEVINFO', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"SetupDiGetClassDevsA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+
+    def SetupDiGetClassDevsW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            from .emu_helpers.devices import DeviceManager
+            pTypes = ['GUID*', 'PCWSTR', 'HWND', 'DWORD']
+            pNames = ['ClassGuid', 'Enumerator', "hwndParent", "Flags"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class DIGCF_Flags(Bitfield):
+                DIGCF_DEFAULT           = 0x00000001
+                DIGCF_PRESENT           = 0x00000002
+                DIGCF_ALLCLASSES        = 0x00000004
+                DIGCF_PROFILE           = 0x00000008
+                DIGCF_DEVICEINTERFACE   = 0x00000010
+
+            pClassGuid  = pVals[0]
+            pEnumerator = pVals[1]
+            hwndParent  = pVals[2]
+            Flags       = pVals[3]
+
+            classGuid = GUID() if pClassGuid == 0 else get_GUID(uc, pClassGuid, em)
+
+            if Flags & DIGCF_Flags.DIGCF_ALLCLASSES:
+                classGuid = None
+
+            enumerator = None
+            instanceID = None
+            interfaceGUID = None
+            deviceGUID = None
+
+            if Flags & DIGCF_Flags.DIGCF_DEVICEINTERFACE:
+                interfaceGUID = classGuid
+                instanceID = None if pEnumerator == 0 else read_unicode(uc, pEnumerator, raw = True)
+            else:
+                deviceGUID = classGuid
+                enumerator = None if pEnumerator == 0 else read_unicode(uc, pEnumerator, raw = True)
+
+            devices = list(DeviceManager.findDevices(classGUID=deviceGUID, enumerator=enumerator, interface=interfaceGUID, instanceID=instanceID))
+
+            if Flags & DIGCF_Flags.DIGCF_DEFAULT:
+                devices = devices[:1] # Just take the first one as the default device
+
+            handleData = {"classGUID": deviceGUID, "devices": devices}
+
+            hDevInfo = Handle(HandleType.HDEVINFO, data = handleData, name = "HDEVINFO")
+
+            regWriteEax(uc, em, hDevInfo.value)
+            retValStr = hex(hDevInfo.value)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("SetupDiGetClassDevsW", hex(callAddr), retValStr, 'HDEVINFO', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"SetupDiGetClassDevsW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def SetupDiGetClassDevsExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            from .emu_helpers.devices import DeviceManager, DEVICE
+            pTypes = ['GUID*', 'PCSTR', 'HWND', 'DWORD', "HDEVINFO", "PCSTR", "PVOID"]
+            pNames = ['ClassGuid', 'Enumerator', "hwndParent", "Flags", "DeviceInfoSet", "MachineName", "Reserved"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class DIGCF_Flags(Bitfield):
+                DIGCF_DEFAULT           = 0x00000001
+                DIGCF_PRESENT           = 0x00000002
+                DIGCF_ALLCLASSES        = 0x00000004
+                DIGCF_PROFILE           = 0x00000008
+                DIGCF_DEVICEINTERFACE   = 0x00000010
+
+            pClassGuid    = pVals[0] 
+            pEnumerator   = pVals[1] 
+            hwndParent    = pVals[2] 
+            Flags         = pVals[3] 
+            DeviceInfoSet = pVals[4] 
+            MachineName   = pVals[5] 
+
+            classGuid = GUID() if pClassGuid == 0 else get_GUID(uc, pClassGuid, em)
+
+            if Flags & DIGCF_Flags.DIGCF_ALLCLASSES:
+                classGuid = None
+
+            enumerator = None
+            instanceID = None
+            interfaceGUID = None
+            deviceGUID = None
+
+            if Flags & DIGCF_Flags.DIGCF_DEVICEINTERFACE:
+                interfaceGUID = classGuid
+                instanceID = None if pEnumerator == 0 else read_string(uc, pEnumerator, raw = True)
+            else:
+                deviceGUID = classGuid
+                enumerator = None if pEnumerator == 0 else read_string(uc, pEnumerator, raw = True)
+
+            devices = list(DeviceManager.findDevices(classGUID=deviceGUID, enumerator=enumerator, interface=interfaceGUID, instanceID=instanceID))
+
+            if Flags & DIGCF_Flags.DIGCF_DEFAULT:
+                devices = devices[:1] # Just take the first one as the default device
+
+            hDevInfo = None if DeviceInfoSet == 0 else HandlesDict.get(DeviceInfoSet, None)
+
+            if hDevInfo is not None and hDevInfo.type == HandleType.HDEVINFO:
+                handleData = hDevInfo.data or {}
+                oldDevices: list[DEVICE] = handleData.get("devices", [])
+                setClassGUID = handleData.get("classGUID")
+                if setClassGUID is not None:
+                    devices = filter(lambda dev: dev.classguid == setClassGUID, devices)
+                handleData['devices'] = oldDevices + devices
+            else:
+                handleData = {"classGUID": classGuid, "devices": devices}
+                hDevInfo = Handle(HandleType.HDEVINFO, data = handleData, name = "HDEVINFO")
+
+            regWriteEax(uc, em, hDevInfo.value)
+            retValStr = hex(hDevInfo.value)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("SetupDiGetClassDevsExA", hex(callAddr), retValStr, 'HDEVINFO', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"SetupDiGetClassDevsExA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def SetupDiEnumDeviceInfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            from .emu_helpers.devices import DeviceManager, DEVICE
+            pTypes = ['HDEVINFO', 'DWORD', 'PSP_DEVINFO_DATA']
+            pNames = ['DeviceInfoSet', 'MemberIndex', "DeviceInfoData"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            DeviceInfoSet = pVals[0]
+            MemberIndex = pVals[1]
+            DeviceInfoData = pVals[2]
+
+            hDevInfo = HandlesDict.get(DeviceInfoSet, None)
+            deviceList: list[DEVICE] = []
+
+            if hDevInfo is not None and hDevInfo.type == HandleType.HDEVINFO:
+                handleData = hDevInfo.data or {}
+                deviceList: list[DEVICE] = handleData.get("devices", [])
+
+            if MemberIndex < len(deviceList):
+                info = deviceList[MemberIndex].get_device_info(em)
+                uc.mem_write(DeviceInfoData, bytes(info))
+                retVal = 1
+            else:
+                retVal = 0
+                emuSimVals.setLastErrorCode( 259 ) # ERROR_NO_MORE_ITEMS
+
+            regWriteEax(uc, em, retVal)
+            retValStr = "TRUE" if retVal else "FALSE"
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("SetupDiEnumDeviceInfo", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"SetupDiEnumDeviceInfo EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_ID_ListA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            pTypes = ['PCSTR', 'PZZSTR', 'ULONG', 'ULONG']
+            pNames = ['pszFilter', 'Buffer', "BufferLen", "ulFlags"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class GETIDLIST_Filter(Bitfield):
+                CM_GETIDLIST_FILTER_NONE               = 0x00000000
+                CM_GETIDLIST_FILTER_ENUMERATOR         = 0x00000001
+                CM_GETIDLIST_FILTER_SERVICE            = 0x00000002
+                CM_GETIDLIST_FILTER_EJECTRELATIONS     = 0x00000004
+                CM_GETIDLIST_FILTER_REMOVALRELATIONS   = 0x00000008
+                CM_GETIDLIST_FILTER_POWERRELATIONS     = 0x00000010
+                CM_GETIDLIST_FILTER_BUSRELATIONS       = 0x00000020
+                CM_GETIDLIST_DONOTGENERATE             = 0x10000040
+                CM_GETIDLIST_FILTER_TRANSPORTRELATIONS = 0x00000080
+                CM_GETIDLIST_FILTER_PRESENT            = 0x00000100
+                CM_GETIDLIST_FILTER_CLASS              = 0x00000200
+
+            pszFilter = pVals[0]
+            Buffer    = pVals[1]
+            BufferLen = pVals[2]
+            ulFlags   = pVals[3]
+
+            filterStr = None if pszFilter == 0 else read_string(uc, pszFilter, raw = True)
+
+            textOut = get_device_id_list(filterStr, ulFlags)
+
+            if BufferLen >= len(textOut):
+                retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                uc.mem_write(Buffer, bytes(textOut, encoding='utf-8', errors='replace'))
+            else:
+                retVal = ReverseLookUps.CONFIGRET.CR_BUFFER_SMALL
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[3] = getLookUpVal(pVals[3], GETIDLIST_Filter)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
+
+            logged_calls = ("CM_Get_Device_ID_ListA", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_ID_ListA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_ID_List_ExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: Ignores the hMachine parameter. Just assumes we are accessing the local machine
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            pTypes = ['PCSTR', 'PZZSTR', 'ULONG', 'ULONG', "HMACHINE"]
+            pNames = ['pszFilter', 'Buffer', "BufferLen", "ulFlags", "hMachine"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class GETIDLIST_Filter(Bitfield):
+                CM_GETIDLIST_FILTER_NONE               = 0x00000000
+                CM_GETIDLIST_FILTER_ENUMERATOR         = 0x00000001
+                CM_GETIDLIST_FILTER_SERVICE            = 0x00000002
+                CM_GETIDLIST_FILTER_EJECTRELATIONS     = 0x00000004
+                CM_GETIDLIST_FILTER_REMOVALRELATIONS   = 0x00000008
+                CM_GETIDLIST_FILTER_POWERRELATIONS     = 0x00000010
+                CM_GETIDLIST_FILTER_BUSRELATIONS       = 0x00000020
+                CM_GETIDLIST_DONOTGENERATE             = 0x10000040
+                CM_GETIDLIST_FILTER_TRANSPORTRELATIONS = 0x00000080
+                CM_GETIDLIST_FILTER_PRESENT            = 0x00000100
+                CM_GETIDLIST_FILTER_CLASS              = 0x00000200
+
+            pszFilter = pVals[0]
+            Buffer    = pVals[1]
+            BufferLen = pVals[2]
+            ulFlags   = pVals[3]
+            hMachine  = pVals[4]
+
+            filterStr = None if pszFilter == 0 else read_string(uc, pszFilter, raw = True)
+
+            textOut = get_device_id_list(filterStr, ulFlags)
+
+            if BufferLen >= len(textOut):
+                retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                uc.mem_write(Buffer, bytes(textOut, encoding='utf-8', errors='replace'))
+            else:
+                retVal = ReverseLookUps.CONFIGRET.CR_BUFFER_SMALL
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[3] = getLookUpVal(pVals[3], GETIDLIST_Filter)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
+
+            logged_calls = ("CM_Get_Device_ID_List_ExA", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_ID_List_ExA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_ID_ListW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            pTypes = ['PCWSTR', 'PZZWSTR', 'ULONG', 'ULONG']
+            pNames = ['pszFilter', 'Buffer', "BufferLen", "ulFlags"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class GETIDLIST_Filter(Bitfield):
+                CM_GETIDLIST_FILTER_NONE               = 0x00000000
+                CM_GETIDLIST_FILTER_ENUMERATOR         = 0x00000001
+                CM_GETIDLIST_FILTER_SERVICE            = 0x00000002
+                CM_GETIDLIST_FILTER_EJECTRELATIONS     = 0x00000004
+                CM_GETIDLIST_FILTER_REMOVALRELATIONS   = 0x00000008
+                CM_GETIDLIST_FILTER_POWERRELATIONS     = 0x00000010
+                CM_GETIDLIST_FILTER_BUSRELATIONS       = 0x00000020
+                CM_GETIDLIST_DONOTGENERATE             = 0x10000040
+                CM_GETIDLIST_FILTER_TRANSPORTRELATIONS = 0x00000080
+                CM_GETIDLIST_FILTER_PRESENT            = 0x00000100
+                CM_GETIDLIST_FILTER_CLASS              = 0x00000200
+
+            pszFilter = pVals[0]
+            Buffer    = pVals[1]
+            BufferLen = pVals[2]
+            ulFlags   = pVals[3]
+
+            filterStr = None if pszFilter == 0 else read_unicode(uc, pszFilter, raw = True)
+
+            textOut = get_device_id_list(filterStr, ulFlags)
+
+            if BufferLen >= len(textOut):
+                retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                uc.mem_write(Buffer, bytes(textOut, encoding='utf-16le', errors='replace'))
+            else:
+                retVal = ReverseLookUps.CONFIGRET.CR_BUFFER_SMALL
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[3] = getLookUpVal(pVals[3], GETIDLIST_Filter)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
+
+            logged_calls = ("CM_Get_Device_ID_ListW", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_ID_ListW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_ID_List_ExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: Ignores the hMachine parameter. Just assumes we are accessing the local machine
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            pTypes = ['PCWSTR', 'PZZWSTR', 'ULONG', 'ULONG', 'HMACHINE']
+            pNames = ['pszFilter', 'Buffer', "BufferLen", "ulFlags", "hMachine"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class GETIDLIST_Filter(Bitfield):
+                CM_GETIDLIST_FILTER_NONE               = 0x00000000
+                CM_GETIDLIST_FILTER_ENUMERATOR         = 0x00000001
+                CM_GETIDLIST_FILTER_SERVICE            = 0x00000002
+                CM_GETIDLIST_FILTER_EJECTRELATIONS     = 0x00000004
+                CM_GETIDLIST_FILTER_REMOVALRELATIONS   = 0x00000008
+                CM_GETIDLIST_FILTER_POWERRELATIONS     = 0x00000010
+                CM_GETIDLIST_FILTER_BUSRELATIONS       = 0x00000020
+                CM_GETIDLIST_DONOTGENERATE             = 0x10000040
+                CM_GETIDLIST_FILTER_TRANSPORTRELATIONS = 0x00000080
+                CM_GETIDLIST_FILTER_PRESENT            = 0x00000100
+                CM_GETIDLIST_FILTER_CLASS              = 0x00000200
+
+            pszFilter = pVals[0]
+            Buffer    = pVals[1]
+            BufferLen = pVals[2]
+            ulFlags   = pVals[3]
+            hMachine  = pVals[4]
+
+            filterStr = None if pszFilter == 0 else read_unicode(uc, pszFilter, raw = True)
+
+            textOut = get_device_id_list(filterStr, ulFlags)
+
+            if BufferLen >= len(textOut):
+                retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                uc.mem_write(Buffer, bytes(textOut, encoding='utf-16le', errors='replace'))
+            else:
+                retVal = ReverseLookUps.CONFIGRET.CR_BUFFER_SMALL
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[3] = getLookUpVal(pVals[3], GETIDLIST_Filter)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
+
+            logged_calls = ("CM_Get_Device_ID_List_ExW", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_ID_List_ExW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_ID_List_SizeA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            pTypes = ['PULONG', 'PCSTR', 'ULONG']
+            pNames = ['pulLen', 'pszFilter', "ulFlags"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class GETIDLIST_Filter(Bitfield):
+                CM_GETIDLIST_FILTER_NONE               = 0x00000000
+                CM_GETIDLIST_FILTER_ENUMERATOR         = 0x00000001
+                CM_GETIDLIST_FILTER_SERVICE            = 0x00000002
+                CM_GETIDLIST_FILTER_EJECTRELATIONS     = 0x00000004
+                CM_GETIDLIST_FILTER_REMOVALRELATIONS   = 0x00000008
+                CM_GETIDLIST_FILTER_POWERRELATIONS     = 0x00000010
+                CM_GETIDLIST_FILTER_BUSRELATIONS       = 0x00000020
+                CM_GETIDLIST_DONOTGENERATE             = 0x10000040
+                CM_GETIDLIST_FILTER_TRANSPORTRELATIONS = 0x00000080
+                CM_GETIDLIST_FILTER_PRESENT            = 0x00000100
+                CM_GETIDLIST_FILTER_CLASS              = 0x00000200
+
+            pulLen    = pVals[0]
+            pszFilter = pVals[1]
+            ulFlags   = pVals[2]
+
+            filterStr = None if pszFilter == 0 else read_string(uc, pszFilter, raw = True)
+
+            textOut = get_device_id_list(filterStr, ulFlags)
+
+            uc.mem_write(pulLen, bytes(ULONG(len(textOut))))
+
+            retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[2] = getLookUpVal(pVals[2], GETIDLIST_Filter)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+
+            logged_calls = ("CM_Get_Device_ID_List_SizeA", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_ID_List_SizeA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_ID_List_Size_ExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: Ignores the hMachine parameter. Just assumes we are accessing the local machine
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            pTypes = ['PULONG', 'PCSTR', 'ULONG', "HMACHINE"]
+            pNames = ['pulLen', 'pszFilter', "ulFlags", "hMachine"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class GETIDLIST_Filter(Bitfield):
+                CM_GETIDLIST_FILTER_NONE               = 0x00000000
+                CM_GETIDLIST_FILTER_ENUMERATOR         = 0x00000001
+                CM_GETIDLIST_FILTER_SERVICE            = 0x00000002
+                CM_GETIDLIST_FILTER_EJECTRELATIONS     = 0x00000004
+                CM_GETIDLIST_FILTER_REMOVALRELATIONS   = 0x00000008
+                CM_GETIDLIST_FILTER_POWERRELATIONS     = 0x00000010
+                CM_GETIDLIST_FILTER_BUSRELATIONS       = 0x00000020
+                CM_GETIDLIST_DONOTGENERATE             = 0x10000040
+                CM_GETIDLIST_FILTER_TRANSPORTRELATIONS = 0x00000080
+                CM_GETIDLIST_FILTER_PRESENT            = 0x00000100
+                CM_GETIDLIST_FILTER_CLASS              = 0x00000200
+
+            pulLen    = pVals[0]
+            pszFilter = pVals[1]
+            ulFlags   = pVals[2]
+            hMachine  = pVals[3]
+
+            filterStr = None if pszFilter == 0 else read_string(uc, pszFilter, raw = True)
+
+            textOut = get_device_id_list(filterStr, ulFlags)
+
+            uc.mem_write(pulLen, bytes(ULONG(len(textOut))))
+
+            retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[2] = getLookUpVal(pVals[2], GETIDLIST_Filter)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+
+            logged_calls = ("CM_Get_Device_ID_List_Size_ExA", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_ID_List_Size_ExA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_ID_List_SizeW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            pTypes = ['PULONG', 'PCWSTR', 'ULONG']
+            pNames = ['pulLen', 'pszFilter', "ulFlags"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class GETIDLIST_Filter(Bitfield):
+                CM_GETIDLIST_FILTER_NONE               = 0x00000000
+                CM_GETIDLIST_FILTER_ENUMERATOR         = 0x00000001
+                CM_GETIDLIST_FILTER_SERVICE            = 0x00000002
+                CM_GETIDLIST_FILTER_EJECTRELATIONS     = 0x00000004
+                CM_GETIDLIST_FILTER_REMOVALRELATIONS   = 0x00000008
+                CM_GETIDLIST_FILTER_POWERRELATIONS     = 0x00000010
+                CM_GETIDLIST_FILTER_BUSRELATIONS       = 0x00000020
+                CM_GETIDLIST_DONOTGENERATE             = 0x10000040
+                CM_GETIDLIST_FILTER_TRANSPORTRELATIONS = 0x00000080
+                CM_GETIDLIST_FILTER_PRESENT            = 0x00000100
+                CM_GETIDLIST_FILTER_CLASS              = 0x00000200
+
+            pulLen    = pVals[0]
+            pszFilter = pVals[1]
+            ulFlags   = pVals[2]
+
+            filterStr = None if pszFilter == 0 else read_unicode(uc, pszFilter, raw = True)
+
+            textOut = get_device_id_list(filterStr, ulFlags)
+
+            uc.mem_write(pulLen, bytes(ULONG(len(textOut))))
+
+            retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[2] = getLookUpVal(pVals[2], GETIDLIST_Filter)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+
+            logged_calls = ("CM_Get_Device_ID_List_SizeW", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_ID_List_SizeW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_ID_List_Size_ExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: Ignores the hMachine parameter. Just assumes we are accessing the local machine
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            pTypes = ['PULONG', 'PCWSTR', 'ULONG', "HMACHINE"]
+            pNames = ['pulLen', 'pszFilter', "ulFlags", "hMachine"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            class GETIDLIST_Filter(Bitfield):
+                CM_GETIDLIST_FILTER_NONE               = 0x00000000
+                CM_GETIDLIST_FILTER_ENUMERATOR         = 0x00000001
+                CM_GETIDLIST_FILTER_SERVICE            = 0x00000002
+                CM_GETIDLIST_FILTER_EJECTRELATIONS     = 0x00000004
+                CM_GETIDLIST_FILTER_REMOVALRELATIONS   = 0x00000008
+                CM_GETIDLIST_FILTER_POWERRELATIONS     = 0x00000010
+                CM_GETIDLIST_FILTER_BUSRELATIONS       = 0x00000020
+                CM_GETIDLIST_DONOTGENERATE             = 0x10000040
+                CM_GETIDLIST_FILTER_TRANSPORTRELATIONS = 0x00000080
+                CM_GETIDLIST_FILTER_PRESENT            = 0x00000100
+                CM_GETIDLIST_FILTER_CLASS              = 0x00000200
+
+            pulLen    = pVals[0]
+            pszFilter = pVals[1]
+            ulFlags   = pVals[2]
+
+            filterStr = None if pszFilter == 0 else read_unicode(uc, pszFilter, raw = True)
+
+            textOut = get_device_id_list(filterStr, ulFlags)
+
+            uc.mem_write(pulLen, bytes(ULONG(len(textOut))))
+
+            retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[2] = getLookUpVal(pVals[2], GETIDLIST_Filter)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+
+            logged_calls = ("CM_Get_Device_ID_List_Size_ExW", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_ID_List_Size_ExW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_IDA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.devices import DeviceManager
+            pTypes = ['DEVINST', 'PSTR', 'ULONG', "ULONG"]
+            pNames = ['dnDevInst', 'Buffer', "BufferLen", "ulFlags"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            dnDevInst = pVals[0]
+            Buffer    = pVals[1]
+            BufferLen = pVals[2]
+            ulFlags   = pVals[3]
+
+            if dnDevInst in DeviceManager.DEVICE_LIST:
+                textOut = DeviceManager.DEVICE_LIST[dnDevInst].instanceID + "\0"
+                if BufferLen >= len(textOut):
+                    retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                    uc.mem_write(Buffer, bytes(textOut, encoding='utf-8', errors='replace'))
+                elif BufferLen >= 1:
+                    textOut = textOut[:max(0, BufferLen - 1)] + "\0"
+                    retVal = ReverseLookUps.CONFIGRET.CR_BUFFER_SMALL
+                    uc.mem_write(Buffer, bytes(textOut, encoding='utf-8', errors='replace'))
+                else:
+                    retVal = ReverseLookUps.CONFIGRET.CR_BUFFER_SMALL
+            else:
+                retVal = ReverseLookUps.CONFIGRET.CR_INVALID_DEVINST
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("CM_Get_Device_IDA", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_IDA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Device_IDW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.devices import DeviceManager
+            pTypes = ['DEVINST', 'PSTR', 'ULONG', "ULONG"]
+            pNames = ['dnDevInst', 'Buffer', "BufferLen", "ulFlags"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            dnDevInst = pVals[0]
+            Buffer    = pVals[1]
+            BufferLen = pVals[2]
+            ulFlags   = pVals[3]
+
+            if dnDevInst in DeviceManager.DEVICE_LIST:
+                textOut = DeviceManager.DEVICE_LIST[dnDevInst].instanceID + "\0"
+                if BufferLen >= len(textOut):
+                    retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                    uc.mem_write(Buffer, bytes(textOut, encoding='utf-16le', errors='replace'))
+                elif BufferLen >= 1:
+                    textOut = textOut[:max(0, BufferLen - 1)] + "\0"
+                    retVal = ReverseLookUps.CONFIGRET.CR_BUFFER_SMALL
+                    uc.mem_write(Buffer, bytes(textOut, encoding='utf-16le', errors='replace'))
+                else:
+                    retVal = ReverseLookUps.CONFIGRET.CR_BUFFER_SMALL
+            else:
+                retVal = ReverseLookUps.CONFIGRET.CR_INVALID_DEVINST
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("CM_Get_Device_IDW", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Device_IDW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Locate_DevNodeA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            from .emu_helpers.devices import DeviceManager
+            pTypes = ['PDEVINST', 'DEVINSTID_A', 'ULONG']
+            pNames = ['pdnDevInst', 'pDeviceID', 'ulFlags']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            pdnDevInst = pVals[0]
+            pDeviceID  = pVals[1]
+            ulFlags    = pVals[2]
+
+            # NOTE: Ignores the flags
+
+            class LocateDevNodeFlags(Bitfield):
+                CM_LOCATE_DEVNODE_NORMAL       = 0x00000000
+                CM_LOCATE_DEVNODE_PHANTOM      = 0x00000001
+                CM_LOCATE_DEVNODE_CANCELREMOVE = 0x00000002
+                CM_LOCATE_DEVNODE_NOVALIDATION = 0x00000004
+
+            deviceID = "" if pDeviceID == 0 else read_string(uc, pDeviceID, raw = True)
+
+            if deviceID == "":
+                uc.mem_write(pdnDevInst, bytes(DWORD(0))) # The root has the ID 0
+                retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+            else:
+                devices = DeviceManager.findDevices(instanceID = deviceID)
+                if len(devices) > 0:
+                    uc.mem_write(pdnDevInst, bytes(DWORD(next(devices).devnode)))
+                    retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                else:
+                    retVal = ReverseLookUps.CONFIGRET.CR_NO_SUCH_DEVNODE
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[1] = "[NULL]" if pDeviceID == 0 else deviceID
+            pVals[2] = getLookUpVal(ulFlags, LocateDevNodeFlags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
+
+            logged_calls = ("CM_Locate_DevNodeA", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Locate_DevNodeA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Locate_DevNodeW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.reverseLookUps import Bitfield
+            from .emu_helpers.devices import DeviceManager
+            pTypes = ['PDEVINST', 'DEVINSTID_W', 'ULONG']
+            pNames = ['pdnDevInst', 'pDeviceID', 'ulFlags']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            pdnDevInst = pVals[0]
+            pDeviceID  = pVals[1]
+            ulFlags    = pVals[2]
+
+            # NOTE: Ignores the flags
+
+            class LocateDevNodeFlags(Bitfield):
+                CM_LOCATE_DEVNODE_NORMAL       = 0x00000000
+                CM_LOCATE_DEVNODE_PHANTOM      = 0x00000001
+                CM_LOCATE_DEVNODE_CANCELREMOVE = 0x00000002
+                CM_LOCATE_DEVNODE_NOVALIDATION = 0x00000004
+
+            deviceID = "" if pDeviceID == 0 else read_unicode(uc, pDeviceID, raw = True)
+
+            if deviceID == "":
+                uc.mem_write(pdnDevInst, bytes(DWORD(0))) # The root has the ID 0
+                retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+            else:
+                devices = DeviceManager.findDevices(instanceID = deviceID)
+                if len(devices) > 0:
+                    uc.mem_write(pdnDevInst, bytes(DWORD(next(devices).devnode)))
+                    retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                else:
+                    retVal = ReverseLookUps.CONFIGRET.CR_NO_SUCH_DEVNODE
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pVals[1] = "[NULL]" if pDeviceID == 0 else deviceID
+            pVals[2] = getLookUpVal(ulFlags, LocateDevNodeFlags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
+
+            logged_calls = ("CM_Locate_DevNodeW", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Locate_DevNodeW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Child(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.devices import DeviceManager
+            pTypes = ['PDEVINST', 'DEVINST', 'ULONG']
+            pNames = ['pdnDevInst', 'dnDevInst', 'ulFlags']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            pdnDevInst = pVals[0]
+            dnDevInst  = pVals[1]
+            ulFlags    = pVals[2]
+
+            if dnDevInst in DeviceManager.DEVICE_LIST:
+                inputDev = DeviceManager.DEVICE_LIST[dnDevInst]
+
+                if len(inputDev.children) > 0:
+                    outputDev = inputDev.children[0]
+                    uc.mem_write(pdnDevInst, bytes(DWORD(outputDev.devnode)))
+                    retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                else:
+                    retVal = ReverseLookUps.CONFIGRET.CR_NO_SUCH_DEVNODE
+            else:
+                retVal = ReverseLookUps.CONFIGRET.CR_INVALID_DEVNODE
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("CM_Get_Child", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Child EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def CM_Get_Sibling(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from .emu_helpers.devices import DeviceManager
+            pTypes = ['PDEVINST', 'DEVINST', 'ULONG']
+            pNames = ['pdnDevInst', 'dnDevInst', 'ulFlags']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            pdnDevInst = pVals[0]
+            dnDevInst  = pVals[1]
+            ulFlags    = pVals[2]
+
+            if dnDevInst in DeviceManager.DEVICE_LIST:
+                inputDev = DeviceManager.DEVICE_LIST[dnDevInst]
+
+                if inputDev.parent is None:
+                    retVal = ReverseLookUps.CONFIGRET.CR_INVALID_DEVNODE
+                else:
+                    last_child = inputDev.parent.children[-1]
+
+                    if inputDev.devnode != last_child.devnode and len(inputDev.siblings) > 0:
+                        outputDev = inputDev.siblings[0]
+                        uc.mem_write(pdnDevInst, bytes(DWORD(outputDev.devnode)))
+                        retVal = ReverseLookUps.CONFIGRET.CR_SUCCESS
+                    else:
+                        retVal = ReverseLookUps.CONFIGRET.CR_NO_SUCH_DEVNODE
+            else:
+                retVal = ReverseLookUps.CONFIGRET.CR_INVALID_DEVNODE
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.CONFIGRET)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("CM_Get_Sibling", hex(callAddr), retValStr, 'CONFIGRET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"CM_Get_Sibling EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def GetCursorPos(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from math import cos, sin
+            pTypes = ['LPPOINT']
+            pNames = ['lpPoint']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpPoint = pVals[0]
+
+            screenWidth = emuSimVals.screenWidth
+            screenHeight = emuSimVals.screenHeight
+
+            diameter = 0.75 * min(screenWidth, screenHeight)
+
+            speed = 300 # pixels / sec
+
+            r = diameter / 2
+
+            time = em.currentTimeMs() / 1000
+
+            x = int(r * cos((speed * time) / r) + screenWidth / 2)
+            y = int(r * sin((speed * time) / r) + screenWidth / 2)
+
+            point = POINT(
+                x = x,
+                y = y
+            )
+
+            uc.mem_write(lpPoint, bytes(point))
+
+            regWriteEax(uc, em, 1)
+            retValStr = "TRUE"
+
+            pVals[0] = makeStructVals(uc, point, lpPoint)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetCursorPos", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetCursorPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def GetPhysicalCursorPos(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from math import cos, sin
+            pTypes = ['LPPOINT']
+            pNames = ['lpPoint']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpPoint = pVals[0]
+
+            screenWidth = emuSimVals.screenWidth
+            screenHeight = emuSimVals.screenHeight
+
+            diameter = 0.75 * min(screenWidth, screenHeight)
+
+            speed = 300 # pixels / sec
+
+            r = diameter / 2
+
+            time = em.currentTimeMs() / 1000
+
+            x = int(r * cos((speed * time) / r) + screenWidth / 2)
+            y = int(r * sin((speed * time) / r) + screenWidth / 2)
+
+            point = POINT(
+                x = x,
+                y = y
+            )
+
+            uc.mem_write(lpPoint, bytes(point))
+
+            regWriteEax(uc, em, 1)
+            retValStr = "TRUE"
+
+            pVals[0] = makeStructVals(uc, point, lpPoint)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetPhysicalCursorPos", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetPhysicalCursorPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def GetSystemMetrics(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['int']
+            pNames = ['nIndex']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            nIndex = pVals[0]
+
+            retVal = 0
+
+            if nIndex == ReverseLookUps.SystemMetric.SM_CMONITORS:
+                retVal = 1
+            elif nIndex == ReverseLookUps.SystemMetric.SM_CMOUSEBUTTONS:
+                retVal = 2
+            elif nIndex in [
+                ReverseLookUps.SystemMetric.SM_CXFULLSCREEN,
+                ReverseLookUps.SystemMetric.SM_CXMAXIMIZED,
+                ReverseLookUps.SystemMetric.SM_CXSCREEN,
+                ReverseLookUps.SystemMetric.SM_CXMAXTRACK,
+                ReverseLookUps.SystemMetric.SM_CXVIRTUALSCREEN
+            ]:
+                retVal = emuSimVals.screenWidth
+            elif nIndex in [
+                ReverseLookUps.SystemMetric.SM_CYFULLSCREEN,
+                ReverseLookUps.SystemMetric.SM_CYMAXIMIZED,
+                ReverseLookUps.SystemMetric.SM_CYSCREEN,
+                ReverseLookUps.SystemMetric.SM_CYMAXTRACK,
+                ReverseLookUps.SystemMetric.SM_CYVIRTUALSCREEN
+            ]:
+                retVal = emuSimVals.screenHeight
+            elif nIndex in [ReverseLookUps.SystemMetric.SM_DEBUG, ReverseLookUps.SystemMetric.SM_DBCSENABLED]:
+                retVal = False
+            elif nIndex in [ReverseLookUps.SystemMetric.SM_MOUSEPRESENT, ReverseLookUps.SystemMetric.SM_MOUSEWHEELPRESENT, ReverseLookUps.SystemMetric.SM_NETWORK]:
+                retVal = True
+
+            regWriteEax(uc, em, int(retVal))
+            if type(retVal) == bool:
+                retValStr = "TRUE" if retVal else "FALSE"
+            else:
+                retValStr = hex(retVal)
+
+            pVals[0] = getLookUpVal(nIndex, ReverseLookUps.SystemMetric)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetSystemMetrics", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetSystemMetrics EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def EnumServicesStatusExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
+            pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            hSCManager = pVals[0]
+            InfoLevel  = pVals[1]
+            dwServiceType = pVals[2]
+            dwServiceState = pVals[3]
+            lpServices = pVals[4]
+            cbBufSize = pVals[5]
+            pcbBytesNeeded = pVals[6]
+            lpServicesReturned = pVals[7]
+            lpResumeHandle = pVals[8]
+            pszGroupName = pVals[9]
+
+            args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
+
+            ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSA.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSA.ARCH32
+            
+            groupName = read_string(uc, pszGroupName, raw=True) if pszGroupName != 0 else None
+
+            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'utf-8', groupName, *args)
+
+            if errorCode is not None:
+                emuSimVals.setLastErrorCode(errorCode)
+
+            regWriteEax(uc, em, int(success))
+            retValStr = "TRUE" if success else "FALSE"
+
+            pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE)
+            pVals[3] = getLookUpVal(dwServiceState, {0x1:"SERVICE_ACTIVE", 0x2:"SERVICE_INACTIVE", 0x3:"SERVICE_STATE_ALL"})
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3] if pszGroupName != 0 else [2,3,9])
+
+            logged_calls = ("EnumServicesStatusExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"EnumServicesStatusExA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def EnumServicesStatusExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCWSTR']
+            pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            hSCManager = pVals[0]
+            InfoLevel  = pVals[1]
+            dwServiceType = pVals[2]
+            dwServiceState = pVals[3]
+            lpServices = pVals[4]
+            cbBufSize = pVals[5]
+            pcbBytesNeeded = pVals[6]
+            lpServicesReturned = pVals[7]
+            lpResumeHandle = pVals[8]
+            pszGroupName = pVals[9]
+
+            args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
+
+            ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSW.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSW.ARCH32
+            
+            groupName = read_unicode(uc, pszGroupName, raw=True) if pszGroupName != 0 else None
+
+            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'utf-16le', groupName, *args)
+
+            if errorCode is not None:
+                emuSimVals.setLastErrorCode(errorCode)
+
+            regWriteEax(uc, em, int(success))
+            retValStr = "TRUE" if success else "FALSE"
+
+            pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE)
+            pVals[3] = getLookUpVal(dwServiceState, {0x1:"SERVICE_ACTIVE", 0x2:"SERVICE_INACTIVE", 0x3:"SERVICE_STATE_ALL"})
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3] if pszGroupName != 0 else [2,3,9])
+
+            logged_calls = ("EnumServicesStatusExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"EnumServicesStatusExW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
+    def GetSystemFirmwareTable(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['DWORD', 'DWORD', 'PVOID', 'DWORD']
+            pNames = ['FirmwareTableProviderSignature', 'FirmwareTableID', 'pFirmwareTableBuffer', 'BufferSize']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            FirmwareTableProviderSignature = pVals[0]
+            FirmwareTableID = pVals[1]
+            pFirmwareTableBuffer = pVals[2]
+            BufferSize = pVals[3]
+
+            output_size = 0
+            output_data = bytes()
+
+            if FirmwareTableProviderSignature == unpack(">I", b'RSMB')[0]:
+                smbios_table = [
+                    SMBIOS_BIOSInfo(
+                        type = 0,
+                        length = C.sizeof(SMBIOS_BIOSInfo),
+                        handle = 0x0000,
+                        vendor = 0x1,
+                        version = 0x2,
+                        start_address_segment = 0xF000,
+                        release_date = 0x3,
+                        rom_size = 0xFF,
+                        characteristics = 0x000000017FFB9880,
+                        strings = [
+                            'American Megatrends International, LLC.',
+                            'A.A4',
+                            '03/23/2023'
+                        ]
+                    ),
+                    SMBIOS_SystemInfo(
+                        type = 1,
+                        length = C.sizeof(SMBIOS_SystemInfo),
+                        handle = 0x0001,
+                        manufacturer = 0x1,
+                        product_name = 0x2,
+                        version = 0x3,
+                        serial_number = 0x4,
+                        strings = [
+                            'Micro-Star International Co., Ltd.',
+                            'US Desktop Aegis RS',
+                            '2.0',
+                            'MSBZ01N3S0107287'
+                        ]
+                    ),
+                    SMBIOS_BaseboardInfo(
+                        type = 2,
+                        length = C.sizeof(SMBIOS_BaseboardInfo),
+                        handle = 0x0002,
+                        manufacturer = 0x1,
+                        product_name = 0x2,
+                        version = 0x3,
+                        serial_number = 0x4,
+                        asset_tag = 0x5,
+                        feature_flags = 0x09,
+                        chassis_location = 0x6,
+                        chassis_handle = 0x0003,
+                        board_type = 0x0A,
+                        strings = [
+                            'Micro-Star International Co., Ltd.',
+                            'PRO Z790-P WIFI (MS-7E06)',
+                            '2.0',
+                            '07E0621_MB1E185544',
+                            'Default string',
+                            'Default string'
+                        ]
+                    ),
+                    SMBIOS_SystemEnclosure(
+                        type = 3,
+                        length = C.sizeof(SMBIOS_SystemEnclosure),
+                        handle = 0x0003,
+                        manufacturer = 0x1,
+                        enclosure_type = 0x03,
+                        version = 0x2,
+                        serial_number = 0x3,
+                        asset_tag = 0x4,
+                        strings = [
+                            'Micro-Star International Co., Ltd.',
+                            '2.0',
+                            'Default string',
+                            'Default string'
+                        ]
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001A,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x0D,
+                        current_usage = 0x04,
+                        slot_length = 0x04,
+                        slot_id = 0x0000,
+                        characteristics = 0x0C,
+                        strings = ['J6B2']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001B,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0001,
+                        characteristics = 0x0C,
+                        strings = ['J6B1']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001C,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0002,
+                        characteristics = 0x0C,
+                        strings = ['J6D1']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001D,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0003,
+                        characteristics = 0x0C,
+                        strings = ['J7B1']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001E,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0004,
+                        characteristics = 0x0C,
+                        strings = ['J8B4']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x001F,
+                        slot_designation = 0x1,
+                        slot_type = 0xA5,
+                        bus_width = 0x08,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0005,
+                        characteristics = 0x0C,
+                        strings = ['J8D1']
+                    ),
+                    SMBIOS_SystemSlots(
+                        type = 9,
+                        length = C.sizeof(SMBIOS_SystemSlots),
+                        handle = 0x0020,
+                        slot_designation = 0x1,
+                        slot_type = 0x06,
+                        bus_width = 0x05,
+                        current_usage = 0x04,
+                        slot_length = 0x03,
+                        slot_id = 0x0006,
+                        characteristics = 0x0C,
+                        strings = ['J8B3']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x0049,
+                        socket_designation = 0x1,
+                        configuration = 0x0180,
+                        max_size = 0x0180,
+                        installed_size = 0x0180,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L1 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004A,
+                        socket_designation = 0x1,
+                        configuration = 0x0180,
+                        max_size = 0x0100,
+                        installed_size = 0x0100,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L1 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004B,
+                        socket_designation = 0x1,
+                        configuration = 0x0181,
+                        max_size = 0x4000,
+                        installed_size = 0x4000,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L2 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004C,
+                        socket_designation = 0x1,
+                        configuration = 0x0182,
+                        max_size = 0x7800,
+                        installed_size = 0x7800,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L3 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004D,
+                        socket_designation = 0x1,
+                        configuration = 0x0180,
+                        max_size = 0x0100,
+                        installed_size = 0x0100,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L1 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004E,
+                        socket_designation = 0x1,
+                        configuration = 0x0180,
+                        max_size = 0x0200,
+                        installed_size = 0x0200,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L1 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x004F,
+                        socket_designation = 0x1,
+                        configuration = 0x0181,
+                        max_size = 0x2000,
+                        installed_size = 0x2000,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L2 Cache']
+                    ),
+                    SMBIOS_CacheInformation(
+                        type = 7,
+                        length = C.sizeof(SMBIOS_CacheInformation),
+                        handle = 0x0050,
+                        socket_designation = 0x1,
+                        configuration = 0x0182,
+                        max_size = 0x7800,
+                        installed_size = 0x7800,
+                        supported_sram_type = 0x0020,
+                        current_sram_type = 0x0020,
+                        strings = ['L3 Cache']
+                    ),
+                    SMBIOS_ProcessorInfo(
+                        type = 4,
+                        length = C.sizeof(SMBIOS_ProcessorInfo),
+                        handle = 0x0051,
+                        socket_designation = 0x1,
+                        processor_type = 0x03,
+                        processor_family = 0xC6,
+                        manufacturer = 0x2,
+                        processor_id = 0xBFEBFBFF000B0671,
+                        version = 0x3,
+                        voltage = 0x8A,
+                        external_clock = 100,
+                        max_speed = 8500,
+                        current_speed = 3366,
+                        status = 0x41,
+                        processor_upgrade = 0x40,
+                        strings = [
+                            'U3E1',
+                            'Intel(R) Corporation',
+                            '13th Gen Intel(R) Core(TM) i7-13700KF'
+                        ]
+                    ),
+                    SMBIOS_CoolingDevice(
+                        type = 27,
+                        length = C.sizeof(SMBIOS_CoolingDevice),
+                        handle = 0x002B,
+                        temperature_probe_handle = 0xFFFF,
+                        device_type_and_status = 0x67,
+                        cooling_unit_group = 0x01,
+                        oem_defined = 0x0000,
+                        strings = []
+                    ),
+                    SMBIOS_CoolingDevice(
+                        type = 27,
+                        length = C.sizeof(SMBIOS_CoolingDevice),
+                        handle = 0x002E,
+                        temperature_probe_handle = 0xFFFF,
+                        device_type_and_status = 0x67,
+                        cooling_unit_group = 0x01,
+                        oem_defined = 0x0000,
+                        strings = []
+                    ),
+                    SMBIOS_CoolingDevice(
+                        type = 27,
+                        length = C.sizeof(SMBIOS_CoolingDevice),
+                        handle = 0x0036,
+                        temperature_probe_handle = 0xFFFF,
+                        device_type_and_status = 0x67,
+                        cooling_unit_group = 0x01,
+                        oem_defined = 0x0000,
+                        strings = []
+                    ),
+                ]
+
+                firmware_data = build_SMBIOS_tables(smbios_table)
+
+                data_header = RawSMBIOSData(
+                    Used20CallingMethod = 0,
+                    SMBIOSMajorVersion = 3,
+                    SMBIOSMinorVersion = 5,
+                    DmiRevision = 0,
+                    Length = len(firmware_data)
+                )
+
+                output_data = bytes(data_header) + firmware_data
+            elif FirmwareTableProviderSignature == unpack(">I", b'ACPI')[0]:
+                acpi_data = emuSimVals.acpi_table.get(pack("<I", FirmwareTableID), "")
+
+                output_data = bytes.fromhex(acpi_data)
+
+            output_size = len(output_data)
+
+            # Check that the buffer is large enough
+            if output_size <= BufferSize and output_size != 0:
+                uc.mem_write(pFirmwareTableBuffer, output_data)
+
+            regWriteEax(uc, em, output_size)
+            retValStr = hex(output_size)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("GetSystemFirmwareTable", hex(callAddr), retValStr, 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetSystemFirmwareTable EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+    def EnumSystemFirmwareTables(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['DWORD', 'PVOID', 'DWORD']
+            pNames = ['FirmwareTableProviderSignature', 'pFirmwareTableEnumBuffer', 'BufferSize']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            FirmwareTableProviderSignature = pVals[0]
+            pFirmwareTableEnumBuffer = pVals[1]
+            BufferSize = pVals[2]
+
+            output_data = bytes()
+
+            #print("\n\n", FirmwareTableProviderSignature, "\n\n")
+
+            if FirmwareTableProviderSignature == unpack(">I", b'ACPI')[0]:
+                for key in emuSimVals.acpi_table:
+                    #print(key)
+                    output_data += key
+            elif FirmwareTableProviderSignature == unpack(">I", b'RSMB')[0]:
+                output_data = bytes(DWORD(0)) # 0x00
+            elif FirmwareTableProviderSignature == unpack(">I", b'FIRM')[0]:
+                output_data = bytes(DWORD(0xC0000)) + bytes(DWORD(0xE0000))
+
+            output_size = len(output_data)
+
+            # Check that the buffer is large enough
+            if output_size <= BufferSize and output_size != 0:
+                uc.mem_write(pFirmwareTableEnumBuffer, output_data)
+
+            regWriteEax(uc, em, output_size)
+            retValStr = hex(output_size)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("EnumSystemFirmwareTables", hex(callAddr), retValStr, 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"EnumSystemFirmwareTables EXCEPTION: {e}")
+            print(traceback.format_exc())
+
     ##########AW in progress ##############################################
 
 
+    #Possibly worth supporting in the future 
+    # #KiUserExceptionDispatcher (entry point from kernel)
+    # KiUserApcDispatcher, KiUserCallbackDispatcher (related dispatch entry points the kernel also uses)
+    # RtlDispatchException
+    # RtlUnwindEx (x64/ARM64)
+    # RtlVirtualUnwind, RtlLookupFunctionEntry, RtlpLookupDynamicFunctionEntry
+    # RtlAddFunctionTable, RtlDeleteFunctionTable, RtlInstallFunctionTableCallback, RtlGrowFunctionTable — needed for JIT support
+    # RtlpCallVectoredHandlers (or RtlCallVectoredExceptionHandlers / RtlCallVectoredContinueHandlers)
+    # RtlpExecuteHandlerForException, RtlpExecuteHandlerForUnwind 
+    # RtlEncodePointer, RtlDecodePointer (and the process cookie at PEB->ProcessCookie)
+    # RtlGuardCheckLongJumpTarget and the CFG bitmap for modeling Windows 10+ binaries that use guarded longjmp inside __except
 
-    def AdjustTokenPrivileges(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def RtlUnwind(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes = ['HANDLE', 'BOOL', 'PTOKEN_PRIVILEGES', 'DWORD', 'PTOKEN_PRIVILEGES', 'PDWORD']
-            pNames = ['TokenHandle', 'DisableAllPrivileges', 'NewState', 'BufferLength', 
-                      'PreviousState', 'ReturnLength']
+            pTypes = ['PVOID', 'PVOID', 'PEXCEPTION_RECORD', 'PVOID']
+            pNames = ['TargetFrame', 'TargetIp', 'ExceptionRecord', 'ReturnValue']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            target_frame = pVals[0]
+            target_ip = pVals[1]
+            p_exc_record = pVals[2]
+            return_value = pVals[3]
+
+            # print(f"[SEH] RtlUnwind: target_frame=0x{target_frame:x}  "
+            #       f"target_ip=0x{target_ip:x}"
+            #       f"exc_record=0x{p_exc_record:x}  "
+            #       f"return_value=0x{return_value:x}")
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3])
+            logged_calls = ("RtlUnwind", hex(callAddr), hex(target_frame),
+                            'void', pVals, pTypes, pNames, False)
+
+            from beast.beast.exceptions import rtlUnwindChain
+            rtlUnwindChain(uc, em, target_frame, p_exc_record, return_value, esp,target_ip)
+            em.api_control_transferred = True
+            return logged_calls, 0
+
+        except Exception as e:
+            print(f"RtlUnwind EXCEPTION: {e}")
+            print(traceback.format_exc())
+    
+
+    def RaiseException(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['DWORD', 'DWORD', 'DWORD', 'const ULONG_PTR*']
+        pNames = ['dwExceptionCode', 'dwExceptionFlags',
+                  'nNumberOfArguments', 'lpArguments']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        except_code  = pVals[0]
+        except_flags = pVals[1]
+        n_args       = pVals[2]
+        p_args       = pVals[3]
+
+        exception_information = []
+        if p_args and n_args:
+            for i in range(min(n_args, 15)):
+                exception_information.append(
+                    int.from_bytes(bytes(uc.mem_read(p_args + i * 4, 4)), "little")
+                )
+
+        ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
+        resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
+        em.esp_override = resume_esp
+
+        from beast.beast.exceptions import dispatchVEH
+        handled = dispatchVEH(
+            uc, em,
+            except_code=except_code,
+            except_flags=except_flags,
+            except_address=ret_addr,
+            exception_information=exception_information or None,
+            resume_eip=ret_addr
+        )
+        logged_calls = (
+            "RaiseException", hex(callAddr), hex(except_code),
+            "void", pVals, pTypes, pNames, False
+        )
+
+        if handled:
+            em.api_control_transferred = True
+            
+        return logged_calls, 0
+
+
+
+    def RtlRaiseException(self, uc, eip, esp, export_dict, callAddr, em):
+        try: 
+            pTypes = ['PEXCEPTION_RECORD']
+            pNames = ['ExceptionRecord']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            
-            # Check if they're enabling SE_DEBUG_NAME (20)
-            newStatePtr = pVals[2]
-            if newStatePtr != 0:
-                # Read TOKEN_PRIVILEGES structure
-                # DWORD PrivilegeCount at offset 0
-                # LUID_AND_ATTRIBUTES array at offset 4
-                privilegeCount = int.from_bytes(uc.mem_read(newStatePtr, 4), 'little')
+            p_record = pVals[0]
+            rec = readExceptionRecord(uc, p_record, em.arch)
+
+            # ntdll!RtlRaiseException overwrites ExceptionAddress with the caller's RIP
+            ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
+            rec.ExceptionAddress = ret_addr
+            # write back so handlers reading p_record see the fixed-up value
+            writeExceptionRecord(uc, p_record, em.arch,
+                                 exception_code        = rec.ExceptionCode,
+                                 exception_flags       = rec.ExceptionFlags,
+                                 exception_address     = ret_addr,
+                                 exception_record_ptr  = rec.ExceptionRecord,
+                                 number_parameters     = rec.NumberParameters,
+                                 exception_information = list(rec.ExceptionInformation[:rec.NumberParameters]))
+
+            # resume_esp fixup so the dispatched exception walks on the caller's stack,
+            # not the stack with our 1 argument still pushed
+            resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
+            em.esp_override = resume_esp
+
+            exception_information = (list(rec.ExceptionInformation[:rec.NumberParameters])
+                                     if rec.NumberParameters else None)
+            from beast.beast.exceptions import dispatchVEH
+            handled = dispatchVEH(
+                uc, em,
+                except_code           = rec.ExceptionCode,
+                except_flags          = rec.ExceptionFlags,
+                except_address        = ret_addr,
+                exception_information = exception_information,
+                resume_eip            = ret_addr
+            )
+
+            logged_calls = (
+                "RtlRaiseException", hex(callAddr), hex(rec.ExceptionCode),
+                "void", pVals, pTypes, pNames, False
+            )
+
+            if handled:
+                em.api_control_transferred = True
                 
-                for i in range(privilegeCount):
-                    offset = newStatePtr + 4 + (i * 12)  # Each LUID_AND_ATTRIBUTES is 12 bytes
-                    luidLow = int.from_bytes(uc.mem_read(offset, 4), 'little')
-                    attributes = int.from_bytes(uc.mem_read(offset + 8, 4), 'little')
-                    
-                    # SE_DEBUG_NAME has LUID 20
-                    if luidLow == 20 and (attributes & 0x2):  # SE_PRIVILEGE_ENABLED
-                        currentPID = emuSimVals.getProcessCurrentProcessId()
-                        currentProcess = emuSimVals.getProcessByPid(currentPID)
-                        currentProcess.setSeDebugPrivilege(True)
-                        print("SeDebugPrivilege ENABLED for current process")
-            
-            retVal = 1  # TRUE
-            retValStr = hex(retVal)
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("AdjustTokenPrivileges", hex(callAddr), retValStr, 
-                          'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+    def RtlCaptureContext(self, uc, eip, esp, export_dict, callAddr, em):
+        try: 
+            pTypes = ['PCONTEXT']
+            pNames = ['ContextRecord']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+            p_context = pVals[0]
+
+            ctx = snapshotContext(uc, em.arch)
+            # Adjust Eip to be the return address (caller's perspective) and Esp
+            # to be the caller's stack pointer
+            ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
+            ctx.Eip  = ret_addr
+            ctx.Esp  = (esp + 4) & 0xFFFFFFFF   # caller's ESP after our return
+
+            uc.mem_write(p_context, bytes(ctx))
+
+            logged_calls = (
+                "RtlCaptureContext", hex(callAddr), "void",
+                "void", pVals, pTypes, pNames, False
+            )
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print(e)
             print(traceback.format_exc())
 
+
+    def RtlRestoreContext(self, uc, eip, esp, export_dict, callAddr, em):
+        try: 
+            pTypes = ['PCONTEXT', 'PEXCEPTION_RECORD']
+            pNames = ['ContextRecord', 'ExceptionRecord']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+            p_context = pVals[0]
+            # p_exception_record is for longjmp targets; we can ignore for now
+
+            ctx = readContext(uc, p_context, em.arch)
+            restoreContext(uc, ctx, em.arch)
+            em.api_control_transferred = True
+
+            logged_calls = (
+                "RtlRestoreContext", hex(callAddr), "void",
+                "void", pVals, pTypes, pNames, False
+            )
+            return logged_calls, 0
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+    def NtContinue(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PCONTEXT', 'BOOLEAN']
+        pNames = ['ContextRecord', 'TestAlert']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+        p_context  = pVals[0]
+        test_alert = pVals[1] & 0xFF
+
+        ctx = readContext(uc, p_context, em.arch)
+        # TODO: if test_alert and pending user APCs, divert to KiUserApcDispatcher
+        restoreContext(uc, ctx, em.arch)
+        em.api_control_transferred = True
+
+        logged_calls = (
+            "NtContinue", hex(callAddr), "0x0",
+            "NTSTATUS", pVals, pTypes, pNames, False
+        )
+        return logged_calls, 0
+
+
+    def NtRaiseException(self, uc, eip, esp, export_dict, callAddr, em):
+        try: 
+            pTypes = ['PEXCEPTION_RECORD', 'PCONTEXT', 'BOOLEAN']
+            pNames = ['ExceptionRecord', 'ThreadContext', 'HandleException']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            p_record     = pVals[0]
+            p_context    = pVals[1]
+            first_chance = pVals[2] & 0xFF   # BOOLEAN is one byte but pushed as DWORD
+
+            rec = readExceptionRecord(uc, p_record,  em.arch)
+            ctx = readContext        (uc, p_context, em.arch)
+
+            print(f"[NtRaiseException] code=0x{rec.ExceptionCode:08X}  "
+                  f"flags=0x{rec.ExceptionFlags:08X}  "
+                  f"addr=0x{rec.ExceptionAddress:08X}  "
+                  f"first_chance={first_chance}")
+
+            exception_information = (list(rec.ExceptionInformation[:rec.NumberParameters])
+                                     if rec.NumberParameters else None)
+
+            # On real Windows, the kernel uses the passed-in context's Eip/Esp as the
+            # "where the exception happened" point for handlers. Force our dispatcher
+            # to do the same by overriding the snapshot with the caller's context.
+            em.esp_override = ctx.Esp & 0xFFFFFFFF
+
+            # First-chance: full dispatch (VEH → SEH → VCH → UEF)
+            # Second-chance: skip VEH/SEH, go straight to UEF/terminate
+            
+            if first_chance:
+                from beast.beast.exceptions import dispatchVEH
+                handled = dispatchVEH(
+                    uc, em,
+                    except_code           = rec.ExceptionCode,
+                    except_flags          = rec.ExceptionFlags,
+                    except_address        = rec.ExceptionAddress,
+                    exception_information = exception_information,
+                    resume_eip            = ctx.Eip,
+                )
+            else:
+                # Second-chance: UEF only, then terminate.
+                from beast.beast.exceptions import exceptionAlloc, dispatchUnhandled, ExceptionDispatch, exceptionStack
+                import ctypes as C
+
+                p_rec_new = exceptionAlloc(uc, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
+                p_ctx_new = exceptionAlloc(uc, C.sizeof(CONTEXT.CONTEXT32))
+                p_ptrs    = exceptionAlloc(uc, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32))
+
+                writeExceptionRecord(uc, p_rec_new, em.arch,
+                                     exception_code        = rec.ExceptionCode,
+                                     exception_flags       = rec.ExceptionFlags,
+                                     exception_address     = rec.ExceptionAddress,
+                                     exception_record_ptr  = 0,
+                                     number_parameters     = rec.NumberParameters,
+                                     exception_information = exception_information)
+                uc.mem_write(p_ctx_new, bytes(ctx))
+                writeExceptionPointers(uc, p_ptrs, em.arch, p_rec_new, p_ctx_new)
+
+                exceptionStack.append(ExceptionDispatch(
+                    except_code = rec.ExceptionCode,
+                    except_flags= rec.ExceptionFlags,
+                    except_addr = rec.ExceptionAddress,
+                    exc_info    = exception_information,
+                    prev_pc     = rec.ExceptionAddress,
+                    p_record    = p_rec_new,
+                    p_context   = p_ctx_new,
+                    p_ptrs      = p_ptrs,
+                    saved_esp   = ctx.Esp & 0xFFFFFFFF,
+                ))
+                handled = dispatchUnhandled(uc, em)
+
+            logged_calls = (
+                "NtRaiseException", hex(callAddr),
+                hex(rec.ExceptionCode), "NTSTATUS",
+                pVals, pTypes, pNames, False
+            )
+
+            if handled:
+                em.api_control_transferred = True
+            return logged_calls, 0
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+
+
+    def RtlRaiseStatus(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['NTSTATUS']
+        pNames = ['Status']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+        status = pVals[0]
+
+        ret_addr   = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
+        resume_esp = (esp + 4 + 4) & 0xFFFFFFFF
+        em.esp_override = resume_esp
+        from beast.beast.exceptions import dispatchVEH
+        handled = dispatchVEH(
+            uc, em,
+            except_code           = status,
+            except_flags          = 0x1,   # EXCEPTION_NONCONTINUABLE
+            except_address        = ret_addr,
+            exception_information = None,
+            resume_eip            = ret_addr,
+        )
+
+        logged_calls = (
+            "RtlRaiseStatus", hex(callAddr), hex(status),
+            "void", pVals, pTypes, pNames, False
+        )
+        if handled:
+            em.api_control_transferred = True
+        return logged_calls, 0
+
+    def RtlAddVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
+        pNames = ['First', 'Handler']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        isFirst  = pVals[0]
+        handler  = pVals[1]
+
+        retVal = 0
+        try:
+            if handler: 
+                h = Handle(
+                    HandleType.VectoredExceptionHandler,
+                    data={
+                        "handlerFunc": handler,
+                        "first": bool(isFirst),
+                        "refCount": 0,
+                        "removed": False,
+                    },
+                    name="VEH",
+                )
+
+                if isFirst:
+                    em.vehHandlers.insert(0, h.value)
+                else:
+                    em.vehHandlers.append(h.value)
+
+                retVal = h.value
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlAddVectoredExceptionHandler", hex(callAddr), retValStr,
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def AddVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
+        pNames = ['First', 'Handler']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        isFirst  = pVals[0]
+        handler  = pVals[1]
+
+        retVal = 0
+        try:
+            if handler: 
+                h = Handle(
+                    HandleType.VectoredExceptionHandler,
+                    data={
+                        "handlerFunc": handler,
+                        "first": bool(isFirst),
+                        "refCount": 0,
+                        "removed": False,
+                    },
+                    name="VEH",
+                )
+
+                if isFirst:
+                    em.vehHandlers.insert(0, h.value)
+                else:
+                    em.vehHandlers.append(h.value)
+
+                retVal = h.value
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "AddVectoredExceptionHandler", hex(callAddr), retValStr,
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def AddVectoredContinueHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
+        pNames = ['First', 'Handler']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        isFirst  = pVals[0]
+        handler  = pVals[1]
+
+        retVal = 0
+        try:
+            if handler: 
+                h = Handle(
+                    HandleType.VectoredContinueHandler,
+                    data={
+                        "handlerFunc": handler,
+                        "first": bool(isFirst),
+                        "refCount": 0,
+                        "removed": False,
+                    },
+                    name="VCH",
+                )
+
+                if isFirst:
+                    em.vchHandlers.insert(0, h.value)
+                else:
+                    em.vchHandlers.append(h.value)
+
+                retVal = h.value
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("AddVectoredContinueHandler", hex(callAddr), retValStr,"Handle", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlAddVectoredContinueHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
+        pNames = ['First', 'Handler']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        isFirst  = pVals[0]
+        handler  = pVals[1]
+
+        retVal = 0
+        try:
+            if handler: 
+                h = Handle(
+                    HandleType.VectoredContinueHandler,
+                    data={
+                        "handlerFunc": handler,
+                        "first": bool(isFirst),
+                        "refCount": 0,
+                        "removed": False,
+                    },
+                    name="VCH",
+                )
+
+                if isFirst:
+                    em.vchHandlers.insert(0, h.value)
+                else:
+                    em.vchHandlers.append(h.value)
+
+                retVal = h.value
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("RtlAddVectoredContinueHandler", hex(callAddr), retValStr,"Handle", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlRemoveVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PVOID']
+        pNames = ['Handle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        hv = pVals[0]
+
+        retVal = 0
+        try:
+            h = HandlesDict.get(hv)
+            if h and h.type == HandleType.VectoredExceptionHandler:
+                if hv in em.vehHandlers:
+                    em.vehHandlers.remove(hv)
+                    retVal = 1
+                if h.data["refCount"] > 0:
+                        h.data["removed"] = True
+                else:
+                    h.forceHandleRelease()
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlRemoveVectoredExceptionHandler", hex(callAddr), hex(retVal),
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RemoveVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PVOID']
+        pNames = ['Handle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        hv = pVals[0]
+
+        retVal = 0
+        try:
+            h = HandlesDict.get(hv)
+            if h and h.type == HandleType.VectoredExceptionHandler:
+                if hv in em.vehHandlers:
+                    em.vehHandlers.remove(hv)
+                    retVal = 1
+                if h.data["refCount"] > 0:
+                        h.data["removed"] = True
+                else:
+                    h.forceHandleRelease()
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RemoveVectoredExceptionHandler", hex(callAddr), hex(retVal),
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlRemoveVectoredContinueHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PVOID']
+        pNames = ['Handle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        hv = pVals[0]
+
+        retVal = 0
+        try:
+            h = HandlesDict.get(hv)
+            if h and h.type == HandleType.VectoredContinueHandler:
+                if hv in em.vchHandlers:
+                    em.vchHandlers.remove(hv)
+                    retVal = 1
+                if h.data["refCount"] > 0:
+                        h.data["removed"] = True
+                else:
+                    h.forceHandleRelease()
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlRemoveVectoredContinueHandler", hex(callAddr), hex(retVal),
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RemoveVectoredContinueHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PVOID']
+        pNames = ['Handle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        hv = pVals[0]
+
+        retVal = 0
+        try:
+            h = HandlesDict.get(hv)
+            if h and h.type == HandleType.VectoredContinueHandler:
+                if hv in em.vchHandlers:
+                    em.vchHandlers.remove(hv)
+                    retVal = 1
+                if h.data["refCount"] > 0:
+                        h.data["removed"] = True
+                else:
+                    h.forceHandleRelease()
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RemoveVectoredContinueHandler", hex(callAddr), hex(retVal),
+            "Handle", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RtlQueryProcessHeapInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -724,7 +2764,7 @@ class CustomWinAPIs():
             pTypes = ['DWORD']
             pNames = ['dwProcessId']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            process = getProcessByPid(pVals[0])
+            process = emuSimVals.getProcessByPid(pVals[0])
             process.setDebugState(False, -1)
             retVal = 1
             retValStr = hex(retVal)
@@ -743,7 +2783,7 @@ class CustomWinAPIs():
             pTypes = ['DWORD']
             pNames = ['dwProcessId']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            process = getProcessByPid(pVals[0])
+            process = emuSimVals.getProcessByPid(pVals[0])
             process.setDebugState(uc,em.arch,False,pVals[0])
             if pVals[0] == emuSimVals.getCurrentProcessId() and emuSimVals.seDebugPrivilege == True:
                 emuSimVals.seDebugPrivilege = False
@@ -780,7 +2820,7 @@ class CustomWinAPIs():
             RTL_DEBUG_QUERY_HEAP_BLOCKS = 0x10
             RTL_DEBUG_QUERY_LOCKS = 0x20
             
-            print(f"RtlQueryProcessDebugInformation: PID={process_id}, flags=0x{flags:x}, buffer=0x{debug_buffer_addr:x}")
+            #print(f"RtlQueryProcessDebugInformation: PID={process_id}, flags=0x{flags:x}, buffer=0x{debug_buffer_addr:x}")
             
             if debug_buffer_addr == 0:
                 retVal = STATUS_INVALID_PARAMETER
@@ -799,7 +2839,7 @@ class CustomWinAPIs():
                         buffer_data = uc.mem_read(debug_buffer_addr, struct_size)
                         debug_info = RTL_DEBUG_INFORMATION32.from_buffer_copy(buffer_data)
                     
-                    print(f"Read existing debug_info: ViewBaseClient=0x{debug_info.ViewBaseClient:x}")
+                    #print(f"Read existing debug_info: ViewBaseClient=0x{debug_info.ViewBaseClient:x}")
                     
                     # If ViewBaseClient is 0, this is a fresh buffer - initialize it
                     if debug_info.ViewBaseClient == 0:
@@ -834,7 +2874,7 @@ class CustomWinAPIs():
                             process_heap_bytes = uc.mem_read(peb_addr + 0x18, 4)
                             process_heap = int.from_bytes(process_heap_bytes, 'little')
                         
-                        print(f"ProcessHeap at 0x{process_heap:x}")
+                        #print(f"ProcessHeap at 0x{process_heap:x}")
                         
                         # Set pointers - in real Windows, these would point to complex heap structures
                         # For emulation, just point to the heap base
@@ -856,7 +2896,7 @@ class CustomWinAPIs():
                 
                 # Write updated structure back
                 uc.mem_write(debug_buffer_addr, bytes(debug_info))
-                print(f"Wrote debug_info back, Heaps=0x{debug_info.Heaps:x}")
+                #print(f"Wrote debug_info back, Heaps=0x{debug_info.Heaps:x}")
                 
                 retVal = STATUS_SUCCESS
                 retValStr = 'STATUS_SUCCESS'
@@ -903,7 +2943,7 @@ class CustomWinAPIs():
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             regWriteEax(uc, em, retVal)
             
-            print(f"RtlDestroyQueryDebugBuffer {hex(debug_buffer_addr)} {retValStr}")
+            #print(f"RtlDestroyQueryDebugBuffer {hex(debug_buffer_addr)} {retValStr}")
             
             logged_calls = ("RtlDestroyQueryDebugBuffer", hex(callAddr), retValStr, 
                           'NTSTATUS', pVals, pTypes, pNames, False)
@@ -1118,7 +3158,7 @@ class CustomWinAPIs():
             name = read_string(uc, pVals[1])
             # print ("GetProcAddress",name)
             hModule=int(pVals[0])
-            print ("GetProcAddress",hex(hModule), name)
+            #print ("GetProcAddress",hex(hModule), name)
 
             runtimeAdd= getRuntimeAddressFunc(name, hModule, uc, em)
             if runtimeAdd==0:
@@ -1129,7 +3169,7 @@ class CustomWinAPIs():
             #         retVal = int(api, 16)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             regWriteEax(uc,em,retVal)
-            print ("GetProcAddress", name, hex(retVal))
+            #print ("GetProcAddress", name, hex(retVal))
             
 
             logged_calls = ("GetProcAddress", hex(callAddr), hex(retVal), 'FARPROC', pVals, pTypes, pNames, False)
@@ -1272,7 +3312,7 @@ class CustomWinAPIs():
             retValStr = hex(retVal)
             regWriteEax(uc,em,retVal)
             
-            print ("LoadlibraryExW",name,retValStr)
+            #print ("LoadlibraryExW",name,retValStr)
             logged_calls = ("LoadLibraryExW", hex(callAddr), retValStr, 'HMODULE', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
@@ -1360,7 +3400,9 @@ class CustomWinAPIs():
 
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
             regWriteEax(uc,em,retVal)
-            maps.perms.addRegion("kernel32", allocBaseInt, allocSizeInt, protectInt, label="VirtualAlloc", kind="alloc", source="VirtualAlloc")
+
+            maps.perms.addRegion("kernel32", retVal, allocSizeInt, protectInt, label="VirtualAlloc", kind="alloc", source="VirtualAlloc")
+
             logged_calls = ("VirtualAlloc", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
@@ -1456,6 +3498,8 @@ class CustomWinAPIs():
             handle = HandlesDict.get(handle)
 
         data = uc.mem_read(pVals[1], pVals[2])
+        if handle.name == "CONOUT$":
+            em.conout += data
         data = data.decode()
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
         
@@ -1533,17 +3577,18 @@ class CustomWinAPIs():
         try:
             name = read_string(uc, pVals[0])
             for name in emuSimVals.nameProcessDict:
-                print(name)
+                #print(name)
+                pass
             exists = emuSimVals.doesProcessNameExist(name)
             if exists:
                 process = emuSimVals.getProcessByName(name)
                 debugged, debugger = process.getDebugState()
-                print("Alex Wood testing", debugged, debugger)
+                #print("Alex Wood testing", debugged, debugger)
                 if debugged:
                     retVal = -1
                     retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
                     regWriteEax(uc,em,retVal)
-                    print("Failed to access file with CreateFileA due to attached debugger")
+                    #print("Failed to access file with CreateFileA due to attached debugger")
                     emuSimVals.lastErrorCode = 32 #ERROR_SHARING_VIOLATION
                     logged_calls = ("CreateFileA", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
                     return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -1592,13 +3637,13 @@ class CustomWinAPIs():
         name = read_unicode(uc,filename)
         exists = emuSimVals.doesProcessNameExist(name)
         if exists:
-            process = getProcessByName(name)
+            process = emuSimVals.getProcessByName(name)
             debugged, debugger = process.getDebugState()
             if debugged:
                 retVal = -1
                 retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
                 regWriteEax(uc,em,retVal)
-                print("Failed to access file with CreateFileW due to attached debugger")
+                #print("Failed to access file with CreateFileW due to attached debugger")
                 emuSimVals.lastErrorCode = 32 #ERROR_SHARING_VIOLATION
                 logged_calls = ("CreateFileW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -1890,6 +3935,64 @@ class CustomWinAPIs():
         logged_calls = ("BroadcastSystemMessageW", hex(callAddr), (retValStr), 'long', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GlobalMemoryStatusEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPMEMORYSTATUSEX']
+            pNames = ['lpBuffer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            other_process_usage = 4 * (1024)**3 # 4 GiB
+            page_file_size = 2 * (1024)**3 # 2 GiB
+
+            if em.arch == 32:
+                virtual_size = 2 * (1024)**3 # 2 GiB
+            elif em.arch == 64:
+                virtual_size = 128 * (1024)**4 # 128 TiB
+
+            current_process_usage = 0
+            for start, end, perms in uc.mem_regions():
+                current_process_usage += (end - start)
+
+            total_usage = other_process_usage + current_process_usage
+
+            data = uc.mem_read(pVals[0], sizeof(MEMORYSTATUSEX))
+
+            memStatus = MEMORYSTATUSEX.from_buffer_copy(data)
+
+            if memStatus.dwLength < sizeof(MEMORYSTATUSEX):
+                emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+
+                retVal = 0x0
+                retValStr = "FALSE"
+            else:
+                memStatus.dwLength = sizeof(MEMORYSTATUSEX)
+                memStatus.dwMemoryLoad = int((total_usage / emuSimVals.RAM) * 100)
+
+                memStatus.ullTotalPhys = emuSimVals.RAM
+                memStatus.ullAvailPhys = emuSimVals.RAM - total_usage
+
+                memStatus.ullTotalPageFile = emuSimVals.RAM + page_file_size
+                memStatus.ullAvailPageFile = (emuSimVals.RAM + page_file_size) - total_usage
+
+                memStatus.ullTotalVirtual = virtual_size
+                memStatus.ullAvailVirtual = virtual_size - current_process_usage
+
+                memStatus.ullAvailExtendedVirtual = 0 # always zero on current windows versions
+
+                uc.mem_write(pVals[0], bytes(memStatus))
+
+                retVal = 0x1
+                retValStr = "TRUE"
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("GlobalMemoryStatusEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("\n\nGLOBAL MEMORY STATUS\n", e,traceback.format_exc(), '\n\n')
+
     def CreateThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPDWORD']
         pNames = ['lpThreadAttributes', 'dwStackSize', 'lpStartAddress', 'lpParameter', 'dwCreationFlags', 'lpThreadId']
@@ -1987,16 +4090,65 @@ class CustomWinAPIs():
         dwStartTypeReverseLookUp={0x00000002: 'SERVICE_AUTO_START', 0x00000000: 'SERVICE_BOOT_START', 0x00000003: 'SERVICE_DEMAND_START', 0x00000004: 'SERVICE_DISABLED', 0x00000001: 'SERVICE_SYSTEM_START'}
         dwErrorControlReverseLookUp={0x00000003: 'SERVICE_ERROR_CRITICAL', 0x00000000: 'SERVICE_ERROR_IGNORE', 0x00000001: 'SERVICE_ERROR_NORMAL', 0x00000002: 'SERVICE_ERROR_SEVERE'}
 
-        serviceName = read_string(uc, pVals[1])
+        from shlex import split
+        from pathlib import PureWindowsPath
+        from beast.beast.DLLs.emu_helpers.sim_values import Service_Info
 
-        handle = Handle(HandleType.SC_HANDLE, name=serviceName)
+        hSCManager = pVals[0]
+        lpServiceName = pVals[1]
+        lpDisplayName = pVals[2]
+        dwDesiredAccess = pVals[3]
+        dwServiceType = pVals[4]
+        dwStartType = pVals[5]
+        dwErrorControl = pVals[6]
+        lpBinaryPathName = pVals[7]
+        lpLoadOrderGroup = pVals[8]
+        lpdwTagId = pVals[9]
+        lpDependencies = pVals[10]
+        lpServiceStartName = pVals[11]
+        lpPassword = pVals[12]
+
+        serviceName = read_string(uc, lpServiceName, raw = True)
+        displayName = read_string(uc, lpDisplayName, raw = True) if lpDisplayName != 0 else serviceName
+        binaryPathName = read_string(uc, lpBinaryPathName, raw = True) if lpBinaryPathName != 0 else ""
+        loadOrderGroup = read_string(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
+        dependencies = read_null_separated_string_array(uc, lpDependencies) if lpDependencies != 0 else []
+
+        splitpath = split(binaryPathName, posix=False)
+        peName = PureWindowsPath(splitpath[0].strip('"')).name if len(splitpath) > 0 else ""
+
+        groupDeps = []
+        serviceDeps = []
+        for dep in dependencies:
+            if dep.startswith('SC_GROUP_IDENTIFIER'):
+                groupDeps.append(dep.removeprefix('SC_GROUP_IDENTIFIER'))
+            else:
+                serviceDeps.append(dep)
+
+        # TODO: Consider storing more information
+        serviceInfo = Service_Info(
+            name = serviceName,
+            display = displayName,
+            processName = peName,
+            path = binaryPathName,
+            type = dwServiceType,
+            group = loadOrderGroup,
+            errorControl = dwErrorControl,
+            startType = dwStartType,
+            serviceDependencies = serviceDeps,
+            groupDependencies = groupDeps,
+        )
+
+        handle = emuSimVals.registerService(serviceInfo)
 
         pVals[3] = getLookUpVal(pVals[3],dwDesiredAccessReverseLookUp)
         pVals[4] = getLookUpVal(pVals[4],dwServiceTypeReverseLookUp)
         pVals[5] = getLookUpVal(pVals[5],dwStartTypeReverseLookUp)
         pVals[6] = getLookUpVal(pVals[6],dwErrorControlReverseLookUp)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6])
+        pVals[10] = str(dependencies)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6, 10])
 
         retVal = handle.value
         retValStr = hex(retVal)
@@ -2006,32 +4158,86 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateServiceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # SC_HANDLE CreateServiceW([in]SC_HANDLE hSCManager,[in] LPCSTR lpServiceName,[in, optional]  LPCSTR lpDisplayName,[in] DWORD dwDesiredAccess,[in] DWORD dwServiceType,[in] DWORD dwStartType,[in] DWORD dwErrorControl,[in, optional]  LPCSTR    lpBinaryPathName,[in, optional]  LPCSTR    lpLoadOrderGroup,[out, optional] LPDWORD lpdwTagId,[in, optional]  LPCSTR lpDependencies,[in, optional]  LPCSTR lpServiceStartName,[in, optional] LPCSTR lpPassword);
-        pTypes=['SC_HANDLE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'LPDWORD', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR']
-        pNames=['hSCManager', 'lpServiceName', 'lpDisplayName', 'dwDesiredAccess', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwDesiredAccessReverseLookUp={0xf01ff: 'SERVICE_ALL_ACCESS', 0x0002: 'SERVICE_CHANGE_CONFIG', 0x0008: 'SERVICE_ENUMERATE_DEPENDENTS', 0x0080: 'SERVICE_INTERROGATE', 0x0040: 'SERVICE_PAUSE_COUNTINUE', 0x0001: 'SERVICE_QUERY_CONFIG', 0x0004: 'SERVICE_QUERY_STATUS', 0X0010: 'SERVICE_START', 0x0020: 'SERVICE_STOP', 0x0100: 'SERVICE_USER_DEFINED_CONTROL', 0x10000: 'DELETE', 0x20000: 'READ_CONTROL', 0x40000: 'WRITE_DAC', 0x80000: 'WRITE_OWNER'}
-        dwServiceTypeReverseLookUp={0x00000004: 'SERVICE_ADAPTER', 0x00000002: 'SERVICE_FILE_SYSTEM_DRIVER', 0x00000001: 'SERVICE_KERNEL_DRIVER', 0x00000008: 'SERVICE_RECOGNIZER_DRIVER', 0x00000010: 'SERVICE_WIN32_OWN_PROCESS', 0x00000020: 'SERVICE_WIN32_SHARE_PROCESS', 0x00000100: 'SERVICE_INTERACTIVE_PROCESS'}
-        dwStartTypeReverseLookUp={0x00000002: 'SERVICE_AUTO_START', 0x00000000: 'SERVICE_BOOT_START', 0x00000003: 'SERVICE_DEMAND_START', 0x00000004: 'SERVICE_DISABLED', 0x00000001: 'SERVICE_SYSTEM_START'}
-        dwErrorControlReverseLookUp={0x00000003: 'SERVICE_ERROR_CRITICAL', 0x00000000: 'SERVICE_ERROR_IGNORE', 0x00000001: 'SERVICE_ERROR_NORMAL', 0x00000002: 'SERVICE_ERROR_SEVERE'}
+        try:
+            # SC_HANDLE CreateServiceW([in]SC_HANDLE hSCManager,[in] LPCSTR lpServiceName,[in, optional]  LPCSTR lpDisplayName,[in] DWORD dwDesiredAccess,[in] DWORD dwServiceType,[in] DWORD dwStartType,[in] DWORD dwErrorControl,[in, optional]  LPCSTR    lpBinaryPathName,[in, optional]  LPCSTR    lpLoadOrderGroup,[out, optional] LPDWORD lpdwTagId,[in, optional]  LPCSTR lpDependencies,[in, optional]  LPCSTR lpServiceStartName,[in, optional] LPCSTR lpPassword);
+            pTypes=['SC_HANDLE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'LPDWORD', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR']
+            pNames=['hSCManager', 'lpServiceName', 'lpDisplayName', 'dwDesiredAccess', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            dwDesiredAccessReverseLookUp={0xf01ff: 'SERVICE_ALL_ACCESS', 0x0002: 'SERVICE_CHANGE_CONFIG', 0x0008: 'SERVICE_ENUMERATE_DEPENDENTS', 0x0080: 'SERVICE_INTERROGATE', 0x0040: 'SERVICE_PAUSE_COUNTINUE', 0x0001: 'SERVICE_QUERY_CONFIG', 0x0004: 'SERVICE_QUERY_STATUS', 0X0010: 'SERVICE_START', 0x0020: 'SERVICE_STOP', 0x0100: 'SERVICE_USER_DEFINED_CONTROL', 0x10000: 'DELETE', 0x20000: 'READ_CONTROL', 0x40000: 'WRITE_DAC', 0x80000: 'WRITE_OWNER'}
+            dwServiceTypeReverseLookUp={0x00000004: 'SERVICE_ADAPTER', 0x00000002: 'SERVICE_FILE_SYSTEM_DRIVER', 0x00000001: 'SERVICE_KERNEL_DRIVER', 0x00000008: 'SERVICE_RECOGNIZER_DRIVER', 0x00000010: 'SERVICE_WIN32_OWN_PROCESS', 0x00000020: 'SERVICE_WIN32_SHARE_PROCESS', 0x00000100: 'SERVICE_INTERACTIVE_PROCESS'}
+            dwStartTypeReverseLookUp={0x00000002: 'SERVICE_AUTO_START', 0x00000000: 'SERVICE_BOOT_START', 0x00000003: 'SERVICE_DEMAND_START', 0x00000004: 'SERVICE_DISABLED', 0x00000001: 'SERVICE_SYSTEM_START'}
+            dwErrorControlReverseLookUp={0x00000003: 'SERVICE_ERROR_CRITICAL', 0x00000000: 'SERVICE_ERROR_IGNORE', 0x00000001: 'SERVICE_ERROR_NORMAL', 0x00000002: 'SERVICE_ERROR_SEVERE'}
 
-        serviceName = read_unicode(uc, pVals[1])
+            from shlex import split
+            from pathlib import PureWindowsPath
+            from beast.beast.DLLs.emu_helpers.sim_values import Service_Info
 
-        handle = Handle(HandleType.SC_HANDLE, name=serviceName)
+            hSCManager = pVals[0]
+            lpServiceName = pVals[1]
+            lpDisplayName = pVals[2]
+            dwDesiredAccess = pVals[3]
+            dwServiceType = pVals[4]
+            dwStartType = pVals[5]
+            dwErrorControl = pVals[6]
+            lpBinaryPathName = pVals[7]
+            lpLoadOrderGroup = pVals[8]
+            lpdwTagId = pVals[9]
+            lpDependencies = pVals[10]
+            lpServiceStartName = pVals[11]
+            lpPassword = pVals[12]
 
-        pVals[3] = getLookUpVal(pVals[3],dwDesiredAccessReverseLookUp)
-        pVals[4] = getLookUpVal(pVals[4],dwServiceTypeReverseLookUp)
-        pVals[5] = getLookUpVal(pVals[5],dwStartTypeReverseLookUp)
-        pVals[6] = getLookUpVal(pVals[6],dwErrorControlReverseLookUp)
+            serviceName = read_unicode(uc, lpServiceName, raw=True)
+            displayName = read_unicode(uc, lpDisplayName, raw=True) if lpDisplayName != 0 else serviceName
+            binaryPathName = read_unicode(uc, lpBinaryPathName, raw = True) if lpBinaryPathName != 0 else ""
+            loadOrderGroup = read_unicode(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
+            dependencies = read_null_separated_unicode_array(uc, lpDependencies) if lpDependencies != 0 else []
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6])
+            splitpath = split(binaryPathName, posix=False)
+            peName = PureWindowsPath(splitpath[0].strip('"')).name if len(splitpath) > 0 else ""
 
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+            groupDeps = []
+            serviceDeps = []
+            for dep in dependencies:
+                if dep.startswith('SC_GROUP_IDENTIFIER'):
+                    groupDeps.append(dep.removeprefix('SC_GROUP_IDENTIFIER'))
+                else:
+                    serviceDeps.append(dep)
 
-        logged_calls = ("CreateServiceW", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            # TODO: Consider storing more information
+            serviceInfo = Service_Info(
+                name = serviceName,
+                display = displayName,
+                processName = peName,
+                path = binaryPathName,
+                type = dwServiceType,
+                group = loadOrderGroup,
+                errorControl = dwErrorControl,
+                startType = dwStartType,
+                serviceDependencies = serviceDeps,
+                groupDependencies = groupDeps,
+            )
+
+            handle = emuSimVals.registerService(serviceInfo)
+
+            pVals[3] = getLookUpVal(pVals[3],dwDesiredAccessReverseLookUp)
+            pVals[4] = getLookUpVal(pVals[4],dwServiceTypeReverseLookUp)
+            pVals[5] = getLookUpVal(pVals[5],dwStartTypeReverseLookUp)
+            pVals[6] = getLookUpVal(pVals[6],dwErrorControlReverseLookUp)
+
+            pVals[10] = str(dependencies)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6, 10])
+
+            retVal = handle.value
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("CreateServiceW", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"CreateServiceW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
 
     def OpenServiceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE', 'LPCSTR', 'DWORD']
@@ -2184,7 +4390,9 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         if pVals[0] in HandlesDict:
-            HandlesDict.pop(pVals[0])
+            handle = HandlesDict.pop(pVals[0])
+            if handle in emuSimVals.services:
+                del emuSimVals.services[handle]
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
@@ -2317,21 +4525,84 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def DeviceIoControl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['HANDLE', 'DWORD', 'LPVOID', 'DWORD', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
-        pNames= ['hDevice', 'dwIoControlCode', 'lpInBuffer', 'nInBufferSize', 'lpOutBuffer', 'nOutBufferSize', 'lpBytesReturned', 'lpOverlapped']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes= ['HANDLE', 'DWORD', 'LPVOID', 'DWORD', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
+            pNames= ['hDevice', 'dwIoControlCode', 'lpInBuffer', 'nInBufferSize', 'lpOutBuffer', 'nOutBufferSize', 'lpBytesReturned', 'lpOverlapped']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        # Might Need to Expand
-        # pVals[0] = getLookUpVal(pVals[0], DeviceIoControl.SystemParametersInfo.Action)
+            hDevice = pVals[0]
+            dwIoControlCode = pVals[1]
+            lpInBuffer = pVals[2]
+            nInBufferSize = pVals[3]
+            lpOutBuffer = pVals[4]
+            nOutBufferSize = pVals[5]
+            lpBytesReturned = pVals[6]
+            lpOverlapped = pVals[7]
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x1
+            struct_out = 0
 
-        retValStr='True'
-        regWriteEax(uc,em,retVal)     
+            if dwIoControlCode == ReverseLookUps.IoControlCode.IOCTL_DISK_GET_LENGTH_INFO:
+                struct_out = GET_LENGTH_INFORMATION(
+                    Length = emuSimVals.drive_size
+                )
+            elif dwIoControlCode == ReverseLookUps.IoControlCode.IOCTL_DISK_GET_DRIVE_GEOMETRY:
+                struct_out = DISK_GEOMETRY(
+                    MediaType = ReverseLookUps.MEDIA_TYPE.F5_320_512, # TODO: Check if this is realistic
+                    TracksPerCylinder = 255,
+                    SectorsPerTrack = 63,
+                    BytesPerSector = 512,
+                    Cylinders = emuSimVals.drive_size // (255*63*512)
+                )
+            elif dwIoControlCode == ReverseLookUps.IoControlCode.IOCTL_DISK_GET_DRIVE_GEOMETRY_EX:
+                geometry = DISK_GEOMETRY(
+                    MediaType = ReverseLookUps.MEDIA_TYPE.F5_320_512, # TODO: Check if this is realistic
+                    TracksPerCylinder = 255,
+                    SectorsPerTrack = 63,
+                    BytesPerSector = 512,
+                    Cylinders = emuSimVals.drive_size // (255*63*512)
+                )
 
-        logged_calls= ("DeviceIoControl", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+                struct_out = DISK_GEOMETRY_EX(
+                    Geometry = geometry,
+                    DiskSize = emuSimVals.drive_size
+                )
+            elif dwIoControlCode == ReverseLookUps.IoControlCode.IOCTL_STORAGE_READ_CAPACITY:
+                struct_out = STORAGE_READ_CAPACITY(
+                    Version = C.sizeof(STORAGE_READ_CAPACITY),
+                    Size = C.sizeof(STORAGE_READ_CAPACITY),
+                    BlockLength = 255*63*512,
+                    NumberOfBlocks = emuSimVals.drive_size // (255*63*512),
+                    DiskLength = emuSimVals.drive_size
+                )
+
+            bytes_out = bytes(struct_out)
+            if nOutBufferSize < len(bytes_out):
+                retVal = 0x0
+                retValStr = 'False (ERROR_INSUFFICIENT_BUFFER)'
+                emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                if lpBytesReturned != 0: # not null_ptr
+                    uc.mem_write(lpBytesReturned, bytes(DWORD(0)))
+            else:
+                retVal = 0x1
+                retValStr = 'True'
+
+                if lpOutBuffer != 0:
+                    uc.mem_write(lpOutBuffer, bytes_out)
+                if lpBytesReturned != 0: # not null_ptr
+                    uc.mem_write(lpBytesReturned, bytes(DWORD(len(bytes_out))))
+
+            pVals[4] = makeStructVals(uc, struct_out, lpOutBuffer)
+            pVals[1] = getLookUpVal(dwIoControlCode, ReverseLookUps.IoControlCode)
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1,4])
+            
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("DeviceIoControl", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e,traceback.format_exc())
+            breakpoint()
 
     def LockResource(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['HGLOBAL']
@@ -2462,22 +4733,25 @@ class CustomWinAPIs():
             print (e,traceback.format_exc())
 
     def GetCurrentProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        print ("GetCurrentProcess")
-        pTypes=  []
-        pNames= []
-        retVal= 0xffffffff #pseudo-process handle -1, behaves specially
-        if em.arch==32:
-            regWriteEax(uc,em,retVal)     
-        else:
-            retVal = 0xffffffffffffffff
-            uc.reg_write(UC_X86_REG_RAX, retVal)
-        retValStr=hex(retVal)
-        logged_calls= ("GetCurrentProcess", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            #print ("GetCurrentProcess")
+            pTypes=  []
+            pNames= []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal= 0xFFFFFFFF #pseudo-process handle -1, behaves specially
+            if em.arch==32:
+                regWriteEax(uc,em,retVal)     
+            else:
+                retVal = 0xFFFFFFFFFFFFFFFF
+                uc.reg_write(UC_X86_REG_RAX, retVal)
+            retValStr=hex(retVal)
+            logged_calls= ("GetCurrentProcess", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e,traceback.format_exc())
 
     def GetCurrentProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            global processTable
             pTypes=  []
             pNames= []
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -2485,7 +4759,7 @@ class CustomWinAPIs():
             retVal=pid
             regWriteEax(uc,em,retVal)             
             retValStr=hex(pid)
-            print ("GetCurrentProcessId", retValStr)
+            #print ("GetCurrentProcessId", retValStr)
             logged_calls= ("GetCurrentProcessId", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
@@ -2957,12 +5231,12 @@ class CustomWinAPIs():
             pNames = ['dwFlags', 'th32ProcessID']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             
-            print("DEBUG: About to create System_SnapShot")
+            #print("DEBUG: About to create System_SnapShot")
             SnapShot = System_SnapShot(True, True, arch=em.arch)
-            print("DEBUG: System_SnapShot created successfully")
+            #print("DEBUG: System_SnapShot created successfully")
             
             handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot)
-            print(f"DEBUG: Handle created: {hex(handle.value)}")
+            #print(f"DEBUG: Handle created: {hex(handle.value)}")
             
             retVal = handle.value
             regWriteEax(uc, em, retVal)
@@ -3020,53 +5294,53 @@ class CustomWinAPIs():
             pNames = ['hSnapshot', 'lppe']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             
-            print(f"DEBUG Process32Next: handle={hex(pVals[0])}")
+            #print(f"DEBUG Process32Next: handle={hex(pVals[0])}")
             
             # Get Handle
             if pVals[0] not in HandlesDict:
-                print(f"ERROR: Handle {hex(pVals[0])} not in HandlesDict")
+                #print(f"ERROR: Handle {hex(pVals[0])} not in HandlesDict")
                 regWriteEax(uc, em, 0)
                 emuSimVals.lastErrorCode = 6
                 logged_calls = ("Process32Next", hex(callAddr), "FALSE", 'BOOL', pVals, pTypes, pNames, False)
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
             
             handle = HandlesDict[pVals[0]]
-            print(f"DEBUG: Handle type={handle.type}")
+            #print(f"DEBUG: Handle type={handle.type}")
             
             if handle.type != HandleType.CreateToolhelp32Snapshot:
-                print("ERROR: Wrong handle type, creating new snapshot")
+                #print("ERROR: Wrong handle type, creating new snapshot")
                 handle.data = System_SnapShot(True, True, arch=em.arch)
                 handle.type = HandleType.CreateToolhelp32Snapshot
             
             # Get current state
-            print(f"DEBUG: Current processOffset={handle.data.processOffset}")
-            print(f"DEBUG: Process dict keys={list(handle.data.processDict.keys())}")
+            #print(f"DEBUG: Current processOffset={handle.data.processOffset}")
+            #print(f"DEBUG: Process dict keys={list(handle.data.processDict.keys())}")
             
             # Advance to next process
             try:
                 processList = list(handle.data.processDict.keys())
                 currentIndex = processList.index(handle.data.processOffset)
-                print(f"DEBUG: Current index={currentIndex}, total={len(processList)}")
+                #print(f"DEBUG: Current index={currentIndex}, total={len(processList)}")
                 
                 if currentIndex + 1 < len(processList):
                     handle.data.processOffset = processList[currentIndex + 1]
-                    print(f"DEBUG: Advanced to {handle.data.processOffset}")
+                    #print(f"DEBUG: Advanced to {handle.data.processOffset}")
                 else:
-                    print("DEBUG: Reached end of list")
+                    #print("DEBUG: Reached end of list")
                     handle.data.processOffset = None
             except (ValueError, IndexError) as e:
-                print(f"ERROR: Exception advancing: {e}")
+                #print(f"ERROR: Exception advancing: {e}")
                 handle.data.processOffset = None
             
             # Write process entry
             if handle.data.processOffset is not None and handle.data.processOffset in handle.data.processDict:
                 process = handle.data.processDict[handle.data.processOffset]
-                print(f"DEBUG: Writing process to memory")
+                #print(f"DEBUG: Writing process to memory")
                 process.writeToMemory(uc, pVals[1])
                 retVal = 0x1
                 retValStr = 'TRUE'
             else:
-                print("DEBUG: No more processes")
+                #print("DEBUG: No more processes")
                 emuSimVals.lastErrorCode = 18  # ERROR_NO_MORE_FILES
                 retVal = 0x0
                 retValStr = 'FALSE'
@@ -3074,7 +5348,7 @@ class CustomWinAPIs():
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
             regWriteEax(uc, em, retVal)
             
-            print(f"DEBUG: Returning {retValStr}")
+            #print(f"DEBUG: Returning {retValStr}")
             
             logged_calls = ("Process32Next", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -3725,31 +5999,39 @@ class CustomWinAPIs():
 
         pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.ProcessCreation)
 
-        hProcess = Handle(HandleType.Process)
-        hThread = Handle(HandleType.Thread)
-        processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
-        processInfo.setValues(hProcess.value, hThread.value)
-        processInfo.writeToMemory(uc, pVals[9])
 
-        pVals[9] = makeStructVals(uc, processInfo, pVals[9])
+        ppid = emuSimVals.getCurrentProcessId()
+        name = pVals[0]
+        cmd = pVals[1]
+        if not pVals[0]:
+            name = cmd 
+        emuSimVals.addNewProcess(name, None, None, ppid)
 
-        if pVals[2] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
-            pVals[2] = makeStructVals(uc, sa, pVals[2])
-        else:
-            hex(pVals[2])
+        # hProcess = Handle(HandleType.Process)
+        # hThread = Handle(HandleType.Thread)
+        # processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
+        # processInfo.setValues(hProcess.value, hThread.value)
+        # processInfo.writeToMemory(uc, pVals[9])
 
-        if pVals[3] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, sa, pVals[3])
-        else:
-            hex(pVals[3])
+        # pVals[9] = makeStructVals(uc, processInfo, pVals[9])
 
-        if pVals[8] != 0x0:
-            si = get_STARTUPINFOW(uc, pVals[8], em)
-            pVals[8] = makeStructVals(uc, si, pVals[8])
-        else:
-            hex(pVals[8])
+        # if pVals[2] != 0x0:
+        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
+        #     pVals[2] = makeStructVals(uc, sa, pVals[2])
+        # else:
+        #     hex(pVals[2])
+
+        # if pVals[3] != 0x0:
+        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
+        #     pVals[3] = makeStructVals(uc, sa, pVals[3])
+        # else:
+        #     hex(pVals[3])
+
+        # if pVals[8] != 0x0:
+        #     si = get_STARTUPINFOW(uc, pVals[8], em)
+        #     pVals[8] = makeStructVals(uc, si, pVals[8])
+        # else:
+        #     hex(pVals[8])
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3,5,8,9])
 
@@ -3776,6 +6058,10 @@ class CustomWinAPIs():
         processInfo = get_PROCESS_INFORMATION(uc, pVals[10], em)
         processInfo.setValues(hProcess.value, hThread.value)
         processInfo.writeToMemory(uc, pVals[10])
+
+        # TODO: replace with emuSimVals.addNewProcess
+        emuSimVals.processIDs.append(hProcess.value)
+        emuSimVals.threadIDs.append(hThread.value)
 
         pVals[10] = makeStructVals(uc, processInfo, pVals[10])
 
@@ -3823,6 +6109,10 @@ class CustomWinAPIs():
         processInfo.setValues(hProcess.value, hThread.value)
         processInfo.writeToMemory(uc, pVals[10])
 
+        # TODO: replace with emuSimVals.addNewProcess
+        emuSimVals.processIDs.append(hProcess.value)
+        emuSimVals.threadIDs.append(hThread.value)
+
         pVals[10] = makeStructVals(uc, processInfo, pVals[10])
 
         if pVals[3] != 0x0:
@@ -3868,6 +6158,10 @@ class CustomWinAPIs():
         processInfo = get_PROCESS_INFORMATION(uc, pVals[10], em)
         processInfo.setValues(hProcess.value, hThread.value)
         processInfo.writeToMemory(uc, pVals[10])
+
+        # TODO: replace with emuSimVals.addNewProcess
+        emuSimVals.processIDs.append(hProcess.value)
+        emuSimVals.threadIDs.append(hThread.value)
 
         pVals[10] = makeStructVals(uc, processInfo, pVals[10])
 
@@ -3915,6 +6209,10 @@ class CustomWinAPIs():
         processInfo = get_PROCESS_INFORMATION(uc, pVals[10], em)
         processInfo.setValues(hProcess.value, hThread.value)
         processInfo.writeToMemory(uc, pVals[10])
+
+        # TODO: replace with emuSimVals.addNewProcess
+        emuSimVals.processIDs.append(hProcess.value)
+        emuSimVals.threadIDs.append(hThread.value)
 
         pVals[10] = makeStructVals(uc, processInfo, pVals[10])
 
@@ -5804,7 +8102,7 @@ class CustomWinAPIs():
                 else:
                     keyValue = rKey.getValue(lpValue)
         else: # Handle Not Found
-            print("handle not found")
+            #print("handle not found")
             pass
 
         if keyValue is not None:
@@ -10086,7 +12384,7 @@ class CustomWinAPIs():
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("CreateNamedPipeW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        print ("CreateNamedPipeW")
+        #print ("CreateNamedPipeW")
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     
     def WideCharToMultiByte(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -10187,7 +12485,7 @@ class CustomWinAPIs():
                 pVals[6] = hex(int(pVals[6]))
             regWriteEax(uc, em, retVal)
             logged_calls = ("WideCharToMultiByte", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
-            print ("WideCharToMultiByte", hex(retVal))
+            #print ("WideCharToMultiByte", hex(retVal))
             # input()
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -10274,7 +12572,7 @@ class CustomWinAPIs():
 
             regWriteEax(uc, em, retVal)
             logged_calls = ("MultiByteToWideChar", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
-            print ("MultiByteToWideChar", hex(retVal))
+            #print ("MultiByteToWideChar", hex(retVal))
             # input()
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
@@ -10367,13 +12665,31 @@ class CustomWinAPIs():
 
     def GetComputerNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes = []
-            pNames = []
+            # BOOL GetComputerNameA([out] LPSTR lpBuffer,[in, out] LPDWORD nSize);
+            pTypes = ['LPSTR', 'LPDWORD']
+            pNames = ['lpBuffer', 'nSize']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            cmd_text, cmdA, cmdW = build_process_cmdline(uc)
 
-            regWriteEax(uc, em, cmdA)
-            retValStr = hex(cmdA)
+            computerName = conr.simulatedValues_computer_name.encode('ascii')
+            inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
+            computerNameLength = len(computerName) + 1 # include null byte in length
+
+            if inputBufferLength >= computerNameLength:
+                uc.mem_write(pVals[0], pack(f'<{computerNameLength}s', computerName))
+
+                retVal = 0x1
+                retValStr = 'TRUE'
+            else: # fail and set error code
+                emuSimVals.setLastErrorCode( 111 ) # ERROR_BUFFER_OVERFLOW
+
+                retVal = 0x0
+                retValStr = 'FALSE'
+
+            uc.mem_write(pVals[1], pack('<I', computerNameLength))
+
+            regWriteEax(uc,em,retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
             logged_calls = ("GetComputerNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
             # print("GetComputerNameA  ",retValStr,"\n\n\n\n\n", cmd_text)
@@ -10389,14 +12705,25 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         computerName = conr.simulatedValues_computer_name.encode('utf-16')[2:]
-        uc.mem_write(pVals[0], pack(f'<{len(computerName) + 2}s', computerName))
-        uc.mem_write(pVals[1], pack('<I', len(computerName)))
+        inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
+        computerNameLength = len(computerName) + 2 # include null bytes in length
+
+        if inputBufferLength >= computerNameLength:
+            uc.mem_write(pVals[0], pack(f'<{computerNameLength}s', computerName))
+
+            retVal = 0x1
+            retValStr = 'TRUE'
+        else: # fail and set error code
+            emuSimVals.setLastErrorCode( 111 ) # ERROR_BUFFER_OVERFLOW
+
+            retVal = 0x0
+            retValStr = 'FALSE'
+        
+        uc.mem_write(pVals[1], pack('<I', computerNameLength))
+
+        regWriteEax(uc,em,retVal)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetComputerNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -10410,17 +12737,62 @@ class CustomWinAPIs():
                                  3: 'ComputerNameDnsFullyQualified', 4: 'ComputerNamePhysicalNetBIOS',
                                  5: 'ComputerNamePhysicalDnsHostname', 6: 'ComputerNamePhysicalDnsDomain',
                                  7: 'ComputerNamePhysicalDnsFullyQualified', 8: 'ComputerNameMax'}
-        # Possibly Implement Different Formats
-        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
+        
+        dnsDomain = emuSimVals.active_directory_dns
+        computerName = emuSimVals.computer_name
 
-        computerName = conr.simulatedValues_computer_name.encode('ascii')
-        uc.mem_write(pVals[1], pack(f'<{len(computerName) + 2}s', computerName))
-        uc.mem_write(pVals[2], pack('<I', len(computerName)))
+        formatValues = {
+            0: computerName[:15].upper(),
+            1: computerName,
+            2: dnsDomain,
+            3: f"{computerName}.{dnsDomain}",
+            4: computerName[:15].upper(),
+            5: computerName,
+            6: dnsDomain,
+            7: f"{computerName}.{dnsDomain}"
+        }
+
+        if pVals[0] in formatValues:
+            outputString = formatValues[pVals[0]]
+
+            if type(outputString) == int:
+                emuSimVals.setLastErrorCode( outputString )
+                retVal = 0x0
+                retValStr = 'FALSE'
+            else:
+                outputString = bytes(outputString + "\0", 'ascii')
+
+                inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                outputLength = len(outputString)
+
+                if inputBufferLength >= outputLength:
+                    uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                    retVal = 0x1
+                    retValStr = 'TRUE'
+                else: # fail and set error code
+                    emuSimVals.setLastErrorCode( 0xEA ) # ERROR_MORE_DATA
+                    
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+
+                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+        else:
+            emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+            retVal = 0x0
+            retValStr = 'FALSE'
+
+        # Possibly Implement Different Formats
+        # outputString = conr.simulatedValues_current_user.encode('ascii')
+        # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+        # uc.mem_write(pVals[2], pack('<I', len(outputString)))
+
+        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
+        # retVal = 0x1
+        # retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetComputerNameExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -10435,21 +12807,224 @@ class CustomWinAPIs():
                                  3: 'ComputerNameDnsFullyQualified', 4: 'ComputerNamePhysicalNetBIOS',
                                  5: 'ComputerNamePhysicalDnsHostname', 6: 'ComputerNamePhysicalDnsDomain',
                                  7: 'ComputerNamePhysicalDnsFullyQualified', 8: 'ComputerNameMax'}
-        # Possibly Implement Different Formats
-        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
+        
+        dnsDomain = emuSimVals.active_directory_dns
+        computerName = emuSimVals.computer_name
 
-        computerName = conr.simulatedValues_computer_name.encode('utf-16')[2:]
-        uc.mem_write(pVals[1], pack(f'<{len(computerName) + 2}s', computerName))
-        uc.mem_write(pVals[2], pack('<I', len(computerName)))
+        formatValues = {
+            0: computerName[:15].upper(),
+            1: computerName,
+            2: dnsDomain,
+            3: f"{computerName}.{dnsDomain}",
+            4: computerName[:15].upper(),
+            5: computerName,
+            6: dnsDomain,
+            7: f"{computerName}.{dnsDomain}"
+        }
+
+        if pVals[0] in formatValues:
+            outputString = formatValues[pVals[0]]
+
+            if type(outputString) == int:
+                emuSimVals.setLastErrorCode( outputString )
+                retVal = 0x0
+                retValStr = 'FALSE'
+            else:
+                outputString = bytes(outputString + "\0", 'utf-16le')
+
+                inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                outputLength = len(outputString)
+
+                if inputBufferLength >= outputLength:
+                    uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                    retVal = 0x1
+                    retValStr = 'TRUE'
+                else: # fail and set error code
+                    emuSimVals.setLastErrorCode( 0xEA ) # ERROR_MORE_DATA
+                    
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+
+                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+        else:
+            emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+            retVal = 0x0
+            retValStr = 'FALSE'
+
+        # Possibly Implement Different Formats
+        # outputString = conr.simulatedValues_current_user.encode('ascii')
+        # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+        # uc.mem_write(pVals[2], pack('<I', len(outputString)))
+
+        pVals[0] = getLookUpVal(pVals[0], nameTypeReverseLookup)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
+        # retVal = 0x1
+        # retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetComputerNameExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetComputerObjectNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # BOOLEAN SEC_ENTRY GetComputerObjectNameA([in] EXTENDED_NAME_FORMAT NameFormat, [out] LPSTR lpNameBuffer, [in, out] PULONG nSize);
+        try:
+            pTypes = ['EXTENDED_NAME_FORMAT', 'LPSTR', 'PULONG']
+            pNames = ['NameFormat', 'lpNameBuffer', 'nSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
+                                    3: 'NameDisplay',
+                                    6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
+                                    10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
+                                    14: 'NameSurname'}
+
+            domainName = emuSimVals.active_directory_dns
+            computerName = emuSimVals.computer_name
+
+            samDomain = (domainName.split(".")[0]).upper()
+
+            netBiosName = computerName[:15].upper()
+
+            formatValues = {
+                0: 87, # ERROR_INVALID_PARAMETER
+                1: composeFQDN(domainName, "", f"Computers/{netBiosName}"),
+                2: f"{samDomain}\\{netBiosName}$",
+                3: netBiosName + "$",
+
+                4: 1332, # ERROR_NONE_MAPPED
+                5: 1332, # ERROR_NONE_MAPPED
+
+                6: "{" + emuSimVals.computer_guid + "}",
+                7: f"{domainName}/Computers/{netBiosName}",
+                8: 1332, # ERROR_NONE_MAPPED
+                9: f"{domainName}/Computers\n{netBiosName}",
+
+                10: 1332, # ERROR_NONE_MAPPED,
+            }
+
+            if pVals[0] in formatValues:
+                outputString = formatValues[pVals[0]]
+
+                if type(outputString) == int:
+                    emuSimVals.setLastErrorCode( outputString )
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+                else:
+                    outputString = bytes(outputString + "\0", 'utf-8', errors="ignore")
+
+                    inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                    outputLength = len(outputString)
+
+                    if inputBufferLength >= outputLength:
+                        uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                        retVal = 0x1
+                        retValStr = 'TRUE'
+                    else: # fail and set error code
+                        emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                        
+                        retVal = 0x0
+                        retValStr = 'FALSE'
+
+                    uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+            else:
+                emuSimVals.setLastErrorCode( 1317 ) # ERROR_NO_SUCH_USER
+                retVal = 0x0
+                retValStr = 'FALSE'
+
+            pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            
+            # retVal = 0x1
+            # retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("GetComputerObjectNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("GetComputerObjectNameA",e,traceback.format_exc())
+
+    def GetComputerObjectNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # BOOLEAN SEC_ENTRY GetComputerObjectNameW([in] EXTENDED_NAME_FORMAT NameFormat, [out] LPWSTR lpNameBuffer, [in, out] PULONG nSize);
+        try:
+            pTypes = ['EXTENDED_NAME_FORMAT', 'LPWSTR', 'PULONG']
+            pNames = ['NameFormat', 'lpNameBuffer', 'nSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
+                                    3: 'NameDisplay',
+                                    6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
+                                    10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
+                                    14: 'NameSurname'}
+
+            domainName = emuSimVals.active_directory_dns
+            computerName = emuSimVals.computer_name
+
+            samDomain = (domainName.split(".")[0]).upper()
+
+            netBiosName = computerName[:15].upper()
+
+            formatValues = {
+                0: 87, # ERROR_INVALID_PARAMETER
+                1: composeFQDN(domainName, "", f"Computers/{netBiosName}"),
+                2: f"{samDomain}\\{netBiosName}$",
+                3: netBiosName + "$",
+
+                4: 1332, # ERROR_NONE_MAPPED
+                5: 1332, # ERROR_NONE_MAPPED
+
+                6: "{" + emuSimVals.computer_guid + "}",
+                7: f"{domainName}/Computers/{netBiosName}",
+                8: 1332, # ERROR_NONE_MAPPED
+                9: f"{domainName}/Computers\n{netBiosName}",
+
+                10: 1332, # ERROR_NONE_MAPPED,
+            }
+
+            if pVals[0] in formatValues:
+                outputString = formatValues[pVals[0]]
+
+                if type(outputString) == int:
+                    emuSimVals.setLastErrorCode( outputString )
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+                else:
+                    outputString = bytes(outputString + "\0", 'utf-16le', errors="ignore")
+
+                    inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                    outputLength = len(outputString)
+
+                    if inputBufferLength*2 >= outputLength:
+                        uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                        retVal = 0x1
+                        retValStr = 'TRUE'
+                    else: # fail and set error code
+                        emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                        
+                        retVal = 0x0
+                        retValStr = 'FALSE'
+
+                    uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of computer object name
+            else:
+                emuSimVals.setLastErrorCode( 1317 ) # ERROR_NO_SUCH_USER
+                retVal = 0x0
+                retValStr = 'FALSE'
+
+            pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            
+            # retVal = 0x1
+            # retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("GetComputerObjectNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("GetComputerObjectNameW",e,traceback.format_exc())
 
     def gethostname(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # int gethostname([out] char *name,[in]  int  namelen);
@@ -10699,10 +13274,11 @@ class CustomWinAPIs():
         pTypes = ['LPSYSTEMTIME']
         pNames = ['lpSystemTime']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
+        WINDOWS_EPOCH_OFFSET_NS = 11_644_473_600_000_000_000
+
         if pVals[0] != 0x0:
             timeVal = get_SYSTEMTIME(uc, pVals[0], em)
-            timeVal.setTime(True,conr.simulatedValues_system_time_since_epoch)
+            timeVal.setTime(True, (em.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS) / 1_000_000_000)
             timeVal.writeToMemory(uc, pVals[0])
             pVals[0] = makeStructVals(uc, timeVal, pVals[0])
         else:
@@ -10723,10 +13299,10 @@ class CustomWinAPIs():
         pTypes = ['LPSYSTEMTIME']
         pNames = ['lpSystemTime']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        WINDOWS_EPOCH_OFFSET_NS = 11_644_473_600_000_000_000
         if pVals[0] != 0x0:
             timeVal = get_SYSTEMTIME(uc, pVals[0], em)
-            timeVal.setTime(False, conr.simulatedValues_system_time_since_epoch)
+            timeVal.setTime(False, (em.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS) / 1_000_000_000)
             timeVal.writeToMemory(uc, pVals[0])
             pVals[0] = makeStructVals(uc, timeVal, pVals[0])
         else:
@@ -10748,7 +13324,7 @@ class CustomWinAPIs():
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retVal = conr.simulatedValues_system_uptime_minutes * 60 * 1000
+        retVal = em.currentTimeTicks()
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
 
@@ -10762,7 +13338,7 @@ class CustomWinAPIs():
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retVal = conr.simulatedValues_system_uptime_minutes * 60 * 1000
+        retVal = em.currentTimeTicks()
         if retVal > int(49.7 * 24 * 60 * 60 * 1000): # Max Value aprox 49.7 days
             retVal = int(49.7 * 24 * 60 * 60 * 1000)
         retValStr = hex(retVal)
@@ -10778,9 +13354,14 @@ class CustomWinAPIs():
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retVal = conr.simulatedValues_system_uptime_minutes * 60 * 1000
+        retVal = em.currentTimeTicks()
         retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+        # Handle 64-bit return values properly
+        if em.arch == 32:
+            regWriteEax(uc, em, retVal & 0xFFFF_FFFF)
+            uc.reg_write(UC_X86_REG_EDX, (retVal>>32) & 0xFFFF_FFFF)
+        else:
+            regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetTickCount64", hex(callAddr), (retValStr), 'ULONGLONG', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -10792,22 +13373,12 @@ class CustomWinAPIs():
             pNames = ['lpPerformanceCount']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            # if pVals[0] != 0x0:
-            #     pc = get_LARGE_INTEGER(uc, pVals[0], em)
-            #     pc.QuadPart = perf_counter_ns()
-            #     pc.writeToMemory(uc,pVals[0])
-            #     pVals[0] = makeStructVals(uc,pc,pVals[0])
-            # else:
-            #     pVals[0] = hex(pVals[0])
-
-            # pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-
-            val=doQueryPerformanceCounter(uc, pVals[0])
+            val=doQueryPerformanceCounter(uc, em, pVals[0])
             pVals[0]=hex(pVals[0])+": " + hex(val) + " ("+str(val)+")"
             retVal = 0x1
             retValStr = 'TRUE'
             regWriteEax(uc,em,retVal)
-            print ("QueryPerformanceCounter", pVals[0])
+            #print ("QueryPerformanceCounter", pVals[0])
             logged_calls = ("QueryPerformanceCounter", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
@@ -10842,6 +13413,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print ("QueryPerformanceFrequency",e,traceback.format_exc())
+    
     def GetUserNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL GetUserNameA([out] LPSTR lpBuffer,[in, out] LPDWORD pcbBuffer);
         pTypes = ['LPSTR', 'LPDWORD']
@@ -10849,15 +13421,26 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         username = conr.simulatedValues_current_user.encode('ascii')
-        uc.mem_write(pVals[0], pack(f'<{len(username) + 2}s', username))
-        uc.mem_write(pVals[1], pack('<I', len(username)))
+        inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
+        usernameLength = len(username) + 1 # include null byte in length
+
+        if inputBufferLength >= usernameLength:
+            uc.mem_write(pVals[0], pack(f'<{usernameLength}s', username))
+
+            retVal = 0x1
+            retValStr = 'TRUE'
+        else: # fail and set error code
+            emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+            
+            retVal = 0x0
+            retValStr = 'FALSE'
+
+        uc.mem_write(pVals[1], pack('<I', usernameLength)) # write size of username
+
+        regWriteEax(uc,em,retVal)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
         logged_calls = ("GetUserNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -10868,65 +13451,196 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         username = conr.simulatedValues_current_user.encode('utf-16')[2:]
-        uc.mem_write(pVals[0], pack(f'<{len(username) + 2}s', username))
-        uc.mem_write(pVals[1], pack('<I', len(username)))
+        inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
+        usernameLength = len(username) + 2 # include null bytes in length
+
+        if inputBufferLength >= usernameLength:
+            uc.mem_write(pVals[0], pack(f'<{usernameLength}s', username))
+
+            retVal = 0x1
+            retValStr = 'TRUE'
+        else: # fail and set error code
+            emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+
+            retVal = 0x0
+            retValStr = 'FALSE'
+
+        uc.mem_write(pVals[1], pack('<I', usernameLength)) # write size of username
+
+        regWriteEax(uc,em,retVal)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetUserNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetUserNameExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #print("\n\nGetUserNameExA start\n\n")
         # BOOLEAN SEC_ENTRY GetUserNameExA([in] EXTENDED_NAME_FORMAT NameFormat,[out] LPSTR lpNameBuffer,[in, out] PULONG nSize);
-        pTypes = ['EXTENDED_NAME_FORMAT', 'LPSTR', 'LPDWORD']
-        pNames = ['NameFormat', 'lpBuffer', 'pcbBuffer']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
-                                   3: 'NameDisplay',
-                                   6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
-                                   10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
-                                   14: 'NameSurname'}
-        # Possibly Implement Different Formats
-        username = conr.simulatedValues_current_user.encode('ascii')
-        uc.mem_write(pVals[1], pack(f'<{len(username) + 2}s', username))
-        uc.mem_write(pVals[2], pack('<I', len(username)))
+        try:
+            pTypes = ['EXTENDED_NAME_FORMAT', 'LPSTR', 'PULONG']
+            pNames = ['NameFormat', 'lpNameBuffer', 'nSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
+                                    3: 'NameDisplay',
+                                    6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
+                                    10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
+                                    14: 'NameSurname'}
 
-        pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
+            domainName = emuSimVals.active_directory_dns
+            givenName = emuSimVals.user_given_name
+            surName = emuSimVals.user_surname
+            userName = conr.simulatedValues_current_user
+            guid = emuSimVals.user_guid
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
+            samDomain = (domainName.split(".")[0]).upper()
 
-        logged_calls = ("GetUserNameExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            displayName = f"{givenName} {surName}"
+
+            formatValues = {
+                0: 1317, # ERROR_NO_SUCH_USER
+                1: composeFQDN(domainName, "Accounts", displayName),
+                2: f"{samDomain}\\{userName}",
+                3: displayName,
+
+                6: "{" + emuSimVals.user_guid + "}",
+                7: f"{domainName}/Accounts/{displayName}",
+                8: f"{userName}@{domainName}",
+                9: f"{domainName}/Accounts\n{displayName}",
+                10: 1332, # ERROR_NONE_MAPPED,
+
+                12: f"{domainName.upper()}\\{userName}",
+                13: givenName,
+                14: surName
+            }
+
+            if pVals[0] in formatValues:
+                outputString = formatValues[pVals[0]]
+
+                if type(outputString) == int:
+                    emuSimVals.setLastErrorCode( outputString )
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+                else:
+                    outputString = outputString.encode('ascii')
+
+                    inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                    outputLength = len(outputString) + 1 # include null byte in length
+
+                    if inputBufferLength >= outputLength:
+                        uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                        retVal = 0x1
+                        retValStr = 'TRUE'
+                    else: # fail and set error code
+                        emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                        
+                        retVal = 0x0
+                        retValStr = 'FALSE'
+
+                    uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+            else:
+                emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+                retVal = 0x0
+                retValStr = 'FALSE'
+
+            # Possibly Implement Different Formats
+            # outputString = conr.simulatedValues_current_user.encode('ascii')
+            # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+            # uc.mem_write(pVals[2], pack('<I', len(outputString)))
+
+            pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            
+            # retVal = 0x1
+            # retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("GetUserNameExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("GetUserNameExA",e,traceback.format_exc())
 
     def GetUserNameExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOLEAN SEC_ENTRY GetUserNameExW([in] EXTENDED_NAME_FORMAT NameFormat,[out] LPWSTR lpNameBuffer,[in, out] PULONG nSize);
-        pTypes = ['EXTENDED_NAME_FORMAT', 'LPWSTR', 'LPDWORD']
-        pNames = ['NameFormat', 'lpBuffer', 'pcbBuffer']
+        pTypes = ['EXTENDED_NAME_FORMAT', 'LPWSTR', 'PULONG']
+        pNames = ['NameFormat', 'lpNameBuffer', 'nSize']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         nameFormatReverseLookup = {0: 'NameUnknown', 1: 'NameFullyQualifiedDN', 2: 'NameSamCompatible',
                                    3: 'NameDisplay',
                                    6: 'NameUniqueId', 7: 'NameCanonical', 8: 'NameUserPrincipal', 9: 'NameCanonicalEx',
                                    10: 'NameServicePrincipal', 12: 'NameDnsDomain', 13: 'NameGivenName',
                                    14: 'NameSurname'}
+        
+        domainName = emuSimVals.active_directory_dns
+        givenName = emuSimVals.user_given_name
+        surName = emuSimVals.user_surname
+        userName = conr.simulatedValues_current_user
+        guid = emuSimVals.user_guid
+
+        samDomain = (domainName.split(".")[0]).upper()
+
+        displayName = f"{givenName} {surName}"
+
+        formatValues = {
+            0: 1317, # ERROR_NO_SUCH_USER
+            1: composeFQDN(domainName, "Accounts", displayName),
+            2: f"{samDomain}\\{userName}",
+            3: displayName,
+
+            6: "{" + emuSimVals.user_guid + "}",
+            7: f"{domainName}/Accounts/{displayName}",
+            8: f"{userName}@{domainName}",
+            9: f"{domainName}/Accounts\n{displayName}",
+            10: 1332, # ERROR_NONE_MAPPED,
+
+            12: f"{domainName.upper()}\\{userName}",
+            13: givenName,
+            14: surName
+        }
+
+        if pVals[0] in formatValues:
+            outputString = formatValues[pVals[0]]
+
+            if type(outputString) == int:
+                emuSimVals.setLastErrorCode( outputString )
+                retVal = 0x0
+                retValStr = 'FALSE'
+            else:
+                outputString = bytes(outputString + "\0", 'utf-16le')
+
+                inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
+                outputLength = len(outputString)
+
+                if inputBufferLength*2 >= outputLength:
+                    uc.mem_write(pVals[1], pack(f'<{outputLength}s', outputString))
+
+                    retVal = 0x1
+                    retValStr = 'TRUE'
+                else: # fail and set error code
+                    emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                    
+                    retVal = 0x0
+                    retValStr = 'FALSE'
+
+                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+        else:
+            emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+            retVal = 0x0
+            retValStr = 'FALSE'
+
         # Possibly Implement Different Formats
-        username = conr.simulatedValues_current_user.encode('utf-16')[2:]
-        uc.mem_write(pVals[1], pack(f'<{len(username) + 2}s', username))
-        uc.mem_write(pVals[2], pack('<I', len(username)))
+        # outputString = conr.simulatedValues_current_user.encode('ascii')
+        # uc.mem_write(pVals[1], pack(f'<{len(outputString) + 2}s', outputString))
+        # uc.mem_write(pVals[2], pack('<I', len(outputString)))
 
         pVals[0] = getLookUpVal(pVals[0], nameFormatReverseLookup)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
         
-        retVal = 0x1
-        retValStr = 'TRUE'
+        # retVal = 0x1
+        # retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetUserNameExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -10951,10 +13665,12 @@ class CustomWinAPIs():
 
     def Sleep(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # 'Sleep': (1, ['DWORD'], ['dwMilliseconds'], 'thunk void')
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
         pTypes = ['DWORD']
         pNames = ['dwMilliseconds']
-
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        nanosecs = pVals[0]*1000000
+        em.emuSleep(nanosecs)
+        #print("Sleep time in nanoseconds: ",em.sleep_time)
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
         retVal = 0
@@ -11008,9 +13724,13 @@ class CustomWinAPIs():
 
         if handle in HandlesDict:
             HandlesDict.pop(handle)
-
-        retVal = 0x1
-        retValStr = 'TRUE'
+            retVal = 0x1
+            retValStr = 'TRUE'
+        else:
+            retVal = 0x0
+            retValStr = 'FALSE'
+            emuSimVals.setLastErrorCode(0x6) #ERROR_INVALID_HANDLE
+        
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("CloseHandle", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
@@ -11389,29 +14109,58 @@ class CustomWinAPIs():
 
     def SetUnhandledExceptionFilter(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter);
             pTypes = ['LPTOP_LEVEL_EXCEPTION_FILTER']
             pNames = ['lpTopLevelExceptionFilter']
             pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
-            # raw pointer value (guest VA of the filter, or 0)
-            newFilter = int(pVals[0]) & 0xFFFFFFFF
+            newFilter  = int(pVals[0]) & 0xFFFFFFFF
+            prevFilter = em.unhandled_exception_filter  # from em.__init__
+            em.unhandled_exception_filter = newFilter
 
-            # get previous filter from state (default: 0 = none)
-            prevFilter = getattr(st, "unhandledExceptionFilter", 0)
-            setattr(st, "unhandledExceptionFilter", newFilter)
+            # print(f"SetUnhandledExceptionFilter: new=0x{newFilter:x} "
+            #       f"prev=0x{prevFilter:x}")
 
-            # pretty-print args for logging
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-            # return previous filter
             regWriteEax(uc, em, prevFilter)
-            retValStr = hex(prevFilter)
-            # print ("SetUnhandledExceptionFilter",retValStr)
-            logged_calls = ("SetUnhandledExceptionFilter", hex(callAddr), retValStr, 'LPTOP_LEVEL_EXCEPTION_FILTER', pVals, pTypes, pNames, False)
+            retValStr    = hex(prevFilter)
+            logged_calls = ("SetUnhandledExceptionFilter", hex(callAddr), retValStr,
+                            'LPTOP_LEVEL_EXCEPTION_FILTER', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
         except Exception as e:
             print("SetUnhandledExceptionFilter", e, traceback.format_exc())
+
+
+    def UnhandledExceptionFilter(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PEXCEPTION_POINTERS']
+        pNames = ['ExceptionInfo']
+        pVals  = makeArgVals(uc, em, esp, len(pTypes))
+        p_ptrs = pVals[0]
+
+        if em.unhandled_exception_filter:
+            # Tail-call into the user-registered filter: push p_ptrs and jump.
+            ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
+            new_esp  = esp + 4   # pop our own args off
+
+            # Rewrite the stack so the filter returns to OUR caller
+            uc.mem_write(new_esp, p_ptrs.to_bytes(4, 'little'))
+            new_esp -= 4
+            uc.mem_write(new_esp, ret_addr.to_bytes(4, 'little'))
+
+            uc.reg_write(UC_X86_REG_ESP, new_esp)
+            uc.reg_write(UC_X86_REG_EIP, em.unhandled_exception_filter)
+            em.api_control_transferred = True
+
+            logged_calls = ("UnhandledExceptionFilter", hex(callAddr),
+                            "<tail call>", "LONG", pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        # No filter registered → return EXCEPTION_EXECUTE_HANDLER (1).
+        regWriteEax(uc, em, 1)
+        logged_calls = ("UnhandledExceptionFilter", hex(callAddr), "0x1",
+                        "LONG", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def GetModuleFileNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             # print ("GetModuleFileNameW")
@@ -11637,7 +14386,7 @@ class CustomWinAPIs():
             pNames = ['processToken','*policy']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             policyVal =0
-            print (pVals[1], policyVal, type(pVals[1]),type(policyVal))
+            #print (pVals[1], policyVal, type(pVals[1]),type(policyVal))
             uc.mem_write(pVals[1], pack('<I', policyVal))
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             retVal = 0x0
@@ -11668,15 +14417,53 @@ class CustomWinAPIs():
         pTypes = ['DWORD']
         pNames = ['dwTlsIndex']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        index = pVals[0]
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)  ## The return value can be of 4 differnt things, what do i do in this situation?
-
+        from ..modules import TlsFreeHelper
+        retVal = TlsFreeHelper(index)
+        retValStr = "True" if retVal else "False"
+        regWriteEax(uc,em,retVal)  
         logged_calls = ("TlsFree", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def TlsAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pVals = []
+        pNames = []
+        from ..modules import TlsAllocHelper
+        retVal = TlsAllocHelper()
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)
+        logged_calls = ("TlsAlloc", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def TlsGetValue(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['DWORD']
+        pNames = ['dwTlsIndex']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        index = pVals[0]
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        from ..modules import TlsGetValueHelper
+        retVal = TlsGetValueHelper(uc, em.arch, index)
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)  
+        logged_calls = ("TlsGetValue", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def TlsSetValue(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['DWORD', 'LPVOID']
+        pNames = ['dwTlsIndex', 'lpTlsValue']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        index = pVals[0]
+        value = pVals[1]
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        from ..modules import TlsSetValueHelper
+        retVal = TlsSetValueHelper(uc, em.arch, index, value)
+        retValStr = "True" if retVal else "False"
+        regWriteEax(uc,em,retVal)
+        logged_calls = ("TlsSetValue", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     def FlsAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # print ("\n\n\n\nflsAlloc\n\n")
@@ -11700,7 +14487,7 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         doFlsSetValue(pVals[0], pVals[1], threadId=None)
         retVal=0x1
-        print ("FlsSetValue - setting the value ", pVals[1], "for index", pVals[0] ," --> retVal",hex(retVal))
+        #print ("FlsSetValue - setting the value ", pVals[1], "for index", pVals[0] ," --> retVal",hex(retVal))
         
         retValStr = hex(retVal) 
         regWriteEax(uc,em,retVal) 
@@ -11806,6 +14593,68 @@ class CustomWinAPIs():
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("IsDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def WudfIsAnyDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try: 
+            pid = emuSimVals.getCurrentProcessId()
+            process = emuSimVals.getProcessByPid(pid)
+            debugged, debugger = process.getDebugState()
+        except:
+            debugged = False
+            print("Could not find process by ID")
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        if debugged:
+            retVal = 1
+            retValStr = 'True'
+        else:
+            retVal = 0
+            retValStr = 'False'
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("WudfIsAnyDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def WudfIsUserDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try: 
+            pid = emuSimVals.getCurrentProcessId()
+            process = emuSimVals.getProcessByPid(pid)
+            debugged, debugger = process.getDebugState()
+        except:
+            debugged = False
+            print("Could not find process by ID")
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        if debugged:
+            retVal = 1
+            retValStr = 'True'
+        else:
+            retVal = 0
+            retValStr = 'False'
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("WudfIsUserDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def WudfIsKernelDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # Going to assume that there is never a kernel debugger present
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        retVal = 0
+        retValStr = 'False'
+        regWriteEax(uc,em,retVal)
+
+        logged_calls = ("WudfIsKernelDebuggerPresent", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CheckRemoteDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -11933,12 +14782,12 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        str1 = read_string(uc, pVals[0])
-        str2 = read_string(uc, pVals[1])
+        str1 = read_string(uc, pVals[0], raw=True)
+        str2 = read_string(uc, pVals[1], raw=True)
 
         try:
-            finalStr = str1 + str2
-            uc.mem_write(pVals[0],pack(f'<{len(finalStr)+1}s', finalStr.encode('ascii')))
+            finalStr = bytes(str1 + str2 + "\0", 'ascii')
+            uc.mem_write(pVals[0],pack(f'<{len(finalStr)}s', finalStr))
         except:
             pass
 
@@ -11958,12 +14807,12 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        str1 = read_unicode(uc, pVals[0])
-        str2 = read_unicode(uc, pVals[1])
+        str1 = read_unicode(uc, pVals[0], raw=True)
+        str2 = read_unicode(uc, pVals[1], raw=True)
 
         try:
-            finalStr = str1 + str2
-            uc.mem_write(pVals[0],pack(f'<{(len(finalStr)*2)+2}s', finalStr.encode('utf-16')))
+            finalStr = bytes(str1 + str2 + "\0", 'utf-16le')
+            uc.mem_write(pVals[0],pack(f'<{len(finalStr)}s', finalStr))
         except:
             pass
 
@@ -11984,7 +14833,7 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         
-        string2 = read_string(uc, pVals[1])
+        string2 = read_string(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{pVals[2]}s', string2.encode("ascii")))
         except:
@@ -12005,7 +14854,7 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2', 'iMaxLength'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        string2 = read_unicode(uc, pVals[1])
+        string2 = read_unicode(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{pVals[2]*2}s', string2.encode("utf-16")[2:]))
         except:
@@ -12025,9 +14874,10 @@ class CustomWinAPIs():
         pTypes =['LPSTR', 'LPCSTR'] 
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), 'little')
+        #print(f"[lstrcpyA] esp=0x{esp:x}  ret_addr=0x{ret_addr:x}  "f"dest=0x{pVals[0]:x}  src=0x{pVals[1]:x}")
         
-        string2 = read_string(uc, pVals[1])
+        string2 = read_string(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{len(string2)+1}s', string2.encode("ascii")))
         except:
@@ -12048,7 +14898,7 @@ class CustomWinAPIs():
         pNames = ['lpString1', 'lpString2'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        string2 = read_unicode(uc, pVals[1])
+        string2 = read_unicode(uc, pVals[1], raw=True)
         try:
             uc.mem_write(pVals[0], pack(f'<{len(string2)*2+2}s', string2.encode("utf-16")[2:]))
         except:
@@ -12474,7 +15324,7 @@ class CustomWinAPIs():
                 uc.reg_write(UC_X86_REG_EAX, h.value)
             pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
             retValStr=hex(retVal)
-            print ("GetStdHandle", displayHandle(h))
+            #print ("GetStdHandle", displayHandle(h))
             logged_calls= ("GetStdHandle", hex(callAddr), (retValStr), 'VOID', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -12491,7 +15341,7 @@ class CustomWinAPIs():
 
         si=writeStartupInfo(uc, pVals[0], em)
         si.cb
-        print ("GetStartupInfoW cb", si.cb)
+        #print ("GetStartupInfoW cb", si.cb)
        
             
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
@@ -12514,7 +15364,7 @@ class CustomWinAPIs():
 
             si=writeStartupInfo(uc, pVals[0], em)
             si.cb
-            print ("GetStartupInfoW cb", si.cb)
+            #print ("GetStartupInfoW cb", si.cb)
             
 
             pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
@@ -12538,7 +15388,7 @@ class CustomWinAPIs():
             sysinfo = get_SYSTEM_INFO(uc, pVals[0], em)
             sysinfo.DUMMYSTRUCTNAME.wProcessorArchitecture = 9
             sysinfo.dwPageSize = 4096
-            sysinfo.dwNumberOfProcessors = 4
+            sysinfo.dwNumberOfProcessors = 24 # TODO: Potentially tie to config and sync with CPUID instruction
             sysinfo.dwProcessorType = 8664
             sysinfo.writeToMemory(uc, pVals[0])
             pVals[0] = makeStructVals(uc, sysinfo, pVals[0])
@@ -12612,6 +15462,78 @@ class CustomWinAPIs():
 
         logged_calls= ("OpenClipboard", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def IsClipboardFormatAvailable(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes =['UINT'] 
+        pNames = ['format'] 
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        FormatReverseLookUp = {2: 'CF_BITMAP', 8: 'CF_DIB', 17: 'CF_DIBV5', 5: 'CF_DIF', 130: 'CF_DSPBITMAP', 142: 'CF_DSPENHMETAFILE', 131: 'CF_DSPMETAFILEPICT', 129: 'CF_DSPTEXT', 14: 'CF_ENHMETAFILE', 768: 'CF_GDIOBJFIRST', 1023: 'CF_GDIOBJLAST', 15: 'CF_HDROP', 16: 'CF_LOCALE', 3: 'CF_METAFILEPICT', 7: 'CF_OEMTEXT', 128: 'CF_OWNERDISPLAY', 9: 'CF_PALETTE', 10: 'CF_PENDATA', 512: 'CF_PRIVATEFIRST', 767: 'CF_PRIVATELAST', 11: 'CF_RIFF', 4: 'CF_SYLK', 1: 'CF_TEXT', 6: 'CF_TIFF', 13: 'CF_UNICODETEXT', 12: 'CF_WAVE'}
+
+        pVals[0] = getLookUpVal(pVals[0], FormatReverseLookUp)
+
+        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
+        
+        retVal = 0x1
+        retValStr = "TRUE"
+        regWriteEax(uc,em,retVal)
+
+        logged_calls= ("IsClipboardFormatAvailable", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def EnumClipboardFormats(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes =['UINT'] 
+        pNames = ['format'] 
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        FormatReverseLookUp = {2: 'CF_BITMAP', 8: 'CF_DIB', 17: 'CF_DIBV5', 5: 'CF_DIF', 130: 'CF_DSPBITMAP', 142: 'CF_DSPENHMETAFILE', 131: 'CF_DSPMETAFILEPICT', 129: 'CF_DSPTEXT', 14: 'CF_ENHMETAFILE', 768: 'CF_GDIOBJFIRST', 1023: 'CF_GDIOBJLAST', 15: 'CF_HDROP', 16: 'CF_LOCALE', 3: 'CF_METAFILEPICT', 7: 'CF_OEMTEXT', 128: 'CF_OWNERDISPLAY', 9: 'CF_PALETTE', 10: 'CF_PENDATA', 512: 'CF_PRIVATEFIRST', 767: 'CF_PRIVATELAST', 11: 'CF_RIFF', 4: 'CF_SYLK', 1: 'CF_TEXT', 6: 'CF_TIFF', 13: 'CF_UNICODETEXT', 12: 'CF_WAVE'}
+        
+        # NOTE: A program attempting to enumerate every clipboard format could end up infinitely looping
+
+        retVal = pVals[0] + 1
+        
+        pVals[0] = getLookUpVal(pVals[0], FormatReverseLookUp)
+        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
+        
+        retValStr = getLookUpVal(retVal, FormatReverseLookUp)
+        regWriteEax(uc,em,retVal)
+
+        logged_calls= ("EnumClipboardFormats", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetPriorityClipboardFormat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes =['UINT*', 'int'] 
+            pNames = ['paFormatPriorityList', 'cFormats'] 
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            FormatReverseLookUp = {2: 'CF_BITMAP', 8: 'CF_DIB', 17: 'CF_DIBV5', 5: 'CF_DIF', 130: 'CF_DSPBITMAP', 142: 'CF_DSPENHMETAFILE', 131: 'CF_DSPMETAFILEPICT', 129: 'CF_DSPTEXT', 14: 'CF_ENHMETAFILE', 768: 'CF_GDIOBJFIRST', 1023: 'CF_GDIOBJLAST', 15: 'CF_HDROP', 16: 'CF_LOCALE', 3: 'CF_METAFILEPICT', 7: 'CF_OEMTEXT', 128: 'CF_OWNERDISPLAY', 9: 'CF_PALETTE', 10: 'CF_PENDATA', 512: 'CF_PRIVATEFIRST', 767: 'CF_PRIVATELAST', 11: 'CF_RIFF', 4: 'CF_SYLK', 1: 'CF_TEXT', 6: 'CF_TIFF', 13: 'CF_UNICODETEXT', 12: 'CF_WAVE'}
+            
+            paFormatPriorityList = pVals[0]
+            cFormats = C.c_int32(pVals[1]).value
+
+            formatList = None
+            retVal = -1
+
+            if paFormatPriorityList != 0 and cFormats >= 0:
+                formatList = (c_uint32 * cFormats).from_buffer_copy(uc.mem_read(paFormatPriorityList, cFormats*4))
+                if cFormats > 0:
+                    retVal = formatList[0]
+
+            if formatList is None:
+                pVals[0] = "NULL"
+            else:
+                formatList = [getLookUpVal(form, FormatReverseLookUp) for form in formatList]
+                pVals[0] = str(formatList).replace("\"", "").replace("\'", "")
+            
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
+            
+            retValStr = getLookUpVal(retVal, FormatReverseLookUp)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls= ("GetPriorityClipboardFormat", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GetPriorityClipboardFormat EXCEPTION: {e}")
+            print(traceback.format_exc())
+            breakpoint()
 
     def SendMessage(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['HWND', 'UINT', 'WPARAM', 'LPARAM'] 
@@ -13680,7 +16602,7 @@ class CustomWinAPIs():
         retVal= emuSimVals.getProcessCurrentThreadId()
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
-        print ("GetCurrentThreadId", retValStr)
+        #print ("GetCurrentThreadId", retValStr)
         logged_calls= ("GetCurrentThreadId", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -14042,7 +16964,7 @@ class CustomWinAPIs():
             retValStr = hex(retVal)
         else:
             # return pointer
-            print('test03')
+            #print('test03')
             allocMemoryVal = emuSimVals.availMem
             uc.mem_map(emuSimVals.availMem, 4096)
             emuSimVals.availMem += 4096
@@ -14189,22 +17111,195 @@ class CustomWinAPIs():
         logged_calls= ("ResumeThread", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def SetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # BOOL SetThreadContext([in] HANDLE hThread, [in] const CONTEXT *lpContext);
+            pTypes= ['HANDLE', 'LPCONTEXT']
+            pNames=['hThread', 'lpContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            hThread = pVals[0]
+            lpContext = pVals[1]
+
+            context = readContext(uc, lpContext, em.arch)
+
+            flags = context.ContextFlags
+
+            # TODO: Figure out why writing to UC_X86_REG_SS causes an error
+
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_CONTROL:
+                if em.arch == 32:
+                    uc.reg_write(UC_X86_REG_EBP,     context.Ebp)
+                    uc.reg_write(UC_X86_REG_EIP,     context.Eip)
+                    uc.reg_write(UC_X86_REG_CS,      context.SegCs)
+                    uc.reg_write(UC_X86_REG_EFLAGS,  context.EFlags)
+                    uc.reg_write(UC_X86_REG_ESP,     context.Esp)
+                    #breakpoint()
+                    #uc.reg_write(UC_X86_REG_SS,      context.SegSs)
+                else:
+                    #uc.reg_write(UC_X86_REG_SS,      context.SegSs)
+                    uc.reg_write(UC_X86_REG_RSP,     context.Rsp)
+                    uc.reg_write(UC_X86_REG_CS,      context.SegCs)
+                    uc.reg_write(UC_X86_REG_RIP,     context.Rip)
+                    uc.reg_write(UC_X86_REG_EFLAGS,  context.EFlags)
+            
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_INTEGER:
+                if em.arch == 32:
+                    uc.reg_write(UC_X86_REG_EAX,  context.Eax)
+                    uc.reg_write(UC_X86_REG_ECX,  context.Ecx)
+                    uc.reg_write(UC_X86_REG_EDX,  context.Edx)
+                    uc.reg_write(UC_X86_REG_EBX,  context.Ebx)
+                    uc.reg_write(UC_X86_REG_ESI,  context.Esi)
+                    uc.reg_write(UC_X86_REG_EDI,  context.Edi)
+                else:
+                    uc.reg_write(UC_X86_REG_RAX,  context.Rax)
+                    uc.reg_write(UC_X86_REG_RCX,  context.Rcx)
+                    uc.reg_write(UC_X86_REG_RDX,  context.Rdx)
+                    uc.reg_write(UC_X86_REG_RBX,  context.Rbx)
+                    uc.reg_write(UC_X86_REG_RBP,  context.Rbp)
+                    uc.reg_write(UC_X86_REG_RSI,  context.Rsi)
+                    uc.reg_write(UC_X86_REG_RDI,  context.Rdi)
+                    uc.reg_write(UC_X86_REG_R8,   context.R8)
+                    uc.reg_write(UC_X86_REG_R9,   context.R9)
+                    uc.reg_write(UC_X86_REG_R10,  context.R10)
+                    uc.reg_write(UC_X86_REG_R11,  context.R11)
+                    uc.reg_write(UC_X86_REG_R12,  context.R12)
+                    uc.reg_write(UC_X86_REG_R13,  context.R13)
+                    uc.reg_write(UC_X86_REG_R14,  context.R14)
+                    uc.reg_write(UC_X86_REG_R15,  context.R15)
+
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_SEGMENTS:
+                # Both 32 and 64 bit have these registers 
+                uc.reg_write(UC_X86_REG_DS,  context.SegDs)
+                uc.reg_write(UC_X86_REG_ES,  context.SegEs)
+                uc.reg_write(UC_X86_REG_FS,  context.SegFs)
+                uc.reg_write(UC_X86_REG_GS,  context.SegGs)
+
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_FLOATING_POINT:
+                if em.arch == 32:
+                    uc.reg_write(UC_X86_REG_FPCW,  context.FloatSave.ControlWord)
+                    uc.reg_write(UC_X86_REG_FPSW,  context.FloatSave.StatusWord)
+                    uc.reg_write(UC_X86_REG_FPTAG, context.FloatSave.TagWord)
+                    uc.reg_write(UC_X86_REG_FIP,   context.FloatSave.ErrorOffset)
+                    uc.reg_write(UC_X86_REG_FCS,   context.FloatSave.ErrorSelector)
+                    uc.reg_write(UC_X86_REG_FDP,   context.FloatSave.DataOffset)
+                    uc.reg_write(UC_X86_REG_FDS,   context.FloatSave.DataSelector)
+
+                    f_regs = (X87_FLOATING_REGISTER * 8).from_buffer_copy(bytes(context.FloatSave.RegisterArea))
+
+                    uc.reg_write(UC_X86_REG_FP0,   f_regs[0].register_type())
+                    uc.reg_write(UC_X86_REG_FP1,   f_regs[1].register_type())
+                    uc.reg_write(UC_X86_REG_FP2,   f_regs[2].register_type())
+                    uc.reg_write(UC_X86_REG_FP3,   f_regs[3].register_type())
+                    uc.reg_write(UC_X86_REG_FP4,   f_regs[4].register_type())
+                    uc.reg_write(UC_X86_REG_FP5,   f_regs[5].register_type())
+                    uc.reg_write(UC_X86_REG_FP6,   f_regs[6].register_type())
+                    uc.reg_write(UC_X86_REG_FP7,   f_regs[7].register_type())
+
+                    # TODO: Missing Cr0NpxState. Not sure which register this belongs to
+                else:
+                    uc.reg_write(UC_X86_REG_FPCW,  context.FltSave.ControlWord)
+                    uc.reg_write(UC_X86_REG_FPSW,  context.FltSave.StatusWord)
+                    uc.reg_write(UC_X86_REG_FPTAG, context.FltSave.TagWord)
+                    uc.reg_write(UC_X86_REG_FIP,   context.FltSave.ErrorOffset)
+                    uc.reg_write(UC_X86_REG_FCS,   context.FltSave.ErrorSelector)
+                    uc.reg_write(UC_X86_REG_FDP,   context.FltSave.DataOffset)
+                    uc.reg_write(UC_X86_REG_FDS,   context.FltSave.DataSelector)
+
+                    current_MxCsr = uc.reg_read(UC_X86_REG_MXCSR)
+                    new_MxCsr = (current_MxCsr & ~context.FltSave.MxCsr_Mask) | (context.FltSave.MxCsr & context.FltSave.MxCsr_Mask)
+
+                    uc.reg_write(UC_X86_REG_MXCSR,  new_MxCsr)
+
+                    f_regs = context.FltSave.FloatRegisters
+
+                    uc.reg_write(UC_X86_REG_FP0,   f_regs[0].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP1,   f_regs[1].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP2,   f_regs[2].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP3,   f_regs[3].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP4,   f_regs[4].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP5,   f_regs[5].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP6,   f_regs[6].to_x87_FPR())
+                    uc.reg_write(UC_X86_REG_FP7,   f_regs[7].to_x87_FPR())
+
+                    xmm_regs = context.FltSave.XmmRegisters
+
+                    uc.reg_write(UC_X86_REG_XMM0,  int(xmm_regs[0]))
+                    uc.reg_write(UC_X86_REG_XMM1,  int(xmm_regs[1]))
+                    uc.reg_write(UC_X86_REG_XMM2,  int(xmm_regs[2]))
+                    uc.reg_write(UC_X86_REG_XMM3,  int(xmm_regs[3]))
+                    uc.reg_write(UC_X86_REG_XMM4,  int(xmm_regs[4]))
+                    uc.reg_write(UC_X86_REG_XMM5,  int(xmm_regs[5]))
+                    uc.reg_write(UC_X86_REG_XMM6,  int(xmm_regs[6]))
+                    uc.reg_write(UC_X86_REG_XMM7,  int(xmm_regs[7]))
+                    uc.reg_write(UC_X86_REG_XMM8,  int(xmm_regs[8]))
+                    uc.reg_write(UC_X86_REG_XMM9,  int(xmm_regs[9]))
+                    uc.reg_write(UC_X86_REG_XMM10, int(xmm_regs[10]))
+                    uc.reg_write(UC_X86_REG_XMM11, int(xmm_regs[11]))
+                    uc.reg_write(UC_X86_REG_XMM12, int(xmm_regs[12]))
+                    uc.reg_write(UC_X86_REG_XMM13, int(xmm_regs[13]))
+                    uc.reg_write(UC_X86_REG_XMM14, int(xmm_regs[14]))
+                    uc.reg_write(UC_X86_REG_XMM15, int(xmm_regs[15]))
+
+            if flags & ReverseLookUps.ThreadContextFlags.CONTEXT_DEBUG_REGISTERS:
+                # Both 32 and 64 bit have these registers
+                uc.reg_write(UC_X86_REG_DR0,  context.Dr0)
+                uc.reg_write(UC_X86_REG_DR1,  context.Dr1)
+                uc.reg_write(UC_X86_REG_DR2,  context.Dr2)
+                uc.reg_write(UC_X86_REG_DR3,  context.Dr3)
+
+                uc.reg_write(UC_X86_REG_DR6,  context.Dr6)
+                uc.reg_write(UC_X86_REG_DR7,  context.Dr7)
+
+            pVals[1] = makeStructVals(uc, context, lpContext)
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            retVal = 1
+            retValStr='TRUE'
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("SetThreadContext", hex(callAddr), (retValStr), 'Bool', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SetThreadContext EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
+
     def GetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'ResumeThread': (1, ['HANDLE'], ['hThread'], 'DWORD')
-        pTypes= ['HANDLE', 'LPCONTEXT']
-        pNames=['hThread', 'lpContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            #'ResumeThread': (1, ['HANDLE'], ['hThread'], 'DWORD')
+            pTypes= ['HANDLE', 'LPCONTEXT']
+            pNames=['hThread', 'lpContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        ### RETURN WEIRD
+            hThread = pVals[0]
+            lpContext = pVals[1]
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            context = readContext(uc, lpContext, em.arch)
 
-        retVal = 1
-        retValStr='TRUE'
-        regWriteEax(uc,em,retVal)     
+            flags = context.ContextFlags
 
-        logged_calls= ("GetThreadContext", hex(callAddr), (retValStr), 'Bool', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            context = snapshotContext(uc, em.arch)
+            context.ContextFlags = flags # restore original flags
+
+            # I am just going to assume full context
+            writeContext(uc, lpContext, em.arch, context)
+
+            pVals[1] = makeStructVals(uc, context, lpContext)
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            retVal = 1
+            retValStr='TRUE'
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("GetThreadContext", hex(callAddr), (retValStr), 'Bool', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GetThreadContext EXCEPTION: {e}")
+            print(traceback.format_exc())
+            input() # To pause
 
     def AllocConsole(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'AllocConsole': (0, [], [], 'BOOL')
@@ -14498,7 +17593,7 @@ class CustomWinAPIs():
             retValStr='NONE'
             regWriteEax(uc,em,retVal)     
 
-            print ("GetSystemTimeAsFileTime", pVals[0])
+            #print ("GetSystemTimeAsFileTime", pVals[0])
             logged_calls= ("GetSystemTimeAsFileTime", hex(callAddr), (retValStr), 'VOID', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
@@ -14825,7 +17920,7 @@ class CustomWinAPIs():
 
         #need to somehow identify the different data formats in the clipboard
         #for now just is returning a non zero number to indicate success
-        numberOfDatatypes = 1
+        numberOfDatatypes = 5
         
 
         retVal = numberOfDatatypes
@@ -15352,7 +18447,7 @@ class CustomWinAPIs():
             retValStr = hex(retVal)
 
             logged_calls = ("GetACP",hex(callAddr),retValStr,'UINT',pVals,pTypes,pNames,False)
-            print("GetACP",retValStr)
+            #print("GetACP",retValStr)
 
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
@@ -15411,7 +18506,7 @@ class CustomWinAPIs():
         retValStr = hex(retVal)
 
         logged_calls = ("AreFileApisANSI", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
-        print("AreFileApisANSI", retValStr)
+        #print("AreFileApisANSI", retValStr)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetStringTypeW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -16232,7 +19327,7 @@ class CustomWinAPIs():
             uc.reg_write(UC_X86_REG_EAX, ft)
 
             label = filetype_to_label(ft)
-            print(f"GetFileType({hex(hv)}) = {label}")
+            #print(f"GetFileType({hex(hv)}) = {label}")
             pVals[0]=filetype_to_label(ft)
 
             return ("GetFileType", hex(callAddr), hex(ft), 'DWORD', pVals, pTypes, pNames, False), \
@@ -16395,6 +19490,10 @@ class CustomWinAPIs():
     def NtQueryPerformanceCounter(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueryPerformanceCounter)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+
+    def NtSystemDebugControl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtSystemDebugControl)
+        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
     
     def NtDisplayString(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtDisplayString)
@@ -16514,6 +19613,72 @@ class CustomWinSysCalls():
         logged_calls = ["NtCreateProcess", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
+    def NtSystemDebugControl(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        pTypes = ['SYSDBG_COMMAND', 'PVOID', 'ULONG', 'PVOID', 'ULONG', 'PULONG']
+        pNames = ['Command', 'InputBuffer', 'InputBufferLength', 'OutputBuffer', 'OutputBufferLength', 'ReturnLength']
+        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+
+        Command = pVals[0]
+
+        sysdbg_command = {
+            0x00: "SysDbgQueryModuleInformation",
+            0x01: "SysDbgQueryTraceInformation",
+            0x02: "SysDbgSetTracepoint",
+            0x03: "SysDbgSetSpecialCall",
+            0x04: "SysDbgClearSpecialCalls",
+            0x05: "SysDbgQuerySpecialCalls",
+            0x06: "SysDbgBreakPoint",
+            0x07: "SysDbgQueryVersion",
+            0x08: "SysDbgReadVirtual",
+            0x09: "SysDbgWriteVirtual",
+            0x0A: "SysDbgReadPhysical",
+            0x0B: "SysDbgWritePhysical",
+            0x0C: "SysDbgReadControlSpace",
+            0x0D: "SysDbgWriteControlSpace",
+            0x0E: "SysDbgReadIoSpace",
+            0x0F: "SysDbgWriteIoSpace",
+            0x10: "SysDbgReadMsr",
+            0x11: "SysDbgWriteMsr",
+            0x12: "SysDbgReadBusData",
+            0x13: "SysDbgWriteBusData",
+            0x14: "SysDbgCheckLowMemory",
+            0x15: "SysDbgEnableKernelDebugger",
+            0x16: "SysDbgDisableKernelDebugger",
+            0x17: "SysDbgGetAutoKdEnable",
+            0x18: "SysDbgSetAutoKdEnable",
+            0x19: "SysDbgGetPrintBufferSize",
+            0x1A: "SysDbgSetPrintBufferSize",
+            0x1B: "SysDbgGetKdUmExceptionEnable",
+            0x1C: "SysDbgSetKdUmExceptionEnable",
+            0x1D: "SysDbgGetTriageDump",
+            0x1E: "SysDbgGetKdBlockEnable",
+            0x1F: "SysDbgSetKdBlockEnable",
+            0x20: "SysDbgRegisterForUmBreakInfo",
+            0x21: "SysDbgGetUmBreakPid",
+            0x22: "SysDbgClearUmBreakPid",
+            0x23: "SysDbgGetUmAttachPid",
+            0x24: "SysDbgClearUmAttachPid",
+            0x25: "SysDbgGetLiveKernelDump",
+            0x26: "SysDbgKdPullRemoteFile",
+            0x27: "SysDbgMaxInfoClass",
+        }
+
+        if Command == 0x1D or Command == 0x25: # SysDbgGetTriageDump or SysDbgGetLiveKernelDump
+            retVal = 0xC0000004 # STATUS_INFO_LENGTH_MISMATCH
+        else:
+            retVal = 0xC0000354 # STATUS_DEBUGGER_INACTIVE
+
+        pVals[0] = getLookUpVal(Command, sysdbg_command)
+
+        regWriteEax(uc,em,retVal)
+
+        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        logged_calls = ['NtSystemDebugControl', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        return logged_calls
+
     def NtDeviceIoControlFile(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'HANDLE', 'PIO_APC_ROUTINE', 'PVOID', 'PIO_STATUS_BLOCK', 'ULONG', 'PVOID', 'ULONG', 'PVOID', 'ULONG']
         pNames = ['FileHandle', 'Event', 'ApcRoutine', 'ApcContext', 'IoStatusBlock', 'IoControlCode', 'InputBuffer', 'InputBufferLength', 'OutputBuffer', 'OutputBufferLength']
@@ -16609,7 +19774,7 @@ class CustomWinSysCalls():
     def NtAllocateVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'PVOID', 'ULONG_PTR', 'PSIZE_T', 'ULONG', 'ULONG']
         pNames = ['ProcessHandle', '*BaseAddress', 'ZeroBits', 'RegionSize', 'AllocationType', 'Protect']
-        print ("NtAllocateVirtualMemory")
+        #print ("NtAllocateVirtualMemory")
         # input()
         pVals = self.makeArgVals(uc, em, esp, len(pTypes)) 
         # Get pointer values
@@ -17743,28 +20908,64 @@ class CustomWinSysCalls():
         logged_calls = ["NtClose", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
-    def NtQuerySystemTime(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+    def NtQuerySystemTime(self, uc, eip, esp, callAddr, em):
         pTypes = ['PLARGE_INTEGER']
         pNames = ['SystemTime']
-        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-        
+        pVals  = self.makeArgVals(uc, em, esp, len(pTypes))
+
         if pVals[0] != 0x0:
             li = get_LARGE_INTEGER(uc, pVals[0], em)
-            timeEpoch = time_ns() # Might Need to Check
-            li.QuadPart = timeEpoch
+            li.QuadPart = em.currentFileTime()
             li.writeToMemory(uc, pVals[0])
             pVals[0] = makeStructVals(uc, li, pVals[0])
+            retVal = 0x00000000  # STATUS_SUCCESS
         else:
             pVals[0] = hex(pVals[0])
+            retVal = 0xC0000005  # STATUS_ACCESS_VIOLATION
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-    
-        retVal = 0
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
+        regWriteEax(uc, em, retVal)
         logged_calls = ["NtQuerySystemTime", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
+
+    def FileTimeToSystemTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #print("Made it to filetimetosystemtime")
+        input()
+        try:
+            pTypes = ['FILETIME*', 'SYSTEMTIME*']
+            pNames = ['lpFileTime', 'lpSystemTime']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpFileTime   = pVals[0]
+            lpSystemTime = pVals[1]
+
+            if lpFileTime == 0 or lpSystemTime == 0:
+                retVal = 0
+            else:
+                # Read FILETIME - two DWORDs (low, high)
+                raw      = bytes(uc.mem_read(lpFileTime, 8))
+                ft_low   = int.from_bytes(raw[0:4], 'little')
+                ft_high  = int.from_bytes(raw[4:8], 'little')
+                ft       = (ft_high << 32) | ft_low
+
+                # Convert to nanoseconds then write SYSTEMTIME
+                # ft is in 100ns intervals since Jan 1 1601
+                ft_ns = ft * 100
+                writeSystemTime(uc, lpSystemTime, ft_ns)
+
+                retVal = 1
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("FileTimeToSystemTime", hex(callAddr), retValStr,
+                            'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"FileTimeToSystemTime EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def NtQueryPerformanceCounter(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['PLARGE_INTEGER', 'PLARGE_INTEGER']
@@ -17773,26 +20974,24 @@ class CustomWinSysCalls():
 
         if pVals[0] != 0x0:
             pc = get_LARGE_INTEGER(uc, pVals[0], em)
-            pc.QuadPart = perf_counter_ns()
-            pc.writeToMemory(uc,pVals[0])
-            pVals[0] = makeStructVals(uc,pc,pVals[0])
+            pc.QuadPart = em.currentTimeQPC()   # uptime ticks at 10MHz
+            pc.writeToMemory(uc, pVals[0])
+            pVals[0] = makeStructVals(uc, pc, pVals[0])
         else:
             pVals[0] = hex(pVals[0])
 
         if pVals[1] != 0x0:
             freq = get_LARGE_INTEGER(uc, pVals[1], em)
-            freq.QuadPart = 10000
-            freq.writeToMemory(uc,pVals[1])
-            pVals[1] = makeStructVals(uc,freq,pVals[1])
+            freq.QuadPart = 10_000_000          # 10MHz - matches QueryPerformanceFrequency
+            freq.writeToMemory(uc, pVals[1])
+            pVals[1] = makeStructVals(uc, freq, pVals[1])
         else:
             pVals[1] = hex(pVals[1])
-        
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0,1])
-    
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
         retVal = 0
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
+        regWriteEax(uc, em, retVal)
         logged_calls = ["NtQueryPerformanceCounter", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
@@ -17870,7 +21069,7 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
         arg = uc.reg_read(UC_X86_REG_R9)
     else:
         if em.arch == 64:
-            arg = uc.mem_read(esp + (8 * (loc-4)), 8)
+            arg = uc.mem_read(esp + (8 * (loc)), 8)
             arg = unpack('<Q', arg)[0]
         else:
             arg = uc.mem_read(esp + (4 * loc), 4)
@@ -17879,15 +21078,17 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
     return arg
 
 
-def loadModulePE(name,mu,em):
-    # print ("loadModulePE")
+def loadModulePE(name: str,mu,em):
+    print ("loadModulePE")
     try:
         # import modules as m1
         from ..modules import beastLoadDll
         beastLoadDll(name,em,mu)
         from ..peInfo import addSingleImgToEmulation
+        if '.' not in name:
+            name += ".dll"
         # import peInfo as pInfo
-        addSingleImgToEmulation(name+".dll",mu)
+        addSingleImgToEmulation(name,mu)
         # print ("module loaded")
         return True
     except Exception as e:
@@ -18021,12 +21222,12 @@ def findCountedStringsParms(uc: Uc, pVals: list, specs: dict[int, tuple[str, int
 
     return pVals
 
-def read_string(uc: Uc, address: int):
+def read_string(uc: Uc, address: int, raw = False):
     ret = ""
     c = uc.mem_read(address, 1)[0]
     read_bytes = 1
 
-    if c == 0x0: ret = "[NULL]"  # Option for NULL String
+    if c == 0x0 and not raw: ret = "[NULL]"  # Option for NULL String
 
     while c != 0x0:
         ret += chr(c)
@@ -18034,20 +21235,48 @@ def read_string(uc: Uc, address: int):
         read_bytes += 1
     return ret
 
-def read_unicode(uc: Uc, address: int):
+def read_unicode(uc: Uc, address: int, raw = False):
     ret = ""
-    c = uc.mem_read(address, 1)[0]
+    c = uc.mem_read(address, 2)
     read_bytes = 0
 
-    if c == 0x0: ret = "[NULL]"  # Option for NULL String
+    if c == b'\x00\x00' and not raw: ret = "[NULL]"  # Option for NULL String
 
-    while c != 0x0:
-        c = uc.mem_read(address + read_bytes, 1)[0]
-        ret += chr(c)
+    while c != b'\x00\x00':
+        c = uc.mem_read(address + read_bytes, 2)
+        ret += chr(unpack('<H', c)[0])
         read_bytes += 2
 
     ret = ret.rstrip('\x00')
     return ret
+
+def read_null_separated_string_array(uc: Uc, address: int) -> list[str]:
+    '''Read a null separated string array that is terminated by a double null'''
+    ret = ""
+    offset = 0
+
+    while True:
+        c = uc.mem_read(address + offset, 2)
+        if c == b'\0\0':
+            break
+        ret += chr(c[0])
+        offset += 1
+
+    return ret.split('\0')
+
+def read_null_separated_unicode_array(uc: Uc, address: int) -> list[str]:
+    '''Read a null separated unicode array that is terminated by a quad null'''
+    ret = ""
+    offset = 0
+
+    while True:
+        c = uc.mem_read(address + offset, 4)
+        if c == b'\0\0\0\0':
+            break
+        ret += chr(unpack('<H', c[:2])[0])
+        offset += 2
+
+    return ret.split('\0')
 
 def resolveModuleHandle(uc, em, allDllsDict, name):
     nameL = name.lower()
@@ -18155,11 +21384,6 @@ def doGetSystemTimeAsFileTime(uc, lpFileTime):
     uc.mem_write(lpFileTime, data)
     return data
 
-# Fake performance frequency: 10 MHz (10,000,000 ticks per second)
-QPC_FREQ = 10_000_000
-
-# Start the counter as if the system has been up for ~1 hour
-_qpcTicks = QPC_FREQ * 60 * 60  # ~3_600 * 10_000_000 = 36_000_000_000
 
 def regWriteEax(uc, em, value):
     """
@@ -18199,29 +21423,9 @@ def clearDebugRegs(uc, em):
         uc.reg_write(UC_X86_REG_DR7, 0x00000000)
 
 
-def doQueryPerformanceCounter(uc, lpLargeInteger):
-    """
-    Write a 64-bit performance counter value to the guest address lpLargeInteger
-    (LARGE_INTEGER*), and return the 64-bit tick value as an int.
-    - uc: Unicorn instance
-    - lpLargeInteger: guest address (int) where LARGE_INTEGER lives
-    """
-    global _qpcTicks
-
-    # Advance the counter a bit to keep it monotonically increasing
-    # Here we just add 1 ms worth of ticks each call.
-    _qpcTicks += QPC_FREQ // 1000  # +10,000 ticks
-
-    value = _qpcTicks
-
-    # Split into low/high 32-bit parts
-    low = value & 0xFFFFFFFF
-    high = (value >> 32) & 0xFFFFFFFF
-
-    # Write as LARGE_INTEGER (low DWORD then high DWORD, little-endian)
-    data = low.to_bytes(4, "little") + high.to_bytes(4, "little")
-    uc.mem_write(lpLargeInteger, data)
-
+def doQueryPerformanceCounter(uc,em, lpLargeInteger):
+    value = em.currentTimeQPC()
+    uc.mem_write(lpLargeInteger, value.to_bytes(8, 'little'))
     return value
 
 def read_unicode_extended(uc: Uc, address: int): # Able to read more utf-16 chars
@@ -18335,3 +21539,214 @@ def read_utf16le_bytes_z(uc: Uc, addr: int, max_wchars: int = 0x4000) -> bytes:
             break
         out += w
     return bytes(out)
+
+def composeFQDN(domain: str, path: str, name: str):
+    composed_name = ""
+
+    name_list = name.split("/")[::-1]
+
+    for CN in name_list:
+        composed_name += f"CN={CN},"
+    
+    path_list = path.split("/")[::-1] if path != "" else []
+
+    for OU in path_list:
+        composed_name += f"OU={OU},"
+
+    domain_list = domain.split(".")
+
+    for DC in domain_list:
+        composed_name += f"DC={DC},"
+
+    composed_name = composed_name[:-1] # drop trailing comma
+
+    return composed_name
+
+def build_SMBIOS_tables(tables: list) -> bytearray:
+    """Creates a bytearray from a list of SMBIOS structures"""
+
+    data = bytearray()
+    for tbl in tables:
+        data.extend(bytes(tbl)) # Append structure data
+        for stri in tbl.strings:
+            data.extend(bytes(stri, 'ascii') + b'\0') # append each null-terminated string
+
+        # append null if we append no strings
+        if len(tbl.strings) <= 0:
+            data.extend(b'\0')
+        
+        data.extend(b'\0') # append null to signify end of strings
+
+    return data
+
+def enum_services_ex(uc: Uc, enum_struct: C.Structure, encoding: str, groupName: str, hSCManager: int, InfoLevel: int, dwServiceType: int, dwServiceState: int,
+                     lpServices: int, cbBufSize: int, pcbBytesNeeded: int, lpServicesReturned: int, lpResumeHandle: int, pszGroupName: int) -> tuple[bool, int]:
+    
+    from beast.beast.DLLs.emu_helpers.sim_values import ServiceState
+
+    if InfoLevel != 0: # SC_ENUM_PROCESS_INFO
+        return False, 124 # ERROR_INVALID_LEVEL
+
+    if pcbBytesNeeded == 0 or lpServicesReturned == 0:
+        return False, 87 # ERROR_INVALID_PARAMETER
+
+    resuming = lpResumeHandle != 0 and uc.mem_read(lpResumeHandle, 4) != b'\x00\x00\x00\x00'
+
+    ACTIVE_SERVICE_STATES = [ServiceState.SERVICE_START_PENDING, ServiceState.SERVICE_STOP_PENDING, ServiceState.SERVICE_RUNNING, ServiceState.SERVICE_CONTINUE_PENDING, ServiceState.SERVICE_PAUSE_PENDING, ServiceState.SERVICE_PAUSED]
+    INACTIVE_SERVICE_STATES = [ServiceState.SERVICE_STOPPED]
+    ALL_SERVICE_STATES = ACTIVE_SERVICE_STATES + INACTIVE_SERVICE_STATES
+    
+    filteredServices = {}
+
+    resumeHandle = unpack("<I", uc.mem_read(lpResumeHandle, 4))[0] if resuming else 0
+
+    outputSize = 0 # Total size of the data that will be written to the buffer
+
+    overflow = False # Set to true if there is more data than the buffer can hold
+
+    overflowSize = 0 # Amount of extra data required to complete the enumeration if the buffer is too small
+
+    for serviceHandle, serviceInfo in emuSimVals.services.items():
+        if resuming and serviceHandle.value != resumeHandle:
+            continue
+
+        resuming = False
+
+        if not (serviceInfo.type & dwServiceType):
+            continue
+
+        if dwServiceState == 0x00000001: # SERVICE_ACTIVE
+            if serviceInfo.state not in ACTIVE_SERVICE_STATES:
+                continue
+        elif dwServiceState == 0x00000002: # SERVICE_INACTIVE
+            if serviceInfo.state not in INACTIVE_SERVICE_STATES:
+                continue
+        elif dwServiceState == 0x00000003: # SERVICE_STATE_ALL
+            if serviceInfo.state not in ALL_SERVICE_STATES:
+                continue
+
+        if (groupName is not None) and (serviceInfo.group is not None) and groupName.lower() != serviceInfo.group.lower():
+            continue
+
+        serviceSize = C.sizeof(enum_struct) + len(bytes(serviceInfo.name + '\0', encoding, errors='ignore')) + len(bytes(serviceInfo.display + '\0', encoding, errors='ignore'))
+
+        if (not overflow) and outputSize + serviceSize > cbBufSize:
+            overflow = True
+            resumeHandle = serviceHandle.value # The handle that they will need to resume from to get the rest of the data
+
+        if overflow:
+            overflowSize += serviceSize
+            continue
+        else:
+            outputSize += serviceSize
+            filteredServices[serviceHandle] = serviceInfo
+    
+    strings_offset = C.sizeof(enum_struct) * len(filteredServices)
+
+    struct_region = bytes()
+    string_region = bytes()
+
+    for handle, service in filteredServices.items():
+        newStruct = enum_struct(
+            ServiceStatusProcess = SERVICE_STATUS_PROCESS(
+                dwServiceType = service.type,
+                dwCurrentState = service.state,
+                dwControlsAccepted = service.controlsAccepted,
+                dwWin32ExitCode = service.win32ExitCode,
+                dwServiceSpecificExitCode = service.specificExitCode,
+                dwCheckPoint = service.checkpoint,
+                dwWaitHint = service.waitHint,
+                dwProcessId = service.process.getProcessID() or 0,
+                dwServiceFlags = service.flags
+            )
+        )
+        newStruct.lpServiceName = lpServices + strings_offset + len(string_region)
+        string_region += bytes(service.name + '\0', encoding, errors='ignore')
+
+        newStruct.lpDisplayName = lpServices + strings_offset + len(string_region)
+        string_region += bytes(service.display + '\0', encoding, errors='ignore')
+
+        struct_region += bytes(newStruct)
+
+    output_data = struct_region + string_region
+
+    assert(len(output_data) == outputSize)
+
+    if lpServices != 0 and outputSize != 0:
+        uc.mem_write(lpServices, output_data)
+
+    if lpServicesReturned != 0: # Check for nullptr
+        uc.mem_write(lpServicesReturned, bytes(DWORD(len(filteredServices))))
+
+    if lpResumeHandle != 0:
+        uc.mem_write(lpResumeHandle, bytes(DWORD(resumeHandle if overflow else 0)))
+
+    if overflow:
+        uc.mem_write(pcbBytesNeeded, bytes(DWORD(overflowSize)))
+        return False, 234 # ERROR_MORE_DATA
+        #emuSimVals.setLastErrorCode(234) # ERROR_MORE_DATA
+
+    return True, None
+
+
+def get_device_id_list(filterStr: str, ulFlags: int):
+    from .emu_helpers.reverseLookUps import Bitfield
+    from .emu_helpers.devices import DeviceManager, DEVICE, DEVPKEY_Device_BusRelations, DEVPKEY_Device_TransportRelations, DEVPKEY_Device_EjectionRelations, DEVPKEY_Device_PowerRelations, DEVPKEY_Device_RemovalRelations
+
+    class GETIDLIST_Filter(Bitfield):
+        CM_GETIDLIST_FILTER_NONE               = 0x00000000
+        CM_GETIDLIST_FILTER_ENUMERATOR         = 0x00000001
+        CM_GETIDLIST_FILTER_SERVICE            = 0x00000002
+        CM_GETIDLIST_FILTER_EJECTRELATIONS     = 0x00000004
+        CM_GETIDLIST_FILTER_REMOVALRELATIONS   = 0x00000008
+        CM_GETIDLIST_FILTER_POWERRELATIONS     = 0x00000010
+        CM_GETIDLIST_FILTER_BUSRELATIONS       = 0x00000020
+        CM_GETIDLIST_DONOTGENERATE             = 0x10000040
+        CM_GETIDLIST_FILTER_TRANSPORTRELATIONS = 0x00000080
+        CM_GETIDLIST_FILTER_PRESENT            = 0x00000100
+        CM_GETIDLIST_FILTER_CLASS              = 0x00000200
+
+    enumerator = None
+    instanceID = None
+    deviceclassGUID = None
+    deviceID   = None
+
+    property = None
+
+    # NOTE: Missing CM_GETIDLIST_FILTER_SERVICE
+
+    if ulFlags & GETIDLIST_Filter.CM_GETIDLIST_FILTER_BUSRELATIONS:
+        instanceID = filterStr
+        property = DEVPKEY_Device_BusRelations
+    elif ulFlags & GETIDLIST_Filter.CM_GETIDLIST_FILTER_TRANSPORTRELATIONS:
+        instanceID = filterStr
+        property = DEVPKEY_Device_TransportRelations
+    elif ulFlags & GETIDLIST_Filter.CM_GETIDLIST_FILTER_EJECTRELATIONS:
+        instanceID = filterStr
+        property = DEVPKEY_Device_EjectionRelations
+    elif ulFlags & GETIDLIST_Filter.CM_GETIDLIST_FILTER_POWERRELATIONS:
+        instanceID = filterStr
+        property = DEVPKEY_Device_PowerRelations
+    elif ulFlags & GETIDLIST_Filter.CM_GETIDLIST_FILTER_REMOVALRELATIONS:
+        instanceID = filterStr
+        property = DEVPKEY_Device_RemovalRelations
+    
+    if ulFlags & GETIDLIST_Filter.CM_GETIDLIST_FILTER_CLASS:
+        deviceclassGUID = GUID.from_ansi(filterStr) if filterStr is not None else GUID()
+
+    if ulFlags & GETIDLIST_Filter.CM_GETIDLIST_FILTER_ENUMERATOR:
+        enumList = (filterStr or "").split("\\")
+        enumerator = enumList[0]
+        if len(enumList) > 1:
+            deviceID = enumList[1]
+
+    devices = list(DeviceManager.findDevices(classGUID = deviceclassGUID, enumerator=enumerator, instanceID = instanceID, deviceID = deviceID))
+
+    if property is not None and len(devices) > 0:
+        deviceIDList = devices[0].properties.get(property, [])
+    else:
+        deviceIDList = list(map(lambda id: id + "\0", DEVICE.device_ids(devices)))
+
+    textOut = "".join(deviceIDList) + "\0"
+    
+    return textOut

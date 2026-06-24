@@ -13,9 +13,12 @@ MAX_PATH = 260
 
 # General Types
 BYTE = c_byte
+UBYTE = c_ubyte
 WORD = c_ushort
 DWORD = c_uint32
 QWORD = c_uint64
+
+DWORD64 = c_uint64
 
 CHAR = c_char
 WCHAR = c_wchar
@@ -113,7 +116,8 @@ class StructFieldsFromTypeHints(type(LittleEndianStructure)):
 
         annotations = get_type_hints(AnnotationDummy)
         namespace["_fields_"] = list(annotations.items())
-        namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
+        if "_pack_" not in namespace:
+            namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianStructure).__new__(cls, name, bases, namespace)
 
 # Union Meta Class
@@ -182,7 +186,10 @@ def makeStructVals(uc: Uc, struct, address: int):
         try:
             pNames = list(struct.__slots__)
         except:
-            pNames = list(struct.__annotations__.keys())
+            try:
+                pNames = list(struct.__annotations__.keys())
+            except:
+                pNames = [field[0] for field in struct._fields_]
     lookUps = struct.lookUps
     pVals = []
     for name in pNames:
@@ -273,7 +280,10 @@ def makeSubStructVals(uc: Uc, struct):
         try:
             pNames = list(struct.__slots__)
         except:
-            pNames = list(struct.__annotations__.keys())
+            try:
+                pNames = list(struct.__annotations__.keys())
+            except:
+                pNames = [field[0] for field in struct._fields_]
     lookUps = struct.lookUps
     pVals = []
     for name in pNames:

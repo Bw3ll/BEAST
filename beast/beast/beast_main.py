@@ -28,7 +28,6 @@ import textwrap3
 import beast.beast.state as st
 
 
-
 platformType = platform.uname()[0]
 
 slash = ""
@@ -1552,7 +1551,10 @@ def Extraction2():
 				sec_dict["hash_md5"] = None
 
 			# register into PEInfo
-			peDict[n].add_section(sec_dict)
+			peDict[n].addSection(sec_dict)
+		
+		peDict[n].extractSEHCookie()
+		peDict[n].extractSafeSEH()	
 
 		# Backwards-compatible: pick a 'primary' code section
 		# Prefer .text/.code, else first section
@@ -23816,6 +23818,10 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 
 
 	txt_output += printOut.artifactsOut(logged_dlls)
+
+	txt_output += mag + "*** CONSOLE OUTPUT ***\n" + res
+
+	txt_output += Variables().emu.conout.decode(errors="ignore")
 
 	no_colors_out = Variables.cleanColors(self = Variables, out = txt_output)
 	# print(txt_output)
