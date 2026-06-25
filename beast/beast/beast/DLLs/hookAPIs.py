@@ -465,7 +465,134 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
 
-        
+
+    #TODO
+    #this function requires a rewrite of several SimFileSystem helper and organization functions. Right now the FindFileorFolderRecursive function
+    #in sharem_filesystem.py will either return True or create the requested object and then return true. This is the case for several filesystem
+    #functions and this needs to be rearch'ed for a function like this, which needs to return false, to work. 
+    def SearchPathA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["LPCSTR", "LPCSTR", "LPCSTR", "DWORD", "LPSTR", "LPSTR"]
+            pNames = ["lpPath", "lpFileName", "lpExtension",
+                    "nBufferLength", "lpBuffer", "*lpFilePart"]
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpPath = pVals[0]
+            lpFileName = pVals[1]
+            lpExtension = pVals[2]
+            nBufferLength = pVals[3]
+            lpBuffer = pVals[4]
+            lpFilePartPtr = pVals[5]
+
+            current = SimFileSystem.currentDirPath
+
+            if isinstance(lpFileName, int):
+                lpFileName = read_string(uc, lpFileName, raw=True)
+            elif isinstance(lpFileName, (bytes, bytearray)):
+                lpFileName = lpFileName.split(b"\x00")[0].decode("ascii", errors="replace")
+            else:
+                lpFileName = str(lpFileName)
+
+            if isinstance(lpExtension, int) and lpExtension:
+                lpExtension = read_string(uc, lpExtension, raw=True)
+            elif isinstance(lpExtension, (bytes, bytearray)):
+                lpExtension = lpExtension.split(b"\x00")[0].decode("ascii", errors="replace")
+            elif lpExtension in (0, None):
+                lpExtension = ""
+            else:
+                lpExtension = str(lpExtension)
+
+            fileNameStr = lpFileName
+
+            if lpExtension and "." not in fileNameStr:
+                fileNameStr += lpExtension
+
+            # ----------------------------
+            # Build search order (WIN32 A)
+            # ----------------------------
+            search_bases = []
+
+            if isinstance(lpPath, int):
+                lpPath = read_string(uc, lpPath, raw=True)
+
+            if lpPath:
+                search_bases.extend([p for p in lpPath.split(";") if p])
+
+            # current directory is always part of search path
+            search_bases.append(current)
+
+            # ----------------------------
+            # Resolve candidates
+            # ----------------------------
+            fullPathStr = None
+
+            if ":" in fileNameStr or fileNameStr.startswith("\\"):
+                fullPathStr = fileNameStr
+            else:
+
+                for base in search_bases:
+                    if not base:
+                        continue
+
+                    candidate = base.rstrip("\\") + "\\" + fileNameStr
+
+                    # normalize cheap edge cases only (NO FS CALLS HERE)
+                    candidate = candidate.replace("\\\\", "\\")
+
+                    if SimFileSystem.pathExists(candidate):
+                        fullPathStr = candidate
+                        break
+
+            # fallback: current dir always
+            if not fullPathStr:
+                fullPathStr = current.rstrip("\\") + "\\" + fileNameStr
+
+            # ----------------------------
+            # Output buffer
+            # ----------------------------
+            fullPathBytes = fullPathStr.encode("ascii", errors="replace") + b"\x00"
+            required_len = len(fullPathStr)
+
+            if nBufferLength == 0 or nBufferLength < len(fullPathBytes):
+                retVal = required_len + 1
+            else:
+                uc.mem_write(lpBuffer, fullPathBytes)
+                retVal = required_len
+
+                if lpFilePartPtr != 0:
+                    file_part = fileNameStr.split("\\")[-1]
+                    start_index = fullPathStr.rfind(file_part)
+                    ptr_size = 8 if em.arch == 64 else 4
+
+                    if start_index != -1:
+                        file_part_addr = lpBuffer + start_index
+                        uc.mem_write(lpFilePartPtr, int(file_part_addr).to_bytes(ptr_size, "little"))
+                        pVals[5] = read_string(uc, file_part_addr, raw=True)
+                    else:
+                        uc.mem_write(lpFilePartPtr, (0).to_bytes(ptr_size, "little"))
+                        pVals[5] = "NULL"
+
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            return (
+                "SearchPathA",
+                hex(callAddr),
+                hex(retVal),
+                "DWORD",
+                pVals,
+                pTypes,
+                pNames,
+                False
+            ), stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+
 
 
     def SetupDiGetClassDevsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -17887,21 +18014,23 @@ class CustomWinAPIs():
         pTypes= ['LPCTSTR']
         pNames= ['lpPathName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
         changeDir = pVals[0]
 
-        #checks the path type
-        if(".." in changeDir):
-            #have a workaround for now to convert to an absolute path
-            SimFileSystem.currentDirPath = SimFileSystem.setCurrentDir(changeDir,0)
+        path = SimFileSystem.setCurrentDir(changeDir, 0 if ".." in changeDir else 1)
+
+        if path == '':
+            retVal = 0x0
         else:
-            #is absolute path
-            SimFileSystem.currentDirPath = SimFileSystem.setCurrentDir(changeDir,1)
+            #have a workaround for now to convert to an absolute path
+            retVal = 0x1
+            SimFileSystem.currentDirPath = path
         
         art.path_artifacts.append(SimFileSystem.currentDirPath)          
-        retVal = 0x1
-        retValStr= 'True'
-        regWriteEax(uc,em,retVal)     
+        
+        retValStr= 'False' if retVal == 0 else "True"
+        regWriteEax(uc,em,retVal)
 
         logged_calls= ("SetCurrentDirectoryA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))

@@ -1807,9 +1807,9 @@ def beastLoadDll(name, genPeInfo1, mu ):
                 "raw_ptr": int(s.PointerToRawData),
                 "data": s.get_data() or b"",
             }
-            info.add_section(secDict)
+            info.addSection(secDict)
 
-        info.extract_cookie_from_load_config()
+        #info.extract_cookie_from_load_config()
         # ---- choose base (no side effects) then register mapping ----
         # base, size = maps.chooseBase(info)
         # info.emBase = int(base)
