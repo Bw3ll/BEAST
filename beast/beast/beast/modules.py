@@ -322,7 +322,7 @@ def allocateWinStructs32(mu, mods):
     #Add heap flags
     heapAddr = 0x00500000
     writeHeap(mu, heapAddr, 32)
-    mu.mem_write(wa.peb_addr + 0x18, pack("<I", heapAddr))
+    mu.mem_write(wa.procheap_addr, pack("<I", heapAddr))
 
     dlls_obj = []
 
