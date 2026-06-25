@@ -161,31 +161,6 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
 
-    # def GetDiskFreeSpaceExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-    #     try:
-    #         pTypes = ["LPCSTR", "PULARGE_INTEGER","PULARGE_INTEGER","PULARGE_INTEGER"]
-    #         pNames = ['lpDirectoryName', 'lpFreeBytesAvailableToCaller', 'lpTotalNumberOfBytes', 'lpTotalNumberOfFreeBytes']
-    #         pVals = makeArgVals(uc, em, esp, len(pTypes))
-            
-    #         vars = dict(zip(pNames, pVals))
-    #         # uc.mem_write(address: int, data: bytes)
-
-
-    #         retVal = len(drive_names)
-            
-            
-    #         # uc.mem_read(address: int, size: int) -> bytes
-    #         retValStr = hex(retVal)
-    #         regWriteEax(uc, em, retVal)
-
-    #         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-    #         logged_calls = ("GetDiskFreeSpaceExA", hex(callAddr), retValStr, 
-    #                         'DWORD', pVals, pTypes, pNames, False)
-    #         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-    #     except Exception as e:
-    #         print(e)
-    #         print(traceback.format_exc())
 
     def GetCurrentDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
