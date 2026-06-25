@@ -16126,6 +16126,68 @@ class CustomWinAPIs():
         logged_calls = ("EnumDisplayDevicesW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetDiskFreeSpaceExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "PULARGE_INTEGER", "PULARGE_INTEGER", "PULARGE_INTEGER"]
+        pNames = ["lpDirectoryName", "lpFreeBytesAvailableToCaller", "lpTotalNumberOfBytes", "lpTotalNumberOfFreeBytes"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Workstation Math (512 GB Total, 120 GB Free)
+        # ONCE WE RESOLVE THE OTHER MERGES, REWORK THIS TO USE THE CONFIG VALUES ADDED IN MAIN
+        totalBytes = 512 * 1024 * 1024 * 1024
+        freeBytes = 120 * 1024 * 1024 * 1024
+
+        lpFreeBytesAvailableToCaller = pVals[1]
+        lpTotalNumberOfBytes = pVals[2]
+        lpTotalNumberOfFreeBytes = pVals[3]
+
+        # Microsoft Compliance: Only populate pointers if the caller requested them (Not NULL)
+        if lpFreeBytesAvailableToCaller != 0:
+            uc.mem_write(lpFreeBytesAvailableToCaller, freeBytes.to_bytes(8, byteorder='little'))
+
+        if lpTotalNumberOfBytes != 0:
+            uc.mem_write(lpTotalNumberOfBytes, totalBytes.to_bytes(8, byteorder='little'))
+
+        if lpTotalNumberOfFreeBytes != 0:
+            uc.mem_write(lpTotalNumberOfFreeBytes, freeBytes.to_bytes(8, byteorder='little'))
+
+        # Return nonzero (TRUE) on success
+        retVal = 1
+        retValStr = "TRUE"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("GetDiskFreeSpaceExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetDiskFreeSpaceExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "PULARGE_INTEGER", "PULARGE_INTEGER", "PULARGE_INTEGER"]
+        pNames = ["lpDirectoryName", "lpFreeBytesAvailableToCaller", "lpTotalNumberOfBytes", "lpTotalNumberOfFreeBytes"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Workstation Math (512 GB Total, 120 GB Free)
+        # ONCE WE RESOLVE THE OTHER MERGES, REWORK THIS TO USE THE CONFIG VALUES ADDED IN MAIN
+        totalBytes = 512 * 1024 * 1024 * 1024
+        freeBytes = 120 * 1024 * 1024 * 1024
+
+        lpFreeBytesAvailableToCaller = pVals[1]
+        lpTotalNumberOfBytes = pVals[2]
+        lpTotalNumberOfFreeBytes = pVals[3]
+
+        if lpFreeBytesAvailableToCaller != 0:
+            uc.mem_write(lpFreeBytesAvailableToCaller, freeBytes.to_bytes(8, byteorder='little'))
+
+        if lpTotalNumberOfBytes != 0:
+            uc.mem_write(lpTotalNumberOfBytes, totalBytes.to_bytes(8, byteorder='little'))
+
+        if lpTotalNumberOfFreeBytes != 0:
+            uc.mem_write(lpTotalNumberOfFreeBytes, freeBytes.to_bytes(8, byteorder='little'))
+
+        retVal = 1
+        retValStr = "TRUE"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("GetDiskFreeSpaceExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     # Place Other Function Above Here
 
