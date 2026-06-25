@@ -275,8 +275,7 @@ class CustomWinAPIs():
             current = SimFileSystem.currentDirPath
             if isinstance(lpFileName, int):
                 try:
-                    raw = uc.mem_read(lpFileName, 260)  # max path size
-                    lpFileName = raw.split(b"\x00")[0].decode("utf-8", errors="replace")
+                    lpFileName = read_string(uc, lpFileName, raw=True)
                 except:
                     lpFileName = ""
             elif isinstance(lpFileName, (bytes, bytearray)):
@@ -328,7 +327,7 @@ class CustomWinAPIs():
 
                             #fix logging resolution with nested pointer
                             lpFilePart_addr = int.from_bytes(uc.mem_read(lpFilePartPtr, 8 if em.arch == 64 else 4), "little")
-                            pVals[3] = uc.mem_read(lpFilePart_addr, 260).split(b"\x00")[0].decode("utf-8", errors="replace")
+                            pVals[3] = read_string(uc, lpFilePart_addr, raw=True) 
 
                         else:
                             # Windows-style NULL pointer (ctypes ABI consistent)
@@ -337,7 +336,7 @@ class CustomWinAPIs():
 
                             uc.mem_write(lpFilePartPtr, ptr_bytes)
                             lpFilePart_addr = int.from_bytes(uc.mem_read(lpFilePartPtr, 8 if em.arch == 64 else 4), "little")
-                            pVals[3] = uc.mem_read(lpFilePart_addr, 260).split(b"\x00")[0].decode("utf-8", errors="replace")
+                            pVals[3] = read_string(uc, lpFilePart_addr, raw=True) 
 
                 
                 except Exception as e:
@@ -364,7 +363,6 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
 
-    #still slightly broken
     def GetFullPathNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ["LPCWSTR", "DWORD", "LPWSTR", "LPWSTR"]
@@ -376,13 +374,11 @@ class CustomWinAPIs():
             lpBuffer = pVals[2]
             lpFilePartPtr = pVals[3]
 
-            input()
             # uc.mem_write(address: int, data: bytes)
             current = SimFileSystem.currentDirPath
             if isinstance(lpFileName, int):
                 try:
-                    raw = uc.mem_read(lpFileName, 260 * 2)  # max path size
-                    lpFileName = raw.split(b"\x00\x00")[0].decode("utf-16le", errors="replace")
+                    lpFileName = read_unicode(uc, lpFileName, raw=True)
                 except:
                     lpFileName = ""
             elif isinstance(lpFileName, (bytes, bytearray)):
@@ -434,7 +430,7 @@ class CustomWinAPIs():
 
                             #fix logging resolution with nested pointer
                             lpFilePart_addr = int.from_bytes(uc.mem_read(lpFilePartPtr, 8 if em.arch == 64 else 4), "little")
-                            pVals[3] = uc.mem_read(lpFilePart_addr, 260 * 2).split(b"\x00\x00")[0].decode("utf-16le", errors="replace")
+                            pVals[3] = read_unicode(uc, lpFilePart_addr, raw=True) #uc.mem_read(lpFilePart_addr, 260 * 2).split(b"\x00\x00")[0].decode("utf-16le", errors="replace")
 
                         else:
                             # Windows-style NULL pointer (ctypes ABI consistent)
@@ -443,7 +439,7 @@ class CustomWinAPIs():
 
                             uc.mem_write(lpFilePartPtr, ptr_bytes)
                             lpFilePart_addr = int.from_bytes(uc.mem_read(lpFilePartPtr, 8 if em.arch == 64 else 4), "little")
-                            pVals[3] = uc.mem_read(lpFilePart_addr, 260 * 2).split(b"\x00\x00")[0].decode("utf-16le", errors="replace")
+                            pVals[3] = read_unicode(uc, lpFilePart_addr, raw=True) #uc.mem_read(lpFilePart_addr, 260 * 2).split(b"\x00\x00")[0].decode("utf-16le", errors="replace")
 
                 
                 except Exception as e:
