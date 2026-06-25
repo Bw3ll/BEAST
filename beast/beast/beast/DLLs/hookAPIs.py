@@ -466,10 +466,8 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
 
-    #TODO
-    #this function requires a rewrite of several SimFileSystem helper and organization functions. Right now the FindFileorFolderRecursive function
-    #in sharem_filesystem.py will either return True or create the requested object and then return true. This is the case for several filesystem
-    #functions and this needs to be rearch'ed for a function like this, which needs to return false, to work. 
+    #NOTE these functions required a rewrite of several SimFileSystem helper and organization functions.
+    
     def SearchPathA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ["LPCSTR", "LPCSTR", "LPCSTR", "DWORD", "LPSTR", "LPSTR"]
@@ -478,109 +476,125 @@ class CustomWinAPIs():
 
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            lpPath = pVals[0]
-            lpFileName = pVals[1]
-            lpExtension = pVals[2]
-            nBufferLength = pVals[3]
-            lpBuffer = pVals[4]
-            lpFilePartPtr = pVals[5]
-
+            lpPath, lpFileName, lpExtension, nBufferLength, lpBuffer, lpFilePartPtr = pVals
             current = SimFileSystem.currentDirPath
 
-            if isinstance(lpFileName, int):
-                lpFileName = read_string(uc, lpFileName, raw=True)
-            elif isinstance(lpFileName, (bytes, bytearray)):
-                lpFileName = lpFileName.split(b"\x00")[0].decode("ascii", errors="replace")
-            else:
-                lpFileName = str(lpFileName)
+            def read_lpstr(v):
+                if isinstance(v, int):
+                    if v == 0:
+                        return ""
+                    return read_string(uc, v, raw=True)
+                if isinstance(v, (bytes, bytearray)):
+                    return v.split(b"\x00")[0].decode("ascii", "replace")
+                if v is None:
+                    return ""
+                return str(v)
 
-            if isinstance(lpExtension, int) and lpExtension:
-                lpExtension = read_string(uc, lpExtension, raw=True)
-            elif isinstance(lpExtension, (bytes, bytearray)):
-                lpExtension = lpExtension.split(b"\x00")[0].decode("ascii", errors="replace")
-            elif lpExtension in (0, None):
-                lpExtension = ""
-            else:
-                lpExtension = str(lpExtension)
+            lpFileName = read_lpstr(lpFileName)
+            lpExtension = read_lpstr(lpExtension)
+            lpPath = read_lpstr(lpPath)
+
+            if lpFileName == "":
+                regWriteEax(uc, em, 0)
+                return ("SearchPathA", hex(callAddr), "0x0", "DWORD", pVals,
+                        pTypes, pNames, False), stackCleanup(uc, em, esp, len(pTypes))
 
             fileNameStr = lpFileName
-
             if lpExtension and "." not in fileNameStr:
                 fileNameStr += lpExtension
 
-            # ----------------------------
-            # Build search order (WIN32 A)
-            # ----------------------------
-            search_bases = []
+            def is_absolute(p):
+                return ":" in p or p.startswith("\\") or p.startswith("/")
 
-            if isinstance(lpPath, int):
-                lpPath = read_string(uc, lpPath, raw=True)
+            search_bases = []
 
             if lpPath:
                 search_bases.extend([p for p in lpPath.split(";") if p])
 
-            # current directory is always part of search path
             search_bases.append(current)
 
-            # ----------------------------
-            # Resolve candidates
-            # ----------------------------
             fullPathStr = None
 
-            if ":" in fileNameStr or fileNameStr.startswith("\\"):
-                fullPathStr = fileNameStr
+            # absolute path handling
+            if is_absolute(fileNameStr):
+                if SimFileSystem.pathExists(fileNameStr):
+                    fullPathStr = fileNameStr
             else:
-
                 for base in search_bases:
                     if not base:
                         continue
 
                     candidate = base.rstrip("\\") + "\\" + fileNameStr
 
-                    # normalize cheap edge cases only (NO FS CALLS HERE)
-                    candidate = candidate.replace("\\\\", "\\")
-
                     if SimFileSystem.pathExists(candidate):
                         fullPathStr = candidate
                         break
 
-            # fallback: current dir always
-            if not fullPathStr:
-                fullPathStr = current.rstrip("\\") + "\\" + fileNameStr
+            # -------------------------
+            # FAILURE CASE (IMPORTANT)
+            # -------------------------
+            if fullPathStr is None:
+                regWriteEax(uc, em, 0)
 
-            # ----------------------------
-            # Output buffer
-            # ----------------------------
-            fullPathBytes = fullPathStr.encode("ascii", errors="replace") + b"\x00"
-            required_len = len(fullPathStr)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
+                return (
+                    "SearchPathA",
+                    hex(callAddr),
+                    "0x0",
+                    "DWORD",
+                    pVals,
+                    pTypes,
+                    pNames,
+                    False
+                ), stackCleanup(uc, em, esp, len(pTypes))
+
+            # -------------------------
+            # SUCCESS CASE
+            # -------------------------
+            fullPathBytes = fullPathStr.encode("ascii", "replace") + b"\x00"
+            required_len = len(fullPathStr) + 1
+
+            # buffer too small
             if nBufferLength == 0 or nBufferLength < len(fullPathBytes):
-                retVal = required_len + 1
-            else:
-                uc.mem_write(lpBuffer, fullPathBytes)
-                retVal = required_len
+                regWriteEax(uc, em, required_len)
+                return (
+                    "SearchPathA",
+                    hex(callAddr),
+                    hex(required_len),
+                    "DWORD",
+                    pVals,
+                    pTypes,
+                    pNames,
+                    False
+                ), stackCleanup(uc, em, esp, len(pTypes))
 
-                if lpFilePartPtr != 0:
-                    file_part = fileNameStr.split("\\")[-1]
-                    start_index = fullPathStr.rfind(file_part)
-                    ptr_size = 8 if em.arch == 64 else 4
+            # write output buffer
+            uc.mem_write(lpBuffer, fullPathBytes)
 
-                    if start_index != -1:
-                        file_part_addr = lpBuffer + start_index
-                        uc.mem_write(lpFilePartPtr, int(file_part_addr).to_bytes(ptr_size, "little"))
-                        pVals[5] = read_string(uc, file_part_addr, raw=True)
-                    else:
-                        uc.mem_write(lpFilePartPtr, (0).to_bytes(ptr_size, "little"))
-                        pVals[5] = "NULL"
+            # lpFilePart
+            if lpFilePartPtr:
+                file_part = fileNameStr.split("\\")[-1]
+                idx = fullPathStr.rfind(file_part)
 
-            regWriteEax(uc, em, retVal)
+                ptr_size = 8 if em.arch == 64 else 4
+
+                if idx != -1:
+                    file_part_addr = lpBuffer + idx
+                    uc.mem_write(lpFilePartPtr, int(file_part_addr).to_bytes(ptr_size, "little"))
+                    pVals[5] = read_string(uc, file_part_addr, raw=True)
+                else:
+                    uc.mem_write(lpFilePartPtr, (0).to_bytes(ptr_size, "little"))
+                    pVals[5] = "NULL"
+
+            regWriteEax(uc, em, required_len)
 
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
             return (
                 "SearchPathA",
                 hex(callAddr),
-                hex(retVal),
+                hex(required_len),
                 "DWORD",
                 pVals,
                 pTypes,
@@ -593,6 +607,143 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
 
+    def SearchPathW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["LPCWSTR", "LPCWSTR", "LPCWSTR", "DWORD", "LPWSTR", "LPWSTR"]
+            pNames = ["lpPath", "lpFileName", "lpExtension",
+                    "nBufferLength", "lpBuffer", "*lpFilePart"]
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpPath, lpFileName, lpExtension, nBufferLength, lpBuffer, lpFilePartPtr = pVals
+            current = SimFileSystem.currentDirPath
+
+            def read_lpwstr(v):
+                if isinstance(v, int):
+                    if v == 0:
+                        return ""
+                    return read_unicode(uc, v, raw=True)
+                if isinstance(v, (bytes, bytearray)):
+                    return v.split(b"\x00\x00")[0].decode("utf-16le", "replace")
+                if v is None:
+                    return ""
+                return str(v)
+
+            lpFileName = read_lpwstr(lpFileName)
+            lpExtension = read_lpwstr(lpExtension)
+            lpPath = read_lpwstr(lpPath)
+
+            if lpFileName == "":
+                regWriteEax(uc, em, 0)
+                return ("SearchPathW", hex(callAddr), "0x0", "DWORD", pVals,
+                        pTypes, pNames, False), stackCleanup(uc, em, esp, len(pTypes))
+
+            fileNameStr = lpFileName
+            if lpExtension and "." not in fileNameStr:
+                fileNameStr += lpExtension
+
+            def is_absolute(p):
+                return ":" in p or p.startswith("\\") or p.startswith("/")
+
+            search_bases = []
+
+            if lpPath:
+                search_bases.extend([p for p in lpPath.split(";") if p])
+
+            search_bases.append(current)
+
+            fullPathStr = None
+
+            # absolute path handling
+            if is_absolute(fileNameStr):
+                if SimFileSystem.pathExists(fileNameStr):
+                    fullPathStr = fileNameStr
+            else:
+                for base in search_bases:
+                    if not base:
+                        continue
+
+                    candidate = base.rstrip("\\") + "\\" + fileNameStr
+
+                    if SimFileSystem.pathExists(candidate):
+                        fullPathStr = candidate
+                        break
+
+            # -------------------------
+            # FAILURE CASE
+            # -------------------------
+            if fullPathStr is None:
+                regWriteEax(uc, em, 0)
+
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+                return (
+                    "SearchPathW",
+                    hex(callAddr),
+                    "0x0",
+                    "DWORD",
+                    pVals,
+                    pTypes,
+                    pNames,
+                    False
+                ), stackCleanup(uc, em, esp, len(pTypes))
+
+            # -------------------------
+            # SUCCESS CASE
+            # -------------------------
+            fullPathBytes = fullPathStr.encode("utf-16le") + b"\x00\x00"
+            required_len = len(fullPathStr) + 1
+
+            # buffer too small
+            if nBufferLength == 0 or nBufferLength < len(fullPathBytes):
+                regWriteEax(uc, em, required_len)
+                return (
+                    "SearchPathW",
+                    hex(callAddr),
+                    hex(required_len),
+                    "DWORD",
+                    pVals,
+                    pTypes,
+                    pNames,
+                    False
+                ), stackCleanup(uc, em, esp, len(pTypes))
+
+            # write output buffer
+            uc.mem_write(lpBuffer, fullPathBytes)
+
+            # lpFilePart (WCHAR pointer math)
+            if lpFilePartPtr:
+                file_part = fileNameStr.split("\\")[-1]
+                idx = fullPathStr.rfind(file_part)
+
+                ptr_size = 8 if em.arch == 64 else 4
+
+                if idx != -1:
+                    file_part_addr = lpBuffer + (idx * 2)
+                    uc.mem_write(lpFilePartPtr, int(file_part_addr).to_bytes(ptr_size, "little"))
+                    pVals[5] = read_unicode(uc, file_part_addr, raw=True)
+                else:
+                    uc.mem_write(lpFilePartPtr, (0).to_bytes(ptr_size, "little"))
+                    pVals[5] = "NULL"
+
+            regWriteEax(uc, em, required_len)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            return (
+                "SearchPathW",
+                hex(callAddr),
+                hex(required_len),
+                "DWORD",
+                pVals,
+                pTypes,
+                pNames,
+                False
+            ), stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
 
 
     def SetupDiGetClassDevsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):

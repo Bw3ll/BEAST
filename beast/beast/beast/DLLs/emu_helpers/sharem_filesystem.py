@@ -323,6 +323,10 @@ class Directory_system:
 			# node.files.update({path[0]:'EMPTY'})
 			# return node,path[0],node.files.get(path[0])
 			return None, None, None
+		
+		if not node:
+			return None, None, None
+		
 		for each in node.childrenDir:
 			if(each == nodeToLookFor):
 				childNode = node.childrenDir.get(each)
@@ -363,6 +367,7 @@ class Directory_system:
 			
 	def recurseFindFolder(self,dirNode,path,i = 1):
 		path = self.convertPath(path)
+		
 		#make sure we are not going over the path
 		if(i >= len(path)):
 			return dirNode
@@ -378,6 +383,7 @@ class Directory_system:
 		for eachChild in dirNode.childrenDir:
 			child = dirNode.childrenDir.get(eachChild)
 			#found part of the correct path
+			#breakpoint()
 			if(child.name == dirName[t] and child.name != dirName[-1]):
 				return self.getNodeAbsoulte(child,dirName,t+1)
 			if(child.name == dirName[t] and child.name == dirName[-1]):
