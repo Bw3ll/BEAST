@@ -4479,9 +4479,9 @@ class EmulatorHeap:
         self.uc.mem_write(addr, string.encode('ascii') + b'\x00')
         return addr
 
-    def write_unicode(self, string):
+    def write_unicode(self, string, align=2):
         data = string.encode('utf-16-le') + b'\x00\x00'
-        addr = self.alloc(len(data), align=2)
+        addr = self.alloc(len(data), align)
         self.uc.mem_write(addr, data)
         return addr
 
