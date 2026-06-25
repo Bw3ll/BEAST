@@ -202,7 +202,8 @@ class emulationSimulationValues:
 
         # Values From Config
         self.user_name = "administrator"
-        self.netBiosName = "sharem.corp.local"
+        self.netBiosName = "CORP"
+        self.domainDnsName = "corp.local"
         self.computer_name = "Desktop-SHAREM"
         self.temp_file_prefix = "SHAREM"
         self.default_registry_value = "(SHAREM Default Value)"
@@ -260,6 +261,9 @@ class emulationSimulationValues:
 
     def getNetBiosName(self):
         return self.netBiosName
+
+    def getDomainDnsName(self):
+        return self.domainDnsName
 
     def setLastErrorCode(self, code):
         self.lastErrorCode = code

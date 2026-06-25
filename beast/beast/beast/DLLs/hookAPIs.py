@@ -19957,17 +19957,22 @@ class CustomWinAPIs():
         pNames = ["lpszDeviceName", "iModeNum", "*lpDevMode"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+        enumCurrentSettings = 0xFFFFFFFF  # -1
+        enumRegistrySettings = 0xFFFFFFFE  # -2
+
         if pVals[0] != 0:
             deviceName = read_string(uc, pVals[0])
         else:
             deviceName = ""
         iModeNum = pVals[1]    # If we want higher fidelity,
         # Get the provided DevMode instance address
-        devModeTarget = getPointerVal(uc, pVals[2])
+        devModeTarget = pVals[2]
 
-        get_DisplaySettingsA(uc, devModeTarget, deviceName, em)
-
-        retVal = 1
+        if iModeNum in (0, enumCurrentSettings, enumRegistrySettings):
+            get_DisplaySettingsA(uc, devModeTarget, deviceName, em)
+            retVal = 1
+        else:
+            retVal = 0
         retValStr = hex(retVal)
         regWriteEax(uc, em, retVal)
         logged_calls = ("EnumDisplaySettingsA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -19978,17 +19983,22 @@ class CustomWinAPIs():
         pNames = ["lpszDeviceName", "iModeNum", "*lpDevMode"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+        enumCurrentSettings = 0xFFFFFFFF  # -1
+        enumRegistrySettings = 0xFFFFFFFE  # -2
+
         if pVals[0] != 0:
             deviceName = read_unicode(uc, pVals[0])
         else:
             deviceName = ""
         iModeNum = pVals[1]    # If we want higher fidelity, add in support for different iModNums
         # Get the provided DevMode instance address
-        devModeTarget = getPointerVal(uc, pVals[2])
+        devModeTarget = pVals[2]
 
-        get_DisplaySettingsW(uc, devModeTarget, deviceName, em)
-
-        retVal = 1
+        if iModeNum in (0, enumCurrentSettings, enumRegistrySettings):
+            get_DisplaySettingsW(uc, devModeTarget, deviceName, em)
+            retVal = 1
+        else:
+            retVal = 0
         retValStr = hex(retVal)
         regWriteEax(uc, em, retVal)
         logged_calls = ("EnumDisplaySettingsW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -19999,20 +20009,96 @@ class CustomWinAPIs():
         pNames = ["lpServer", "*lpNameBuffer", "BufferType"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        nameBuffer = getPointerVal(uc, pVals[1])
+        # Establish a heap at a high address where it should be safe
+        if not hasattr(em, "heap"):
+            # Map a safe 10MB chunk way up at 0x70000000
+            uc.mem_map(0x70000000, 10 * 1024 * 1024)
+            em.netGetJoinHeap = EmulatorHeap(uc, base_address=0x70000000)
+
+        nameBuffer = pVals[1]
         # netName = "sales.corp.local".encode(encoding="utf-8")
-        netName = emuSimVals.getNetBiosName().encode(encoding="utf-8")
-        uc.mem_write(nameBuffer, pack('<%ds' % len(netName), netName))
+        domainName = emuSimVals.getDomainDnsName()
+        allocatedStringPtr = em.netGetJoinHeap.write_unicode(domainName, align=8)
+        uc.mem_write(nameBuffer, allocatedStringPtr.to_bytes(4, byteorder="little") )
+
+        bufferTypePtr = pVals[2]
+        uc.mem_write(bufferTypePtr, (3).to_bytes(4, byteorder="little"))
+
         emuSimVals.lastErrorCode = 0x00000000
-
-        pVals[2] = 3
-
         retVal = 0
         # retValStr = hex(retVal)
         retValStr = "NERR_Success"
         regWriteEax(uc, em, retVal)
         logged_calls = ("NetGetJoinInformation", hex(callAddr), (retValStr), 'NET_API_STATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def EnumDisplayDevicesA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "DWORD", "PDISPLAY_DEVICEA", "DWORD"]
+        pNames = ["lpDevice", "iDevNum", "lpDisplayDevice", "dwFlags"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        iDevNum = pVals[1]
+        lpDisplayDevice = pVals[2]
+
+        # Only return our primary GPU profile for index 0
+        if iDevNum == 0 and lpDisplayDevice != 0:
+            # 1. Instantiate your codebase class
+            dev = DISPLAY_DEVICEA()
+
+            # 2. Populate fields with optimized workstation values
+            dev.cb = sizeof(DISPLAY_DEVICEA)
+            dev.DeviceName = b'\\\\.\\DISPLAY1'
+            dev.DeviceString = b'Intel(R) UHD Graphics 620'
+            dev.StateFlags = 0x5  # ATTACHED_TO_DESKTOP | PRIMARY_DEVICE
+            dev.DeviceID = b'PCI\\VEN_8086&DEV_5917&SUBSYS_1234103C&REV_07'
+            dev.DeviceKey = b'\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Video\\{A1B2C3D4-E5F6-7A8B-9C0D-1E2F3A4B5C6D}\\0000'
+
+            # 3. Leverage your native memory writer!
+            dev.writeToMemory(uc, lpDisplayDevice)
+
+            retVal = 1  # TRUE
+            retValStr = "TRUE"
+        else:
+            retVal = 0  # FALSE (Tells the binary's loop that enumeration is finished)
+            retValStr = "FALSE"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("EnumDisplayDevicesA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def EnumDisplayDevicesW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "DWORD", "PDISPLAY_DEVICEW", "DWORD"]
+        pNames = ["lpDevice", "iDevNum", "lpDisplayDevice", "dwFlags"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        iDevNum = pVals[1]
+        lpDisplayDevice = pVals[2]
+
+        if iDevNum == 0 and lpDisplayDevice != 0:
+            # 1. Instantiate your codebase Wide-Character class
+            dev = DISPLAY_DEVICEW()
+
+            # 2. Populate fields (ctypes handles string to WCHAR packing behind the scenes)
+            dev.cb = sizeof(DISPLAY_DEVICEW)
+            dev.DeviceName = '\\\\.\\DISPLAY1'
+            dev.DeviceString = 'Intel(R) UHD Graphics 620'
+            dev.StateFlags = 0x5
+            dev.DeviceID = 'PCI\\VEN_8086&DEV_5917&SUBSYS_1234103C&REV_07'
+            dev.DeviceKey = '\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Video\\{A1B2C3D4-E5F6-7A8B-9C0D-1E2F3A4B5C6D}\\0000'
+
+            # 3. Write natively to Unicorn memory
+            dev.writeToMemory(uc, lpDisplayDevice)
+
+            retVal = 1
+            retValStr = "TRUE"
+        else:
+            retVal = 0
+            retValStr = "FALSE"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("EnumDisplayDevicesW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     # Place Other Function Above Here
 
