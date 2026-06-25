@@ -4717,6 +4717,58 @@ class CustomWinAPIs():
         logged_calls = ("HeapFree", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def HeapQueryInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'HEAP_INFORMATION_CLASS', 'PVOID', 'SIZE_T', 'PSIZE_T']
+            pNames = ['HeapHandle', 'HeapInformationClass', 'HeapInformation', 'HeapInformationLength', 'ReturnLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            HeapHandle            = pVals[0]
+            HeapInformationClass  = pVals[1]
+            HeapInformation       = pVals[2]
+            HeapInformationLength = pVals[3]
+            ReturnLength          = pVals[4]
+
+            structure = None
+            retVal = 0 # Default value, only set to one on success
+
+            if HeapHandle != 0:
+                try:
+                    heap = getHeap(uc, HeapHandle, em.arch)
+                except:
+                    emuSimVals.setLastErrorCode( 998 ) # ERROR_NOACCESS
+                else:
+                    if HeapInformationClass == 0: # HeapCompatibilityInformation
+                        structure = ULONG(heap.FrontEndHeapType)
+                        
+                    if structure is None or HeapInformation == 0:
+                        emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+                    else:
+                        if HeapInformationLength < C.sizeof(structure):
+                            emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+                        else:
+                            uc.mem_write(HeapInformation, bytes(structure))
+                            retVal = 1
+                        SIZE_T = SIZE_T_32BIT if em.arch == 32 else SIZE_T_64BIT
+                        if ReturnLength != 0:
+                            uc.mem_write(ReturnLength, bytes(SIZE_T(C.sizeof(structure))))
+            else:
+                emuSimVals.setLastErrorCode( 998 ) # ERROR_NOACCESS
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            
+            retValStr = 'TRUE' if retVal else 'FALSE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("HeapQueryInformation", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"HeapQueryInformation EXCEPTION: {e}")
+            print(traceback.format_exc())
+            breakpoint()
+            return
+
+
     def HeapSize(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # SIZE_T HeapSize([in] HANDLE  hHeap,[in] DWORD   dwFlags,[in] LPCVOID lpMem);
         pTypes = ['HANDLE', 'DWORD', 'LPCVOID']
@@ -4774,16 +4826,20 @@ class CustomWinAPIs():
 
     def GetProcessHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # HANDLE GetProcessHeap()
+        from ..modules import getHeapAddr
         pTypes = []
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        # Create new Heap
-        heap = Heap(uc, 0, 4096)
+        heap_addr = getHeapAddr(uc, em.arch)
+
+        if heap_addr not in HeapsDict:
+            # Create new Heap
+            heap = Heap(uc, heap_addr, 4096)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
-        retVal = heap.handle
+        retVal = heap_addr
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
 
