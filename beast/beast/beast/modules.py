@@ -63,7 +63,7 @@ class Win32Addresses:
         self.process_base = 0x14000000
         self.peb_addr = 0x11017000
         self.procheap_addr = 0x11017018
-        self.tib_addr = 0x00000000
+        self.tib_addr = 0x00087000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
         self.ldr_addr = 0x11020000
@@ -74,7 +74,7 @@ class Win64Addresses:
         self.process_base = 0x14000000
         self.peb_addr = 0x1101c000
         self.procheap_addr = 0x1101c030
-        self.tib_addr = 0x00000000
+        self.tib_addr = 0x00087000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
         self.ldr_addr = 0x11028000
@@ -201,10 +201,12 @@ def giveOsMajorMinorVersions():
     return osMajor, osMinor, osBuild        
         
 def getTIBAddr(arch:int):
-    return 0x00000000 if arch==32 else 0x00000000
+    return wa.tib_addr
+    #return 0x00000000 if arch==32 else 0x00000000
 
 def getPEBAddr(arch:int):
-    return 0x11017000 if arch==32 else 0x1101c000
+    return wa.peb_addr
+    #return 0x11017000 if arch==32 else 0x1101c000
 
 TLS_SLOT_COUNT_32  = 64
 TLS_SLOT_COUNT_64  = 64
@@ -285,6 +287,7 @@ def setWinDebugState(mu: Uc, arch:int, debugged: bool):
             
 
 def allocateWinStructs32(mu, mods):
+    global wa
     wa = Win32Addresses()
     # Put location of PEB at FS:30 and TIB at FS:18
     mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
@@ -358,7 +361,10 @@ def allocateWinStructs32(mu, mods):
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
 
+    return wa
+
 def allocateWinStructs64(mu, mods):
+    global wa
     wa = Win64Addresses()
     # Put location of PEB at GS:60
     mu.mem_write(wa.tib_addr+0x60, pack("<Q", wa.peb_addr))
@@ -422,6 +428,8 @@ def allocateWinStructs64(mu, mods):
         else:
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
+
+    return wa
 
 class WinDLL:
     def __init__(self, dllName, d32, d64):
