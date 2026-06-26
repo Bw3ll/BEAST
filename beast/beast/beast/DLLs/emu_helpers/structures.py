@@ -148,6 +148,8 @@ class XMM_SAVE_AREA32(C.Structure):
 # CONTEXT64 float/vector union
 # ============================================================
 class CONTEXT64_FLT_UNION(C.Union):
+    types  = ['XMM_SAVE_AREA32', 'NEON128[16]', 'DWORD64[32]', 'DWORD[128]']
+    lookUps = {}
     _fields_ = [
         ("FltSave", XMM_SAVE_AREA32),
         ("Q",       NEON128 * 16),
@@ -666,7 +668,86 @@ def readScopeTable(uc, scope_ptr: int, count: int) -> list:
     """
     return [readScopeEntry(uc, scope_ptr, i) for i in range(count)]
 
+# ============================================================
+# RUNTIME_FUNCTION (x64 .pdata entry)
+# ============================================================
+class RUNTIME_FUNCTION(C.Structure):
+    _fields_ = [
+        ("BeginAddress", C.c_uint32),   # 0x00
+        ("EndAddress",   C.c_uint32),   # 0x04
+        ("UnwindData",   C.c_uint32),   # 0x08
+    ]                                   # 0x0C total
 
+SIZEOF_RUNTIME_FUNCTION = C.sizeof(RUNTIME_FUNCTION)
+
+
+# ============================================================
+# DISPATCHER_CONTEXT (x64 only)
+# ============================================================
+class DISPATCHER_CONTEXT(C.Structure):
+    _fields_ = [
+        ("ControlPc",        C.c_uint64),   # 0x00
+        ("ImageBase",        C.c_uint64),   # 0x08
+        ("FunctionEntry",    C.c_uint64),   # 0x10  ptr to RUNTIME_FUNCTION in emulated mem
+        ("EstablisherFrame", C.c_uint64),   # 0x18
+        ("TargetIp",         C.c_uint64),   # 0x20
+        ("ContextRecord",    C.c_uint64),   # 0x28  ptr to CONTEXT64 in emulated mem
+        ("LanguageHandler",  C.c_uint64),   # 0x30
+        ("HandlerData",      C.c_uint64),   # 0x38  ptr to language-specific data
+        ("HistoryTable",     C.c_uint64),   # 0x40
+        ("ScopeIndex",       C.c_uint32),   # 0x48
+        ("Fill0",            C.c_uint32),   # 0x4C
+    ]                                       # 0x50 total
+
+SIZEOF_DISPATCHER_CONTEXT = C.sizeof(DISPATCHER_CONTEXT)
+
+
+# ============================================================
+# DISPATCHER_CONTEXT helpers
+# ============================================================
+
+def writeDispatcherContext(uc, address: int, dc: DISPATCHER_CONTEXT) -> int:
+    uc.mem_write(address, bytes(dc))
+    return address
+
+def readDispatcherContext(uc, address: int) -> DISPATCHER_CONTEXT:
+    buf = bytes(uc.mem_read(address, SIZEOF_DISPATCHER_CONTEXT))
+    return DISPATCHER_CONTEXT.from_buffer_copy(buf)
+
+
+# ============================================================
+# RUNTIME_FUNCTION helpers
+# ============================================================
+
+def writeRuntimeFunction(uc, address: int, rf: RUNTIME_FUNCTION) -> int:
+    uc.mem_write(address, bytes(rf))
+    return address
+
+def readRuntimeFunction(uc, address: int) -> RUNTIME_FUNCTION:
+    buf = bytes(uc.mem_read(address, SIZEOF_RUNTIME_FUNCTION))
+    return RUNTIME_FUNCTION.from_buffer_copy(buf)
+
+
+
+class UnwindCode:
+    __slots__ = ("CodeOffset", "UnwindOp", "OpInfo")
+    def __init__(self, byte0, byte1):
+        self.CodeOffset = byte0
+        self.UnwindOp   = byte1 & 0xF
+        self.OpInfo     = (byte1 >> 4) & 0xF
+
+class UnwindInfo:
+    __slots__ = ("Version", "Flags", "SizeOfProlog", "CountOfCodes",
+                 "FrameRegister", "FrameOffset", "UnwindCode")
+    def __init__(self, version, flags, size_of_prolog, count_of_codes,
+                 frame_register, frame_offset, codes):
+        self.Version       = version
+        self.Flags         = flags
+        self.SizeOfProlog  = size_of_prolog
+        self.CountOfCodes  = count_of_codes
+        self.FrameRegister = frame_register
+        self.FrameOffset   = frame_offset
+        self.UnwindCode    = codes
 # ============================================================
 # Struct size constants (convenience)
 # ============================================================

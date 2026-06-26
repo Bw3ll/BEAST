@@ -297,24 +297,23 @@ class PEInfo:
 	        print(traceback.format_exc())
 
 	def findRuntimeFunction(self, rva):
-	    """
-	    Binary search self.pdata_entries (sorted by begin_rva) for the entry
-	    whose [begin_rva, end_rva) contains rva. Returns the entry dict, or
-	    None if rva isn't covered by any RUNTIME_FUNCTION.
-	    """
 	    if not getattr(self, "pdata_present", False) or not self.pdata_entries:
 	        return None
-
 	    import bisect
 	    begins = [e["begin_rva"] for e in self.pdata_entries]
 	    idx = bisect.bisect_right(begins, rva) - 1
 	    if idx < 0:
 	        return None
-
 	    entry = self.pdata_entries[idx]
-	    if entry["begin_rva"] <= rva < entry["end_rva"]:
-	        return entry
-	    return None
+	    if not (entry["begin_rva"] <= rva < entry["end_rva"]):
+	        return None
+	    from beast.beast.DLLs.emu_helpers.structures import RUNTIME_FUNCTION
+	    rf = RUNTIME_FUNCTION()
+	    rf.BeginAddress = entry["begin_rva"]
+	    rf.EndAddress   = entry["end_rva"]
+	    rf.UnwindData   = entry["unwind_rva"]
+	    return rf
+	    
 	def addSection(self, sec_dict):
 		"""Append a section dictionary and register by name (if name present)."""
 		self.sections.append(sec_dict)

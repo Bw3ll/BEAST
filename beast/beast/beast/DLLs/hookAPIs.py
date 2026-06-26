@@ -710,45 +710,47 @@ class CustomWinAPIs():
 
 
     def RtlUnwindEx(self, uc, eip, esp, export_dict, callAddr, em):
-        try: 
-            # x64 fastcall: args 1-4 in registers, args 5-6 on stack
-            # VOID RtlUnwindEx(
-            #   PVOID               TargetFrame,       // RCX
-            #   PVOID               TargetIp,          // RDX
-            #   PEXCEPTION_RECORD   ExceptionRecord,   // R8
-            #   PVOID               ReturnValue,       // R9
-            #   PCONTEXT            OriginalContext,   // [RSP+0x28]
-            #   PUNWIND_HISTORY_TABLE HistoryTable     // [RSP+0x30]  (may be NULL)
-            # );
-            target_frame  = uc.reg_read(UC_X86_REG_RCX)
-            target_ip     = uc.reg_read(UC_X86_REG_RDX)
-            p_exc_record  = uc.reg_read(UC_X86_REG_R8)
-            return_value  = uc.reg_read(UC_X86_REG_R9)
-            rsp           = uc.reg_read(UC_X86_REG_RSP)
- 
+        try:
+            from beast.beast.exceptions import rtlUnwindChain, EXCEPTION_UNWINDING, EXCEPTION_EXIT_UNWIND
+            target_frame = uc.reg_read(UC_X86_REG_RCX)
+            target_ip    = uc.reg_read(UC_X86_REG_RDX)
+            p_exc_record = uc.reg_read(UC_X86_REG_R8)
+            return_value = uc.reg_read(UC_X86_REG_R9)
+            rsp          = uc.reg_read(UC_X86_REG_RSP)
+
+            # read stack args even if not used yet — needed for collided unwind diagnosis
+            p_original_context = struct.unpack_from('<Q', bytes(uc.mem_read(rsp + 0x28, 8)))[0]
+            p_history_table    = struct.unpack_from('<Q', bytes(uc.mem_read(rsp + 0x30, 8)))[0]
+
             print(f"[RtlUnwindEx] target_frame=0x{target_frame:016X}  "
                   f"target_ip=0x{target_ip:016X}  "
                   f"p_exc_record=0x{p_exc_record:016X}  "
-                  f"return_value=0x{return_value:016X}")
- 
-            pTypes = ['PVOID', 'PVOID', 'PEXCEPTION_RECORD', 'PVOID',
-                      'PCONTEXT', 'PUNWIND_HISTORY_TABLE']
-            pNames = ['TargetFrame', 'TargetIp', 'ExceptionRecord',
-                      'ReturnValue', 'OriginalContext', 'HistoryTable']
-            pVals  = [target_frame, target_ip, p_exc_record,
-                      return_value, 0, 0]
- 
-            from beast.beast.exceptions import rtlUnwindChain
-            rtlUnwindChain(uc, em, target_frame, p_exc_record,
-                           return_value, rsp, target_ip)
+                  f"return_value=0x{return_value:016X}  "
+                  f"original_context=0x{p_original_context:016X}  "
+                  f"history=0x{p_history_table:016X}")
+
+            # set unwinding flags on the exception record
+            exc_flags = struct.unpack_from('<I', bytes(uc.mem_read(p_exc_record + 4, 4)))[0]
+            exc_flags |= EXCEPTION_UNWINDING
+            if target_frame == 0:
+                exc_flags |= EXCEPTION_EXIT_UNWIND
+            uc.mem_write(p_exc_record + 4, struct.pack('<I', exc_flags))
+
+            pTypes = ['PVOID','PVOID','PEXCEPTION_RECORD','PVOID','PCONTEXT','PUNWIND_HISTORY_TABLE']
+            pNames = ['TargetFrame','TargetIp','ExceptionRecord','ReturnValue','OriginalContext','HistoryTable']
+            pVals  = [target_frame, target_ip, p_exc_record, return_value, p_original_context, p_history_table]
+
+            
+            rtlUnwindChain(uc, em, target_frame, p_exc_record, return_value, rsp, target_ip)
             em.api_control_transferred = True
- 
+            # no emu_stop() — unwindFinalize sets RIP via restoreContext and execution continues in-place
+
             logged_calls = (
                 "RtlUnwindEx", hex(callAddr), hex(target_frame),
                 "void", pVals, pTypes, pNames, False
             )
             return logged_calls, 0
- 
+
         except Exception as e:
             print(f"RtlUnwindEx EXCEPTION: {e}")
             print(traceback.format_exc())
@@ -784,60 +786,86 @@ class CustomWinAPIs():
     
 
     def RaiseException(self, uc, eip, esp, export_dict, callAddr, em):
-        pTypes = ['DWORD', 'DWORD', 'DWORD', 'const ULONG_PTR*']
-        pNames = ['dwExceptionCode', 'dwExceptionFlags',
-                  'nNumberOfArguments', 'lpArguments']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        except_code  = pVals[0]
-        except_flags = pVals[1]
-        n_args       = pVals[2]
-        p_args       = pVals[3]
-
-        exception_information = []
-        if p_args and n_args:
-            for i in range(min(n_args, 15)):
-                exception_information.append(
-                    int.from_bytes(bytes(uc.mem_read(p_args + i * 4, 4)), "little")
-                )
-
-        ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
-        resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
-        em.esp_override = resume_esp
-
-        from beast.beast.exceptions import dispatchVEH
-        handled = dispatchVEH(
-            uc, em,
-            except_code=except_code,
-            except_flags=except_flags,
-            except_address=ret_addr,
-            exception_information=exception_information or None,
-            resume_eip=ret_addr
-        )
-        logged_calls = (
-            "RaiseException", hex(callAddr), hex(except_code),
-            "void", pVals, pTypes, pNames, False
-        )
-
-        if handled:
-            em.api_control_transferred = True
-            
-        return logged_calls, 0
+        is64 = (em.arch == 64)
+        if is64:
+            except_code  = uc.reg_read(UC_X86_REG_RCX)
+            except_flags = uc.reg_read(UC_X86_REG_RDX)
+            n_args       = uc.reg_read(UC_X86_REG_R8)
+            p_args       = uc.reg_read(UC_X86_REG_R9)
+            rsp          = uc.reg_read(UC_X86_REG_RSP)
+            ret_addr     = struct.unpack_from('<Q', bytes(uc.mem_read(rsp, 8)))[0]
+            resume_rsp   = rsp + 8
+            exception_information = []
+            if p_args and n_args:
+                for i in range(min(n_args, 15)):
+                    val = struct.unpack_from('<Q', bytes(uc.mem_read(p_args + i * 8, 8)))[0]
+                    exception_information.append(val)
+            em.esp_override = resume_rsp
+            from beast.beast.exceptions import dispatchVEH
+            handled = dispatchVEH(
+                uc, em,
+                except_code           = except_code,
+                except_flags          = except_flags,
+                except_address        = ret_addr,
+                exception_information = exception_information or None,
+                resume_eip            = ret_addr,
+            )
+            pTypes = ['DWORD','DWORD','DWORD','const ULONG_PTR*']
+            pNames = ['dwExceptionCode','dwExceptionFlags','nNumberOfArguments','lpArguments']
+            pVals  = [except_code, except_flags, n_args, p_args]
+            logged_calls = ("RaiseException", hex(callAddr), hex(except_code),
+                            "void", pVals, pTypes, pNames, False)
+            if handled:
+                em.api_control_transferred = True
+            return logged_calls, 0
+        else:
+            pTypes = ['DWORD','DWORD','DWORD','const ULONG_PTR*']
+            pNames = ['dwExceptionCode','dwExceptionFlags','nNumberOfArguments','lpArguments']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+            except_code  = pVals[0]
+            except_flags = pVals[1]
+            n_args       = pVals[2]
+            p_args       = pVals[3]
+            exception_information = []
+            if p_args and n_args:
+                for i in range(min(n_args, 15)):
+                    exception_information.append(
+                        int.from_bytes(bytes(uc.mem_read(p_args + i * 4, 4)), 'little'))
+            ret_addr   = int.from_bytes(bytes(uc.mem_read(esp, 4)), 'little')
+            resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
+            em.esp_override = resume_esp
+            from beast.beast.exceptions import dispatchVEH
+            handled = dispatchVEH(
+                uc, em,
+                except_code           = except_code,
+                except_flags          = except_flags,
+                except_address        = ret_addr,
+                exception_information = exception_information or None,
+                resume_eip            = ret_addr,
+            )
+            logged_calls = ("RaiseException", hex(callAddr), hex(except_code),
+                            "void", pVals, pTypes, pNames, False)
+            if handled:
+                em.api_control_transferred = True
+            return logged_calls, 0
 
 
 
     def RtlRaiseException(self, uc, eip, esp, export_dict, callAddr, em):
-        try: 
-            pTypes = ['PEXCEPTION_RECORD']
-            pNames = ['ExceptionRecord']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            p_record = pVals[0]
-            rec = readExceptionRecord(uc, p_record, em.arch)
+        try:
+            is64 = (em.arch == 64)
+            if is64:
+                p_record = uc.reg_read(UC_X86_REG_RCX)
+                rsp      = uc.reg_read(UC_X86_REG_RSP)
+                ret_addr = struct.unpack_from('<Q', bytes(uc.mem_read(rsp, 8)))[0]
+                resume_rsp = rsp + 8
+            else:
+                pVals    = makeArgVals(uc, em, esp, 1)
+                p_record = pVals[0]
+                ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), 'little')
+                resume_rsp = (esp + 4 + 4) & 0xFFFFFFFF
 
-            # ntdll!RtlRaiseException overwrites ExceptionAddress with the caller's RIP
-            ret_addr = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
-            rec.ExceptionAddress = ret_addr
-            # write back so handlers reading p_record see the fixed-up value
+            rec = readExceptionRecord(uc, p_record, em.arch)
             writeExceptionRecord(uc, p_record, em.arch,
                                  exception_code        = rec.ExceptionCode,
                                  exception_flags       = rec.ExceptionFlags,
@@ -845,14 +873,9 @@ class CustomWinAPIs():
                                  exception_record_ptr  = rec.ExceptionRecord,
                                  number_parameters     = rec.NumberParameters,
                                  exception_information = list(rec.ExceptionInformation[:rec.NumberParameters]))
-
-            # resume_esp fixup so the dispatched exception walks on the caller's stack,
-            # not the stack with our 1 argument still pushed
-            resume_esp = (esp + 4 + 4 * len(pTypes)) & 0xFFFFFFFF
-            em.esp_override = resume_esp
-
             exception_information = (list(rec.ExceptionInformation[:rec.NumberParameters])
                                      if rec.NumberParameters else None)
+            em.esp_override = resume_rsp
             from beast.beast.exceptions import dispatchVEH
             handled = dispatchVEH(
                 uc, em,
@@ -860,17 +883,15 @@ class CustomWinAPIs():
                 except_flags          = rec.ExceptionFlags,
                 except_address        = ret_addr,
                 exception_information = exception_information,
-                resume_eip            = ret_addr
+                resume_eip            = ret_addr,
             )
-
-            logged_calls = (
-                "RtlRaiseException", hex(callAddr), hex(rec.ExceptionCode),
-                "void", pVals, pTypes, pNames, False
-            )
-
+            pTypes = ['PEXCEPTION_RECORD']
+            pNames = ['ExceptionRecord']
+            pVals  = [p_record]
+            logged_calls = ("RtlRaiseException", hex(callAddr), hex(rec.ExceptionCode),
+                            "void", pVals, pTypes, pNames, False)
             if handled:
                 em.api_control_transferred = True
-                
             return logged_calls, 0
         except Exception as e:
             print(e)
@@ -943,34 +964,37 @@ class CustomWinAPIs():
 
 
     def NtRaiseException(self, uc, eip, esp, export_dict, callAddr, em):
-        try: 
-            pTypes = ['PEXCEPTION_RECORD', 'PCONTEXT', 'BOOLEAN']
-            pNames = ['ExceptionRecord', 'ThreadContext', 'HandleException']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            is64 = (em.arch == 64)
+            if is64:
+                p_record     = uc.reg_read(UC_X86_REG_RCX)
+                p_context    = uc.reg_read(UC_X86_REG_RDX)
+                first_chance = uc.reg_read(UC_X86_REG_R8) & 0xFF
+                rsp          = uc.reg_read(UC_X86_REG_RSP)
+                ret_addr     = struct.unpack_from('<Q', bytes(uc.mem_read(rsp, 8)))[0]
+                resume_rsp   = rsp + 8
+            else:
+                pVals        = makeArgVals(uc, em, esp, 3)
+                p_record     = pVals[0]
+                p_context    = pVals[1]
+                first_chance = pVals[2] & 0xFF
+                ret_addr     = int.from_bytes(bytes(uc.mem_read(esp, 4)), 'little')
+                resume_rsp   = (esp + 4 + 4 * 3) & 0xFFFFFFFF
 
-            p_record     = pVals[0]
-            p_context    = pVals[1]
-            first_chance = pVals[2] & 0xFF   # BOOLEAN is one byte but pushed as DWORD
-
-            rec = readExceptionRecord(uc, p_record,  em.arch)
-            ctx = readContext        (uc, p_context, em.arch)
-
+            rec = readExceptionRecord(uc, p_record, em.arch)
+            ctx = readContext(uc, p_context, em.arch)
             print(f"[NtRaiseException] code=0x{rec.ExceptionCode:08X}  "
                   f"flags=0x{rec.ExceptionFlags:08X}  "
-                  f"addr=0x{rec.ExceptionAddress:08X}  "
+                  f"addr=0x{rec.ExceptionAddress:016X}  "
                   f"first_chance={first_chance}")
-
             exception_information = (list(rec.ExceptionInformation[:rec.NumberParameters])
                                      if rec.NumberParameters else None)
 
-            # On real Windows, the kernel uses the passed-in context's Eip/Esp as the
-            # "where the exception happened" point for handlers. Force our dispatcher
-            # to do the same by overriding the snapshot with the caller's context.
-            em.esp_override = ctx.Esp & 0xFFFFFFFF
+            if is64:
+                em.esp_override = resume_rsp
+            else:
+                em.esp_override = ctx.Esp & 0xFFFFFFFF
 
-            # First-chance: full dispatch (VEH → SEH → VCH → UEF)
-            # Second-chance: skip VEH/SEH, go straight to UEF/terminate
-            
             if first_chance:
                 from beast.beast.exceptions import dispatchVEH
                 handled = dispatchVEH(
@@ -979,17 +1003,20 @@ class CustomWinAPIs():
                     except_flags          = rec.ExceptionFlags,
                     except_address        = rec.ExceptionAddress,
                     exception_information = exception_information,
-                    resume_eip            = ctx.Eip,
+                    resume_eip            = ctx.Rip if is64 else ctx.Eip,
                 )
             else:
-                # Second-chance: UEF only, then terminate.
-                from beast.beast.exceptions import exceptionAlloc, dispatchUnhandled, ExceptionDispatch, exceptionStack
+                from beast.beast.exceptions import (exceptionAlloc, dispatchUnhandled,
+                                                     ExceptionDispatch, exceptionStack)
                 import ctypes as C
-
-                p_rec_new = exceptionAlloc(uc, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32))
-                p_ctx_new = exceptionAlloc(uc, C.sizeof(CONTEXT.CONTEXT32))
-                p_ptrs    = exceptionAlloc(uc, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32))
-
+                rec_size = C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64 if is64
+                                    else EXCEPTION_RECORD.EXCEPTION_RECORD32)
+                ctx_size = C.sizeof(CONTEXT.CONTEXT64 if is64 else CONTEXT.CONTEXT32)
+                ptr_size = C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64 if is64
+                                    else EXCEPTION_POINTERS.EXCEPTION_POINTERS32)
+                p_rec_new = exceptionAlloc(uc, rec_size)
+                p_ctx_new = exceptionAlloc(uc, ctx_size)
+                p_ptrs    = exceptionAlloc(uc, ptr_size)
                 writeExceptionRecord(uc, p_rec_new, em.arch,
                                      exception_code        = rec.ExceptionCode,
                                      exception_flags       = rec.ExceptionFlags,
@@ -999,26 +1026,25 @@ class CustomWinAPIs():
                                      exception_information = exception_information)
                 uc.mem_write(p_ctx_new, bytes(ctx))
                 writeExceptionPointers(uc, p_ptrs, em.arch, p_rec_new, p_ctx_new)
-
+                saved_sp = ctx.Rsp if is64 else ctx.Esp & 0xFFFFFFFF
                 exceptionStack.append(ExceptionDispatch(
-                    except_code = rec.ExceptionCode,
-                    except_flags= rec.ExceptionFlags,
-                    except_addr = rec.ExceptionAddress,
-                    exc_info    = exception_information,
-                    prev_pc     = rec.ExceptionAddress,
-                    p_record    = p_rec_new,
-                    p_context   = p_ctx_new,
-                    p_ptrs      = p_ptrs,
-                    saved_esp   = ctx.Esp & 0xFFFFFFFF,
+                    except_code  = rec.ExceptionCode,
+                    except_flags = rec.ExceptionFlags,
+                    except_addr  = rec.ExceptionAddress,
+                    exc_info     = exception_information,
+                    prev_pc      = rec.ExceptionAddress,
+                    p_record     = p_rec_new,
+                    p_context    = p_ctx_new,
+                    p_ptrs       = p_ptrs,
+                    saved_esp    = saved_sp,
                 ))
                 handled = dispatchUnhandled(uc, em)
 
-            logged_calls = (
-                "NtRaiseException", hex(callAddr),
-                hex(rec.ExceptionCode), "NTSTATUS",
-                pVals, pTypes, pNames, False
-            )
-
+            pTypes = ['PEXCEPTION_RECORD','PCONTEXT','BOOLEAN']
+            pNames = ['ExceptionRecord','ThreadContext','HandleException']
+            pVals  = [p_record, p_context, first_chance]
+            logged_calls = ("NtRaiseException", hex(callAddr), hex(rec.ExceptionCode),
+                            "NTSTATUS", pVals, pTypes, pNames, False)
             if handled:
                 em.api_control_transferred = True
             return logged_calls, 0
@@ -1027,30 +1053,34 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
 
-
     def RtlRaiseStatus(self, uc, eip, esp, export_dict, callAddr, em):
-        pTypes = ['NTSTATUS']
-        pNames = ['Status']
-        pVals  = makeArgVals(uc, em, esp, len(pTypes))
-        status = pVals[0]
+        is64 = (em.arch == 64)
+        if is64:
+            status     = uc.reg_read(UC_X86_REG_RCX)
+            rsp        = uc.reg_read(UC_X86_REG_RSP)
+            ret_addr   = struct.unpack_from('<Q', bytes(uc.mem_read(rsp, 8)))[0]
+            resume_rsp = rsp + 8
+        else:
+            pVals      = makeArgVals(uc, em, esp, 1)
+            status     = pVals[0]
+            ret_addr   = int.from_bytes(bytes(uc.mem_read(esp, 4)), 'little')
+            resume_rsp = (esp + 4 + 4) & 0xFFFFFFFF
 
-        ret_addr   = int.from_bytes(bytes(uc.mem_read(esp, 4)), "little")
-        resume_esp = (esp + 4 + 4) & 0xFFFFFFFF
-        em.esp_override = resume_esp
+        em.esp_override = resume_rsp
         from beast.beast.exceptions import dispatchVEH
         handled = dispatchVEH(
             uc, em,
             except_code           = status,
-            except_flags          = 0x1,   # EXCEPTION_NONCONTINUABLE
+            except_flags          = 0x1,
             except_address        = ret_addr,
             exception_information = None,
             resume_eip            = ret_addr,
         )
-
-        logged_calls = (
-            "RtlRaiseStatus", hex(callAddr), hex(status),
-            "void", pVals, pTypes, pNames, False
-        )
+        pTypes = ['NTSTATUS']
+        pNames = ['Status']
+        pVals  = [status]
+        logged_calls = ("RtlRaiseStatus", hex(callAddr), hex(status),
+                        "void", pVals, pTypes, pNames, False)
         if handled:
             em.api_control_transferred = True
         return logged_calls, 0
@@ -1806,6 +1836,22 @@ class CustomWinAPIs():
         except Exception as e:
             print(e)
             print(traceback.format_exc())
+
+    def RtlGetNtGlobalFlags(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em:EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            from ..modules import getNtGlobalFlags
+            retVal = getNtGlobalFlags(em.arch)
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("RtlGetNtGlobalFlags", hex(callAddr), retValStr,'ULONG', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc()) 
+
 
     def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -12866,26 +12912,28 @@ class CustomWinAPIs():
         logged_calls = ("GetModuleHandleExW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def SetUnhandledExceptionFilter(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def SetUnhandledExceptionFilter(self, uc, eip, esp, export_dict, callAddr, em):
         try:
+            is64 = (em.arch == 64)
+            if is64:
+                newFilter = uc.reg_read(UC_X86_REG_RCX)
+            else:
+                pVals     = makeArgVals(uc, em, esp, 1)
+                newFilter = int(pVals[0]) & 0xFFFFFFFF
+            prevFilter = em.unhandled_exception_filter
+            em.unhandled_exception_filter = newFilter
+            print(f"[SetUnhandledExceptionFilter] new=0x{newFilter:x}  prev=0x{prevFilter:x}")
             pTypes = ['LPTOP_LEVEL_EXCEPTION_FILTER']
             pNames = ['lpTopLevelExceptionFilter']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
-
-            newFilter  = int(pVals[0]) & 0xFFFFFFFF
-            prevFilter = em.unhandled_exception_filter  # from em.__init__
-            em.unhandled_exception_filter = newFilter
-
-            # print(f"SetUnhandledExceptionFilter: new=0x{newFilter:x} "
-            #       f"prev=0x{prevFilter:x}")
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            regWriteEax(uc, em, prevFilter)
-            retValStr    = hex(prevFilter)
-            logged_calls = ("SetUnhandledExceptionFilter", hex(callAddr), retValStr,
-                            'LPTOP_LEVEL_EXCEPTION_FILTER', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+            pVals  = [newFilter]
+            if is64:
+                uc.reg_write(UC_X86_REG_RAX, prevFilter)
+                return ("SetUnhandledExceptionFilter", hex(callAddr), hex(prevFilter),
+                        'LPTOP_LEVEL_EXCEPTION_FILTER', pVals, pTypes, pNames, False), 0
+            else:
+                regWriteEax(uc, em, prevFilter & 0xFFFFFFFF)
+                return ("SetUnhandledExceptionFilter", hex(callAddr), hex(prevFilter),
+                        'LPTOP_LEVEL_EXCEPTION_FILTER', pVals, pTypes, pNames, False), stackCleanup(uc, em, esp, 1)
         except Exception as e:
             print("SetUnhandledExceptionFilter", e, traceback.format_exc())
 
@@ -15950,9 +15998,9 @@ class CustomWinAPIs():
                 uc.reg_write(UC_X86_REG_DR6,  context.Dr6)
                 uc.reg_write(UC_X86_REG_DR7,  context.Dr7)
 
-            pVals[1] = makeStructVals(uc, context, lpContext)
+            #pVals[1] = makeStructVals(uc, context, lpContext)
 
-            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
             retVal = 1
             retValStr='TRUE'
@@ -15985,9 +16033,9 @@ class CustomWinAPIs():
             # I am just going to assume full context
             writeContext(uc, lpContext, em.arch, context)
 
-            pVals[1] = makeStructVals(uc, context, lpContext)
+            #pVals[1] = makeStructVals(uc, context, lpContext)
 
-            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
             retVal = 1
             retValStr='TRUE'

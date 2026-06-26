@@ -206,6 +206,9 @@ def getTIBAddr(arch:int):
 def getPEBAddr(arch:int):
     return 0x11017000 if arch==32 else 0x1101c000
 
+def getNTGlobalFlags(arch:int):
+    return mu.mem_read(wa.peb_addr+0x68, 4) if arch == 32 else mu.mem_read(wa.peb_addr+0xBC, 4)
+
 TLS_SLOT_COUNT_32  = 64
 TLS_SLOT_COUNT_64  = 64
 TLS_BASE_OFFSET_32 = 0xE10
