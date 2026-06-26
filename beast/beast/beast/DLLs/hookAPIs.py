@@ -2168,6 +2168,32 @@ class CustomWinAPIs():
             print(f"RtlQueryProcessHeapInformation EXCEPTION: {e}")
             print(traceback.format_exc())
 
+    def RtlGetNtGlobalFlags(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+            from ..modules import getPEBAddr
+
+            peb_addr = getPEBAddr(em.arch)
+
+            offset = 0x68 if em.arch == 32 else 0xBC
+            
+            NtGlobalFlag = ULONG.from_buffer_copy(uc.mem_read(peb_addr + offset, C.sizeof(ULONG))).value
+
+            retVal = NtGlobalFlag
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("RtlGetNtGlobalFlags", hex(callAddr), retValStr,
+                            'ULONG', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"RtlGetNtGlobalFlags EXCEPTION: {e}")
+            print(traceback.format_exc())
+
     def RtlEnterCriticalSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['PRTL_CRITICAL_SECTION']
         pNames = ['CriticalSection']
@@ -2453,14 +2479,7 @@ class CustomWinAPIs():
                 if flags & RTL_DEBUG_QUERY_HEAPS:
                     # Get the process heap address
                     try:
-                        if getattr(em, "arch", 32) == 64:
-                            peb_addr = 0x1101c000  
-                            process_heap_bytes = uc.mem_read(peb_addr + 0x30, 8)
-                            process_heap = int.from_bytes(process_heap_bytes, 'little')
-                        else:
-                            peb_addr = 0x11017000  
-                            process_heap_bytes = uc.mem_read(peb_addr + 0x18, 4)
-                            process_heap = int.from_bytes(process_heap_bytes, 'little')
+                        process_heap = getHeapAddr(uc, em.arch)
                         
                         #print(f"ProcessHeap at 0x{process_heap:x}")
                         

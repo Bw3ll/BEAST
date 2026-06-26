@@ -62,7 +62,7 @@ class Win32Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x11017000
-        self.procheap_addr = 0x11017018
+        self.procheap_addr = self.peb_addr + 0x18
         self.tib_addr = 0x00087000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
@@ -73,7 +73,7 @@ class Win64Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x1101c000
-        self.procheap_addr = 0x1101c030
+        self.procheap_addr = self.peb_addr + 0x30
         self.tib_addr = 0x00087000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
@@ -263,7 +263,7 @@ def TlsSetValueHelper(uc, arch, index, value):
 
 def getHeapAddr(uc, arch: int) -> int:
     ptr_size    = 8 if arch == 64 else 4
-    ptr_address = 0x11017018 if arch == 32 else 0x1101c030
+    ptr_address = wa.procheap_addr
     raw         = bytes(uc.mem_read(ptr_address, ptr_size))
     return int.from_bytes(raw, 'little')
 
