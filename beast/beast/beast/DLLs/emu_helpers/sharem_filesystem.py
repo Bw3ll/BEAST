@@ -1,3 +1,4 @@
+from __future__ import annotations
 from tkinter import Variable
 
 from beast.beast.parseconf import Configuration
@@ -6,13 +7,16 @@ from .sharem_artifacts import Artifacts_regex
 import re
 import urllib3
 import hashlib
+from typing import Union
+
+_path_type = Union[list[str], str]
 
 class Dir_nodes:
-	def __init__(self, nameString,parent = None):
+	def __init__(self, nameString: str, parent: Dir_nodes = None):
 		self.name = nameString
 		self.parentDir = parent
-		self.childrenDir = {}
-		self.files = {}
+		self.childrenDir: dict[str, Dir_nodes] = {}
+		self.files: dict[str, str] = {}
 		# ^ lists of files, it is sorted by {name of the file: and data, if there is no data defualts to EMPTY}
 class Directory_system:
 	def __init__(self):
@@ -34,12 +38,12 @@ class Directory_system:
 		self.currentDir = Configuration().simulatedValues_start_directory
 		self.rootDir = Dir_nodes(driveLetter)
 		# self.currentDir = self.rootDir
-		self.rootDir.childrenDir.update(self.CreateNewFolder('Microsoft',self.rootDir))
-		self.rootDir.childrenDir.update(self.CreateNewFolder('Program Files',self.rootDir))
-		self.rootDir.childrenDir.update(self.CreateNewFolder('Program Files(x86)',self.rootDir))
-		self.rootDir.childrenDir.update(self.CreateNewFolder('ProgramData',self.rootDir))
-		self.rootDir.childrenDir.update(self.CreateNewFolder('Users',self.rootDir))
-		self.rootDir.childrenDir.update(self.CreateNewFolder('Windows',self.rootDir))
+		self.rootDir.childrenDir.update(self.CreateNewFolder('Microsoft', self.rootDir))
+		self.rootDir.childrenDir.update(self.CreateNewFolder('Program Files', self.rootDir))
+		self.rootDir.childrenDir.update(self.CreateNewFolder('Program Files(x86)', self.rootDir))
+		self.rootDir.childrenDir.update(self.CreateNewFolder('ProgramData', self.rootDir))
+		self.rootDir.childrenDir.update(self.CreateNewFolder('Users', self.rootDir))
+		self.rootDir.childrenDir.update(self.CreateNewFolder('Windows', self.rootDir))
 		
 		##can have the possiblilty of multiple users
 		self.users = Configuration().simulatedValues_users # Get List of Users To Create
@@ -93,28 +97,35 @@ class Directory_system:
 	################################
 	## Api Functions
 	################################
-	def setCurrentDir(self,dirSTR,typePath):
+	def setCurrentDir(self, dirSTR: str, typePath) -> str:
 		dirSTR = self.convertPath(dirSTR)
 
 		#Absolute Path
 		if (typePath != 0):
-			self.currentDir = (self.getNodeAbsoulte(self.rootDir,dirSTR,1))
+			self.currentDir = (self.getNodeAbsolute(self.rootDir,dirSTR,1))
 			#create folder(s) and set the current directory
 			if(self.currentDir == None):
 				self.recurseCreateFolder(self.rootDir,dirSTR)
-				self.currentDir = (self.getNodeAbsoulte(self.rootDir,dirSTR,1))
+				self.currentDir = (self.getNodeAbsolute(self.rootDir,dirSTR,1))
 			#return the absolute path
 			path_list = []
 			path_list = self.getPath(self.currentDir,path_list)
 			path_list = "\\".join(path_list)
 			return path_list
 		# Relative Path
-		else:
+		else:#what does T do ?!
 			t = 0
 			for each in dirSTR:
 				if(each == '..'):
 					t+=1
-			self.currentDir = (self.getNodeRelative(self.currentDir,dirSTR))
+			
+			if self.getNodeRelative(self.currentDir,dirSTR) is not None:
+				self.currentDir = (self.getNodeRelative(self.currentDir,dirSTR))
+			else:
+				return ''
+			
+			# TODO: check if the folder does not exist, otherwise, consider creating it
+			# maybe just return some error value through if it does not work instead
 			path_list = []
 			path_list = self.getPath(self.currentDir,path_list)
 			path_list = "\\".join(path_list)
@@ -203,6 +214,7 @@ class Directory_system:
 	def deleteFile(self,path):
 		path = self.convertPath(path)
 		filename = path[-1]
+		# NOTE: this may cause orphan directories
 		folder = self.findAndCreateFolder(path[:-1])
 		if(filename in folder.files):
 			filedata = folder.files.get(filename)
@@ -282,7 +294,34 @@ class Directory_system:
 	################################
 	## Helper Functions
 	################################
-	def findFileRecurse(self,path,node):
+
+	def pathExists(self, path: _path_type):
+		if not path:
+			return False
+		path = self.convertPath(path)
+
+		# Check if a folder exists at the path
+		folder = self.findFolder(path)
+		if folder is not None:
+			return True
+		
+		# Check if a file exists at the path
+		
+		# First, check if the parent folder exists
+		folder = self.findFolder(path[:-1])
+		if folder is None: # If it does not exist, then the file doesn't exist either
+			return False
+		
+		for fileName in folder.files: # Must loop through as there is no guarantee that keys will be lowercase
+			if fileName.lower() == path[-1].lower():
+				return True
+			
+		return False
+
+
+
+	#removed auto creation mechanisms, they are still present in comments. 
+	def findFileRecurse(self, path, node: Dir_nodes):
 		#look for the first node in the path, unless it is the C:\ Drive
 		if(self.rootDir.name in path[0]):
 			path = path[1:]
@@ -293,20 +332,25 @@ class Directory_system:
 		if(len(path) == 1):
 			for eachFile in node.files:
 				if(eachFile == path[0]):
-					return node,eachFile,node.files.get(eachFile)
+					return node, eachFile, node.files.get(eachFile)
 			#create the file
 		#go through the file system and then find the file node that will contain the file
-			node.files.update({path[0]:'EMPTY'})
-			return node,path[0],node.files.get(path[0])
+			# node.files.update({path[0]:'EMPTY'})
+			# return node,path[0],node.files.get(path[0])
+			return None, None, None
+		
+		if not node:
+			return None, None, None
+		
 		for each in node.childrenDir:
 			if(each == nodeToLookFor):
 				childNode = node.childrenDir.get(each)
 				return self.findFileRecurse(path[1:],childNode)
 		#if the folder does not exist, create it here, along with the file needed
-		filename = path[-1]
-		node = self.recurseCreateFolder(node,path[:-1])
-		node.files.update({path[-1]:'EMPTY'})
-		return node,filename,node.files.get(filename)
+		# filename = path[-1]
+		# node = self.recurseCreateFolder(node,path[:-1])
+		# node.files.update({path[-1]:'EMPTY'})
+		return None, None, None #node,filename,node.files.get(filename)
 
 	def findFileRegex(self,path):
 		print(1)
@@ -320,8 +364,8 @@ class Directory_system:
 			folder = self.recurseCreateFolder(self.rootDir,path)
 		return folder
 
-	def CreateNewFolder(self,folderName,ParentFolder):
-		return {folderName:Dir_nodes(folderName,ParentFolder)}
+	def CreateNewFolder(self, folderName: str, ParentFolder: Dir_nodes):
+		return {folderName: Dir_nodes(folderName, ParentFolder)}
 		
 	def recurseCreateFolder(self,dirNode,path,i = 1):
 		path = self.convertPath(path)
@@ -335,26 +379,41 @@ class Directory_system:
 				return self.recurseCreateFolder(dirNode.childrenDir.get(path[i]),path,i+1)
 			else:
 				return self.recurseCreateFolder(dirNode.childrenDir.get(path[i]),path,i+1)
+			
+	def recurseFindFolder(self, dirNode: Dir_nodes, path: _path_type, i: int = 1):
+		path = self.convertPath(path)
+		
+		#make sure we are not going over the path
+		if(i >= len(path)):
+			return dirNode
+		else:
+		#check if the child exists and if not, none.
+			if(path[i] not in dirNode.childrenDir):
+				return None
+			else:
+				return self.recurseFindFolder(dirNode.childrenDir.get(path[i]), path, i+1)
 
-	def getNodeAbsoulte(self,dirNode,dirName,t):
+	def getNodeAbsolute(self, dirNode: Dir_nodes, path: list[str], t: int = 0) -> Union[Dir_nodes, None]:
 		#find the nth element of the path
 		for eachChild in dirNode.childrenDir:
-			child = dirNode.childrenDir.get(eachChild)
-			#found part of the correct path
-			if(child.name == dirName[t] and child.name != dirName[-1]):
-				return self.getNodeAbsoulte(child,dirName,t+1)
-			if(child.name == dirName[t] and child.name == dirName[-1]):
-				return child
+			child = dirNode.childrenDir[eachChild]
 
-	def getNodeRelative(self,dirNode,dirName):
+			#found part of the correct path
+			if child.name.lower() == path[t].lower():
+				return child if t == len(path) - 1 else self.getNodeAbsolute(child, path, t+1)
+		
+		return None
+
+
+	def getNodeRelative(self, dirNode, path: list[str]):
 		#assuming that the currentDir has been set, as a node
-		if dirName[0] == '..':
+		if path[0] == '..':
 			parent = dirNode.parentDir
-			dirName.remove('..')
-			return self.getNodeRelative(parent,dirName)
+			path.remove('..')
+			return self.getNodeRelative(parent, path)
 		#assume dir does not exist
 		else:
-			return self.recurseCreateFolder(dirNode,dirName,0)
+			return self.recurseFindFolder(dirNode, path, 0)
 	
 	def getPath(self,dirNode,returnList):
 		if(dirNode.parentDir == None):
@@ -403,16 +462,16 @@ class Directory_system:
 		else:
 			return fileName
 
-	def findFolder(self,path):
+	def findFolder(self, path: _path_type):
 		path = self.convertPath(path)
 		if path[0] == '..': # The Parent of Current Directory
-			return self.getNodeRelative(self.currentDir,path)
+			return self.getNodeRelative(self.currentDir, path)
 		elif path[0] == '.': # The Current Directory
-			return self.getNodeRelative(self.currentDir,path)
+			return self.getNodeRelative(self.currentDir, path)
 		else:
-			return self.getNodeAbsoulte(self.rootDir,path,1)
+			return self.getNodeAbsolute(self.rootDir, path, 1)
 		
-	def convertPath(self, path):
+	def convertPath(self, path: _path_type) -> list[str]:
 		if isinstance(path,str):
 			#normalize a path to oly be a single \,( \\ -> \, / -> \ )
 			if('/' in path):
@@ -465,7 +524,7 @@ class Directory_system:
 				return altFileName
 		return filename
 
-	def countDuplicateFiles(node,filename):
+	def countDuplicateFiles(node, filename):
 		count = 1
 		for each in node.files:
 			if(each == filename):
@@ -475,7 +534,7 @@ class Directory_system:
 	################################
 	## Output Functions
 	################################
-	def printALL(self,dirNode,indent = 0):
+	def printALL(self, dirNode: Dir_nodes, indent = 0):
 		if(indent == 0):
 			print(self.rootDir.name)
 			if(len(self.rootDir.files) != 0):
