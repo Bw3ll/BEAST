@@ -575,7 +575,7 @@ SCOPE_ENTRY_SIZE    = 16
 # ════════════════════════════════════════════════════════════════════════════
 # x64 handling 
 # ════════════════════════════════════════════════════════════════════════════
-def rtlUnwindChain64(uc, em, target_frame, p_exc_record, return_value, hook_rsp, target_ip=0):
+def rtlUnwindChain64(uc: Uc, em: EMU, target_frame, p_exc_record, return_value, hook_rsp, target_ip=0):
     print(f"[UNWIND64] rtlUnwindChain64: target_frame=0x{target_frame:016X}  "
           f"target_ip=0x{target_ip:016X}  return_value=0x{return_value:016X}")
     if not exceptionStack:
@@ -587,10 +587,17 @@ def rtlUnwindChain64(uc, em, target_frame, p_exc_record, return_value, hook_rsp,
     info = exceptionStack[-1]
     print(f"[UNWIND64] info.p_context=0x{info.p_context:016X}  "
           f"info.p_record=0x{info.p_record:016X}")
+    
     pctx_record = info.p_context
     if pctx_record == 0:
         print(f"[UNWIND64] ERROR: p_context is 0 — cannot unwind")
         return
+    with ptr(uc, p_exc_record, EXCEPTION_RECORD.EXCEPTION_RECORD64) as ExceptionRecord:
+        if ExceptionRecord is not None:
+            ExceptionRecord.ExceptionFlags = EXCEPTION_UNWINDING
+            if target_frame == 0:
+                ExceptionRecord.ExceptionFlags |= EXCEPTION_EXIT_UNWIND
+
     rtlpUnwindInternal(uc, em,
                        handler_type  = UNW_FLAG_UHANDLER,
                        target_frame  = target_frame,
