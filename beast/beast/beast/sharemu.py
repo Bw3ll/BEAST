@@ -4,7 +4,7 @@ from __future__ import annotations
 from __future__ import print_function
 from beast.beast.helper.variable import Variables
 from unicorn import *
-from unicorn.unicorn_py3.arch.intel import UcIntel, UcRegMMR
+from unicorn.unicorn_py3.arch.intel import UcIntel, UcRegMMR, UcRegMSR
 from unicorn.x86_const import *
 from capstone import *
 from struct import pack, unpack
@@ -2264,7 +2264,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     # NOTE: The IDT is currently uninitialized
     mu.reg_write(UC_X86_REG_IDTR, UcRegMMR(
         limit = 0x0fff,
-        base = 0x0100
+        base = 0x1000
     ).value)
 
     try:
@@ -2289,8 +2289,20 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
         em.stack_bottom   = STACK_ADDR - 0x10000   
         em.sehop_enforce  = False                  
-        exp.installSEHTerminator(mu, em, STACK_ADDR)
         addImgsToEmulation(peDict, mu)
+
+        if mode == UC_MODE_32:
+            print(cya + "\n\t[*]" + res2 + " Emulating x86 PE file")
+            cs = Cs(CS_ARCH_X86, CS_MODE_32)
+            wa = allocateWinStructs32(mu, mods)
+            mu.msr_write(0xC000_0100, wa.tib_addr) # IA32_FS_BASE
+        elif mode == UC_MODE_64:
+            print(cya + "\n\t[*]" + res2 + " Emulating x86_64 PE file")
+            cs = Cs(CS_ARCH_X86, CS_MODE_64)
+            wa = allocateWinStructs64(mu, mods)
+            mu.msr_write(0xC000_0101, wa.tib_addr) # IA32_GS_BASE
+
+        exp.installSEHTerminator(mu, em, STACK_ADDR)
 
         # initialize stack
         stackTop = STACK_ADDR - 0x600
@@ -2322,16 +2334,8 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
             mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
 
 
-        addImgsToEmulation(peDict,mu)
+        # addImgsToEmulation(peDict,mu)
 
-        if mode == UC_MODE_32:
-            print(cya + "\n\t[*]" + res2 + " Emulating x86 PE file")
-            cs = Cs(CS_ARCH_X86, CS_MODE_32)
-            allocateWinStructs32(mu, mods)
-        elif mode == UC_MODE_64:
-            print(cya + "\n\t[*]" + res2 + " Emulating x86_64 PE file")
-            cs = Cs(CS_ARCH_X86, CS_MODE_64)
-            allocateWinStructs64(mu, mods)
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
         #mu.hook_add(UC_HOOK_MEM_FETCH, check_guard_pages) # TODO: Consider only adding guard page hooks to guarded pages for performance

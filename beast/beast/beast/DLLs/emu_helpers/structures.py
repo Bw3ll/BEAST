@@ -1092,48 +1092,79 @@ class LIST_ENTRY64(C.Structure):
         ("Blink",    C.c_uint64),
     ]
 
+class RTLP_HEAP_COMMIT_LIMIT_DATA32(C.Structure):
+    _fields_ = [
+        ("CommitLimitBytes",       SIZE_T_32BIT), 
+        ("CommitLimitFailureCode", SIZE_T_32BIT),
+    ]
+
+class RTLP_HEAP_COMMIT_LIMIT_DATA64(C.Structure):
+    _fields_ = [
+        ("CommitLimitBytes",       SIZE_T_64BIT), 
+        ("CommitLimitFailureCode", SIZE_T_64BIT), 
+    ]
+
 class HEAP32(C.Structure):
     _fields_ = [
-        ("Entry",                           HEAP_ENTRY32),           # 0x00
-        ("SegmentSignature",                C.c_uint32),             # 0x08
-        ("SegmentFlags",                    C.c_uint32),             # 0x0C
-        ("SegmentListEntry",                LIST_ENTRY32),           # 0x10
-        ("Heap",                            C.c_uint32),             # 0x18
-        ("BaseAddress",                     C.c_uint32),             # 0x1C
-        ("NumberOfPages",                   C.c_uint32),             # 0x20
-        ("FirstEntry",                      C.c_uint32),             # 0x24
-        ("LastValidEntry",                  C.c_uint32),             # 0x28
-        ("NumberOfUnCommittedPages",        C.c_uint32),             # 0x2C
-        ("NumberOfUnCommittedRanges",       C.c_uint32),             # 0x30
-        ("SegmentAllocatorBackTraceIndex",  C.c_uint16),             # 0x34
-        ("Reserved",                        C.c_uint16),             # 0x36
-        ("UCRSegmentList",                  LIST_ENTRY32),           # 0x38
-        ("Flags",                           C.c_uint32),             # 0x40 *** HERE ***
-        ("ForceFlags",                      C.c_uint32),             # 0x44 *** HERE ***
-        ("CompatibilityFlags",              C.c_uint32),             # 0x48
-        ("EncodeFlagMask",                  C.c_uint32),             # 0x4C
-        ("Encoding",                        HEAP_ENTRY32),           # 0x50
-        ("PointerKey",                      C.c_uint32),             # 0x58
-        ("Interceptor",                     C.c_uint32),             # 0x5C
-        ("VirtualMemoryThreshold",          C.c_uint32),             # 0x60
-        ("Signature",                       C.c_uint32),             # 0x64
-        ("SegmentReserve",                  C.c_uint32),             # 0x68
-        ("SegmentCommit",                   C.c_uint32),             # 0x6C
-        ("DeCommitFreeBlockThreshold",      C.c_uint32),             # 0x70
-        ("DeCommitTotalFreeThreshold",      C.c_uint32),             # 0x74
-        ("TotalFreeSize",                   C.c_uint32),             # 0x78
-        ("MaximumAllocationSize",           C.c_uint32),             # 0x7C
-        ("ProcessHeapsListIndex",           C.c_uint16),             # 0x80
-        ("HeaderValidateLength",            C.c_uint16),             # 0x82
-        ("HeaderValidateCopy",              C.c_uint32),             # 0x84
-        ("NextAvailableTagIndex",           C.c_uint16),             # 0x88
-        ("MaximumTagIndex",                 C.c_uint16),             # 0x8A
-        ("TagEntries",                      C.c_uint32),             # 0x8C
-        ("UCRList",                         LIST_ENTRY32),           # 0x90
-        ("AlignRound",                      C.c_uint32),             # 0x98
-        ("AlignMask",                       C.c_uint32),             # 0x9C
-        ("VirtualAllocdBlocks",             LIST_ENTRY32),           # 0xA0
-        ("SegmentList",                     LIST_ENTRY32),           # 0xA8
+        ("Entry",                          HEAP_ENTRY32),                  # 0x000
+        ("SegmentSignature",               C.c_uint32),                    # 0x008
+        ("SegmentFlags",                   C.c_uint32),                    # 0x00c
+        ("SegmentListEntry",               LIST_ENTRY32),                  # 0x010
+        ("Heap",                           C.c_uint32),                    # 0x018
+        ("BaseAddress",                    C.c_uint32),                    # 0x01c
+        ("NumberOfPages",                  C.c_uint32),                    # 0x020
+        ("FirstEntry",                     C.c_uint32),                    # 0x024
+        ("LastValidEntry",                 C.c_uint32),                    # 0x028
+        ("NumberOfUnCommittedPages",       C.c_uint32),                    # 0x02c
+        ("NumberOfUnCommittedRanges",      C.c_uint32),                    # 0x030
+        ("SegmentAllocatorBackTraceIndex", C.c_uint16),                    # 0x034
+        ("Reserved",                       C.c_uint16),                    # 0x036
+        ("UCRSegmentList",                 LIST_ENTRY32),                  # 0x038
+        ("Flags",                          C.c_uint32),                    # 0x040
+        ("ForceFlags",                     C.c_uint32),                    # 0x044
+        ("CompatibilityFlags",             C.c_uint32),                    # 0x048
+        ("EncodeFlagMask",                 C.c_uint32),                    # 0x04c
+        ("Encoding",                       HEAP_ENTRY32),                  # 0x050
+        ("Interceptor",                    C.c_uint32),                    # 0x058
+        ("VirtualMemoryThreshold",         C.c_uint32),                    # 0x05c
+        ("Signature",                      C.c_uint32),                    # 0x060
+        ("SegmentReserve",                 C.c_uint32),                    # 0x064
+        ("SegmentCommit",                  C.c_uint32),                    # 0x068
+        ("DeCommitFreeBlockThreshold",     C.c_uint32),                    # 0x06c
+        ("DeCommitTotalFreeThreshold",     C.c_uint32),                    # 0x070
+        ("TotalFreeSize",                  C.c_uint32),                    # 0x074
+        ("MaximumAllocationSize",          C.c_uint32),                    # 0x078
+        ("ProcessHeapsListIndex",          C.c_uint16),                    # 0x07c
+        ("HeaderValidateLength",           C.c_uint16),                    # 0x07e
+        ("HeaderValidateCopy",             C.c_uint32),                    # 0x080
+        ("NextAvailableTagIndex",          C.c_uint16),                    # 0x084
+        ("MaximumTagIndex",                C.c_uint16),                    # 0x086
+        ("TagEntries",                     C.c_uint32),                    # 0x088
+        ("UCRList",                        LIST_ENTRY32),                  # 0x08c
+        ("AlignRound",                     C.c_uint32),                    # 0x094
+        ("AlignMask",                      C.c_uint32),                    # 0x098
+        ("VirtualAllocdBlocks",            LIST_ENTRY32),                  # 0x09c
+        ("SegmentList",                    LIST_ENTRY32),                  # 0x0a4
+        ("AllocatorBackTraceIndex",        USHORT),                        # 0x0ac
+        ("NonDedicatedListLength",         ULONG),                         # 0x0b0
+        ("BlocksIndex",                    PVOID_32BIT),                   # 0x0b4
+        ("UCRIndex",                       PVOID_32BIT),                   # 0x0b8
+        ("PseudoTagEntries",               POINTER_32BIT),                 # 0x0bc
+        ("FreeLists",                      LIST_ENTRY32),                  # 0x0c0
+        ("LockVariable",                   POINTER_32BIT),                 # 0x0c8
+        ("CommitRoutine",                  POINTER_32BIT),                 # 0x0cc
+        ("StackTraceInitVar",              POINTER_32BIT),                 # 0x0d0
+        ("CommitLimitData",                RTLP_HEAP_COMMIT_LIMIT_DATA32), # 0x0d4
+        ("UserContext",                    PVOID_32BIT),                   # 0x0dc
+        ("Spare",                          ULONG_PTR_32BIT),               # 0x0e0
+        ("FrontEndHeap",                   PVOID_32BIT),                   # 0x0e4
+        ("FrontHeapLockCount",             USHORT),                        # 0x0e8
+        ("FrontEndHeapType",               UCHAR),                         # 0x0ea
+        ("RequestedFrontEndHeapType",      UCHAR),                         # 0x0eb
+        ("FrontEndHeapUsageData",          POINTER_32BIT),                 # 0x0ec
+        ("FrontEndHeapMaximumIndex",       USHORT),                        # 0x0f0
+        ("FrontEndHeapStatusBitmap",       UCHAR * 129),                   # 0x0f2
+        ("InternalFlags",                  UCHAR),                         # 0x1f3
     ]
 
 class HEAP64(C.Structure):
@@ -1178,24 +1209,52 @@ class HEAP64(C.Structure):
         ("Padding4",                        C.c_uint32),             # 0xE4
         ("TagEntries",                      C.c_uint64),             # 0xE8
         ("UCRList",                         LIST_ENTRY64),           # 0xF0
-        ("AlignRound",                      C.c_uint32),             # 0x100
-        ("AlignMask",                       C.c_uint32),             # 0x104
-        ("VirtualAllocdBlocks",             LIST_ENTRY64),           # 0x108
-        ("SegmentList",                     LIST_ENTRY64),           # 0x118
+        ("AlignRound",                      C.c_uint64),             # 0x100
+        ("AlignMask",                       C.c_uint64),             # 0x108
+        ("VirtualAllocdBlocks",             LIST_ENTRY64),           # 0x110
+        ("SegmentList",                     LIST_ENTRY64),           # 0x120
+        ("AllocatorBackTraceIndex",         USHORT),                 # 0x130
+        ("NonDedicatedListLength",          ULONG),
+        ("BlocksIndex",                     PVOID_64BIT),
+        ("UCRIndex",                        PVOID_64BIT),
+        ("PseudoTagEntries",                POINTER_64BIT),
+        ("FreeLists",                       LIST_ENTRY64),
+        ("LockVariable",                    POINTER_64BIT),
+        ("CommitRoutine",                   POINTER_64BIT),
+        ("StackTraceInitVar",               POINTER_64BIT),
+        ("CommitLimitData",                 RTLP_HEAP_COMMIT_LIMIT_DATA64),
+        ("UserContext",                     PVOID_64BIT),
+        ("Spare",                           ULONG_PTR_64BIT),
+        ("FrontEndHeap",                    PVOID_64BIT),
+        ("FrontHeapLockCount",              USHORT),
+        ("FrontEndHeapType",                UCHAR),
+        ("RequestedFrontEndHeapType",       UCHAR),
+        ("FrontEndHeapUsageData",           POINTER_64BIT),
+        ("FrontEndHeapMaximumIndex",        USHORT),
+        ("FrontEndHeapStatusBitmap",        UCHAR * 129),
+        ("InternalFlags",                   UCHAR),
+        # HEAP_COUNTERS Counters
+        # HEAP_TUNING_PARAMETERS TuningParameters
     ]
 
 # ---- instantiate seeded object (arch from em) ----
 def newHeap(arch: int):
     if arch == 64:
         heap = HEAP64()
-        heap.Flags = 0x00000002       # HEAP_GROWABLE
-        heap.ForceFlags = 0x00000000  # No debugger
-        heap.Signature = 0xEEFFEEFF   # Common heap signature
+        heap.Flags = 0x00000002        # HEAP_GROWABLE
+        heap.ForceFlags = 0x00000000   # No debugger
+        heap.Signature = 0xEEFFEEFF    # Common heap signature
+        heap.FrontEndHeap = 0xEEFFEEFF # Arbitrary non-zero value
+        heap.FrontEndHeapType = 0x2    # Low-Fragmentation Heap
+        heap.RequestedFrontEndHeapType = 0x2    # Low-Fragmentation Heap
     else:
         heap = HEAP32()
-        heap.Flags = 0x00000002       # HEAP_GROWABLE
-        heap.ForceFlags = 0x00000000  # No debugger
-        heap.Signature = 0xEEFFEEFF   # Common heap signature
+        heap.Flags = 0x00000002        # HEAP_GROWABLE
+        heap.ForceFlags = 0x00000000   # No debugger
+        heap.Signature = 0xEEFFEEFF    # Common heap signature
+        heap.FrontEndHeap = 0xEEFFEEFF # Arbitrary non-zero value
+        heap.FrontEndHeapType = 0x2    # Low-Fragmentation Heap
+        heap.RequestedFrontEndHeapType = 0x2    # Low-Fragmentation Heap
     return heap
 
 def writeHeap(uc, address: int, arch: int):
@@ -4362,6 +4421,107 @@ class GUID(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
+    @classmethod
+    def define(cls, Data1, Data2, Data3, *args, **kw):
+        return cls(Data1, Data2, Data3, (UCHAR * 8)(*args), **kw)
+
+    def __int__(self):
+        value = self.Data1
+        value <<= 16
+        value |= self.Data2
+        value <<= 16
+        value |= self.Data3
+        for byte in self.Data4:
+            value <<= 8
+            value |= byte
+        # value <<= 64
+        # value |= self.Data4
+        return value
+    
+    def __eq__(self, value):
+        if value is None:
+            return False
+        return int(self).__eq__(int(value))
+
+    def __hash__(self):
+        return int(self).__hash__()
+
+    def to_ansi(self) -> str:
+        """Return ANSI string representation with curly braces: {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}"""
+        # Data4 is 8 bytes: first two bytes -> fourth group (4 hex), remaining 6 bytes -> fifth group (12 hex)
+        d1 = f"{int(self.Data1):08X}"
+        d2 = f"{int(self.Data2):04X}"
+        d3 = f"{int(self.Data3):04X}"
+        d4_0 = f"{int(self.Data4[0]):02X}{int(self.Data4[1]):02X}"
+        d4_1 = ''.join(f"{int(b):02X}" for b in self.Data4[2:])
+        return "{" + f"{d1}-{d2}-{d3}-{d4_0}-{d4_1}" + "}"
+
+    @classmethod
+    def from_ansi(cls, s: str):
+        """Parse ANSI GUID string (with or without braces) and return GUID instance."""
+        if not isinstance(s, str):
+            raise TypeError("GUID string must be str")
+        s = s.strip()
+        if s.startswith('{') and s.endswith('}'):
+            s = s[1:-1]
+        parts = s.split('-')
+        if len(parts) != 5:
+            raise ValueError("Invalid GUID format")
+        p1, p2, p3, p4, p5 = parts
+        if not (len(p1) == 8 and len(p2) == 4 and len(p3) == 4 and len(p4) == 4 and len(p5) == 12):
+            raise ValueError("Invalid GUID parts lengths")
+        Data1 = int(p1, 16)
+        Data2 = int(p2, 16)
+        Data3 = int(p3, 16)
+        # p4 -> two bytes
+        b4 = [int(p4[i:i+2], 16) for i in (0, 2)]
+        # p5 -> six bytes
+        b5 = [int(p5[i:i+2], 16) for i in range(0, 12, 2)]
+        data4_bytes = b4 + b5
+        return cls(Data1, Data2, Data3, (UCHAR * 8)(*data4_bytes))
+    
+class DEVPROPKEY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    fmtid: GUID
+    pid: ULONG
+
+    @classmethod
+    def define(cls, Data1, Data2, Data3, *args, **kw):
+        return cls(GUID(Data1, Data2, Data3, (UCHAR * 8)(*args[:8])), args[-1], **kw)
+
+    def __int__(self):
+        value = int(self.fmtid)
+        value <<= 32
+        value |= self.pid
+        return value
+    
+    def __eq__(self, value):
+        return int(self).__eq__(int(value))
+
+    def __hash__(self):
+        return int(self).__hash__()
+
+
+class SP_DEVINFO_DATA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["DWORD", "GUID", "DWORD", "ULONG_PTR"]
+        lookUps = {}
+
+        cbSize: DWORD
+        ClassGuid: GUID
+        DevInst: DWORD
+        Reserved: ULONG_PTR_32BIT
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["DWORD", "GUID", "DWORD", "ULONG_PTR"]
+        lookUps = {}
+
+        cbSize: DWORD
+        ClassGuid: GUID
+        DevInst: DWORD
+        Reserved: ULONG_PTR_64BIT
+
+
+    
 
 # Struct SECURITY_ATTRIBUTES
 # Alias Names: _SECURITY_ATTRIBUTES

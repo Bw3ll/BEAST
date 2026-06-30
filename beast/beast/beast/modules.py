@@ -55,15 +55,15 @@ if platformType == "Windows":
 allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
+               "netutils", "samcli", "secur32", "setupapi", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
 allDllsDict = {}
 
 class Win32Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x11017000
-        self.procheap_addr = 0x11017018
-        self.tib_addr = 0x00000000
+        self.procheap_addr = self.peb_addr + 0x18
+        self.tib_addr = 0x00087000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
         self.ldr_addr = 0x11020000
@@ -73,8 +73,8 @@ class Win64Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x1101c000
-        self.procheap_addr = 0x1101c030
-        self.tib_addr = 0x00000000
+        self.procheap_addr = self.peb_addr + 0x30
+        self.tib_addr = 0x00087000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
         self.ldr_addr = 0x11028000
@@ -201,13 +201,12 @@ def giveOsMajorMinorVersions():
     return osMajor, osMinor, osBuild        
         
 def getTIBAddr(arch:int):
-    return 0x00000000 if arch==32 else 0x00000000
+    return wa.tib_addr
+    #return 0x00000000 if arch==32 else 0x00000000
 
 def getPEBAddr(arch:int):
-    return 0x11017000 if arch==32 else 0x1101c000
-
-def getNTGlobalFlags(arch:int):
-    return mu.mem_read(wa.peb_addr+0x68, 4) if arch == 32 else mu.mem_read(wa.peb_addr+0xBC, 4)
+    return wa.peb_addr
+    #return 0x11017000 if arch==32 else 0x1101c000
 
 TLS_SLOT_COUNT_32  = 64
 TLS_SLOT_COUNT_64  = 64
@@ -264,7 +263,7 @@ def TlsSetValueHelper(uc, arch, index, value):
 
 def getHeapAddr(uc, arch: int) -> int:
     ptr_size    = 8 if arch == 64 else 4
-    ptr_address = 0x11017018 if arch == 32 else 0x1101c030
+    ptr_address = wa.procheap_addr
     raw         = bytes(uc.mem_read(ptr_address, ptr_size))
     return int.from_bytes(raw, 'little')
 
@@ -281,6 +280,7 @@ def setWinDebugState(mu: Uc, arch:int, debugged: bool):
         mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0)) #BeingDebugged
 
 def allocateWinStructs32(mu, mods):
+    global wa
     wa = Win32Addresses()
     # Put location of PEB at FS:30 and TIB at FS:18
     mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
@@ -318,7 +318,7 @@ def allocateWinStructs32(mu, mods):
     #Add heap flags
     heapAddr = 0x00500000
     writeHeap(mu, heapAddr, 32)
-    mu.mem_write(wa.peb_addr + 0x18, pack("<I", heapAddr))
+    mu.mem_write(wa.procheap_addr, pack("<I", heapAddr))
 
     dlls_obj = []
 
@@ -354,7 +354,10 @@ def allocateWinStructs32(mu, mods):
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
 
+    return wa
+
 def allocateWinStructs64(mu, mods):
+    global wa
     wa = Win64Addresses()
     # Put location of PEB at GS:60
     mu.mem_write(wa.tib_addr+0x60, pack("<Q", wa.peb_addr))
@@ -418,6 +421,8 @@ def allocateWinStructs64(mu, mods):
         else:
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
+
+    return wa
 
 class WinDLL:
     def __init__(self, dllName, d32, d64):
@@ -1805,6 +1810,7 @@ def beastLoadDll(name, genPeInfo1, mu ):
             }
             info.addSection(secDict)
 
+        #info.extract_cookie_from_load_config()
         # ---- choose base (no side effects) then register mapping ----
         # base, size = maps.chooseBase(info)
         # info.emBase = int(base)
@@ -2384,7 +2390,7 @@ def initMods(uc, em, export_dict, source_path, save_path):
     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
+               "netutils", "samcli", "secur32", "setupapi", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
     path32 = 'C:\\Windows\\SysWOW64\\'
     path64 = 'C:\\Windows\\System32\\'
     
@@ -2417,7 +2423,7 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform','SSPICLI']
+               "netutils", "samcli", "secur32", "setupapi", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform','SSPICLI']
 
 
     # "SSPICLI"

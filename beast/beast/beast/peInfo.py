@@ -3668,7 +3668,7 @@ _SYSTEM_BASENAMES = {
 	"powrprof.dll","wtsapi32.dll","wininet.dll","winhttp.dll","urlmon.dll","oleacc.dll","imm32.dll","uxtheme.dll",
 	"version.dll","dbghelp.dll","mpr.dll","pdh.dll","odbc32.dll","advpack.dll","usp10.dll","wldap32.dll",
 	"msi.dll","websocket.dll","virtdisk.dll","iscsidsc.dll","httpapi.dll","netapi32.dll","netutils.dll","samcli.dll",
-	"wkscli.dll","clfsw32.dll","mprapi.dll","cabinet.dll","kernel.appcore.dll","api-ms-win-crt-runtime-l1-1-0.dll",
+	"wkscli.dll","clfsw32.dll","mprapi.dll","cabinet.dll","kernel.appcore.dll","api-ms-win-crt-runtime-l1-1-0.dll","setupapi.dll"
 }
 
 def dllFileName(dllName):

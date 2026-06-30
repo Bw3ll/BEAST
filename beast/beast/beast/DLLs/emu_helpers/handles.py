@@ -96,6 +96,7 @@ class HandleType(Enum):
     StdError = auto()
     VectoredExceptionHandler = auto()
     VectoredContinueHandler = auto()
+    HDEVINFO = auto()
 
 
 # Process-wide standard handle table (created on first use)
@@ -523,16 +524,22 @@ def applySetStdHandle(nStdHandle, hHandle):
 
 
 def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 0):
+    from .sim_values import emuSimVals
+    from ...helper.emu import EMU # Singleton class
+    em = EMU()
     try:
         hv = int(hValue) & 0xFFFFFFFF
         h = HandlesDict.get(hv)
         if h is None:
             # invalid handle → fail like Windows does, but do NOT block
-            try:
-                setLastError(6)  # ERROR_INVALID_HANDLE
-            except Exception:
-                pass
+            emuSimVals.setLastError(6)  # ERROR_INVALID_HANDLE
             return WAIT_FAILED
+        
+        # If there is an infinite wait, just simulate some small delay
+        if dwMilliseconds == 0xffff_ffff: # INFINITE WAIT
+            em.emuSleep(1000) # 1000 ns
+        else:
+            em.emuSleep(dwMilliseconds * 1000000) # 1 ms = 1000000 ns
 
         # For ALL valid handles, regardless of dwMilliseconds/alertable,
         # just pretend it was signaled immediately.
@@ -541,7 +548,7 @@ def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 
     except Exception as e:
         print("WaitForSingleObjectEx error:", e)
         try:
-            setLastError(6)
+            emuSimVals.setLastError(6)
         except Exception:
             pass
         return WAIT_FAILED
