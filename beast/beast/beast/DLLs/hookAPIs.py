@@ -924,22 +924,35 @@ class CustomWinAPIs():
 
 
     def RtlRestoreContext(self, uc, eip, esp, export_dict, callAddr, em):
-        try: 
-            pTypes = ['PCONTEXT', 'PEXCEPTION_RECORD']
-            pNames = ['ContextRecord', 'ExceptionRecord']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
-            p_context = pVals[0]
-            # p_exception_record is for longjmp targets; we can ignore for now
+        try:
+            is64 = (em.arch == 64)
+            if is64:
+                p_context    = uc.reg_read(UC_X86_REG_RCX)
+                p_exc_record = uc.reg_read(UC_X86_REG_RDX)
+            else:
+                pVals        = makeArgVals(uc, em, esp, 2)
+                p_context    = pVals[0]
+                p_exc_record = pVals[1]
 
             ctx = readContext(uc, p_context, em.arch)
-            restoreContext(uc, ctx, em.arch)
-            em.api_control_transferred = True
+            print(f"[RtlRestoreContext] RIP=0x{ctx.Rip:016X}  RSP=0x{ctx.Rsp:016X}  "
+                  f"RAX=0x{ctx.Rax:016X}")
 
-            logged_calls = (
-                "RtlRestoreContext", hex(callAddr), "void",
-                "void", pVals, pTypes, pNames, False
-            )
-            return logged_calls, 0
+            from beast.beast.exceptions import restoreContext, exceptionStack
+            restoreContext(uc, ctx, em.arch)
+
+            if exceptionStack:
+                exceptionStack[-1].finalized = True
+
+            em.api_control_transferred = True
+            uc.emu_stop()
+
+            pTypes = ['PCONTEXT', 'PEXCEPTION_RECORD']
+            pNames = ['ContextRecord', 'ExceptionRecord']
+            pVals  = [p_context, p_exc_record]
+            return ("RtlRestoreContext", hex(callAddr), "void",
+                    "void", pVals, pTypes, pNames, False), 0
+
         except Exception as e:
             print(e)
             print(traceback.format_exc())

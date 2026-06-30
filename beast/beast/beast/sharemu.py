@@ -976,6 +976,16 @@ def resetStackCleanup():
     cleanStackFlag = False
     cleanBytes = 0
 
+
+def disasmFunc(mu, start_va, end_va, is64=True):
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_64, CS_MODE_32
+    mode = CS_MODE_64 if is64 else CS_MODE_32
+    cs   = Cs(CS_ARCH_X86, mode)
+    code = bytes(mu.mem_read(start_va, end_va - start_va))
+    print(f"\n[DISASM] 0x{start_va:016X} — 0x{end_va:016X}")
+    for insn in cs.disasm(code, start_va):
+        print(f"  0x{insn.address:016X}  {insn.mnemonic:<10} {insn.op_str}")
+
 def hook_code(uc, address, size, user_data):
     
     global cleanBytes, verbose
@@ -1026,9 +1036,17 @@ def hook_code(uc, address, size, user_data):
                 print("[SEH] Failed to read security cookie:", e)
     
 
-    if address == exp.SEH_RETURN_ADDR or address == exp.SEH_RETURN_ADDR_64:
+    if address == exp.SEH_RETURN_ADDR:
         resetStackCleanup()
         exp.continueSEH(uc, em)
+        return
+    elif address == exp.SEH_RETURN_ADDR_64:
+        resetStackCleanup()
+        info = exp.exceptionStack[-1] if exp.exceptionStack else None
+        if info and getattr(info, 'in_unhandled_filter', False):
+            exp.continueUnhandledFilter64(uc, em)
+        else:
+            exp.continueSEH64(uc, em)
         return
     elif address == exp.UNWIND_RETURN_ADDR:
         resetStackCleanup()
@@ -2207,6 +2225,18 @@ def debugCheckMapping(mu, va, peDict):
             raw_sz = s.get('raw_size', 0)
             print(f"  {s.get('name','?'):12s} va=0x{sec_va:x}  end=0x{sec_va+vsize:x}  raw={raw_sz:#x}")
 
+def hook_trace_range(uc, address, size, user_data):
+    rip = uc.reg_read(UC_X86_REG_RIP)
+    rsp = uc.reg_read(UC_X86_REG_RSP)
+    rax = uc.reg_read(UC_X86_REG_RAX)
+    rcx = uc.reg_read(UC_X86_REG_RCX)
+    try:
+        at_rsp = struct.unpack_from('<Q', bytes(uc.mem_read(rsp, 8)))[0]
+    except:
+        at_rsp = 0
+    print(f"[TRACE] RIP=0x{rip:016X}  RSP=0x{rsp:016X}  [RSP]=0x{at_rsp:016X}  RAX=0x{rax:016X}  RCX=0x{rcx:016X}")
+
+
 def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
 
@@ -2306,6 +2336,8 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
         #mu.hook_add(UC_HOOK_MEM_FETCH, check_guard_pages) # TODO: Consider only adding guard page hooks to guarded pages for performance
         mu.hook_add(UC_HOOK_CODE, hook_code)
+        mu.hook_add(UC_HOOK_CODE, hook_trace_range, begin=0x140001130, end=0x140001200) # remove later
+
         mu.hook_add(UC_HOOK_INSN, hook_cpuid, None, aux1 = UC_X86_INS_CPUID)
         mu.hook_add(UC_HOOK_INTR, exp.hook_interrupt, user_data=em)
         if len(coverage_objects) > 0:

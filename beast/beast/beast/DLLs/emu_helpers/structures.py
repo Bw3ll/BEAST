@@ -714,7 +714,33 @@ def readDispatcherContext(uc, address: int) -> DISPATCHER_CONTEXT:
     buf = bytes(uc.mem_read(address, SIZEOF_DISPATCHER_CONTEXT))
     return DISPATCHER_CONTEXT.from_buffer_copy(buf)
 
+# ============================================================
+# UNWIND_HISTORY_TABLE_ENTRY
+# ============================================================
+class UNWIND_HISTORY_TABLE_ENTRY(C.Structure):
+    _fields_ = [
+        ("ImageBase",     C.c_uint64),   # 0x00
+        ("FunctionEntry", C.c_uint64),   # 0x08
+    ]                                    # 0x10 total
 
+# ============================================================
+# UNWIND_HISTORY_TABLE
+# ============================================================
+UNWIND_HISTORY_TABLE_SIZE = 12
+
+class UNWIND_HISTORY_TABLE(C.Structure):
+    _fields_ = [
+        ("Count",       C.c_uint32),                                    # 0x00
+        ("LocalHint",   C.c_uint8),                                     # 0x04
+        ("GlobalHint",  C.c_uint8),                                     # 0x05
+        ("Search",      C.c_uint8),                                     # 0x06
+        ("Once",        C.c_uint8),                                     # 0x07
+        ("LowAddress",  C.c_uint64),                                    # 0x08
+        ("HighAddress", C.c_uint64),                                    # 0x10
+        ("Entry",       UNWIND_HISTORY_TABLE_ENTRY * UNWIND_HISTORY_TABLE_SIZE),  # 0x18
+    ]                                                                   # 0xF8 total
+
+SIZEOF_UNWIND_HISTORY_TABLE = C.sizeof(UNWIND_HISTORY_TABLE)
 # ============================================================
 # RUNTIME_FUNCTION helpers
 # ============================================================

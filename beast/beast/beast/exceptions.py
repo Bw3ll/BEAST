@@ -148,6 +148,12 @@ class ExceptionDispatch:
     unwind_target_ip:   int    = 0
     unwind_handler_type:int    = 0
     unwind_history:     int    = 0
+    pending_establisher_frame: int  = 0
+    pending_is_target_frame:   bool = False
+    pending_handler_type:      int  = 0
+    pending_pexc_record:       int  = 0
+    pending_pctx_record:       int  = 0
+    pending_terminator:        bool = False
 
 
 exceptionStack = []
@@ -575,7 +581,7 @@ SCOPE_ENTRY_SIZE    = 16
 # ════════════════════════════════════════════════════════════════════════════
 # x64 handling 
 # ════════════════════════════════════════════════════════════════════════════
-def rtlUnwindChain64(uc: Uc, em: EMU, target_frame, p_exc_record, return_value, hook_rsp, target_ip=0):
+def rtlUnwindChain64(uc, em, target_frame:int, p_exc_record:int, return_value:int, target_ip:int=0):
     print(f"[UNWIND64] rtlUnwindChain64: target_frame=0x{target_frame:016X}  "
           f"target_ip=0x{target_ip:016X}  return_value=0x{return_value:016X}")
     if not exceptionStack:
@@ -608,8 +614,14 @@ def rtlUnwindChain64(uc: Uc, em: EMU, target_frame, p_exc_record, return_value, 
                        target_ip     = target_ip)
 
 
-def rtlpUnwindInternal(uc, em, handler_type, target_frame, pexc_record, return_value, pctx_record, history, target_ip=0):
+def rtlpUnwindInternal(uc, em, handler_type:int, target_frame:int, pexc_record:int, 
+                        return_value:int, pctx_record:int, history:int, target_ip:int=0):
     from .peInfo import maps, peDict
+    from .sharemu import disasmFunc
+    IMAGE_BASE = 0x140000000
+    # from the log: test_finally_after_exception is called at 0x140001271
+    # disassemble to find its extent
+    disasmFunc(uc, IMAGE_BASE + 0x000011D0, IMAGE_BASE + 0x00001249)
     ctx_record    = readContext(uc, pctx_record, em.arch)
     terminator    = (handler_type == 2)
     unwindContext = copyContext(ctx_record, em.arch)
@@ -641,7 +653,7 @@ def rtlpUnwindInternal(uc, em, handler_type, target_frame, pexc_record, return_v
     unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
 
-def unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator):
+def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, terminator:bool):
     info          = exceptionStack[-1]
     unwindContext = info.unwind_context
     target_frame  = info.unwind_target_frame
@@ -711,6 +723,15 @@ def unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator):
             print(f"[SEH64]   → calling language handler 0x{exceptionRoutine:016X}  "
                   f"establisher=0x{establisherFrame:016X}  "
                   f"ctx_arg={'puw' if handler_type == UNW_FLAG_UHANDLER else 'orig'}")
+            info.pending_establisher_frame = establisherFrame
+            info.pending_is_target_frame   = (establisherFrame == target_frame)
+            info.pending_handler_type      = handler_type
+            info.pending_pexc_record       = pexc_record
+            info.pending_pctx_record       = pctx_record
+            info.pending_terminator        = terminator
+            print(f"[SEH64]   pending: establisher=0x{establisherFrame:016X}  "
+                  f"is_target={establisherFrame == target_frame}  "
+                  f"handler_type={handler_type}")
             runHandler64(uc, em, pexc_record, establisherFrame, ctx_arg, info.pdc)
             return
 
@@ -729,28 +750,29 @@ def unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator):
 
 
 def unwindFinalize(uc, em, pexc_record, pctx_record):
-    info = exceptionStack[-1]
+    info     = exceptionStack[-1]
     exc_code = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record, 4)))[0]
     print(f"[SEH64] unwindFinalize: exc_code=0x{exc_code:08X}  "
           f"target_ip=0x{info.unwind_target_ip:016X}  "
           f"return_value=0x{info.unwind_return_value:016X}")
 
-    orig_ctx = readContext(uc, pctx_record, em.arch)
     unwind_ctx = info.unwind_context
-
+    orig_ctx   = readContext(uc, pctx_record, em.arch)
     print(f"[SEH64]   orig_ctx   RIP=0x{orig_ctx.Rip:016X}  RSP=0x{orig_ctx.Rsp:016X}")
     print(f"[SEH64]   unwind_ctx RIP=0x{unwind_ctx.Rip:016X}  RSP=0x{unwind_ctx.Rsp:016X}")
 
     if exc_code != STATUS_UNWIND_CONSOLIDATE:
         unwind_ctx.Rip = info.unwind_target_ip
     unwind_ctx.Rax = info.unwind_return_value
+    unwind_ctx.Rsp = orig_ctx.Rsp
 
     restoreContext(uc, unwind_ctx, em.arch)
     print(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
           f"RSP=0x{uc.reg_read(UC_X86_REG_RSP):016X}")
     info.finalized = True
 
-def rtlLookupFunctionEntryInternal(uc, em, rip):
+
+def rtlLookupFunctionEntryInternal(uc, em, rip:int):
     from .peInfo import maps, peDict
     mod = maps.containsAddr(rip)
     if not mod:
@@ -759,7 +781,7 @@ def rtlLookupFunctionEntryInternal(uc, em, rip):
     entry = pe_info.findRuntimeFunction(rip - pe_info.emBase)
     return entry, pe_info.emBase
 
-def runHandler64(uc, em, pexc_record, establisherFrame, pctx_record, pdc):
+def runHandler64(uc, em, pexc_record:int, establisherFrame:int, pctx_record:int, pdc:int):
     dc      = readDispatcherContext(uc, pdc)
     handler = dc.LanguageHandler
     rsp     = uc.reg_read(UC_X86_REG_RSP)
@@ -773,7 +795,7 @@ def runHandler64(uc, em, pexc_record, establisherFrame, pctx_record, pdc):
     uc.reg_write(UC_X86_REG_R9,  pdc)
     uc.reg_write(UC_X86_REG_RIP, handler)
 
-def virtualUnwindInternal(uc, em, handler_type, imageBase, rip, function, ctx, dc, ctx_ptrs):
+def virtualUnwindInternal(uc, em, handler_type:int, imageBase:int, rip:int, function:RUNTIME_FUNCTION, ctx:CONTEXT.CONTEXT64, dc:DISPATCHER_CONTEXT, ctx_ptrs:int):
     unwindInfoAddr = imageBase + function.UnwindData
     uwInfo = readUnwindInfo(uc, unwindInfoAddr)
     controlRVA = rip - imageBase
@@ -946,10 +968,18 @@ def continueSEH64(uc, em):
     print(f"[SEH64] continueSEH64 entered  RIP=0x{rip:016X}")
     info        = exceptionStack[-1]
     ret_val     = uc.reg_read(UC_X86_REG_RAX)
-    pexc_record = info.p_record
-    pctx_record = info.p_context
+    pexc_record = info.pending_pexc_record or info.p_record
+    pctx_record = info.pending_pctx_record or info.p_context
+    terminator  = info.pending_terminator
     print(f"[SEH64] continueSEH64: RAX=0x{ret_val:08X}  "
-          f"establisher=0x{info.establisher_frame:016X}")
+          f"establisher=0x{info.pending_establisher_frame:016X}  "
+          f"is_target={info.pending_is_target_frame}  "
+          f"handler_type={info.pending_handler_type}")
+
+    # clear transient flags regardless of disposition
+    exc_flags = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
+    exc_flags &= ~(EXCEPTION_TARGET_UNWIND | EXCEPTION_COLLIDED_UNWIND)
+    uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
 
     if ret_val == DISP_CONTINUE_EXECUTION:
         print(f"[SEH64]   DISP_CONTINUE_EXECUTION")
@@ -968,10 +998,14 @@ def continueSEH64(uc, em):
             restoreContext(uc, ctx, em.arch)
 
     elif ret_val == DISP_CONTINUE_SEARCH:
-        print(f"[SEH64]   DISP_CONTINUE_SEARCH — resuming walk")
-        dc        = readDispatcherContext(uc, info.pdc)
-        terminator = (info.unwind_handler_type == 2)
-        unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
+        if info.pending_handler_type == UNW_FLAG_UHANDLER and info.pending_is_target_frame:
+            # termination handler at target frame completed — finalize
+            print(f"[SEH64]   DISP_CONTINUE_SEARCH on target UHANDLER frame — finalizing")
+            unwindFinalize(uc, em, pexc_record, pctx_record)
+        else:
+            print(f"[SEH64]   DISP_CONTINUE_SEARCH — resuming walk")
+            dc = readDispatcherContext(uc, info.pdc)
+            unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
     elif ret_val == DISP_COLLIDED_UNWIND:
         print(f"[SEH64]   DISP_COLLIDED_UNWIND")
@@ -979,7 +1013,6 @@ def continueSEH64(uc, em):
         exc_flags |= EXCEPTION_COLLIDED_UNWIND
         uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
         dc        = readDispatcherContext(uc, info.pdc)
-        terminator = (info.unwind_handler_type == 2)
         unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
     elif ret_val == DISP_NESTED_EXCEPTION:
@@ -990,12 +1023,35 @@ def continueSEH64(uc, em):
         exc_flags |= EXCEPTION_NESTED_CALL
         uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
         info.unwind_nested_frame = nested_frame
-        terminator = (info.unwind_handler_type == 2)
         unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
     else:
         print(f"[SEH64]   unexpected disposition 0x{ret_val:08X}")
 
+def continueUnhandledFilter64(uc, em):
+    info    = exceptionStack[-1]
+    ret_val = C.c_int32(uc.reg_read(UC_X86_REG_RAX)).value
+    info.in_unhandled_filter = False
+    print(f"[SEH64] UEF returned RAX=0x{ret_val & 0xFFFFFFFF:08X}")
+    if ret_val < 0:   # EXCEPTION_CONTINUE_EXECUTION = -1
+        ctx = readContext(uc, info.p_context, em.arch)
+        rec = readExceptionRecord(uc, info.p_record, em.arch)
+        if rec.ExceptionFlags & 0x1:
+            exceptionStack.pop()
+            raiseNoncontinuable(uc, em, info.prev_pc, info.saved_esp, info.p_record)
+            return
+        dispatched = dispatchVCH(uc, em)
+        if not dispatched:
+            exceptionStack.pop()
+            restoreContext(uc, ctx, em.arch)
+    elif ret_val == 0:  # EXCEPTION_CONTINUE_SEARCH
+        print(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
+        exceptionStack.pop()
+        uc.emu_stop()
+    else:               # EXCEPTION_EXECUTE_HANDLER
+        print(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
+        exceptionStack.pop()
+        uc.emu_stop()
 # ════════════════════════════════════════════════════════════════════════════
 # x86 SEH  –  fs:[0] chain walk  (renamed from dispatchSEH / continueSEH)
 # ════════════════════════════════════════════════════════════════════════════
@@ -1412,12 +1468,11 @@ def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int):
     return finallys
 
 
-
 def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
                    return_value: int, hook_esp: int, target_ip: int = 0):
     if em.arch == 64:
         return rtlUnwindChain64(uc, em, target_frame, p_exc_record,
-                                return_value, hook_esp, target_ip)
+                                return_value, target_ip)
     from beast.beast.DLLs.emu_helpers.structures import getSEHChainHead, setSEHChainHead
     print(f"[UNWIND] rtlUnwindChain: target=0x{target_frame:x}  "
           f"p_exc_record=0x{p_exc_record:x}  return_value=0x{return_value:x}")
@@ -1518,7 +1573,6 @@ def unwindExecuteNext(uc, em):
     uc.reg_write(UC_X86_REG_EBP, saved_ebp)
     uc.reg_write(UC_X86_REG_EIP, finally_addr)
     info.in_finally = True
-
 
 def continueUnwind(uc, em):
     exceptionStack[-1].in_finally = False
