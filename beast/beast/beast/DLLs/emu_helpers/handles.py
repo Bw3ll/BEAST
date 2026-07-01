@@ -2,6 +2,10 @@ from enum import Enum, auto
 import traceback
 import os
 import beast.beast.state as st
+from ...helper.emu import EMU
+from unicorn import Uc
+from typing import Literal, Union
+
 #from beast.beast.DLLs.emu_helpers.heap import HeapsDict, Heap, emuSimVals   # adjust import to your layout
 
 # from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals  # already used by Heap
@@ -538,12 +542,10 @@ def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 
         # If there is an infinite wait, just simulate some small delay
         if dwMilliseconds == 0xffff_ffff: # INFINITE WAIT
             em.emuSleep(1000) # 1000 ns
+            return WAIT_OBJECT_0
         else:
             em.emuSleep(dwMilliseconds * 1000000) # 1 ms = 1000000 ns
-
-        # For ALL valid handles, regardless of dwMilliseconds/alertable,
-        # just pretend it was signaled immediately.
-        return WAIT_OBJECT_0
+            return WAIT_TIMEOUT
 
     except Exception as e:
         print("WaitForSingleObjectEx error:", e)
@@ -552,7 +554,80 @@ def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 
         except Exception:
             pass
         return WAIT_FAILED
+    
+def waitForMultipleObjectsCore(hHandles: list[int], dwMilliseconds: int, bWaitAll: bool, bAlertable: bool = False):
+    from .sim_values import emuSimVals
+    em = EMU() # Singleton class
+    try:
+        for hValue in hHandles:
+            hv = int(hValue) & 0xFFFFFFFF
+            h = HandlesDict.get(hv)
+            if h is None:
+                # invalid handle → fail like Windows does, but do NOT block
+                emuSimVals.setLastError(6)  # ERROR_INVALID_HANDLE
+                return WAIT_FAILED
+        
+        # If there is an infinite wait, just simulate some small delay
+        if dwMilliseconds == 0xffff_ffff: # INFINITE WAIT
+            em.emuSleep(1000) # 1000 ns
+            return WAIT_OBJECT_0
+        else:
+            em.emuSleep(dwMilliseconds * 1000000) # 1 ms = 1000000 ns
+            return WAIT_TIMEOUT
 
+    except Exception as e:
+        print("WaitForMultipleObjectsEx error:", e)
+        emuSimVals.setLastError(6)
+        return WAIT_FAILED
+
+def rtlWaitOnAddress(uc: Uc, em: EMU, address: int, compareAddress: int, addressSize: Literal[1,2,4,8], timeout: Union[int, None]):
+    """Waits for the value at the specified address to change.
+    
+    Arguments:
+        address (int):
+            The address on which to wait
+        compareAddress (int):
+            A pointer to the location of the previously observed value at Address
+        addressSize (Literal[1,2,4,8]):
+            The size of the value in bytes. This parameter can be 1, 2, 4, or 8.
+        timeout (int | None):
+            Optional time-out value, in units of 100 nanoseconds. If this parameter is None, the thread waits indefinitely.
+            - A negative value specifies an interval relative to the current time.
+            - A positive value specifies an absolute time, measured in 100-nanosecond intervals since January 1, 1601 (UTC).
+    """
+
+    STATUS_SUCCESS = 0x0
+    STATUS_TIMEOUT = 0x102
+    STATUS_UNSUCCESSFUL = 0xC0000001
+    STATUS_INVALID_PARAMETER = 0xC000000D
+    
+    if addressSize in [1, 2, 4, 8]:
+        Data = uc.mem_read(address, addressSize)
+        CompareData = uc.mem_read(compareAddress, addressSize)
+
+        if Data == CompareData:
+            if timeout is None: # Infinite
+                em.emuSleep(1000) # 1000 ns
+                return STATUS_SUCCESS
+            elif timeout < 0: # Relative interval
+                em.emuSleep(-timeout * 100)
+                return STATUS_TIMEOUT
+            else: # Absolute time
+                currentTime = em.currentFileTime() # simulated time in 100ns intervals
+                if currentTime >= timeout:
+                    # If the current time is greater than the target time, just return success
+                    return STATUS_SUCCESS
+                else:
+                    wait_time = timeout - currentTime
+                    em.emuSleep(wait_time * 100)
+                    return STATUS_TIMEOUT
+        else:
+            return STATUS_SUCCESS
+    else:
+        return STATUS_INVALID_PARAMETER
+    
+    # Should never reach this point
+    return STATUS_UNSUCCESSFUL
 
 
 class Handle:
