@@ -2516,7 +2516,8 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     ).value)
 
     # Bypass IDT location checks
-    IDT_ADDR = 0xFFFF3000 if mode == UC_MODE_32 else 0xFFFF000000003000
+    #IDT_ADDR = 0xFFFF3000 if mode == UC_MODE_32 else 0xFFFF000000003000
+    IDT_ADDR = 0x3000
     mu.reg_write(UC_X86_REG_IDTR, UcRegMMR(
         limit = 0x0fff,
         base = IDT_ADDR  # this is an impossible address on real windows, but we dont map high enough to get into the kernel space
@@ -2526,10 +2527,10 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         codeLen = len(code)
         try:
             mu.mem_map(0x00001000, 0x23050000)
-            if mode == UC_MODE_64:
-                mu.mem_map(0xFFFF000000000000, 0xFFFF00000000FFFF)
-            else:
-                mu.mem_map(0xFFFF0000, 0xFFFFFFFF)
+            # if mode == UC_MODE_64:
+            #     mu.mem_map(0xFFFF000000000000, 0xFFFF00000000FFFF)
+            # else:
+            #     mu.mem_map(0xFFFF0000, 0xFFFFFFFF)
         except:
             print("memory loading error")
         try:

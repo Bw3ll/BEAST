@@ -828,19 +828,24 @@ def getEstablisherFrame(ctx, uwInfo, codeOffset):
 def virtualUnwindInternal(uc, em, handler_type:int, imageBase:int, rip:int, function:RUNTIME_FUNCTION, ctx:CONTEXT.CONTEXT64, dc:DISPATCHER_CONTEXT, ctx_ptrs:int):
     unwindInfoAddr = imageBase + function.UnwindData
     uwInfo = readUnwindInfo(uc, unwindInfoAddr)
+    print(f"Printing unwind info . . . Flags: {uwInfo.Flags}, Prolog Size: {uwInfo.SizeOfProlog}, CountOfCodes: {uwInfo.CountOfCodes}")
     controlRVA = rip - imageBase
     codeOffset = controlRVA - function.BeginAddress
+    print("Code Offset: ", codeOffset)
     inProlog = codeOffset < uwInfo.SizeOfProlog
+    print("In Prolog: ", inProlog)
     establisherFrame = getEstablisherFrame(ctx, uwInfo, codeOffset)
     i = 0
-    if not inProlog:
-        while i < uwInfo.CountOfCodes and uwInfo.UnwindCode[i].CodeOffset > codeOffset:
-            i += UWOPSlots(uwInfo.UnwindCode[i])
+    if i < uwInfo.CountOfCodes:
+        print(f"Unwind Code [{i}] . . . Offset: {uwInfo.UnwindCode[i].CodeOffset}, Op: {uwInfo.UnwindCode[i].UnwindOp}, Info: {uwInfo.UnwindCode[i].OpInfo}")
+    while i < uwInfo.CountOfCodes and uwInfo.UnwindCode[i].CodeOffset > codeOffset:
+        print(f"Unwind Code [{i}] . . . Offset: {uwInfo.UnwindCode[i].CodeOffset}, Op: {uwInfo.UnwindCode[i].UnwindOp}, Info: {uwInfo.UnwindCode[i].OpInfo}")
+        i += UWOPSlots(uwInfo.UnwindCode[i])
     while True:
         i = runUWOPS(i, uwInfo, uc, ctx, ctx_ptrs)
         if not (uwInfo.Flags & UNW_FLAG_CHAININFO):
             break
-        function = readRuntimeFunction(uc, imageBase + ((uwInfo.CountOfCodes + 1) & ~1) * 2 + 4 + unwindInfoAddr)
+        function = readRuntimeFunction(uc, ((uwInfo.CountOfCodes + 1) & ~1) * 2 + 4 + unwindInfoAddr)
         unwindInfoAddr = imageBase + function.UnwindData
         uwInfo = readUnwindInfo(uc, unwindInfoAddr)
         i = 0
@@ -903,7 +908,6 @@ def runUWOPS(index, uwInfo, uc, ctx, ctx_ptrs):
             i += 1
         elif op == UWOP_ALLOC_LARGE:
             if info == 0:
-                size = struct.unpack_from('<H', bytes(uc.mem_read(0, 0)))[0]
                 slot = uwInfo.UnwindCode[i+1]
                 size = (slot.CodeOffset | (slot.UnwindOp << 8)) * 8
                 ctx.Rsp += size
