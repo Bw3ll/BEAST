@@ -174,10 +174,10 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
                 exception_information: list = None,
                 resume_eip: int = None,
                 parent_record: int = 0):
-
     handlers = em.vehHandlers
     is64 = (em.arch == 64)
-
+    idtdump = uc.mem_read(0x3000, 64)
+    print("IDT DUMP: ", idtdump)
     print(f"[VEH] dispatchVEH called")
     print(f"[VEH]   except_code    = 0x{except_code:08X}")
     print(f"[VEH]   except_flags   = 0x{except_flags:08X}")
@@ -185,7 +185,6 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         else f"[VEH]   except_address = 0x{except_address:08X}")
     print(f"[VEH]   handler count  = {len(handlers)}")
 
-    
     # arch-aware live stack pointer log
     if is64:
         live_rsp = uc.reg_read(UC_X86_REG_RSP)
@@ -208,9 +207,9 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         print(f"[VEH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
 
 
-    while exceptionStack and getattr(exceptionStack[-1], 'finalized', False):
-        print(f"[VEH]   popping finalized entry (except_code=0x{exceptionStack[-1].except_code:08X})")
-        exceptionStack.pop()
+    # while exceptionStack and getattr(exceptionStack[-1], 'finalized', False):
+    #     print(f"[VEH]   popping finalized entry (except_code=0x{exceptionStack[-1].except_code:08X})")
+    #     exceptionStack.pop()
     record_ptr = 0
     if exceptionStack:
         record_ptr = exceptionStack[-1].p_record
@@ -617,11 +616,6 @@ def rtlUnwindChain64(uc, em, target_frame:int, p_exc_record:int, return_value:in
 def rtlpUnwindInternal(uc, em, handler_type:int, target_frame:int, pexc_record:int, 
                         return_value:int, pctx_record:int, history:int, target_ip:int=0):
     from .peInfo import maps, peDict
-    from .sharemu import disasmFunc
-    IMAGE_BASE = 0x140000000
-    # from the log: test_finally_after_exception is called at 0x140001271
-    # disassemble to find its extent
-    disasmFunc(uc, IMAGE_BASE + 0x000011D0, IMAGE_BASE + 0x00001249)
     ctx_record    = readContext(uc, pctx_record, em.arch)
     terminator    = (handler_type == 2)
     unwindContext = copyContext(ctx_record, em.arch)
@@ -749,6 +743,28 @@ def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, t
     unwindFinalize(uc, em, pexc_record, pctx_record)
 
 
+# def unwindFinalize(uc, em, pexc_record, pctx_record):
+#     info     = exceptionStack[-1]
+#     exc_code = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record, 4)))[0]
+#     print(f"[SEH64] unwindFinalize: exc_code=0x{exc_code:08X}  "
+#           f"target_ip=0x{info.unwind_target_ip:016X}  "
+#           f"return_value=0x{info.unwind_return_value:016X}")
+
+#     unwind_ctx = info.unwind_context
+#     orig_ctx   = readContext(uc, pctx_record, em.arch)
+#     print(f"[SEH64]   orig_ctx   RIP=0x{orig_ctx.Rip:016X}  RSP=0x{orig_ctx.Rsp:016X}")
+#     print(f"[SEH64]   unwind_ctx RIP=0x{unwind_ctx.Rip:016X}  RSP=0x{unwind_ctx.Rsp:016X}")
+
+#     if exc_code != STATUS_UNWIND_CONSOLIDATE:
+#         unwind_ctx.Rip = info.unwind_target_ip
+#     unwind_ctx.Rax = info.unwind_return_value
+#     unwind_ctx.Rsp = orig_ctx.Rsp
+
+#     restoreContext(uc, unwind_ctx, em.arch)
+#     print(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
+#           f"RSP=0x{uc.reg_read(UC_X86_REG_RSP):016X}")
+#     info.finalized = True
+
 def unwindFinalize(uc, em, pexc_record, pctx_record):
     info     = exceptionStack[-1]
     exc_code = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record, 4)))[0]
@@ -756,20 +772,18 @@ def unwindFinalize(uc, em, pexc_record, pctx_record):
           f"target_ip=0x{info.unwind_target_ip:016X}  "
           f"return_value=0x{info.unwind_return_value:016X}")
 
-    unwind_ctx = info.unwind_context
-    orig_ctx   = readContext(uc, pctx_record, em.arch)
-    print(f"[SEH64]   orig_ctx   RIP=0x{orig_ctx.Rip:016X}  RSP=0x{orig_ctx.Rsp:016X}")
-    print(f"[SEH64]   unwind_ctx RIP=0x{unwind_ctx.Rip:016X}  RSP=0x{unwind_ctx.Rsp:016X}")
+    final_ctx = readContext(uc, pctx_record, em.arch)
+    print(f"[SEH64]   base ctx (pre-target-frame) RIP=0x{final_ctx.Rip:016X}  RSP=0x{final_ctx.Rsp:016X}")
 
     if exc_code != STATUS_UNWIND_CONSOLIDATE:
-        unwind_ctx.Rip = info.unwind_target_ip
-    unwind_ctx.Rax = info.unwind_return_value
-    unwind_ctx.Rsp = orig_ctx.Rsp
+        final_ctx.Rip = info.unwind_target_ip
+    final_ctx.Rax = info.unwind_return_value
 
-    restoreContext(uc, unwind_ctx, em.arch)
+    restoreContext(uc, final_ctx, em.arch)
     print(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
           f"RSP=0x{uc.reg_read(UC_X86_REG_RSP):016X}")
-    info.finalized = True
+    exceptionStack.pop()
+    # info.finalized = True
 
 
 def rtlLookupFunctionEntryInternal(uc, em, rip:int):
@@ -795,12 +809,29 @@ def runHandler64(uc, em, pexc_record:int, establisherFrame:int, pctx_record:int,
     uc.reg_write(UC_X86_REG_R9,  pdc)
     uc.reg_write(UC_X86_REG_RIP, handler)
 
+REG64_FIELD = ["Rax","Rcx","Rdx","Rbx","Rsp","Rbp","Rsi","Rdi",
+               "R8","R9","R10","R11","R12","R13","R14","R15"]
+
+def getEstablisherFrame(ctx, uwInfo, codeOffset):
+    if uwInfo.FrameRegister == 0:
+        return ctx.Rsp
+    if (codeOffset >= uwInfo.SizeOfProlog) or (uwInfo.Flags & UNW_FLAG_CHAININFO):
+        return getattr(ctx, REG64_FIELD[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
+    for i in range(uwInfo.CountOfCodes):
+        code = uwInfo.UnwindCode[i]
+        if code.CodeOffset > codeOffset:
+            continue
+        if code.UnwindOp == UWOP_SET_FPREG:
+            return getattr(ctx, REG64_FIELD[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
+    return ctx.Rsp
+
 def virtualUnwindInternal(uc, em, handler_type:int, imageBase:int, rip:int, function:RUNTIME_FUNCTION, ctx:CONTEXT.CONTEXT64, dc:DISPATCHER_CONTEXT, ctx_ptrs:int):
     unwindInfoAddr = imageBase + function.UnwindData
     uwInfo = readUnwindInfo(uc, unwindInfoAddr)
     controlRVA = rip - imageBase
     codeOffset = controlRVA - function.BeginAddress
     inProlog = codeOffset < uwInfo.SizeOfProlog
+    establisherFrame = getEstablisherFrame(ctx, uwInfo, codeOffset)
     i = 0
     if not inProlog:
         while i < uwInfo.CountOfCodes and uwInfo.UnwindCode[i].CodeOffset > codeOffset:
@@ -813,7 +844,6 @@ def virtualUnwindInternal(uc, em, handler_type:int, imageBase:int, rip:int, func
         unwindInfoAddr = imageBase + function.UnwindData
         uwInfo = readUnwindInfo(uc, unwindInfoAddr)
         i = 0
-    establisherFrame = ctx.Rsp          # capture BEFORE popping return address
     ctx.Rip = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp, 8)))[0]
     ctx.Rsp += 8
     handler, handler_data_ptr = getHandler(uc, uwInfo, unwindInfoAddr)
@@ -1965,102 +1995,6 @@ def eh4EmitContinue(uc):
     uc.reg_write(UC_X86_REG_EIP, SEH_RETURN_ADDR)
 
 
-# ════════════════════════════════════════════════════════════════════════════
-# interrupt hook
-# ════════════════════════════════════════════════════════════════════════════
-
-def hook_interrupt(uc, intnum, user_data):
-    """UC_HOOK_INTR callback — handles hardware faults and software interrupts."""
-    em  = user_data
-    is64 = (em.arch == 64)
-    eip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
-    print(f"[SEH] hook_interrupt: intnum=0x{intnum:x}  "
-          f"{'RIP' if is64 else 'EIP'}=0x{eip:x}")
-
-    if intnum == 0:       # #DE divide by zero
-        dispatchVEH(uc, em, except_code=STATUS_INTEGER_DIVIDE_BY_ZERO,
-                    except_address=eip)
-
-    elif intnum == 1:     # #DB single step / debug
-        eflags = uc.reg_read(UC_X86_REG_EFLAGS)
-        eflags &= ~0x100
-        uc.reg_write(UC_X86_REG_EFLAGS, eflags)
-        handled = dispatchVEH(uc, em, except_code=STATUS_SINGLE_STEP,
-                    except_address=eip)
-        if not handled:
-            eflags |= 0x100
-            uc.reg_write(UC_X86_REG_EFLAGS)
-
-    elif intnum == 3:     # #BP breakpoint (INT3 / 0xCC)
-        dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
-                    except_address=eip - 1,
-                    resume_eip=eip - 1)
-
-    elif intnum == 4:     # #OF overflow (INTO)
-        dispatchVEH(uc, em, except_code=STATUS_INTEGER_OVERFLOW,
-                    except_address=eip)
-
-    elif intnum == 5:     # #BR bound range exceeded (BOUND)
-        dispatchVEH(uc, em, except_code=STATUS_ARRAY_BOUNDS_EXCEEDED,
-                    except_address=eip)
-
-    elif intnum == 6:     # #UD invalid opcode (UD2 etc.)
-        dispatchVEH(uc, em, except_code=STATUS_ILLEGAL_INSTRUCTION,
-                    except_address=eip)
-    elif intnum == 8:   # #DF double fault
-        is64 = (em.arch == 64)
-        rip  = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
-        rsp  = uc.reg_read(UC_X86_REG_RSP if is64 else UC_X86_REG_ESP)
-        print(f"[#DF] double fault at RIP=0x{rip:016X}  RSP=0x{rsp:016X}  "
-              f"exstack depth={len(exceptionStack)}")
-        if exceptionStack:
-            info = exceptionStack[-1]
-            print(f"[#DF]   top entry: except_code=0x{info.except_code:08X}  "
-                  f"p_record=0x{info.p_record:08X}  p_context=0x{info.p_context:08X}")
-        dispatchVEH(uc, em, except_code=STATUS_ACCESS_VIOLATION, except_address=rip)
-
-    elif intnum == 13:    # #GP general protection — privileged instruction
-        dispatchVEH(uc, em, except_code=STATUS_PRIVILEGED_INSTRUCTION,
-                    except_address=eip)
-
-    elif intnum == 14:    # #PF page fault — see UC_HOOK_MEM_INVALID for full AV info
-        dispatchVEH(uc, em, except_code=STATUS_ACCESS_VIOLATION,
-                    except_address=eip,
-                    exception_information=[0, 0])
-
-    elif intnum == 16:    # #MF x87 FPU fault
-        dispatchVEH(uc, em, except_code=STATUS_FLOAT_INVALID_OPERATION,
-                    except_address=eip)
-
-    elif intnum == 17:    # #AC alignment check
-        dispatchVEH(uc, em, except_code=STATUS_DATATYPE_MISALIGNMENT,
-                    except_address=eip)
-
-    elif intnum == 19:    # #XM/#XF SSE fault
-        dispatchVEH(uc, em, except_code=STATUS_FLOAT_INVALID_OPERATION,
-                    except_address=eip)
-
-    elif intnum == 0x2c:  # RaiseException fast path (some Windows versions)
-        dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
-                    except_address=eip)
-
-    elif intnum == 0x2d:  # INT 2D debug breakpoint
-        eax = uc.reg_read(UC_X86_REG_EAX)
-        exc_addr = eip
-        resume   = eip + 1
-        if eax in (1, 3, 4, 5):
-            exc_addr += 1
-        dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
-                    except_address=exc_addr, resume_eip=resume)
-
-    elif intnum == 0x29:  # __fastfail
-        ecx = uc.reg_read(UC_X86_REG_ECX)
-        print(f"[FASTFAIL] code=0x{ecx:x} at {'RIP' if is64 else 'EIP'}=0x{eip:x} — terminating")
-        uc.emu_stop()
-
-    else:
-        print(f"[SEH] unhandled interrupt: 0x{intnum:x}")
-
 
 # ════════════════════════════════════════════════════════════════════════════
 # misc helpers
@@ -2281,3 +2215,101 @@ def validateSEHChain(uc, em):
                                f"not grow toward stack top")
         frame = reg.Next
     return False, f"chain walk exceeded {max_hops} hops"
+
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# hooks
+# ════════════════════════════════════════════════════════════════════════════
+
+def hook_interrupt(uc, intnum, user_data):
+    """UC_HOOK_INTR callback — handles hardware faults and software interrupts."""
+    em  = user_data
+    is64 = (em.arch == 64)
+    eip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
+    print(f"[SEH] hook_interrupt: intnum=0x{intnum:x}  "
+          f"{'RIP' if is64 else 'EIP'}=0x{eip:x}")
+
+    if intnum == 0:       # DE divide by zero
+        # dispatchVEH(uc, em, except_code=STATUS_INTEGER_DIVIDE_BY_ZERO,
+        #             except_address=eip)
+        raise WindowsException(STATUS_INTEGER_DIVIDE_BY_ZERO)
+    elif intnum == 1:     # DB single step / debug
+        eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+        eflags &= ~0x100
+        uc.reg_write(UC_X86_REG_EFLAGS, eflags)
+        handled = dispatchVEH(uc, em, except_code=STATUS_SINGLE_STEP,
+                    except_address=eip)
+        if not handled:
+            eflags |= 0x100
+            uc.reg_write(UC_X86_REG_EFLAGS)
+
+    elif intnum == 3:     # BP breakpoint (INT3 / 0xCC)
+        dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
+                    except_address=eip - 1,
+                    resume_eip=eip - 1)
+
+    elif intnum == 4:     # #OF overflow (INTO)
+        dispatchVEH(uc, em, except_code=STATUS_INTEGER_OVERFLOW,
+                    except_address=eip)
+
+    elif intnum == 5:     # #BR bound range exceeded (BOUND)
+        dispatchVEH(uc, em, except_code=STATUS_ARRAY_BOUNDS_EXCEEDED,
+                    except_address=eip)
+
+    elif intnum == 6:     # #UD invalid opcode (UD2 etc.)
+        dispatchVEH(uc, em, except_code=STATUS_ILLEGAL_INSTRUCTION,
+                    except_address=eip)
+    elif intnum == 8:   # #DF double fault
+        print(f"[#DF] double fault at RIP=0x{rip:016X}  RSP=0x{rsp:016X}  "
+              f"exstack depth={len(exceptionStack)}. Aborting . . .")
+        uc.emu_stop()
+    elif intnum == 13:    # #GP general protection — privileged instruction
+        dispatchVEH(uc, em, except_code=STATUS_PRIVILEGED_INSTRUCTION,
+                    except_address=eip)
+
+    elif intnum == 14:    # #PF page fault — see UC_HOOK_MEM_INVALID for full AV info
+        dispatchVEH(uc, em, except_code=STATUS_ACCESS_VIOLATION,
+                    except_address=eip,
+                    exception_information=[0, 0])
+
+    elif intnum == 16:    # #MF x87 FPU fault
+        dispatchVEH(uc, em, except_code=STATUS_FLOAT_INVALID_OPERATION,
+                    except_address=eip)
+
+    elif intnum == 17:    # #AC alignment check
+        dispatchVEH(uc, em, except_code=STATUS_DATATYPE_MISALIGNMENT,
+                    except_address=eip)
+
+    elif intnum == 19:    # #XM/#XF SSE fault
+        dispatchVEH(uc, em, except_code=STATUS_FLOAT_INVALID_OPERATION,
+                    except_address=eip)
+
+    elif intnum == 0x2c:  # RaiseException fast path (some Windows versions)
+        dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
+                    except_address=eip)
+
+    elif intnum == 0x2d:  # INT 2D debug breakpoint
+        eax = uc.reg_read(UC_X86_REG_EAX)
+        exc_addr = eip
+        resume   = eip + 1
+        if eax in (1, 3, 4, 5):
+            exc_addr += 1
+        dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
+                    except_address=exc_addr, resume_eip=resume)
+    elif intnum == 0x29:  # __fastfail
+        ecx = uc.reg_read(UC_X86_REG_ECX)
+        print(f"[FASTFAIL] code=0x{ecx:x} at {'RIP' if is64 else 'EIP'}=0x{eip:x} — terminating")
+        uc.emu_stop()
+
+    else:
+        print(f"[SEH] unhandled interrupt: 0x{intnum:x}")
+
+def hook_invalid_mem(uc, access, address, size, value, user_data):
+    em = user_data
+    em.last_mem_fault = {
+        'access': access,
+        'address': address,
+        'size': size,
+    }
+    return False
