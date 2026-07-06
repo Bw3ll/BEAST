@@ -176,8 +176,6 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
                 parent_record: int = 0):
     handlers = em.vehHandlers
     is64 = (em.arch == 64)
-    idtdump = uc.mem_read(0x3000, 64)
-    print("IDT DUMP: ", idtdump)
     print(f"[VEH] dispatchVEH called")
     print(f"[VEH]   except_code    = 0x{except_code:08X}")
     print(f"[VEH]   except_flags   = 0x{except_flags:08X}")
@@ -828,18 +826,12 @@ def getEstablisherFrame(ctx, uwInfo, codeOffset):
 def virtualUnwindInternal(uc, em, handler_type:int, imageBase:int, rip:int, function:RUNTIME_FUNCTION, ctx:CONTEXT.CONTEXT64, dc:DISPATCHER_CONTEXT, ctx_ptrs:int):
     unwindInfoAddr = imageBase + function.UnwindData
     uwInfo = readUnwindInfo(uc, unwindInfoAddr)
-    print(f"Printing unwind info . . . Flags: {uwInfo.Flags}, Prolog Size: {uwInfo.SizeOfProlog}, CountOfCodes: {uwInfo.CountOfCodes}")
     controlRVA = rip - imageBase
     codeOffset = controlRVA - function.BeginAddress
-    print("Code Offset: ", codeOffset)
     inProlog = codeOffset < uwInfo.SizeOfProlog
-    print("In Prolog: ", inProlog)
     establisherFrame = getEstablisherFrame(ctx, uwInfo, codeOffset)
     i = 0
-    if i < uwInfo.CountOfCodes:
-        print(f"Unwind Code [{i}] . . . Offset: {uwInfo.UnwindCode[i].CodeOffset}, Op: {uwInfo.UnwindCode[i].UnwindOp}, Info: {uwInfo.UnwindCode[i].OpInfo}")
     while i < uwInfo.CountOfCodes and uwInfo.UnwindCode[i].CodeOffset > codeOffset:
-        print(f"Unwind Code [{i}] . . . Offset: {uwInfo.UnwindCode[i].CodeOffset}, Op: {uwInfo.UnwindCode[i].UnwindOp}, Info: {uwInfo.UnwindCode[i].OpInfo}")
         i += UWOPSlots(uwInfo.UnwindCode[i])
     while True:
         i = runUWOPS(i, uwInfo, uc, ctx, ctx_ptrs)
@@ -1033,11 +1025,12 @@ def continueSEH64(uc, em):
 
     elif ret_val == DISP_CONTINUE_SEARCH:
         if info.pending_handler_type == UNW_FLAG_UHANDLER and info.pending_is_target_frame:
-            # termination handler at target frame completed — finalize
             print(f"[SEH64]   DISP_CONTINUE_SEARCH on target UHANDLER frame — finalizing")
             unwindFinalize(uc, em, pexc_record, pctx_record)
         else:
             print(f"[SEH64]   DISP_CONTINUE_SEARCH — resuming walk")
+            if info.pending_handler_type == UNW_FLAG_UHANDLER:
+                writeContext(uc, pctx_record, em.arch, info.unwind_context)
             dc = readDispatcherContext(uc, info.pdc)
             unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 

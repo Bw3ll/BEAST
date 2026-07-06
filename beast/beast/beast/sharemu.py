@@ -808,6 +808,14 @@ bReadListTuple=[]
 bWriteListTuple=[]
 
 def check_guard_pages(uc, address, size, user_data) -> bool:
+    em = user_data
+    stack_bottom = getattr(em, 'stack_bottom', None)
+    guard_size = 0x4000
+    if (stack_bottom is not None
+            and stack_bottom <= address < stack_bottom + guard_size and not getattr(em, 'stack_overflow', False)):
+        em.stack_overflow = True
+        raise exp.WindowsException(exp.STATUS_STACK_OVERFLOW)
+
     page_info = maps.perms.getInfo(address)
     if not page_info:
         return True
@@ -910,20 +918,16 @@ def hook_mem_access(uc, access, address, size, value, user_data):
                 bAddWriteTuple.add((address, size))
                 bAddWrite.add(address)
                 
-        check_guard_pages(uc, address, size, user_data)
-
-
-# CODE_ADDR = 0x12000000
-# ENTRY_ADDR = 0x1000
-# STACK_ADDR = 0x17000000
-# EXTRA_ADDR = 0x18000000
-# MOD_LOW = 0x14100000
-# MOD_HIGH = 0x14100000
+        # CODE_ADDR = 0x12000000
+        # ENTRY_ADDR = 0x1000
+        # STACK_ADDR = 0x17000000
+        # EXTRA_ADDR = 0x18000000
+        # MOD_LOW = 0x14100000
+        # MOD_HIGH = 0x14100000
 
         if address < MOD_LOW or address > MOD_HIGH  and (address < STACK_ADDR-0x5000  or address > STACK_ADDR +0x5000 ) and address != ENTRY_ADDR and address != EXTRA_ADDR:
             bWriteListTuple.append((hex(address),size))
 
-        
     else:   # READ
         # print(">>> Memory is being READ at 0x%x, data size = %u" \
                 # %(address, size))
@@ -942,6 +946,7 @@ def hook_mem_access(uc, access, address, size, value, user_data):
                 bAddReadTuple.add((address, size))
         if address < MOD_LOW or address > MOD_HIGH  and (address < STACK_ADDR-0x5000  or address > STACK_ADDR +0x5000 ) and address != ENTRY_ADDR and address != EXTRA_ADDR:
             bReadListTuple.append((hex(address),size))
+    check_guard_pages(uc, address, size, user_data)
 
 def dumpRsp(uc):
     rsp = uc.reg_read(UC_X86_REG_RSP)
@@ -1316,7 +1321,7 @@ def hook_code(uc, address, size, user_data):
         return
     if checkDivideByZero(uc, em, address, size):
         return
-    check_guard_pages(uc, address, size, user_data)
+    
     lastAddress=address
     showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
@@ -2551,7 +2556,17 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         mu.mem_write(EXTRA_ADDR, b'\xC3')
         mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 600)
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
-        em.stack_bottom   = STACK_ADDR - 0x10000   
+        em.stack_bottom   = STACK_ADDR - 0x10000 
+        PAGE_SIZE = 0x1000
+        guard_size = 0x4000
+        num_pages = guard_size // PAGE_SIZE
+        for i in range(num_pages):
+            page_addr = em.stack_bottom + i * PAGE_SIZE
+            page_info = maps.perms.getInfo(page_addr)
+            if page_info:
+                page_info["perm_bits"] |= PERM_G
+            else:
+                print(f"[STACK] WARNING: no page_info at 0x{page_addr:x} — guard page not armed")
         em.sehop_enforce  = False                  
         addImgsToEmulation(peDict, mu)
 
@@ -2606,8 +2621,8 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         mu.hook_add(UC_HOOK_MEM_READ_PROT, exp.hook_invalid_mem, user_data=em)
         mu.hook_add(UC_HOOK_MEM_WRITE_PROT, exp.hook_invalid_mem, user_data=em)
         mu.hook_add(UC_HOOK_MEM_FETCH_PROT, exp.hook_invalid_mem, user_data=em)
-        mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
-        mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
+        mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access, user_data=em)
+        mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access, user_data=em)
         #mu.hook_add(UC_HOOK_MEM_FETCH, check_guard_pages) # TODO: Consider only adding guard page hooks to guarded pages for performance
         mu.hook_add(UC_HOOK_CODE, hook_code)
         mu.hook_add(UC_HOOK_CODE, hook_trace_range, begin=0x140014E1, end=0x14001500) # remove later
@@ -2651,6 +2666,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     # --- Emulation loop with SEH dispatch ---
     print(hex(ourEntryPoint))
     currentStart = ourEntryPoint
+    em.stack_overflow = False
     while True:
         try:
             # Resume from SEH handler if one fired on the previous iteration
@@ -2772,12 +2788,12 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                     is_write   = e.errno in (UC_ERR_WRITE_UNMAPPED, UC_ERR_WRITE_PROT)
                     fault_addr = 0
                     print(f"[MEM] WARNING: no stashed fault info, address unknown")
-
+                
                 handled = exp.dispatchVEH(mu, em,
-                                          except_code=0xC0000005,
-                                          except_address=instr,
-                                          exception_information=[1 if is_write else 0, fault_addr],
-                                          resume_eip=instr)
+                                      except_code=0xC0000005,
+                                      except_address=instr,
+                                      exception_information=[1 if is_write else 0, fault_addr],
+                                      resume_eip=instr)
                 if handled:
                     currentStart = mu.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
                     print(f"[SEH] restarting from 0x{currentStart:x}")
