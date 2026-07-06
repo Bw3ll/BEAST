@@ -14278,7 +14278,7 @@ class CustomWinAPIs():
             elif retVal == WAIT_FAILED:
                 retValStr = 'WAIT_FAILED'
             else:
-                retValStr = f'0x{rc:08X}'
+                retValStr = f'0x{retVal:08X}'
 
             regWriteEax(uc,em,retVal)
             logged_calls = ("WaitForSingleObjectEx", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
@@ -14304,11 +14304,81 @@ class CustomWinAPIs():
             elif retVal == WAIT_FAILED:
                 retValStr = 'WAIT_FAILED'
             else:
-                retValStr = f'0x{rc:08X}'
+                retValStr = f'0x{retVal:08X}'
 
             regWriteEax(uc, em, retVal)
 
             logged_calls = ("WaitForSingleObject", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e,traceback.format_exc())
+
+    def NtWaitForSingleObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForSingleObject)
+        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+
+    def WaitOnAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['volatile VOID', 'PVOID', 'SIZE_T', 'DWORD']
+            pNames = ['*Address', 'CompareAddress', 'AddressSize', 'dwMilliseconds']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            Address        = pVals[0]
+            CompareAddress = pVals[1]
+            AddressSize    = pVals[2]
+            dwMilliseconds = pVals[3]
+
+            if dwMilliseconds == 0xFFFF_FFFF: # Infinite
+                timeout = None
+            else:
+                timeout = dwMilliseconds * -10000
+
+            ntstatus = rtlWaitOnAddress(uc, em, Address, CompareAddress, AddressSize, timeout)
+
+            status_to_error = {
+                0xC000000D: 87,   # STATUS_INVALID_PARAMETER -> ERROR_INVALID_PARAMETER
+                0x00000102: 1460, # STATUS_TIMEOUT -> ERROR_TIMEOUT
+                0xC0000001: 31,   # STATUS_UNSUCCESSFUL -> ERROR_GEN_FAILURE
+            }
+
+            if ntstatus in status_to_error:
+                emuSimVals.setLastErrorCode( status_to_error[ntstatus] )
+
+            retVal = 1 if ntstatus == 0x0 else 0
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            retValStr = "FALSE" if retVal == 0 else "TRUE"
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("WaitOnAddress", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e,traceback.format_exc())
+
+    def RtlWaitOnAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['volatile VOID', 'PVOID', 'SIZE_T', 'PLARGE_INTEGER']
+            pNames = ['*Address', 'CompareAddress', 'AddressSize', 'Timeout']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            Address        = pVals[0]
+            CompareAddress = pVals[1]
+            AddressSize    = pVals[2]
+            pTimeout       = pVals[3]
+
+            timeout = None if pTimeout == 0 else c_int64.from_buffer_copy(uc.mem_read(pTimeout, C.sizeof(c_uint64))).value
+
+            retVal = rtlWaitOnAddress(uc, em, Address, CompareAddress, AddressSize, timeout)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("RtlWaitOnAddress", hex(callAddr), (retValStr), 'NTSTATUS', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print (e,traceback.format_exc())
@@ -16934,32 +17004,153 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def WaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD']
-        pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD']
+            pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            nCount         = pVals[0]
+            lpHandles      = pVals[1]
+            bWaitAll       = pVals[2]
+            dwMilliseconds = pVals[3]
 
-        retVal = 0x1
-        retValStr= 'SUCCESS'
-        regWriteEax(uc,em,retVal)     
+            HANDLE_TYPE = PVOID_64BIT if em.arch == 64 else PVOID_32BIT
 
-        logged_calls= ("WaitForMultipleObjects", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            ARRAY_TYPE = (HANDLE_TYPE * nCount)
+
+            hHandles: list[int] = list(ARRAY_TYPE.from_buffer_copy(uc.mem_read(lpHandles, C.sizeof(ARRAY_TYPE))))
+
+            retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, bWaitAll != 0, 0)
+
+            pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            retValStr= hex(retVal)
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("WaitForMultipleObjects", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("WaitForMultipleObjects", e, traceback.format_exc())
+            breakpoint()
 
     def WaitForMultipleObjectsEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD', 'BOOL']
-        pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds', 'bAlertable']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD', 'BOOL']
+            pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds', 'bAlertable']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            nCount         = pVals[0]
+            lpHandles      = pVals[1]
+            bWaitAll       = pVals[2]
+            dwMilliseconds = pVals[3]
+            bAlertable     = pVals[4]
 
-        retVal = 0x1
-        retValStr= 'SUCCESS'
-        regWriteEax(uc,em,retVal)     
+            HANDLE_TYPE = PVOID_64BIT if em.arch == 64 else PVOID_32BIT
 
-        logged_calls= ("WaitForMultipleObjectsEx", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            ARRAY_TYPE = (HANDLE_TYPE * nCount)
+
+            hHandles: list[int] = list(ARRAY_TYPE.from_buffer_copy(uc.mem_read(lpHandles, C.sizeof(ARRAY_TYPE))))
+
+            retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, bWaitAll != 0, bAlertable != 0)
+
+            pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            retValStr= hex(retVal)
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("WaitForMultipleObjectsEx", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("WaitForMultipleObjectsEx", e, traceback.format_exc())
+            breakpoint()
+
+    def MsgWaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD', 'DWORD']
+            pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds', 'dwWakeMask']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            nCount         = pVals[0]
+            lpHandles      = pVals[1]
+            bWaitAll       = pVals[2]
+            dwMilliseconds = pVals[3]
+            dwWakeMask     = pVals[4]
+
+            HANDLE_TYPE = PVOID_64BIT if em.arch == 64 else PVOID_32BIT
+
+            ARRAY_TYPE = (HANDLE_TYPE * nCount)
+
+            hHandles: list[int] = list(ARRAY_TYPE.from_buffer_copy(uc.mem_read(lpHandles, C.sizeof(ARRAY_TYPE))))
+
+            retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, bWaitAll != 0, 0)
+
+            pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            retValStr= hex(retVal)
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("MsgWaitForMultipleObjects", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("MsgWaitForMultipleObjects", e, traceback.format_exc())
+            breakpoint()
+
+    def MsgWaitForMultipleObjectsEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        from .emu_helpers.reverseLookUps import Bitfield
+        try:
+            pTypes= ['DWORD', 'HANDLE', 'DWORD', 'DWORD', 'DWORD']
+            pNames= ['nCount', '*lpHandles', 'dwMilliseconds', 'dwWakeMask', 'dwFlags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            nCount         = pVals[0]
+            lpHandles      = pVals[1]
+            dwMilliseconds = pVals[2]
+            dwWakeMask     = pVals[3]
+            dwFlags        = pVals[4]
+
+            class Flags(Bitfield):
+                MWMO_WAITALL        = 0x1
+                MWMO_ALERTABLE      = 0x2
+                MWMO_INPUTAVAILABLE = 0x4
+
+            wait_all: bool = (dwFlags & Flags.MWMO_WAITALL) != 0
+            alertable: bool = (dwFlags & Flags.MWMO_ALERTABLE) != 0
+
+            HANDLE_TYPE = PVOID_64BIT if em.arch == 64 else PVOID_32BIT
+
+            ARRAY_TYPE = (HANDLE_TYPE * nCount)
+
+            hHandles: list[int] = list(ARRAY_TYPE.from_buffer_copy(uc.mem_read(lpHandles, C.sizeof(ARRAY_TYPE))))
+
+            retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, wait_all, alertable)
+
+            pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
+            pVals[4] = getLookUpVal(dwFlags, Flags)
+
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1,4])
+
+            retValStr= hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls= ("MsgWaitForMultipleObjectsEx", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("MsgWaitForMultipleObjectsEx", e, traceback.format_exc())
+            breakpoint()
+
+    def NtWaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForMultipleObjects)
+        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+
+    def NtWaitForMultipleObjects32(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForMultipleObjects32)
+        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
     def SetThreadToken(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['PHANDLE', 'HANDLE'] 
@@ -17814,9 +18005,9 @@ class CustomWinAPIs():
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
 
         if pVals[3] != '[NULL]':
-            handle = Handle(HandleType.Event,name=pVals[3])
+            handle = Handle(HandleType.Event,name=f"EVENT<{pVals[3]}>")
         else:
-            handle = Handle(HandleType.Event)
+            handle = Handle(HandleType.Event,name=f"EVENT<>")
 
         retVal = handle.value
         retValStr=hex(retVal)
@@ -17839,9 +18030,9 @@ class CustomWinAPIs():
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
 
         if pVals[3] != '[NULL]':
-            handle = Handle(HandleType.Event,name=pVals[3])
+            handle = Handle(HandleType.Event,name=f"EVENT<{pVals[3]}>")
         else:
-            handle = Handle(HandleType.Event)
+            handle = Handle(HandleType.Event,name=f"EVENT<>")
 
         retVal = handle.value
         retValStr=hex(retVal)
@@ -19968,6 +20159,170 @@ class CustomWinSysCalls():
                 arg = uc.mem_read(esp + (4 * loc), 4)
                 arg = unpack('<I', arg)[0]
         return arg
+
+    def NtWaitForSingleObject(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'BOOLEAN', 'PLARGE_INTEGER']
+            pNames = ['Handle', 'Alertable', 'Timeout']
+            pVals  = self.makeArgVals(uc, em, esp, len(pTypes))
+
+            hValue    = pVals[0]
+            Alertable = pVals[1]
+            pTimeout  = pVals[2]
+
+            # TODO: HANDLE ABSOLUTE TIMEOUTS
+
+            if pTimeout == 0:
+                timeout = 0xFFFF_FFFF # Infinite Wait
+            else:
+                timeout = c_int64.from_buffer_copy(uc.mem_read(pTimeout, C.sizeof(c_uint64))).value
+                timeout //= -10000 # Convert into miliseconds
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            status = waitForSingleObjectCore(hValue, timeout, Alertable)
+
+            if status == WAIT_OBJECT_0:
+                retVal = 0x0 # STATUS_SUCCESS
+            elif status == WAIT_TIMEOUT:
+                retVal = 0x102 # STATUS_TIMEOUT
+            elif status == WAIT_FAILED:
+                retVal = 0xC0000008 # STATUS_INVALID_HANDLE
+            else:
+                retVal = 0xC0000001 # STATUS_UNSUCESSFUL
+
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+
+            logged_calls = ["NtWaitForSingleObject", hex(callAddr), (retValStr), 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            print (e,traceback.format_exc())
+            breakpoint()
+
+    def NtWaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        from .emu_helpers.reverseLookUps import ReverseLookUpEnum
+        try:
+            pTypes= ['ULONG', 'HANDLE', 'WAIT_TYPE', 'BOOLEAN', 'PLARGE_INTEGER']
+            pNames= ['Count', 'Handles[]', 'WaitType', 'Alertable', 'Timeout']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+
+            nCount     = pVals[0]
+            Handles    = pVals[1]
+            WaitType   = pVals[2]
+            bAlertable = pVals[3]
+            pTimeout   = pVals[4]
+
+            class WAIT_TYPE(ReverseLookUpEnum):
+                WaitAll = 0
+                WaitAny = 1
+                WaitNotification = 2
+                WaitDequeue = 3
+                WaitDpc = 4
+
+            # TODO: HANDLE ABSOLUTE TIMEOUTS
+
+            if pTimeout == 0:
+                timeout = 0xFFFF_FFFF # Infinite Wait
+            else:
+                timeout = c_int64.from_buffer_copy(uc.mem_read(pTimeout, C.sizeof(c_uint64))).value
+                timeout //= -10000 # Convert into miliseconds
+
+            wait_all: bool = (WaitType == WAIT_TYPE.WaitAll)
+            alertable: bool = bAlertable != 0
+
+            HANDLE_TYPE = PVOID_64BIT if em.arch == 64 else PVOID_32BIT
+
+            ARRAY_TYPE = (HANDLE_TYPE * nCount)
+
+            hHandles: list[int] = list(ARRAY_TYPE.from_buffer_copy(uc.mem_read(Handles, C.sizeof(ARRAY_TYPE))))
+
+            status = waitForMultipleObjectsCore(hHandles, timeout, wait_all, alertable)
+
+            if status == WAIT_OBJECT_0:
+                retVal = 0x0 # STATUS_SUCCESS
+            elif status == WAIT_TIMEOUT:
+                retVal = 0x102 # STATUS_TIMEOUT
+            elif status == WAIT_FAILED:
+                retVal = 0xC0000008 # STATUS_INVALID_HANDLE
+            else:
+                retVal = 0xC0000001 # STATUS_UNSUCESSFUL
+
+            pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
+            pVals[2] = getLookUpVal(WaitType, WAIT_TYPE)
+
+            pTypes,pVals= findStringsParms(uc, pTypes, pVals, skip=[1,2])
+
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls= ["NtWaitForMultipleObjects", hex(callAddr), (retValStr), 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            print ("NtWaitForMultipleObjects", e, traceback.format_exc())
+            breakpoint()
+
+    def NtWaitForMultipleObjects32(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        from .emu_helpers.reverseLookUps import ReverseLookUpEnum
+        try:
+            pTypes= ['ULONG', 'LONG', 'WAIT_TYPE', 'BOOLEAN', 'PLARGE_INTEGER']
+            pNames= ['Count', 'Handles[]', 'WaitType', 'Alertable', 'Timeout']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+
+            nCount     = pVals[0]
+            Handles    = pVals[1]
+            WaitType   = pVals[2]
+            bAlertable = pVals[3]
+            pTimeout   = pVals[4]
+
+            class WAIT_TYPE(ReverseLookUpEnum):
+                WaitAll = 0
+                WaitAny = 1
+                WaitNotification = 2
+                WaitDequeue = 3
+                WaitDpc = 4
+
+            # TODO: HANDLE ABSOLUTE TIMEOUTS
+
+            if pTimeout == 0:
+                timeout = 0xFFFF_FFFF # Infinite Wait
+            else:
+                timeout = c_int64.from_buffer_copy(uc.mem_read(pTimeout, C.sizeof(c_uint64))).value
+                timeout //= -10000 # Convert into miliseconds
+
+            wait_all: bool = (WaitType == WAIT_TYPE.WaitAll)
+            alertable: bool = bAlertable != 0
+
+            HANDLE_TYPE = ULONG
+
+            ARRAY_TYPE = (HANDLE_TYPE * nCount)
+
+            hHandles: list[int] = list(ARRAY_TYPE.from_buffer_copy(uc.mem_read(Handles, C.sizeof(ARRAY_TYPE))))
+
+            status = waitForMultipleObjectsCore(hHandles, timeout, wait_all, alertable)
+
+            if status == WAIT_OBJECT_0:
+                retVal = 0x0 # STATUS_SUCCESS
+            elif status == WAIT_TIMEOUT:
+                retVal = 0x102 # STATUS_TIMEOUT
+            elif status == WAIT_FAILED:
+                retVal = 0xC0000008 # STATUS_INVALID_HANDLE
+            else:
+                retVal = 0xC0000001 # STATUS_UNSUCESSFUL
+
+            pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
+            pVals[2] = getLookUpVal(WaitType, WAIT_TYPE)
+
+            pTypes,pVals= findStringsParms(uc, pTypes, pVals, skip=[1,2])
+
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls= ["NtWaitForMultipleObjects32", hex(callAddr), (retValStr), 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            print ("NtWaitForMultipleObjects32", e, traceback.format_exc())
+            breakpoint()
 
     def NtCreateProcess(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'HANDLE', 'BOOLEAN', 'HANDLE', 'HANDLE', 'HANDLE']
