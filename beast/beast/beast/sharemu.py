@@ -2667,6 +2667,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     print(hex(ourEntryPoint))
     currentStart = ourEntryPoint
     em.stack_overflow = False
+    em.unhandled_terminate = False
     while True:
         try:
             # Resume from SEH handler if one fired on the previous iteration
@@ -2695,6 +2696,8 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                     readable = bytes(mu.mem_read(rip, 8))
                     print(readable)
                 mu.emu_start(currentStart, CODE_ADDR + len(code))
+                if em.unhandled_terminate:
+                    break
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
                 continue
 

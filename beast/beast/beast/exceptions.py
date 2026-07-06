@@ -1073,10 +1073,12 @@ def continueUnhandledFilter64(uc, em):
             restoreContext(uc, ctx, em.arch)
     elif ret_val == 0:  # EXCEPTION_CONTINUE_SEARCH
         print(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
+        em.unhandled_terminate = True
         exceptionStack.pop()
         uc.emu_stop()
     else:               # EXCEPTION_EXECUTE_HANDLER
         print(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
+        em.unhandled_terminate = True
         exceptionStack.pop()
         uc.emu_stop()
 # ════════════════════════════════════════════════════════════════════════════
@@ -1203,10 +1205,12 @@ def continueSEH32(uc, em):
             elif ret_val == 0x0:
                 print("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 exceptionStack.pop()
+                em.unhandled_terminate = True
                 uc.emu_stop()
             else:
                 print(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 exceptionStack.pop()
+                em.unhandled_terminate = True
                 uc.emu_stop()
             return
 
@@ -1636,8 +1640,8 @@ def dispatchUnhandled(uc, em) -> bool:
         print("[SEH] no UnhandledExceptionFilter registered - stopping")
         if exceptionStack:
             exceptionStack.pop()
+        em.unhandled_terminate = True
         uc.emu_stop()
-        return False
     info = exceptionStack[-1]
     print(f"[SEH] → UnhandledExceptionFilter at 0x{em.unhandled_exception_filter:x}")
     info.in_unhandled_filter = True
