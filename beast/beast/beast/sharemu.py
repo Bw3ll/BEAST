@@ -771,8 +771,9 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 print(traceback.format_exc())
                 print("\n\tHook failed at " + str(funcAddress) + ".")
 
-    retVal=uc.reg_read(UC_X86_REG_EAX)
-    print (cya,"\treturn val in EAX:", yel, hex(retVal),res)
+    retVal=uc.reg_read(UC_X86_REG_EAX) if em.arch == 32 else uc.reg_read(UC_X86_REG_RAX)
+    returnreg = "eax" if em.arch == 32 else "rax"
+    print(cya,f"\treturn val in {returnreg}:", yel, hex(retVal),res)
     fRaw.add(funcAddress, funcName)
     if exitAPI(funcName):
         stopProcess = True
