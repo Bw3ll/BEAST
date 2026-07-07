@@ -81,6 +81,8 @@ UNW_FLAG_EHANDLER = 1
 UNW_FLAG_UHANDLER = 2
 UNW_FLAG_CHAININFO = 4
 
+global exceptOutFile
+exceptOutFile = None
 
 # ── ExceptionDispatch dataclass ───────────────────────────────────────────────
 @dataclass
@@ -157,6 +159,8 @@ class ExceptionDispatch:
 
 
 exceptionStack = []
+global trace_on
+trace_on = False
 
 class WindowsException(UcError):
     def __init__(self, code, address=0, info=None):
@@ -164,6 +168,15 @@ class WindowsException(UcError):
         self.fault_address = address
         self.exception_information = info
 
+def log(msg):
+    global exceptOutFile
+    global trace_on
+    try:
+        if trace_on:
+            print(msg) 
+        exceptOutFile.write(msg + "\n")
+    except Exception:
+        pass
 
 # ════════════════════════════════════════════════════════════════════════════
 # VEH  –  arch-agnostic (same handler list on x86 and x64)
@@ -176,17 +189,20 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
                 parent_record: int = 0):
     handlers = em.vehHandlers
     is64 = (em.arch == 64)
-    print(f"[VEH] dispatchVEH called")
-    print(f"[VEH]   except_code    = 0x{except_code:08X}")
-    print(f"[VEH]   except_flags   = 0x{except_flags:08X}")
-    print(f"[VEH]   except_address = 0x{except_address:016X}" if is64
+    if em.verbose_exceptions:
+        global trace_on
+        trace_on = True
+    log(f"[VEH] dispatchVEH called")
+    log(f"[VEH]   except_code    = 0x{except_code:08X}")
+    log(f"[VEH]   except_flags   = 0x{except_flags:08X}")
+    log(f"[VEH]   except_address = 0x{except_address:016X}" if is64
         else f"[VEH]   except_address = 0x{except_address:08X}")
-    print(f"[VEH]   handler count  = {len(handlers)}")
+    log(f"[VEH]   handler count  = {len(handlers)}")
 
     # arch-aware live stack pointer log
     if is64:
         live_rsp = uc.reg_read(UC_X86_REG_RSP)
-        print(f"[VEH]   RSP = 0x{live_rsp:016X}")
+        log(f"[VEH]   RSP = 0x{live_rsp:016X}")
     else:
         ebp = uc.reg_read(UC_X86_REG_EBP)
         ebp_minus_18 = (ebp - 0x18) & 0xFFFFFFFF
@@ -194,7 +210,7 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
             stored_esp = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
         except Exception:
             stored_esp = 0
-        print(f"[VEH]   ESP = 0x{stored_esp:08X}")
+        log(f"[VEH]   ESP = 0x{stored_esp:08X}")
 
     for i, hv in enumerate(handlers):
         h = HandlesDict.get(hv)
@@ -202,11 +218,11 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
             continue
         h.data["refCount"] += 1
         fn = h.data["handlerFunc"]
-        print(f"[VEH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
+        log(f"[VEH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
 
 
     # while exceptionStack and getattr(exceptionStack[-1], 'finalized', False):
-    #     print(f"[VEH]   popping finalized entry (except_code=0x{exceptionStack[-1].except_code:08X})")
+    #     log(f"[VEH]   popping finalized entry (except_code=0x{exceptionStack[-1].except_code:08X})")
     #     exceptionStack.pop()
     record_ptr = 0
     if exceptionStack:
@@ -235,9 +251,9 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
                 context.Eip = resume_eip
 
         if is64:
-            print(f"[VEH]   context snapshot: RIP=0x{context.Rip:016X}  RSP=0x{context.Rsp:016X}")
+            log(f"[VEH]   context snapshot: RIP=0x{context.Rip:016X}  RSP=0x{context.Rsp:016X}")
         else:
-            print(f"[VEH]   context snapshot: EIP=0x{context.Eip:08X}  ESP=0x{context.Esp:08X}")
+            log(f"[VEH]   context snapshot: EIP=0x{context.Eip:08X}  ESP=0x{context.Esp:08X}")
 
         # second pass esp_override (belt-and-suspenders)
         resume_esp = getattr(em, 'esp_override', None)
@@ -257,10 +273,10 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         p_context = exceptionAlloc(uc, ctx_size)
         p_ptrs    = exceptionAlloc(uc, ptr_size)
 
-        print(f"[VEH]   alloc: p_record=0x{p_record:08X}  p_context=0x{p_context:08X}  p_ptrs=0x{p_ptrs:08X}")
+        log(f"[VEH]   alloc: p_record=0x{p_record:08X}  p_context=0x{p_context:08X}  p_ptrs=0x{p_ptrs:08X}")
 
         if not all([p_record, p_context, p_ptrs]):
-            print("[VEH]   ERROR: allocation failed — aborting VEH dispatch")
+            log("[VEH]   ERROR: allocation failed — aborting VEH dispatch")
             return False
 
         writeExceptionRecord(uc, p_record, em.arch,
@@ -290,16 +306,16 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         exceptionStack.append(currentDispatch)
 
         if not handlers:
-            print("[VEH]   no VEH handlers — falling through to SEH")
+            log("[VEH]   no VEH handlers — falling through to SEH")
             return dispatchSEH(uc, em)
 
-        print(f"[VEH]   state stored — calling vehCallNext (index=0)")
+        log(f"[VEH]   state stored — calling vehCallNext (index=0)")
         vehCallNext(uc, em)
         return True
 
     except Exception as e:
-        print(f"[VEH]   dispatchVEH EXCEPTION: {e}")
-        print(traceback.format_exc())
+        log(f"[VEH]   dispatchVEH EXCEPTION: {e}")
+        log(traceback.format_exc())
         return False
 
 
@@ -309,13 +325,13 @@ def vehCallNext(uc, em):
     is64     = (em.arch == 64)
 
     if info.veh_index >= len(handlers):
-        print("[VEH]   exhausted all VEH handlers — falling through to SEH")
+        log("[VEH]   exhausted all VEH handlers — falling through to SEH")
         p_record  = info.p_record
         p_context = info.p_context
         p_ptrs    = info.p_ptrs
         saved_esp = info.saved_esp
         removeVEHHandlers(em)
-        print(f"[VEH]   SEH fallthrough: p_record=0x{p_record:08X}  "
+        log(f"[VEH]   SEH fallthrough: p_record=0x{p_record:08X}  "
               f"p_context=0x{p_context:08X}  p_ptrs=0x{p_ptrs:08X}  "
               f"sp=0x{(saved_esp or 0):016X}")
         if saved_esp is not None:
@@ -339,14 +355,14 @@ def vehCallNext(uc, em):
         uc.reg_write(UC_X86_REG_RSP, rsp)
         uc.reg_write(UC_X86_REG_RCX, info.p_ptrs)   # EXCEPTION_POINTERS* → RCX
         uc.reg_write(UC_X86_REG_RIP, handler_va)
-        print(f"[VEH]   RIP set to 0x{handler_va:016X}  RSP=0x{rsp:016X}  RCX=0x{info.p_ptrs:016X}")
+        log(f"[VEH]   RIP set to 0x{handler_va:016X}  RSP=0x{rsp:016X}  RCX=0x{info.p_ptrs:016X}")
     else:
         esp = uc.reg_read(UC_X86_REG_ESP)
         esp -= 4;  uc.mem_write(esp, info.p_ptrs.to_bytes(4, 'little'))
         esp -= 4;  uc.mem_write(esp, VEH_RETURN_ADDR.to_bytes(4, 'little'))
         uc.reg_write(UC_X86_REG_ESP, esp)
         uc.reg_write(UC_X86_REG_EIP, handler_va)
-        print(f"[VEH]   EIP set to 0x{handler_va:08X}  ESP set to 0x{esp:08X}")
+        log(f"[VEH]   EIP set to 0x{handler_va:08X}  ESP set to 0x{esp:08X}")
 
     info.run_VEH.add(hv)
 
@@ -355,7 +371,7 @@ def continueVEH(uc, em):
     is64    = (em.arch == 64)
     ret_val = uc.reg_read(UC_X86_REG_RAX if is64 else UC_X86_REG_EAX)
     info    = exceptionStack[-1]
-    print(f"[VEH] continueVEH: {'RAX' if is64 else 'EAX'}=0x{ret_val:08X}")
+    log(f"[VEH] continueVEH: {'RAX' if is64 else 'EAX'}=0x{ret_val:08X}")
 
     if ret_val == FILTER_CONTINUE_EXECUTION:
         record = readExceptionRecord(uc, info.p_record, em.arch)
@@ -375,7 +391,7 @@ def continueVEH(uc, em):
             restoreContext(uc, ctx, em.arch)
         return
 
-    print(f"[VEH]   handler returned EXCEPTION_CONTINUE_SEARCH — advancing")
+    log(f"[VEH]   handler returned EXCEPTION_CONTINUE_SEARCH — advancing")
     info.veh_index += 1
     vehCallNext(uc, em)
 
@@ -389,14 +405,14 @@ def dispatchVCH(uc, em):
     is64  = (em.arch == 64)
     handlers = em.vchHandlers
 
-    print(f"[VCH] dispatchVCH called")
-    print(f"[VCH]   except_code    = 0x{info.except_code:08X}")
-    print(f"[VCH]   except_flags   = 0x{info.except_flags:08X}")
-    print(f"[VCH]   except_address = 0x{info.except_addr:08X}")
-    print(f"[VCH]   handler count  = {len(handlers)}")
+    log(f"[VCH] dispatchVCH called")
+    log(f"[VCH]   except_code    = 0x{info.except_code:08X}")
+    log(f"[VCH]   except_flags   = 0x{info.except_flags:08X}")
+    log(f"[VCH]   except_address = 0x{info.except_addr:08X}")
+    log(f"[VCH]   handler count  = {len(handlers)}")
 
     if not handlers:
-        print("[VCH]   no VCH handlers — resuming execution directly")
+        log("[VCH]   no VCH handlers — resuming execution directly")
         return False
 
     for i, hv in enumerate(handlers):
@@ -405,16 +421,16 @@ def dispatchVCH(uc, em):
             continue
         h.data["refCount"] += 1
         fn = h.data["handlerFunc"]
-        print(f"[VCH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
+        log(f"[VCH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
 
     try:
-        print(f"[VCH]: p_record=0x{info.p_record:08X}  p_context=0x{info.p_context:08X}  "
+        log(f"[VCH]: p_record=0x{info.p_record:08X}  p_context=0x{info.p_context:08X}  "
               f"p_ptrs=0x{info.p_ptrs:08X}")
         vchCallNext(uc, em)
         return True
     except Exception as e:
-        print(f"[VCH]   dispatchVCH EXCEPTION: {e}")
-        print(traceback.format_exc())
+        log(f"[VCH]   dispatchVCH EXCEPTION: {e}")
+        log(traceback.format_exc())
         return False
 
 
@@ -423,15 +439,15 @@ def vchCallNext(uc, em):
     info     = exceptionStack[-1]
     is64     = (em.arch == 64)
 
-    print(f"[VCH] vchCallNext: index={info.vch_index}  total={len(handlers)}")
+    log(f"[VCH] vchCallNext: index={info.vch_index}  total={len(handlers)}")
 
     if info.vch_index >= len(handlers):
-        print(f"[VCH]   exhausted all VCH handlers — resuming execution")
+        log(f"[VCH]   exhausted all VCH handlers — resuming execution")
         removeVCHHandlers(em)
         ctx = readContext(uc, info.p_context, em.arch)
         restoreContext(uc, ctx, em.arch)
         exceptionStack.pop()
-        print(f"[VCH]   context restored — resuming execution")
+        log(f"[VCH]   context restored — resuming execution")
         return
 
     hv = handlers[info.vch_index]
@@ -450,14 +466,14 @@ def vchCallNext(uc, em):
         uc.reg_write(UC_X86_REG_RSP, rsp)
         uc.reg_write(UC_X86_REG_RCX, info.p_ptrs)
         uc.reg_write(UC_X86_REG_RIP, handler_va)
-        print(f"[VCH]   RIP=0x{handler_va:016X}  RSP=0x{rsp:016X}  RCX=0x{info.p_ptrs:016X}")
+        log(f"[VCH]   RIP=0x{handler_va:016X}  RSP=0x{rsp:016X}  RCX=0x{info.p_ptrs:016X}")
     else:
         esp = uc.reg_read(UC_X86_REG_ESP)
         esp -= 4;  uc.mem_write(esp, info.p_ptrs.to_bytes(4, 'little'))
         esp -= 4;  uc.mem_write(esp, VCH_RETURN_ADDR.to_bytes(4, 'little'))
         uc.reg_write(UC_X86_REG_ESP, esp)
         uc.reg_write(UC_X86_REG_EIP, handler_va)
-        print(f"[VCH]   EIP=0x{handler_va:08X}  ESP=0x{esp:08X}")
+        log(f"[VCH]   EIP=0x{handler_va:08X}  ESP=0x{esp:08X}")
 
 
 def continueVCH(uc, em):
@@ -579,21 +595,21 @@ SCOPE_ENTRY_SIZE    = 16
 # x64 handling 
 # ════════════════════════════════════════════════════════════════════════════
 def rtlUnwindChain64(uc, em, target_frame:int, p_exc_record:int, return_value:int, target_ip:int=0):
-    print(f"[UNWIND64] rtlUnwindChain64: target_frame=0x{target_frame:016X}  "
+    log(f"[UNWIND64] rtlUnwindChain64: target_frame=0x{target_frame:016X}  "
           f"target_ip=0x{target_ip:016X}  return_value=0x{return_value:016X}")
     if not exceptionStack:
-        print(f"[UNWIND64] WARNING: exceptionStack empty, pushing synthetic entry")
+        log(f"[UNWIND64] WARNING: exceptionStack empty, pushing synthetic entry")
         exceptionStack.append(ExceptionDispatch(
             p_record  = p_exc_record,
             saved_esp = uc.reg_read(UC_X86_REG_RSP),
         ))
     info = exceptionStack[-1]
-    print(f"[UNWIND64] info.p_context=0x{info.p_context:016X}  "
+    log(f"[UNWIND64] info.p_context=0x{info.p_context:016X}  "
           f"info.p_record=0x{info.p_record:016X}")
     
     pctx_record = info.p_context
     if pctx_record == 0:
-        print(f"[UNWIND64] ERROR: p_context is 0 — cannot unwind")
+        log(f"[UNWIND64] ERROR: p_context is 0 — cannot unwind")
         return
     with ptr(uc, p_exc_record, EXCEPTION_RECORD.EXCEPTION_RECORD64) as ExceptionRecord:
         if ExceptionRecord is not None:
@@ -626,10 +642,10 @@ def rtlpUnwindInternal(uc, em, handler_type:int, target_frame:int, pexc_record:i
     dc.HistoryTable  = history
     dc.TargetIp      = target_ip
 
-    print(f"[SEH64] rtlpUnwindInternal: handler_type={handler_type}  "
+    log(f"[SEH64] rtlpUnwindInternal: handler_type={handler_type}  "
           f"target_frame=0x{target_frame:016X}  target_ip=0x{target_ip:016X}  "
           f"terminator={terminator}")
-    print(f"[SEH64]   RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
+    log(f"[SEH64]   RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
 
     info = exceptionStack[-1]
     info.unwind_context      = unwindContext
@@ -653,24 +669,24 @@ def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, t
     handler_type  = info.unwind_handler_type
     frame_num     = 0
     while True:
-        print(f"[SEH64] unwindWalk frame {frame_num}: "
+        log(f"[SEH64] unwindWalk frame {frame_num}: "
               f"RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
         frame_num += 1
 
         functionEntry, imageBase = rtlLookupFunctionEntryInternal(uc, em, unwindContext.Rip)
         if not functionEntry:
             if unwindContext.Rip == 0:
-                print(f"[SEH64]   RIP=0 with no function entry — no handler found, dispatching unhandled")
+                log(f"[SEH64]   RIP=0 with no function entry — no handler found, dispatching unhandled")
                 dispatchUnhandled(uc, em)
                 return
-            print(f"[SEH64]   no RUNTIME_FUNCTION — treating as leaf, popping return address")
+            log(f"[SEH64]   no RUNTIME_FUNCTION — treating as leaf, popping return address")
             unwindContext.Rip  = struct.unpack_from('<Q', bytes(uc.mem_read(unwindContext.Rsp, 8)))[0]
             unwindContext.Rsp += 8
             if terminator:
                 writeContext(uc, pctx_record, em.arch, unwindContext)
             continue
 
-        print(f"[SEH64]   RUNTIME_FUNCTION: begin=0x{functionEntry.BeginAddress:08X}  "
+        log(f"[SEH64]   RUNTIME_FUNCTION: begin=0x{functionEntry.BeginAddress:08X}  "
               f"end=0x{functionEntry.EndAddress:08X}  "
               f"unwind=0x{functionEntry.UnwindData:08X}  "
               f"imageBase=0x{imageBase:016X}")
@@ -681,12 +697,12 @@ def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, t
             uc, em, handler_type, imageBase, unwindContext.Rip,
             functionEntry, unwindContext, dc, None)
 
-        print(f"[SEH64]   virtualUnwind → routine=0x{exceptionRoutine:016X}  "
+        log(f"[SEH64]   virtualUnwind → routine=0x{exceptionRoutine:016X}  "
               f"establisherFrame=0x{establisherFrame:016X}"
               if exceptionRoutine else
               f"[SEH64]   virtualUnwind → no handler  "
               f"establisherFrame=0x{establisherFrame:016X}")
-        print(f"[SEH64]   context after unwind: "
+        log(f"[SEH64]   context after unwind: "
               f"RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
 
         if exceptionRoutine:
@@ -712,7 +728,7 @@ def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, t
             info.unwind_image_base = imageBase
             info.establisher_frame = establisherFrame
             ctx_arg = info.puw_context if handler_type == UNW_FLAG_UHANDLER else pctx_record
-            print(f"[SEH64]   → calling language handler 0x{exceptionRoutine:016X}  "
+            log(f"[SEH64]   → calling language handler 0x{exceptionRoutine:016X}  "
                   f"establisher=0x{establisherFrame:016X}  "
                   f"ctx_arg={'puw' if handler_type == UNW_FLAG_UHANDLER else 'orig'}")
             info.pending_establisher_frame = establisherFrame
@@ -721,20 +737,20 @@ def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, t
             info.pending_pexc_record       = pexc_record
             info.pending_pctx_record       = pctx_record
             info.pending_terminator        = terminator
-            print(f"[SEH64]   pending: establisher=0x{establisherFrame:016X}  "
+            log(f"[SEH64]   pending: establisher=0x{establisherFrame:016X}  "
                   f"is_target={establisherFrame == target_frame}  "
                   f"handler_type={handler_type}")
             runHandler64(uc, em, pexc_record, establisherFrame, ctx_arg, info.pdc)
             return
 
         if establisherFrame == target_frame:
-            print(f"[SEH64]   reached target_frame 0x{target_frame:016X} — finalizing")
+            log(f"[SEH64]   reached target_frame 0x{target_frame:016X} — finalizing")
             break
         if handler_type == UNW_FLAG_UHANDLER:
             writeContext(uc, pctx_record, em.arch, unwindContext)
 
         if unwindContext.Rsp == 0 or unwindContext.Rip == 0:
-            print(f"[SEH64]   RSP/RIP went to zero — no handler found, dispatching unhandled")
+            log(f"[SEH64]   RSP/RIP went to zero — no handler found, dispatching unhandled")
             dispatchUnhandled(uc, em)
             return
 
@@ -744,14 +760,14 @@ def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, t
 # def unwindFinalize(uc, em, pexc_record, pctx_record):
 #     info     = exceptionStack[-1]
 #     exc_code = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record, 4)))[0]
-#     print(f"[SEH64] unwindFinalize: exc_code=0x{exc_code:08X}  "
+#     log(f"[SEH64] unwindFinalize: exc_code=0x{exc_code:08X}  "
 #           f"target_ip=0x{info.unwind_target_ip:016X}  "
 #           f"return_value=0x{info.unwind_return_value:016X}")
 
 #     unwind_ctx = info.unwind_context
 #     orig_ctx   = readContext(uc, pctx_record, em.arch)
-#     print(f"[SEH64]   orig_ctx   RIP=0x{orig_ctx.Rip:016X}  RSP=0x{orig_ctx.Rsp:016X}")
-#     print(f"[SEH64]   unwind_ctx RIP=0x{unwind_ctx.Rip:016X}  RSP=0x{unwind_ctx.Rsp:016X}")
+#     log(f"[SEH64]   orig_ctx   RIP=0x{orig_ctx.Rip:016X}  RSP=0x{orig_ctx.Rsp:016X}")
+#     log(f"[SEH64]   unwind_ctx RIP=0x{unwind_ctx.Rip:016X}  RSP=0x{unwind_ctx.Rsp:016X}")
 
 #     if exc_code != STATUS_UNWIND_CONSOLIDATE:
 #         unwind_ctx.Rip = info.unwind_target_ip
@@ -759,26 +775,26 @@ def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, t
 #     unwind_ctx.Rsp = orig_ctx.Rsp
 
 #     restoreContext(uc, unwind_ctx, em.arch)
-#     print(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
+#     log(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
 #           f"RSP=0x{uc.reg_read(UC_X86_REG_RSP):016X}")
 #     info.finalized = True
 
 def unwindFinalize(uc, em, pexc_record, pctx_record):
     info     = exceptionStack[-1]
     exc_code = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record, 4)))[0]
-    print(f"[SEH64] unwindFinalize: exc_code=0x{exc_code:08X}  "
+    log(f"[SEH64] unwindFinalize: exc_code=0x{exc_code:08X}  "
           f"target_ip=0x{info.unwind_target_ip:016X}  "
           f"return_value=0x{info.unwind_return_value:016X}")
 
     final_ctx = readContext(uc, pctx_record, em.arch)
-    print(f"[SEH64]   base ctx (pre-target-frame) RIP=0x{final_ctx.Rip:016X}  RSP=0x{final_ctx.Rsp:016X}")
+    log(f"[SEH64]   base ctx (pre-target-frame) RIP=0x{final_ctx.Rip:016X}  RSP=0x{final_ctx.Rsp:016X}")
 
     if exc_code != STATUS_UNWIND_CONSOLIDATE:
         final_ctx.Rip = info.unwind_target_ip
     final_ctx.Rax = info.unwind_return_value
 
     restoreContext(uc, final_ctx, em.arch)
-    print(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
+    log(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
           f"RSP=0x{uc.reg_read(UC_X86_REG_RSP):016X}")
     exceptionStack.pop()
     # info.finalized = True
@@ -976,7 +992,7 @@ def dispatchSEH64(uc, em):
     info = exceptionStack[-1]
     pexc_record = info.p_record
     pctx_record = info.p_context
-    print(f"[SEH64] dispatchSEH64: except_code=0x{info.except_code:08X}  "
+    log(f"[SEH64] dispatchSEH64: except_code=0x{info.except_code:08X}  "
           f"except_addr=0x{info.except_addr:016X}  "
           f"p_record=0x{pexc_record:08X}  p_context=0x{pctx_record:08X}")
     rtlpUnwindInternal(uc, em,
@@ -991,13 +1007,13 @@ def dispatchSEH64(uc, em):
 
 def continueSEH64(uc, em):
     rip = uc.reg_read(UC_X86_REG_RIP)
-    print(f"[SEH64] continueSEH64 entered  RIP=0x{rip:016X}")
+    log(f"[SEH64] continueSEH64 entered  RIP=0x{rip:016X}")
     info        = exceptionStack[-1]
     ret_val     = uc.reg_read(UC_X86_REG_RAX)
     pexc_record = info.pending_pexc_record or info.p_record
     pctx_record = info.pending_pctx_record or info.p_context
     terminator  = info.pending_terminator
-    print(f"[SEH64] continueSEH64: RAX=0x{ret_val:08X}  "
+    log(f"[SEH64] continueSEH64: RAX=0x{ret_val:08X}  "
           f"establisher=0x{info.pending_establisher_frame:016X}  "
           f"is_target={info.pending_is_target_frame}  "
           f"handler_type={info.pending_handler_type}")
@@ -1008,7 +1024,7 @@ def continueSEH64(uc, em):
     uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
 
     if ret_val == DISP_CONTINUE_EXECUTION:
-        print(f"[SEH64]   DISP_CONTINUE_EXECUTION")
+        log(f"[SEH64]   DISP_CONTINUE_EXECUTION")
         rec_flags = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
         if rec_flags & 0x1:
             prev_pc   = info.prev_pc
@@ -1025,17 +1041,17 @@ def continueSEH64(uc, em):
 
     elif ret_val == DISP_CONTINUE_SEARCH:
         if info.pending_handler_type == UNW_FLAG_UHANDLER and info.pending_is_target_frame:
-            print(f"[SEH64]   DISP_CONTINUE_SEARCH on target UHANDLER frame — finalizing")
+            log(f"[SEH64]   DISP_CONTINUE_SEARCH on target UHANDLER frame — finalizing")
             unwindFinalize(uc, em, pexc_record, pctx_record)
         else:
-            print(f"[SEH64]   DISP_CONTINUE_SEARCH — resuming walk")
+            log(f"[SEH64]   DISP_CONTINUE_SEARCH — resuming walk")
             if info.pending_handler_type == UNW_FLAG_UHANDLER:
                 writeContext(uc, pctx_record, em.arch, info.unwind_context)
             dc = readDispatcherContext(uc, info.pdc)
             unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
     elif ret_val == DISP_COLLIDED_UNWIND:
-        print(f"[SEH64]   DISP_COLLIDED_UNWIND")
+        log(f"[SEH64]   DISP_COLLIDED_UNWIND")
         exc_flags  = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
         exc_flags |= EXCEPTION_COLLIDED_UNWIND
         uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
@@ -1043,7 +1059,7 @@ def continueSEH64(uc, em):
         unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
     elif ret_val == DISP_NESTED_EXCEPTION:
-        print(f"[SEH64]   DISP_NESTED_EXCEPTION")
+        log(f"[SEH64]   DISP_NESTED_EXCEPTION")
         dc = readDispatcherContext(uc, info.pdc)
         nested_frame = dc.EstablisherFrame
         exc_flags  = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
@@ -1053,13 +1069,13 @@ def continueSEH64(uc, em):
         unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
     else:
-        print(f"[SEH64]   unexpected disposition 0x{ret_val:08X}")
+        log(f"[SEH64]   unexpected disposition 0x{ret_val:08X}")
 
 def continueUnhandledFilter64(uc, em):
     info    = exceptionStack[-1]
     ret_val = C.c_int32(uc.reg_read(UC_X86_REG_RAX)).value
     info.in_unhandled_filter = False
-    print(f"[SEH64] UEF returned RAX=0x{ret_val & 0xFFFFFFFF:08X}")
+    log(f"[SEH64] UEF returned RAX=0x{ret_val & 0xFFFFFFFF:08X}")
     if ret_val < 0:   # EXCEPTION_CONTINUE_EXECUTION = -1
         ctx = readContext(uc, info.p_context, em.arch)
         rec = readExceptionRecord(uc, info.p_record, em.arch)
@@ -1072,12 +1088,12 @@ def continueUnhandledFilter64(uc, em):
             exceptionStack.pop()
             restoreContext(uc, ctx, em.arch)
     elif ret_val == 0:  # EXCEPTION_CONTINUE_SEARCH
-        print(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
+        log(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
         em.unhandled_terminate = True
         exceptionStack.pop()
         uc.emu_stop()
     else:               # EXCEPTION_EXECUTE_HANDLER
-        print(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
+        log(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
         em.unhandled_terminate = True
         exceptionStack.pop()
         uc.emu_stop()
@@ -1090,7 +1106,7 @@ def dispatchSEH32(uc, em):
         info = exceptionStack[-1]
         head = getSEHChainHead(uc, em.arch)
 
-        print(f"[SEH-CHAIN-DUMP] fs:[0] = {hex(head)}")
+        log(f"[SEH-CHAIN-DUMP] fs:[0] = {hex(head)}")
         frame = head
         depth = 0
         while frame != 0xFFFFFFFF and depth < 10:
@@ -1098,20 +1114,20 @@ def dispatchSEH32(uc, em):
                 data     = bytes(uc.mem_read(frame, 8))
                 next_ptr = int.from_bytes(data[0:4], 'little')
                 handler  = int.from_bytes(data[4:8], 'little')
-                print(f"  frame[{depth}] @ {hex(frame)}: Next={hex(next_ptr)} Handler={hex(handler)}")
+                log(f"  frame[{depth}] @ {hex(frame)}: Next={hex(next_ptr)} Handler={hex(handler)}")
             except Exception as e:
-                print(f"  frame[{depth}] @ {hex(frame)}: read failed: {e}")
+                log(f"  frame[{depth}] @ {hex(frame)}: read failed: {e}")
                 break
             frame = next_ptr
             depth += 1
 
         valid, reason = validateSEHChain(uc, em)
         if valid:
-            print(f"[SEHOP] OK: {reason}")
+            log(f"[SEHOP] OK: {reason}")
         else:
-            print(f"[SEHOP] REJECT: {reason}")
+            log(f"[SEHOP] REJECT: {reason}")
             if getattr(em, "sehop_enforce", False):
-                print(f"[SEHOP] enforcement enabled — terminating dispatch")
+                log(f"[SEHOP] enforcement enabled — terminating dispatch")
                 uc.emu_stop()
                 return False
 
@@ -1126,17 +1142,17 @@ def dispatchSEH32(uc, em):
 
         is_eh4 = isExceptHandler4(uc, reg.Handler, frame=head, em=em)
         is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=head, em=em)
-        print(f"[SEH] dispatchSEH32: head=0x{head:x} Handler=0x{reg.Handler:x} "
+        log(f"[SEH] dispatchSEH32: head=0x{head:x} Handler=0x{reg.Handler:x} "
               f"is_eh4={is_eh4} is_eh3={is_eh3}")
 
         allowed, reason = validateSafeSEH(uc, em, reg.Handler)
         if not allowed:
-            print(f"[SafeSEH] REJECT @ frame 0x{head:x}: {reason}")
+            log(f"[SafeSEH] REJECT @ frame 0x{head:x}: {reason}")
             if getattr(em, "safeseh_enforce", False):
                 uc.emu_stop()
                 return False
         else:
-            print(f"[SafeSEH] OK @ frame 0x{head:x}: {reason}")
+            log(f"[SafeSEH] OK @ frame 0x{head:x}: {reason}")
 
         if isExceptHandler4(uc, reg.Handler, frame=head, em=em):
             handleEH4(uc, em, head)
@@ -1148,8 +1164,8 @@ def dispatchSEH32(uc, em):
         return True
 
     except Exception as e:
-        print(f"[SEH] dispatchSEH32 EXCEPTION: {e}")
-        print(traceback.format_exc())
+        log(f"[SEH] dispatchSEH32 EXCEPTION: {e}")
+        log(traceback.format_exc())
         return False
 
 
@@ -1161,14 +1177,14 @@ def continueSEH32(uc, em):
     ret_val   = uc.reg_read(UC_X86_REG_EAX)
     esp       = uc.reg_read(UC_X86_REG_ESP)
     head      = getSEHChainHead(uc, em.arch)
-    print(f"[continueSEH] EAX=0x{ret_val:x}  ESP=0x{esp:x}  fs:[0]=0x{head:x}  "
+    log(f"[continueSEH] EAX=0x{ret_val:x}  ESP=0x{esp:x}  fs:[0]=0x{head:x}  "
           f"frame=0x{info.frame:x}")
     try:
         next_ptr = int.from_bytes(bytes(uc.mem_read(info.frame,     4)), 'little')
         handler  = int.from_bytes(bytes(uc.mem_read(info.frame + 4, 4)), 'little')
-        print(f"[continueSEH] frame contents: Next=0x{next_ptr:x}  Handler=0x{handler:x}")
+        log(f"[continueSEH] frame contents: Next=0x{next_ptr:x}  Handler=0x{handler:x}")
     except Exception as e:
-        print(f"[continueSEH] could not read frame: {e}")
+        log(f"[continueSEH] could not read frame: {e}")
 
     try:
         if in_filter and not eh4:
@@ -1181,7 +1197,7 @@ def continueSEH32(uc, em):
         if info.in_unhandled_filter:
             info.in_unhandled_filter = False
             ret_val = uc.reg_read(UC_X86_REG_EAX) & 0xFFFFFFFF
-            print(f"[SEH] UnhandledExceptionFilter returned 0x{ret_val:x}")
+            log(f"[SEH] UnhandledExceptionFilter returned 0x{ret_val:x}")
 
             if ret_val == 0xFFFFFFFF:   # EXCEPTION_CONTINUE_EXECUTION
                 ctx = readContext(uc, info.p_context, em.arch)
@@ -1194,32 +1210,32 @@ def continueSEH32(uc, em):
                     raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
                     return
                 uc.mem_write(info.p_context, bytes(ctx))
-                print(f"[SEH] handing off to VCH dispatch")
+                log(f"[SEH] handing off to VCH dispatch")
                 dispatched = dispatchVCH(uc, em)
                 if not dispatched:
                     exceptionStack.pop()
                     restoreContext(uc, ctx, em.arch)
-                    print(f"[SEH] context restored — resuming execution")
-                    print(f"[SEH] UEF: resuming at 0x{ctx.Eip:08x}")
+                    log(f"[SEH] context restored — resuming execution")
+                    log(f"[SEH] UEF: resuming at 0x{ctx.Eip:08x}")
 
             elif ret_val == 0x0:
-                print("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
+                log("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 exceptionStack.pop()
                 em.unhandled_terminate = True
                 uc.emu_stop()
             else:
-                print(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
+                log(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 exceptionStack.pop()
                 em.unhandled_terminate = True
                 uc.emu_stop()
             return
 
         ret_val = uc.reg_read(UC_X86_REG_EAX)
-        print(f"[SEH] continueSEH32: ret_val=0x{ret_val:x}  frame=0x{info.frame:x}  "
+        log(f"[SEH] continueSEH32: ret_val=0x{ret_val:x}  frame=0x{info.frame:x}  "
               f"prev_pc=0x{info.prev_pc:x}  saved_esp=0x{info.saved_esp:x}")
 
         if ret_val == DISP_CONTINUE_EXECUTION:
-            print("[SEH] ExceptionContinueExecution")
+            log("[SEH] ExceptionContinueExecution")
             ctx = readContext(uc, info.p_context, em.arch)
             rec = readExceptionRecord(uc, info.p_record, em.arch)
             if rec.ExceptionFlags & 0x1:
@@ -1230,12 +1246,12 @@ def continueSEH32(uc, em):
                 raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
                 return
             uc.mem_write(info.p_context, bytes(ctx))
-            print(f"[SEH] handing off to VCH dispatch")
+            log(f"[SEH] handing off to VCH dispatch")
             dispatched = dispatchVCH(uc, em)
             if not dispatched:
                 exceptionStack.pop()
                 restoreContext(uc, ctx, em.arch)
-                print(f"[SEH] context restored — resuming execution")
+                log(f"[SEH] context restored — resuming execution")
 
         elif ret_val == DISP_CONTINUE_SEARCH:
             reg        = readExceptionRegistration(uc, info.frame, em.arch)
@@ -1247,12 +1263,12 @@ def continueSEH32(uc, em):
                 next_reg    = readExceptionRegistration(uc, next_frame, em.arch)
                 sentinel    = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
                 if next_reg.Handler == sentinel and next_reg.Next in (SEH_CHAIN_END_32, 0):
-                    print(f"[SEH] next frame 0x{next_frame:x} is SEHOP terminator — unhandled")
+                    log(f"[SEH] next frame 0x{next_frame:x} is SEHOP terminator — unhandled")
                     dispatchUnhandled(uc, em)
                     return
                 allowed, reason = validateSafeSEH(uc, em, next_reg.Handler)
                 if not allowed:
-                    print(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
+                    log(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
                     if getattr(em, "safeseh_enforce", False):
                         uc.emu_stop()
                         return
@@ -1279,11 +1295,11 @@ def continueSEH32(uc, em):
                 else:
                     callSEHHandler(uc, em, next_reg.Handler)
         else:
-            print(f"[SEH] unexpected return value: 0x{ret_val:x} - stopping")
+            log(f"[SEH] unexpected return value: 0x{ret_val:x} - stopping")
 
     except Exception as e:
-        print(f"[SEH] continueSEH32 EXCEPTION: {e}")
-        print(traceback.format_exc())
+        log(f"[SEH] continueSEH32 EXCEPTION: {e}")
+        log(traceback.format_exc())
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1324,7 +1340,7 @@ def getSecurityCookie(uc, em) -> int:
                 cached_security_cookie = struct.unpack("<Q", data)[0]
             return cached_security_cookie
         except Exception as e:
-            print(f"[GS] Failed to read security cookie @ 0x{eh4cookieaddr:x}: {e}")
+            log(f"[GS] Failed to read security cookie @ 0x{eh4cookieaddr:x}: {e}")
     cached_security_cookie = 0
     return 0
 
@@ -1369,7 +1385,7 @@ def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
                     info.is_eh4 = True
                     return True
         except Exception as e:
-            print(f"[EH4] structural check failed: {e}")
+            log(f"[EH4] structural check failed: {e}")
     return False
 
 
@@ -1414,7 +1430,7 @@ def isExceptHandler3(uc, handler_va: int, frame: int = 0, em=None) -> bool:
                 info.is_eh3 = True
                 return True
         except Exception as e:
-            print(f"[EH3] structural check failed: {e}")
+            log(f"[EH3] structural check failed: {e}")
     return False
 
 
@@ -1435,7 +1451,7 @@ def eh4ValidateCookies(uc, em, scope_header: int, frame_pointer: int):
             gs_val     = rd_u32(gs_slot)
             gs_decoded = (gs_val ^ gs_xor_addr) & 0xFFFFFFFF
             if gs_decoded != cookie:
-                print(f"[EH4-COOKIE] GS mismatch: got=0x{gs_decoded:x} expected=0x{cookie:x}")
+                log(f"[EH4-COOKIE] GS mismatch: got=0x{gs_decoded:x} expected=0x{cookie:x}")
                 return False
         eh_slot    = (frame_pointer + eh_off)  & 0xFFFFFFFF
         eh_xor_addr = (frame_pointer + eh_xoff) & 0xFFFFFFFF
@@ -1445,7 +1461,7 @@ def eh4ValidateCookies(uc, em, scope_header: int, frame_pointer: int):
             return False
         return True
     except Exception as e:
-        print(f"[EH4-COOKIE] validation error: {e}")
+        log(f"[EH4-COOKIE] validation error: {e}")
         return False
 
 
@@ -1457,7 +1473,7 @@ def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int):
     try:
         reg = readExceptionRegistration(uc, frame, em.arch)
     except Exception as e:
-        print(f"[UNWIND] cannot read frame 0x{frame:x}: {e}")
+        log(f"[UNWIND] cannot read frame 0x{frame:x}: {e}")
         return []
     is_eh4 = isExceptHandler4(uc, reg.Handler, frame=frame, em=em)
     is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=frame, em=em)
@@ -1466,7 +1482,7 @@ def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int):
     try:
         raw_scope = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
     except Exception as e:
-        print(f"[UNWIND] cannot read scope ptr @ 0x{frame+8:x}: {e}")
+        log(f"[UNWIND] cannot read scope ptr @ 0x{frame+8:x}: {e}")
         return []
     if is_eh4:
         cookie     = getSecurityCookie(uc, em)
@@ -1482,17 +1498,17 @@ def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int):
     visited   = set()
     while level != topmost and level != stop_norm:
         if level in visited:
-            print(f"[UNWIND] cycle at level {level} in frame 0x{frame:x}")
+            log(f"[UNWIND] cycle at level {level} in frame 0x{frame:x}")
             break
         visited.add(level)
         try:
             entry = readScopeEntry(uc, scope_base, level)
         except Exception as e:
-            print(f"[UNWIND] cannot read scope entry @ level {level}: {e}")
+            log(f"[UNWIND] cannot read scope entry @ level {level}: {e}")
             break
         if entry.FilterFunc == 0 and entry.HandlerFunc != 0:
             tag = 'EH4' if is_eh4 else 'EH3'
-            print(f"[UNWIND] [{tag}] __finally @ 0x{entry.HandlerFunc:x}  "
+            log(f"[UNWIND] [{tag}] __finally @ 0x{entry.HandlerFunc:x}  "
                   f"frame=0x{frame:x}  level={level}")
             finallys.append((saved_ebp, entry.HandlerFunc))
         level = entry.EnclosingLevel & 0xFFFFFFFF
@@ -1505,7 +1521,7 @@ def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
         return rtlUnwindChain64(uc, em, target_frame, p_exc_record,
                                 return_value, target_ip)
     from beast.beast.DLLs.emu_helpers.structures import getSEHChainHead, setSEHChainHead
-    print(f"[UNWIND] rtlUnwindChain: target=0x{target_frame:x}  "
+    log(f"[UNWIND] rtlUnwindChain: target=0x{target_frame:x}  "
           f"p_exc_record=0x{p_exc_record:x}  return_value=0x{return_value:x}")
     pushed_synthetic = False
     if not exceptionStack:
@@ -1523,7 +1539,7 @@ def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
         try:
             reg = readExceptionRegistration(uc, frame, em.arch)
         except Exception as e:
-            print(f"[UNWIND] could not read frame 0x{frame:x}: {e}")
+            log(f"[UNWIND] could not read frame 0x{frame:x}: {e}")
             break
         is_eh4 = isExceptHandler4(uc, reg.Handler, frame=frame, em=em)
         is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=frame, em=em)
@@ -1541,13 +1557,13 @@ def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
                     rec.ExceptionFlags |= EXCEPTION_UNWINDING
                     uc.mem_write(p_exc_record, bytes(rec))
                 except Exception as e:
-                    print(f"[UNWIND] could not flag unwinding on record: {e}")
+                    log(f"[UNWIND] could not flag unwinding on record: {e}")
                 callSEHHandler(uc, em, reg.Handler)
         frame = reg.Next
-    print(f"[UNWIND] {len(unwind_queue)} __finally block(s) queued")
+    log(f"[UNWIND] {len(unwind_queue)} __finally block(s) queued")
     new_head = SEH_CHAIN_END_32 if target_frame == 0 else target_frame
     setSEHChainHead(uc, em.arch, new_head)
-    print(f"[UNWIND] fs:[0] → 0x{new_head:x}")
+    log(f"[UNWIND] fs:[0] → 0x{new_head:x}")
     if not unwind_queue:
         uc.reg_write(UC_X86_REG_EAX, return_value & 0xFFFFFFFF)
         ret_eip = int.from_bytes(bytes(uc.mem_read(hook_esp, 4)), 'little')
@@ -1556,7 +1572,7 @@ def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
             ret_eip = target_ip
         uc.reg_write(UC_X86_REG_EIP, ret_eip)
         uc.reg_write(UC_X86_REG_ESP, new_esp)
-        print(f"[UNWIND] complete (no finally blocks), EAX=0x{return_value:x}, "
+        log(f"[UNWIND] complete (no finally blocks), EAX=0x{return_value:x}, "
               f"resuming at 0x{ret_eip:x} ESP=0x{new_esp:x}")
         if pushed_synthetic:
             exceptionStack.pop()
@@ -1576,13 +1592,13 @@ def unwindExecuteNext(uc, em):
     if not info.queue:
         cont = info.continuation
         if cont is not None:
-            print(f"[UNWIND] queue drained, firing continuation")
+            log(f"[UNWIND] queue drained, firing continuation")
             info.continuation = None
             info.queue        = []
             info.in_finally   = False
             cont(uc, em)
             return
-        print(f"[UNWIND] queue drained, resuming at 0x{info.real_ret:x}  EAX=0x{info.ret_eax:x}")
+        log(f"[UNWIND] queue drained, resuming at 0x{info.real_ret:x}  EAX=0x{info.ret_eax:x}")
         if info.real_esp:
             uc.reg_write(UC_X86_REG_ESP, info.real_esp)
         uc.reg_write(UC_X86_REG_EAX, info.ret_eax)
@@ -1595,7 +1611,7 @@ def unwindExecuteNext(uc, em):
         exceptionStack.pop()
         return
     saved_ebp, finally_addr = info.queue.pop(0)
-    print(f"[UNWIND] executing __finally @ 0x{finally_addr:x}  ebp=0x{saved_ebp:x}  "
+    log(f"[UNWIND] executing __finally @ 0x{finally_addr:x}  ebp=0x{saved_ebp:x}  "
           f"remaining={len(info.queue)}")
     esp = uc.reg_read(UC_X86_REG_ESP)
     esp -= 4
@@ -1629,21 +1645,21 @@ def callSEHHandler(uc, em, handler: int):
     uc.reg_write(UC_X86_REG_ESP, esp)
     uc.reg_write(UC_X86_REG_EIP, handler)
     uc.reg_write(UC_X86_REG_EBX, 0xFFFFFFFF)
-    print(f"[SEH] → handler 0x{handler:x}  esp=0x{esp:x}")
+    log(f"[SEH] → handler 0x{handler:x}  esp=0x{esp:x}")
 
 
 def dispatchUnhandled(uc, em) -> bool:
     is64 = (em.arch == 64)
     rip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
-    print(f"[SEH] dispatchUnhandled called from RIP=0x{rip:016X}")
+    log(f"[SEH] dispatchUnhandled called from RIP=0x{rip:016X}")
     if em.unhandled_exception_filter == 0:
-        print("[SEH] no UnhandledExceptionFilter registered - stopping")
+        log("[SEH] no UnhandledExceptionFilter registered - stopping")
         if exceptionStack:
             exceptionStack.pop()
         em.unhandled_terminate = True
         uc.emu_stop()
     info = exceptionStack[-1]
-    print(f"[SEH] → UnhandledExceptionFilter at 0x{em.unhandled_exception_filter:x}")
+    log(f"[SEH] → UnhandledExceptionFilter at 0x{em.unhandled_exception_filter:x}")
     info.in_unhandled_filter = True
 
     if is64:
@@ -1670,7 +1686,7 @@ def dispatchUnhandled(uc, em) -> bool:
 
 def handleEH3(uc, em, frame: int):
     try:
-        print(f"[EH3] handleEH3 entered  frame=0x{frame:x}")
+        log(f"[EH3] handleEH3 entered  frame=0x{frame:x}")
         scope_ptr = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
         try_level = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
         saved_ebp = frame + 0x10
@@ -1685,14 +1701,14 @@ def handleEH3(uc, em, frame: int):
         info.in_filter       = False
         eh3TryScope(uc, em)
     except Exception as e:
-        print(f"[EH3] handleEH3 EXCEPTION: {e}")
-        print(traceback.format_exc())
+        log(f"[EH3] handleEH3 EXCEPTION: {e}")
+        log(traceback.format_exc())
 
 
 def eh3TryScope(uc, em):
     visited = set()
     info    = exceptionStack[-1]
-    print(f"[EH3] eh3TryScope entered  scope_ptr=0x{info.scope_ptr:x}  "
+    log(f"[EH3] eh3TryScope entered  scope_ptr=0x{info.scope_ptr:x}  "
           f"try_level={info.try_level}  entry_try_level={info.entry_try_level}")
     while True:
         level = info.try_level
@@ -1704,7 +1720,7 @@ def eh3TryScope(uc, em):
             return
         visited.add(level)
         entry = readScopeEntry(uc, info.scope_ptr, level)
-        print("FilterFunc: ", entry.FilterFunc)
+        log("FilterFunc: ", entry.FilterFunc)
         if entry.FilterFunc == 0:
             info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
             continue
@@ -1713,12 +1729,12 @@ def eh3TryScope(uc, em):
         try:
             uc.mem_write(slot_addr, info.p_ptrs.to_bytes(4, 'little'))
         except Exception as e:
-            print(f"[EH3] WARNING: could not write p_ptrs slot: {e}")
+            log(f"[EH3] WARNING: could not write p_ptrs slot: {e}")
         esp = uc.reg_read(UC_X86_REG_ESP)
         esp -= 4
         uc.mem_write(esp, SEH_RETURN_ADDR.to_bytes(4, 'little'))
         uc.reg_write(UC_X86_REG_ESP, esp)
-        print(f"[EH3 FILTER] dispatching FilterFunc=0x{entry.FilterFunc:x}  "
+        log(f"[EH3 FILTER] dispatching FilterFunc=0x{entry.FilterFunc:x}  "
               f"HandlerFunc=0x{entry.HandlerFunc:x}  level={level}")
         uc.reg_write(UC_X86_REG_EBP, saved_ebp)
         uc.reg_write(UC_X86_REG_EIP, entry.FilterFunc)
@@ -1733,7 +1749,7 @@ def eh3FilterReturned(uc, em):
     filter_result  = C.c_int32(uc.reg_read(UC_X86_REG_EAX)).value
     level          = info.try_level
     entry          = readScopeEntry(uc, info.scope_ptr, level)
-    print(f"[EH3] eh3FilterReturned  EAX=0x{uc.reg_read(UC_X86_REG_EAX):x}  try_level={info.try_level}")
+    log(f"[EH3] eh3FilterReturned  EAX=0x{uc.reg_read(UC_X86_REG_EAX):x}  try_level={info.try_level}")
     if filter_result > 0:
         eh3AcceptHandler(uc, em, entry)
     elif filter_result == 0:
@@ -1742,7 +1758,7 @@ def eh3FilterReturned(uc, em):
     else:
         ctx = readContext(uc, info.p_context, em.arch)
         uc.mem_write(info.p_context, bytes(ctx))
-        print(f"[EH3] handing off to VCH dispatch")
+        log(f"[EH3] handing off to VCH dispatch")
         rec = readExceptionRecord(uc, info.p_record, em.arch)
         if rec.ExceptionFlags & 0x1:
             prev_pc   = info.prev_pc
@@ -1755,7 +1771,7 @@ def eh3FilterReturned(uc, em):
         if not dispatched:
             exceptionStack.pop()
             restoreContext(uc, ctx, em.arch)
-            print(f"[EH3] context restored — resuming execution")
+            log(f"[EH3] context restored — resuming execution")
 
 
 def eh3AcceptHandler(uc, em, entry):
@@ -1765,7 +1781,7 @@ def eh3AcceptHandler(uc, em, entry):
     handler_addr    = entry.HandlerFunc
     enclosing_level = entry.EnclosingLevel & 0xFFFFFFFF
     entry_level     = info.entry_try_level
-    print(f"[EH3] accept @ 0x{handler_addr:x}  frame=0x{frame:x}  "
+    log(f"[EH3] accept @ 0x{handler_addr:x}  frame=0x{frame:x}  "
           f"entry_level={entry_level} -> enclosing={enclosing_level}")
     unwind_queue = []
     f = getSEHChainHead(uc, em.arch)
@@ -1773,7 +1789,7 @@ def eh3AcceptHandler(uc, em, entry):
         try:
             reg_f = readExceptionRegistration(uc, f, em.arch)
         except Exception as e:
-            print(f"[EH3] unwind walk: cannot read frame 0x{f:x}: {e}")
+            log(f"[EH3] unwind walk: cannot read frame 0x{f:x}: {e}")
             break
         is_eh4_f = isExceptHandler4(uc, reg_f.Handler, frame=f, em=em)
         is_eh3_f = (not is_eh4_f) and isExceptHandler3(uc, reg_f.Handler, frame=f, em=em)
@@ -1787,7 +1803,7 @@ def eh3AcceptHandler(uc, em, entry):
         f = reg_f.Next
     unwind_queue.extend(collectFinallys(uc, em, frame, entry_level, enclosing_level))
     setSEHChainHead(uc, em.arch, frame)
-    print(f"[EH3] fs:[0] → 0x{frame:x}")
+    log(f"[EH3] fs:[0] → 0x{frame:x}")
 
     def jumpToExcept(uc, em):
         ebp_minus_18 = (saved_ebp - 0x18) & 0xFFFFFFFF
@@ -1796,7 +1812,7 @@ def eh3AcceptHandler(uc, em, entry):
         except Exception:
             stored_esp = frame + 0x18
         if stored_esp <= frame:
-            print(f"[EH3 jump] WARNING: stored_esp 0x{stored_esp:x} <= frame 0x{frame:x} "
+            log(f"[EH3 jump] WARNING: stored_esp 0x{stored_esp:x} <= frame 0x{frame:x} "
                   f"— clamping")
             stored_esp = frame + 0x10
         uc.mem_write(frame + 0x0C, enclosing_level.to_bytes(4, 'little'))
@@ -1805,7 +1821,7 @@ def eh3AcceptHandler(uc, em, entry):
         uc.reg_write(UC_X86_REG_EIP, handler_addr)
         from .sharemu import resetStackCleanup
         resetStackCleanup()
-        print(f"[EH3 jump] → handler 0x{handler_addr:x}  ESP=0x{stored_esp:x}  "
+        log(f"[EH3 jump] → handler 0x{handler_addr:x}  ESP=0x{stored_esp:x}  "
               f"EBP=0x{saved_ebp:x}  TryLevel now={enclosing_level}")
         exceptionStack.pop()
 
@@ -1816,7 +1832,7 @@ def eh3AcceptHandler(uc, em, entry):
     info.continuation = jumpToExcept
     info.real_ret     = 0
     info.ret_eax      = 0
-    print(f"[EH3] queued {len(unwind_queue)} __finally block(s) before handler")
+    log(f"[EH3] queued {len(unwind_queue)} __finally block(s) before handler")
     unwindExecuteNext(uc, em)
 
 
@@ -1839,12 +1855,12 @@ def handleEH4(uc, em, frame: int):
         scope_ptr     = decodeScopePtr(raw_scope_ptr, cookie)
         scope_entries_base = scope_ptr + 0x10
         if try_level == EH4_TOPMOST_TRY_LEVEL or scope_ptr == 0:
-            print("[EH4] TryLevel == -1 or no scope table → CONTINUE_SEARCH")
+            log("[EH4] TryLevel == -1 or no scope table → CONTINUE_SEARCH")
             eh4EmitContinue(uc)
             return
         scope_header = scope_ptr
         if not eh4ValidateCookies(uc, em, scope_header, saved_ebp):
-            print("[EH4] cookie validation failed at entry → CONTINUE_SEARCH")
+            log("[EH4] cookie validation failed at entry → CONTINUE_SEARCH")
             eh4EmitContinue(uc)
             return
         info.frame         = frame
@@ -1856,14 +1872,14 @@ def handleEH4(uc, em, frame: int):
         info.in_filter     = False
         eh4TryScope(uc, em)
     except Exception as e:
-        print(f"[EH4] handleEH4 EXCEPTION: {e}")
-        print(traceback.format_exc())
+        log(f"[EH4] handleEH4 EXCEPTION: {e}")
+        log(traceback.format_exc())
 
 
 def eh4TryScope(uc, em):
     visited = set()
     info    = exceptionStack[-1]
-    print("[EH4] Entered Eh4TryScope")
+    log("[EH4] Entered Eh4TryScope")
     while True:
         level = info.try_level
         if level == EH4_TOPMOST_TRY_LEVEL:
@@ -1874,9 +1890,9 @@ def eh4TryScope(uc, em):
             return
         visited.add(level)
         entry = readScopeEntry(uc, info.scope_ptr, level)
-        print("[EH4] Filter Function: ", entry.FilterFunc)
-        print("[EH4] Try Level: ", info.try_level)
-        print("[EH4] Enclosing Level: ", entry.EnclosingLevel)
+        log("[EH4] Filter Function: ", entry.FilterFunc)
+        log("[EH4] Try Level: ", info.try_level)
+        log("[EH4] Enclosing Level: ", entry.EnclosingLevel)
         if entry.FilterFunc == 0:
             info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
             continue
@@ -1885,7 +1901,7 @@ def eh4TryScope(uc, em):
         try:
             uc.mem_write(slot_addr, info.p_ptrs.to_bytes(4, 'little'))
         except Exception as e:
-            print(f"[EH4] WARNING: could not write p_ptrs slot: {e}")
+            log(f"[EH4] WARNING: could not write p_ptrs slot: {e}")
         esp = uc.reg_read(UC_X86_REG_ESP)
         esp -= 4
         uc.mem_write(esp, SEH_RETURN_ADDR.to_bytes(4, 'little'))
@@ -1906,12 +1922,12 @@ def eh4AcceptHandler(uc, em, entry):
     entry_level     = info.entry_try_level
     scope_header    = info.scope_header
     if not eh4ValidateCookies(uc, em, scope_header, saved_ebp):
-        print("[EH4] cookie validation failed in accept_handler → CONTINUE_SEARCH")
+        log("[EH4] cookie validation failed in accept_handler → CONTINUE_SEARCH")
         eh4EmitContinue(uc)
         return
     ebp_minus_18 = (saved_ebp - 0x18) & 0xFFFFFFFF
     stored_esp   = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
-    print(f"[EH4] accept @ 0x{handler_addr:x}  frame=0x{frame:x}  "
+    log(f"[EH4] accept @ 0x{handler_addr:x}  frame=0x{frame:x}  "
           f"entry_level={entry_level} -> enclosing={enclosing_level}  "
           f"stored_esp=0x{stored_esp:x}")
     unwind_queue = []
@@ -1920,7 +1936,7 @@ def eh4AcceptHandler(uc, em, entry):
         try:
             reg_f = readExceptionRegistration(uc, f, em.arch)
         except Exception as e:
-            print(f"[EH4] unwind walk: cannot read frame 0x{f:x}: {e}")
+            log(f"[EH4] unwind walk: cannot read frame 0x{f:x}: {e}")
             break
         is_eh4_f = isExceptHandler4(uc, reg_f.Handler, frame=f, em=em)
         is_eh3_f = (not is_eh4_f) and isExceptHandler3(uc, reg_f.Handler, frame=f, em=em)
@@ -1934,7 +1950,7 @@ def eh4AcceptHandler(uc, em, entry):
         f = reg_f.Next
     unwind_queue.extend(collectFinallys(uc, em, frame, entry_level, enclosing_level))
     setSEHChainHead(uc, em.arch, frame)
-    print(f"[EH4] fs:[0] → 0x{frame:x}")
+    log(f"[EH4] fs:[0] → 0x{frame:x}")
 
     def jumpToExcept(uc, em):
         uc.mem_write(frame + 0x0C, enclosing_level.to_bytes(4, 'little'))
@@ -1944,7 +1960,7 @@ def eh4AcceptHandler(uc, em, entry):
         from .sharemu import resetStackCleanup
         resetStackCleanup()
         exceptionStack.pop()
-        print(f"[EH4] entered __except body @ 0x{handler_addr:x}")
+        log(f"[EH4] entered __except body @ 0x{handler_addr:x}")
 
     if not unwind_queue:
         jumpToExcept(uc, em)
@@ -1953,7 +1969,7 @@ def eh4AcceptHandler(uc, em, entry):
     info.continuation = jumpToExcept
     info.real_ret     = 0
     info.ret_eax      = 0
-    print(f"[EH4] queued {len(unwind_queue)} __finally block(s) before handler")
+    log(f"[EH4] queued {len(unwind_queue)} __finally block(s) before handler")
     unwindExecuteNext(uc, em)
 
 
@@ -1979,12 +1995,12 @@ def eh4FilterReturned(uc, em):
             exceptionStack.pop()
             raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
             return
-        print(f"[EH4] handing off to VCH dispatch")
+        log(f"[EH4] handing off to VCH dispatch")
         dispatched = dispatchVCH(uc, em)
         if not dispatched:
             exceptionStack.pop()
             restoreContext(uc, ctx, em.arch)
-            print(f"[EH4] context restored — resuming execution")
+            log(f"[EH4] context restored — resuming execution")
 
 
 def eh4EmitContinue(uc):
@@ -2026,14 +2042,21 @@ def exceptionAlloc(uc, size: int) -> int:
         address     = emuSimVals.availMem
         uc.mem_map(address, mapped_size)
         emuSimVals.availMem += mapped_size
-        print(f"[ALLOC] 0x{address:08X} size=0x{mapped_size:X}")
+        log(f"[ALLOC] 0x{address:08X} size=0x{mapped_size:X}")
         return address
     except Exception as e:
-        print(f"[SEH] exceptionAlloc failed for size {size} at 0x{emuSimVals.availMem:08X}: {e}")
+        log(f"[SEH] exceptionAlloc failed for size {size} at 0x{emuSimVals.availMem:08X}: {e}")
         return 0
 
+def initLog():
+    import os
+    global exceptOutFile
+    exceptOutFile = open(os.path.join(os.path.dirname(__file__), 'exceptionLog.txt'), 'w', encoding='utf-8')
 
 def initSEH(mu):
+    global exceptOutFile
+    if exceptOutFile is None:
+        initLog()
     for addr, label in ((SEH_RETURN_ADDR,    'SEH sentinel'),
                         (UNWIND_RETURN_ADDR, 'unwind sentinel'),
                         (VEH_RETURN_ADDR,    'VEH sentinel'),
@@ -2044,7 +2067,7 @@ def initSEH(mu):
             try:
                 mu.mem_write(addr, b'\xC3')
             except Exception as e:
-                print(f"[SEH] failed to initialize {label}: {e}")
+                log(f"[SEH] failed to initialize {label}: {e}")
 
     # x64 sentinels — page must be explicitly mapped first
     x64_page = SEH_RETURN_ADDR_64 & ~0xFFF
@@ -2053,9 +2076,9 @@ def initSEH(mu):
     except Exception:
         try:
             mu.mem_map(x64_page, 0x1000)
-            print(f"[SEH] mapped x64 sentinel page at 0x{x64_page:016X}")
+            log(f"[SEH] mapped x64 sentinel page at 0x{x64_page:016X}")
         except Exception as e:
-            print(f"[SEH] failed to map x64 sentinel page: {e}")
+            log(f"[SEH] failed to map x64 sentinel page: {e}")
 
     for addr, label in ((SEH_RETURN_ADDR_64,    'SEH sentinel (x64)'),
                         (UNWIND_RETURN_ADDR_64, 'unwind sentinel (x64)'),
@@ -2063,15 +2086,15 @@ def initSEH(mu):
                         (VCH_RETURN_ADDR_64,    'VCH sentinel (x64)')):
         try:
             mu.mem_write(addr, b'\xC3')
-            print(f"[SEH] initialized {label} at 0x{addr:016X}")
+            log(f"[SEH] initialized {label} at 0x{addr:016X}")
         except Exception as e:
-            print(f"[SEH] failed to initialize {label}: {e}")
+            log(f"[SEH] failed to initialize {label}: {e}")
 
     try:
         mu.mem_write(SEH_DISPATCHER_MARKER_HANDLER,
                      b'\xB8\x01\x00\x00\x00\xC2\x10\x00')
     except Exception as e:
-        print(f"[SEH] failed to initialize dispatcher marker stub: {e}")
+        log(f"[SEH] failed to initialize dispatcher marker stub: {e}")
 
 
 def pushDispatcherMarker(uc, em, info, frame: int = None):
@@ -2089,12 +2112,12 @@ def pushDispatcherMarker(uc, em, info, frame: int = None):
                      SEH_DISPATCHER_MARKER_HANDLER.to_bytes(4, 'little'))
         setSEHChainHead(uc, em.arch, SEH_DISPATCHER_MARKER_FRAME)
     except Exception as e:
-        print(f"[SEH] _pushDispatcherMarker write failed: {e}")
+        log(f"[SEH] _pushDispatcherMarker write failed: {e}")
         info.dispatcher_marker_active = False
         return
     info.dispatcher_marker_active    = True
     info.dispatcher_marker_saved_fs0 = frame
-    print(f"[SEH] marker pushed  shadows frame=0x{frame:x}")
+    log(f"[SEH] marker pushed  shadows frame=0x{frame:x}")
 
 
 def popDispatcherMarker(uc, em, info):
@@ -2104,11 +2127,11 @@ def popDispatcherMarker(uc, em, info):
     try:
         setSEHChainHead(uc, em.arch, saved)
     except Exception as e:
-        print(f"[SEH] _popDispatcherMarker failed: {e}")
+        log(f"[SEH] _popDispatcherMarker failed: {e}")
         return
     info.dispatcher_marker_active    = False
     info.dispatcher_marker_saved_fs0 = 0
-    print(f"[SEH] marker popped  fs:[0] restored to 0x{saved:x}")
+    log(f"[SEH] marker popped  fs:[0] restored to 0x{saved:x}")
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -2146,11 +2169,11 @@ def resolveSEHOPSentinel(uc, em):
         entry = findApi('FinalExceptionHandler')
         if entry and entry.get('va'):
             va = int(entry['va'])
-            print(f"[SEHOP] using exported FinalExceptionHandler @ 0x{va:x}")
+            log(f"[SEHOP] using exported FinalExceptionHandler @ 0x{va:x}")
             return va
     except Exception:
         pass
-    print(f"[SEHOP] using synthetic sentinel 0x{SEHOP_SENTINEL_DEFAULT:x}")
+    log(f"[SEHOP] using synthetic sentinel 0x{SEHOP_SENTINEL_DEFAULT:x}")
     return SEHOP_SENTINEL_DEFAULT
 
 
@@ -2165,13 +2188,13 @@ def installSEHTerminator(uc, em, stack_top: int):
     try:
         uc.mem_write(sentinel, FINAL_HANDLER_BYTES)
     except Exception as e:
-        print(f"[SEHOP] could not write synthetic FinalExceptionHandler at 0x{sentinel:x}: {e}")
+        log(f"[SEHOP] could not write synthetic FinalExceptionHandler at 0x{sentinel:x}: {e}")
     terminator_addr = (stack_top - 8) & 0xFFFFFFFF
     uc.mem_write(terminator_addr,     SEH_CHAIN_END_32.to_bytes(4, 'little'))
     uc.mem_write(terminator_addr + 4, sentinel.to_bytes(4, 'little'))
     setSEHChainHead(uc, em.arch, terminator_addr)
     em.sehop_terminator = terminator_addr
-    print(f"[SEHOP] terminator installed at 0x{terminator_addr:x}, "
+    log(f"[SEHOP] terminator installed at 0x{terminator_addr:x}, "
           f"sentinel=0x{sentinel:x}")
 
 
@@ -2228,7 +2251,7 @@ def hook_interrupt(uc, intnum, user_data):
     em  = user_data
     is64 = (em.arch == 64)
     eip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
-    print(f"[SEH] hook_interrupt: intnum=0x{intnum:x}  "
+    log(f"[SEH] hook_interrupt: intnum=0x{intnum:x}  "
           f"{'RIP' if is64 else 'EIP'}=0x{eip:x}")
 
     if intnum == 0:       # DE divide by zero
@@ -2262,7 +2285,7 @@ def hook_interrupt(uc, intnum, user_data):
         dispatchVEH(uc, em, except_code=STATUS_ILLEGAL_INSTRUCTION,
                     except_address=eip)
     elif intnum == 8:   # #DF double fault
-        print(f"[#DF] double fault at RIP=0x{rip:016X}  RSP=0x{rsp:016X}  "
+        log(f"[#DF] double fault at RIP=0x{rip:016X}  RSP=0x{rsp:016X}  "
               f"exstack depth={len(exceptionStack)}. Aborting . . .")
         uc.emu_stop()
     elif intnum == 13:    # #GP general protection — privileged instruction
@@ -2300,11 +2323,11 @@ def hook_interrupt(uc, intnum, user_data):
                     except_address=exc_addr, resume_eip=resume)
     elif intnum == 0x29:  # __fastfail
         ecx = uc.reg_read(UC_X86_REG_ECX)
-        print(f"[FASTFAIL] code=0x{ecx:x} at {'RIP' if is64 else 'EIP'}=0x{eip:x} — terminating")
+        log(f"[FASTFAIL] code=0x{ecx:x} at {'RIP' if is64 else 'EIP'}=0x{eip:x} — terminating")
         uc.emu_stop()
 
     else:
-        print(f"[SEH] unhandled interrupt: 0x{intnum:x}")
+        log(f"[SEH] unhandled interrupt: 0x{intnum:x}")
 
 def hook_invalid_mem(uc, access, address, size, value, user_data):
     em = user_data
