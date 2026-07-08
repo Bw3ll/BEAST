@@ -3600,6 +3600,192 @@ class CustomWinAPIs():
         except Exception as e:
             print("\n\nGLOBAL MEMORY STATUS\n", e,traceback.format_exc(), '\n\n')
 
+    def GetPixel(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: Completely ignores all parameters and just returns a random color
+        import random
+        try:
+            pTypes = ['HDC', 'int', 'int']
+            pNames = ['hdc', 'x', 'y']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            retVal = random.getrandbits(24) # Random RGB
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            red = retVal & 0xFF
+            green = (retVal >> 8) & 0xFF
+            blue = (retVal >> 16) & 0xFF
+
+            retValStr = f"RGB<r={red},g={green},b={blue}>"
+            
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("GetPixel", hex(callAddr), (retValStr), 'COLORREF', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("GetPixel", e,traceback.format_exc(), '\n\n')
+            breakpoint()
+
+    def GetBitmapBits(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: Returns random colors
+        import random
+        try:
+            pTypes = ['HBITMAP', 'LONG', 'LPVOID']
+            pNames = ['hbit', 'cb', 'lpvBits']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            hbit    = pVals[0]
+            cb      = LONG(pVals[1]).value
+            lpvBits = pVals[2]
+
+            def randBytes(count: int) -> bytes:
+                output = bytearray(count)
+                for i in range(count):
+                    output[i] = random.getrandbits(8)
+                
+                return bytes(output)
+
+            if cb > 0 and lpvBits != 0:
+                randbytes = randBytes(cb)
+                uc.mem_write(lpvBits, randbytes)
+
+                pVals[2] = repr(randbytes)
+                retVal = cb
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            else:
+                retVal = 0
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            retValStr = hex(retVal)
+            
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("GetBitmapBits", hex(callAddr), (retValStr), 'LONG', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("GetBitmapBits", e,traceback.format_exc(), '\n\n')
+            breakpoint()
+
+    def GetDIBits(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: Returns random colors
+        import random
+        from .emu_helpers.reverseLookUps import ReverseLookUpEnum
+        try:
+            pTypes = ['HDC', 'HBITMAP', 'UINT', 'UINT', 'LPVOID', 'LPBITMAPINFO', 'UINT']
+            pNames = ['hdc', 'hbm', 'start', 'cLines', 'lpvBits', 'lpbmi', 'usage']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            hdc     = pVals[0]
+            hbm     = pVals[1]
+            start   = pVals[2]
+            cLines  = pVals[3]
+            lpvBits = pVals[4]
+            lpbmi   = pVals[5]
+            usage   = pVals[6]
+
+            class UsageFlags(ReverseLookUpEnum):
+                DIB_RGB_COLORS = 0
+                DIB_PAL_COLORS = 1
+
+            def randBytes(count: int) -> bytes:
+                output = bytearray(count)
+                for i in range(count):
+                    output[i] = random.getrandbits(8)
+                
+                return bytes(output)
+
+            def internalGetDIBits() -> int:
+                if usage != UsageFlags.DIB_RGB_COLORS:
+                    # TODO: Support DIB_PAL_COLORS as well
+                    emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+                    return 0
+                
+                if lpvBits == 0:
+                    headerSize = DWORD.from_buffer_copy(uc.mem_read(lpbmi, C.sizeof(DWORD))).value
+
+                    if headerSize == C.sizeof(BITMAPCOREHEADER):
+                        headerType = BITMAPCOREHEADER
+                    elif headerSize == C.sizeof(BITMAPINFOHEADER):
+                        headerType = BITMAPINFOHEADER
+                    else:
+                        emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+                        return 0
+
+                    with ptr(uc, lpbmi, headerType) as header:
+                        # generateColorTable = (header.biBitCount != 0)
+                        header.biSize = C.sizeof(headerType)
+                        header.biWidth = 1920
+                        header.biHeight = 1080
+                        header.biPlanes = 1
+                        header.biBitCount = 24
+
+                        # The following assigns will effectively do nothing if headerType = BITMAPCOREHEADER
+                        header.biCompression = BITMAPINFOHEADER.Compression.BI_RGB
+                        stride = ((((header.biWidth * header.biBitCount) + 31) & ~31) >> 3)
+                        header.biSizeImage = abs(header.biHeight) * stride
+                        header.biXPelsPerMeter = 3616
+                        header.biYPelsPerMeter = 3612
+                        header.biClrUsed = 0 # The color table is full
+                        header.biClrImportant = 0 # All colors are important
+                    
+                    return 1 # Return a non-zero value to signify success
+                else:
+                    # biSize, biWidth, biHeight, biPlanes, biBitCount, and biCompression must be set
+                    header = BITMAPINFOHEADER.read(uc, lpbmi)
+
+                    # Create color table
+                    if header.biBitCount not in [1,4,8,16,24,32]:
+                        emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
+                        return 0
+                    elif header.biBitCount == 1:
+                        colorTable = [
+                            RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+                            RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0xff),
+                        ]
+                    elif header.biBitCount == 4:
+                        colorTable = RGBQUAD.vgaPalette[:16]
+                    elif header.biBitCount == 8:
+                        colorTable = RGBQUAD.vgaPalette
+                    elif header.biBitCount >= 16:
+                        colorTable = [] # empty table
+
+                    infoClass = BITMAPINFO(len(colorTable))
+                    biInfo = infoClass()
+                    biInfo.bmiHeader = header
+                    biInfo.bmiColors[:] = colorTable
+
+                    biInfo.write(uc, lpbmi)
+
+                    pVals[5] = makeStructVals(uc, biInfo, lpbmi)
+
+                    # Write random output
+                
+                    stride = ((((header.biWidth * header.biBitCount) + 31) & ~31) >> 3)
+                    outputLines = min(abs(header.biHeight), cLines)
+                    outputSize = outputLines * stride
+
+                    randOutput = randBytes(outputSize)
+
+                    breakpoint()
+
+                    uc.mem_write(lpvBits, randOutput)
+
+                    return outputLines
+
+            retVal = internalGetDIBits()
+
+            retValStr = hex(retVal)
+            
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[5])
+
+            logged_calls = ("GetDIBits", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("GetDIBits", e,traceback.format_exc(), '\n\n')
+            breakpoint()
+
     def CreateThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPDWORD']
         pNames = ['lpThreadAttributes', 'dwStackSize', 'lpStartAddress', 'lpParameter', 'dwCreationFlags', 'lpThreadId']
