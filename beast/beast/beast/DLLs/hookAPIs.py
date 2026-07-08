@@ -16811,40 +16811,50 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GlobalLock(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # 'FlushFileBuffers': (1, ['HANDLE'], ['hFile'], 'BOOL')
-        pTypes = ['HGLOBAL']
-        pNames = ['hMem']
-        pVals = makeArgVals(uc, em, esp, len(pTypes)) # Needs Reworked A little
+        try:
+            # 'FlushFileBuffers': (1, ['HANDLE'], ['hFile'], 'BOOL')
+            pTypes = ['HGLOBAL']
+            pNames = ['hMem']
+            pVals = makeArgVals(uc, em, esp, len(pTypes)) # Needs Reworked A little
 
-        if (pVals[0] in HandlesDict):
-            # return pointer
-            handle = HandlesDict[pVals[0]]
-            # retValStr = hex(retVal)
-            allocMemoryVal = emuSimVals.availMem
-            uc.mem_map(emuSimVals.availMem, 4096)
-            emuSimVals.availMem += 4096
-            # print(handle.data)
-            # retHandle = Handle(HandleType.HGLOBAL, allocMemoryVal, pVals[0])
-            uc.mem_write(allocMemoryVal, pack(f'<{len(handle.data)}s', handle.data.encode('ascii')))
-            retVal = allocMemoryVal
-            retValStr = hex(retVal)
-        else:
-            # return pointer
-            #print('test03')
-            allocMemoryVal = emuSimVals.availMem
-            uc.mem_map(emuSimVals.availMem, 4096)
-            emuSimVals.availMem += 4096
-            # retHandle = Handle(HandleType.HGLOBAL, allocMemoryVal, pVals[0])
-            uc.mem_write(allocMemoryVal, pack(f'<{len()}'))
-            retVal = allocMemoryVal
-            retValStr = hex(retVal)
+            if (pVals[0] in HandlesDict):
+                # return pointer
+                handle = HandlesDict[pVals[0]]
+                # retValStr = hex(retVal)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        regWriteEax(uc,em,retVal)
+                if handle.data is not None:
+                    retVal = handle.data
+                else:
+                    allocMemoryVal = emuSimVals.availMem
+                    uc.mem_map(emuSimVals.availMem, 4096)
+                    emuSimVals.availMem += 4096
+                    handle.data = allocMemoryVal
+                    retVal = allocMemoryVal
+                # print(handle.data)
+                # retHandle = Handle(HandleType.HGLOBAL, allocMemoryVal, pVals[0])
+                # uc.mem_write(allocMemoryVal, pack(f'<{len(handle.data)}s', handle.data.encode('ascii')))
+                retValStr = hex(retVal)
+            else:
+                # return pointer
+                #print('test03')
+                allocMemoryVal = emuSimVals.availMem
+                uc.mem_map(emuSimVals.availMem, 4096)
+                emuSimVals.availMem += 4096
+                # retHandle = Handle(HandleType.HGLOBAL, allocMemoryVal, pVals[0])
+                # uc.mem_write(allocMemoryVal, pack(f'<{len()}'))
+                retVal = allocMemoryVal
+                retValStr = hex(retVal)
 
-        logged_calls = ("GlobalLock", hex(callAddr), (retValStr), 'LPVOID', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("GlobalLock", hex(callAddr), (retValStr), 'LPVOID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GlobalLock EXCEPTION: {e}")
+            print(traceback.format_exc())
+            breakpoint() # To pause
 
     def GlobalAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # ''GlobalAlloc': (2, ['UINT', 'SIZE_T'], ['uFlags', 'dwBytes'], 'HGLOBAL')
