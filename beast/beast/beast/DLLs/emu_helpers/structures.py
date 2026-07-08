@@ -8,7 +8,8 @@ from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from beast.beast.helper.emu import EMU
 from beast.beast.helper.structHelpers import BOOL, BYTE, UBYTE, DWORD, DWORD64, DWORD_PTR_32BIT, DWORD_PTR_64BIT, HANDLE_32BIT, HANDLE_64BIT, HBITMAP_32BIT, HBITMAP_64BIT, HBRUSH_32BIT, HBRUSH_64BIT, HINSTANCE_32BIT, HINSTANCE_64BIT, HKEY_32BIT, HKEY_64BIT, HMENU_32BIT, HMENU_64BIT, HWND_32BIT, HWND_64BIT, INT, LMSTR, LONG, LONGLONG, LPARAM_32BIT, LPARAM_64BIT, LPBYTE_32BIT, LPBYTE_64BIT, LPCSTR_32BIT, LPCSTR_64BIT, LPCWSTR_32BIT, LPCWSTR_64BIT, LPPROC_THREAD_ATTRIBUTE_LIST_32BIT, LPPROC_THREAD_ATTRIBUTE_LIST_64BIT, LPSTR_32BIT, LPSTR_64BIT, LPVOID_32BIT, LPVOID_64BIT, LPWSTR_32BIT, LPWSTR_64BIT, MAX_PATH, PCHAR_32BIT, PCHAR_64BIT, POINTER_32BIT, POINTER_64BIT, PVOID_32BIT, PVOID_64BIT, PWSTR_32BIT, PWSTR_64BIT, QWORD, SECURITY_DESCRIPTOR_CONTROL, SIZE_T_32BIT, SIZE_T_64BIT, UCHAR, UINT, ULONG, ULONG64, ULONG_PTR_32BIT, ULONG_PTR_64BIT, ULONGLONG, USHORT, WCHAR, WORD, CHAR, WPARAM_32BIT, WPARAM_64BIT, StructFieldsFromTypeHints, UnionFieldsFromTypeHints
 # from beast.beast.peInfo import maps
-from ...helper.emuHelpers import Uc
+from unicorn import Uc
+#from ...helper.emuHelpers import Uc
 import ctypes as C
 from typing import Optional, Type
 import traceback
@@ -45,6 +46,344 @@ from unicorn.x86_const import (
     UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15,
     UC_X86_REG_MXCSR,
 )
+
+
+# ============================================================
+# BITMAPs
+# ============================================================
+
+class RGBQUAD(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['BYTE', 'BYTE', 'BYTE', 'BYTE']
+    lookUps = {}
+
+    rgbBlue:     UBYTE
+    rgbGreen:    UBYTE
+    rgbRed:      UBYTE
+    rgbReserved: UBYTE
+
+    def __int__(self) -> int:
+        return (self.rgbRed << 16) | (self.rgbGreen << 8) | (self.rgbBlue)
+
+    def __str__(self):
+        hex_rep = (hex(self.__int__())[2:]).zfill(6)
+        return "#" + hex_rep
+
+    def __repr__(self):
+        return self.__str__()
+
+RGBQUAD.vgaPalette = [
+    RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0xaa),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xaa, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xaa, rgbBlue=0xaa),
+	RGBQUAD(rgbRed=0xaa, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xaa, rgbGreen=0x00, rgbBlue=0xaa),
+	RGBQUAD(rgbRed=0xaa, rgbGreen=0x55, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xaa, rgbGreen=0xaa, rgbBlue=0xaa),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x55, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x55, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0xff, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x55, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x55, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x14, rgbGreen=0x14, rgbBlue=0x14),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x20, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x2c, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x38, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x45, rgbGreen=0x45, rgbBlue=0x45),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x51, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x61, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x71, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x82, rgbGreen=0x82, rgbBlue=0x82),
+	RGBQUAD(rgbRed=0x92, rgbGreen=0x92, rgbBlue=0x92),
+	RGBQUAD(rgbRed=0xa2, rgbGreen=0xa2, rgbBlue=0xa2),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xb6, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xcb, rgbGreen=0xcb, rgbBlue=0xcb),
+	RGBQUAD(rgbRed=0xe3, rgbGreen=0xe3, rgbBlue=0xe3),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xbe, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0xbe),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xbe, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xbe, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0xbe),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xbe, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x9e, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xbe, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xdf, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0xdf),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0xbe),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0x9e),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x9e, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xbe, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xdf, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xdf, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xbe, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0x9e, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0x9e),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0xbe),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0xdf),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xdf, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xbe, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0x9e, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xc7, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xdb, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xeb, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xeb),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xdb),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xc7),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xc7, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xdb, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xeb, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xeb, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xdb, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xc7, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xc7),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xdb),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xeb),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xeb, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xdb, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xc7, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x1c, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x1c),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x1c, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x55, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x1c, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x1c),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x55, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x1c, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x45, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x45),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x45, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x55, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x61, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x45, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x45),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x61, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x55, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x45, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x59, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x69, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x69),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x59),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x59, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x61, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x69, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x69, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x59, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x59),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x69),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x69, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x61, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x59, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x10, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x10),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x10, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x30, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x10, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x10),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x30, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x10, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x28, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x28),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x28, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x30, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x38, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x28, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x28),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x38, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x30, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x28, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x34, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x3c, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x3c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x34),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x30, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x34, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x3c, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x3c, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x34, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x34),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x3c),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x3c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x34, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x30, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+]
+
+class BITMAPCOREHEADER(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['DWORD', 'WORD', 'WORD', 'WORD', 'WORD']
+    lookUps = {}
+    
+    biSize:          DWORD
+    biWidth:         WORD
+    biHeight:        WORD
+    biPlanes:        WORD
+    biBitCount:      WORD
+
+class BITMAPINFOHEADER(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    from .reverseLookUps import ReverseLookUpEnum
+
+    types = ['DWORD', 'LONG', 'LONG', 'WORD', 'WORD', 'DWORD', 'DWORD', 'LONG', 'LONG', 'DWORD', 'DWORD']
+    
+    class Compression(ReverseLookUpEnum):
+        BI_RGB = 0
+        BI_RLE8 = 1
+        BI_RLE4 = 2
+        BI_BITFIELDS = 3
+        BI_JPEG = 4
+        BI_PNG = 5
+    
+    lookUps = {5: Compression}
+    
+    biSize:          DWORD
+    biWidth:         LONG
+    biHeight:        LONG
+    biPlanes:        WORD
+    biBitCount:      WORD
+    biCompression:   DWORD
+    biSizeImage:     DWORD
+    biXPelsPerMeter: LONG
+    biYPelsPerMeter: LONG
+    biClrUsed:       DWORD
+    biClrImportant:  DWORD
+
+    @classmethod
+    def read(cls, uc: Uc, addr: int):
+        return cls.from_buffer_copy(uc.mem_read(addr, sizeof(cls)))
+
+
+def BITMAPINFO(colorCount: int):
+    class BITMAPINFO(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["BITMAPINFOHEADER", "RGBQUAD"]
+        lookUps = {}
+
+        bmiHeader: BITMAPINFOHEADER
+        bmiColors: RGBQUAD * colorCount
+
+        def write(self, uc: Uc, address: int) -> None:
+            uc.mem_write(address, bytes(self))
+    return BITMAPINFO
+
 
 
 # ============================================================

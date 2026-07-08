@@ -1407,24 +1407,26 @@ def hook_code(uc, address, size, user_data):
     bad_instruct = False
 
     shell_hex = shells.hex()
-    if shell_hex.startswith('0f31'):        # RDTSC - 2 bytes
-        tsc = em.currentTimeRDTSC()
-        uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_EIP, address + 2)
-        eax_check = uc.reg_read(UC_X86_REG_EAX)
-        edx_check = uc.reg_read(UC_X86_REG_EDX)
-        print(f"\t[RDTSC] TSC={tsc} wrote EAX=0x{tsc & 0xFFFFFFFF:x} EDX=0x{(tsc>>32) & 0xFFFFFFFF:x}")
-        print(f"\t[RDTSC] verify EAX=0x{eax_check:x} EDX=0x{edx_check:x}")
-        print(f"\t[RDTSC] TSC={tsc}")
+    if False:
+        ...
+    # if shell_hex.startswith('0f31'):        # RDTSC - 2 bytes
+    #     tsc = em.currentTimeRDTSC()
+    #     uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
+    #     uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
+    #     uc.reg_write(UC_X86_REG_EIP, address + 2)
+    #     eax_check = uc.reg_read(UC_X86_REG_EAX)
+    #     edx_check = uc.reg_read(UC_X86_REG_EDX)
+    #     print(f"\t[RDTSC] TSC={tsc} wrote EAX=0x{tsc & 0xFFFFFFFF:x} EDX=0x{(tsc>>32) & 0xFFFFFFFF:x}")
+    #     print(f"\t[RDTSC] verify EAX=0x{eax_check:x} EDX=0x{edx_check:x}")
+    #     print(f"\t[RDTSC] TSC={tsc}")
 
-    elif shell_hex.startswith('0f01f9'):    # RDTSCP - 3 bytes
-        tsc = em.currentTimeRDTSC()
-        uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_ECX, 0)
-        uc.reg_write(UC_X86_REG_EIP, address + 3)
-        print(f"\t[RDTSCP] TSC={tsc} ECX=0x0")
+    # elif shell_hex.startswith('0f01f9'):    # RDTSCP - 3 bytes
+    #     tsc = em.currentTimeRDTSC()
+    #     uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
+    #     uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
+    #     uc.reg_write(UC_X86_REG_ECX, 0)
+    #     uc.reg_write(UC_X86_REG_EIP, address + 3)
+    #     print(f"\t[RDTSCP] TSC={tsc} ECX=0x0")
 
     elif shell_hex.startswith('0f33'):      # RDPMC - 2 bytes
         tsc = em.currentTimeRDTSC()
@@ -1776,6 +1778,41 @@ def hook_cpuid(uc: UcIntel, userdata):
         return True
 
     return False
+
+def hook_timing(uc: UcIntel, callback: Callable, user_data = None, begin: int = 1, end: int = 0, insn: int = 0) -> int:
+    """Adds Unicorn instruction hook to timing based instructions.
+    Had to make this because the person who added support for RDTSC and RDTSCP hooks forgot to update the python bindings"""
+    from unicorn.unicorn_py3.unicorn import uccallback
+    from unicorn.unicorn_py3.arch.intel import HOOK_INSN_CPUID_CFUNC
+    _insn = ctypes.c_int(insn)
+
+    if _insn.value not in [UC_X86_INS_RDTSC, UC_X86_INS_RDTSCP]:
+        raise RuntimeError("hook_timing can only hook the RDTSC and RDTSCP instructions")
+
+    @uccallback(uc, HOOK_INSN_CPUID_CFUNC)
+    def __hook_insn_timing_cb(uc: Uc, key: int) -> int:
+        return callback(uc, user_data)
+    
+    return getattr(uc, '_Uc__do_hook_add')(UC_HOOK_INSN, __hook_insn_timing_cb, begin, end, _insn)
+
+def hook_rdtscp(uc: UcIntel, em: EMU):
+    tsc = em.currentTimeRDTSC()
+    uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
+    uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
+    uc.reg_write(UC_X86_REG_ECX, 0)
+    print(f"\t[RDTSCP] TSC={tsc} ECX=0x0")
+    return True
+
+def hook_rdtsc(uc: UcIntel, em: EMU):
+    tsc = em.currentTimeRDTSC()
+    uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
+    uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
+    eax_check = uc.reg_read(UC_X86_REG_EAX)
+    edx_check = uc.reg_read(UC_X86_REG_EDX)
+    print(f"\t[RDTSC] TSC={tsc} wrote EAX=0x{tsc & 0xFFFFFFFF:x} EDX=0x{(tsc>>32) & 0xFFFFFFFF:x}")
+    print(f"\t[RDTSC] verify EAX=0x{eax_check:x} EDX=0x{edx_check:x}")
+    print(f"\t[RDTSC] TSC={tsc}")
+    return True
 
 def hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, syscallID):
     try:
@@ -2629,6 +2666,9 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         mu.hook_add(UC_HOOK_CODE, hook_trace_range, begin=0x140014E1, end=0x14001500) # remove later
 
         mu.hook_add(UC_HOOK_INSN, hook_cpuid, None, aux1 = UC_X86_INS_CPUID)
+        hook_timing(mu, hook_rdtsc,  em, insn=UC_X86_INS_RDTSC)
+        hook_timing(mu, hook_rdtscp, em, insn=UC_X86_INS_RDTSCP)
+
         mu.hook_add(UC_HOOK_INTR, exp.hook_interrupt, user_data=em)
         if len(coverage_objects) > 0:
             startLoc = coverage_objects[0].address
