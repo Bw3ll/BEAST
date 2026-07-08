@@ -3136,6 +3136,49 @@ class CustomWinAPIs():
             print(f"NtQueryInformationThread EXCEPTION: {e}")
             print(traceback.format_exc())
 
+
+    def NtDelayExecution(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['BOOLEAN', 'PLARGE_INTEGER']
+        pNames = ['Alertable', 'DelayInterval']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        alertable      = pVals[0]
+        pDelayInterval = pVals[1]
+
+        STATUS_SUCCESS           = 0x00000000
+        STATUS_INVALID_PARAMETER = 0xC000000D
+
+        retVal = STATUS_SUCCESS
+        retValStr = 'STATUS_SUCCESS'
+
+        if pDelayInterval == 0:
+            retVal = STATUS_INVALID_PARAMETER
+            retValStr = 'STATUS_INVALID_PARAMETER'
+        else:
+            raw = bytes(uc.mem_read(pDelayInterval, 8))
+            delay100ns = struct.unpack('<q', raw)[0]  # signed LARGE_INTEGER
+
+            if delay100ns < 0:
+                # Negative = relative delay, in 100ns units
+                nanosecs = abs(delay100ns) * 100
+                em.emuSleep(nanosecs)
+            else:
+                # Positive = absolute wake time, in 100ns units since 1601-01-01 —
+                # same unit/epoch as em.currentFileTime()
+                targetFileTime = delay100ns
+                nowFileTime = em.currentFileTime()
+                remaining100ns = targetFileTime - nowFileTime
+                if remaining100ns > 0:
+                    em.emuSleep(remaining100ns * 100)
+                # if remaining100ns <= 0, the target time has already passed —
+                # real NtDelayExecution returns immediately in that case, so no sleep needed
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("NtDelayExecution", hex(callAddr), retValStr, 'NTSTATUS',
+                         pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     #####################################################################
 
     #Alex Wood suggested improvements: consider possible points of failure. some complicated privilege
@@ -14146,7 +14189,8 @@ class CustomWinAPIs():
         pTypes = ['DWORD']
         pNames = ['dwMilliseconds']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
+        nanosecs = pVals[0]*1000000
+        em.emuSleep(nanosecs)
         #print("Sleep time in nanoseconds: ",em.sleep_time)
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
