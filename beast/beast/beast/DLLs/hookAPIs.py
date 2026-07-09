@@ -3353,23 +3353,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print(e)
-            print(traceback.format_exc())
-
-    def RtlGetNtGlobalFlags(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em:EMU):
-        try:
-            pTypes = []
-            pNames = []
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            from ..modules import getNtGlobalFlags
-            retVal = getNtGlobalFlags(em.arch)
-            retValStr = hex(retVal)
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("RtlGetNtGlobalFlags", hex(callAddr), retValStr,'ULONG', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(e)
             print(traceback.format_exc()) 
-
 
     def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
