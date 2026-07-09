@@ -5159,6 +5159,64 @@ class CustomWinAPIs():
         logged_calls= ("GetLogicalProcessorInformationEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetPwrCapabilities(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes= ['PSYSTEM_POWER_CAPABILITIES']
+            pNames= ['lpspc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpspc = pVals[0]
+
+            capabilities = SYSTEM_POWER_CAPABILITIES(
+                PowerButtonPresent        = 1,  # TRUE
+                SleepButtonPresent        = 1,  # TRUE
+                LidPresent                = 1,  # TRUE
+                SystemS1                  = 1,  # TRUE
+                SystemS2                  = 1,  # TRUE
+                SystemS3                  = 1,  # TRUE
+                SystemS4                  = 1,  # TRUE
+                SystemS5                  = 1,  # TRUE
+                HiberFilePresent          = 1,  # TRUE
+                FullWake                  = 1,  # TRUE
+                VideoDimPresent           = 1,  # TRUE
+                ApmPresent                = 1,  # TRUE
+                UpsPresent                = 1,  # TRUE
+                ThermalControl            = 1,  # TRUE
+                ProcessorThrottle         = 1,  # TRUE
+                ProcessorMinThrottle      = 0,
+                ProcessorMaxThrottle      = 90,
+                FastSystemS4              = 1,  # TRUE
+                Hiberboot                 = 1,  # TRUE
+                WakeAlarmPresent          = 1,  # TRUE
+                AoAc                      = 1,  # TRUE
+                DiskSpinDown              = 1,  # TRUE
+                HiberFileType             = 0,  # NOTE: UNSURE IF THIS IS A GOOD VALUE
+                AoAcConnectivitySupported = 1,  # TRUE
+                SystemBatteriesPresent    = 1,  # TRUE
+                BatteriesAreShortTerm     = 0,  # FALSE
+                AcOnLineWake              = 1,  # PowerSystemWorking
+                SoftLidWake               = 1,  # PowerSystemWorking
+                RtcWake                   = 1,  # PowerSystemWorking
+                MinDeviceWakeState        = 1,  # PowerSystemWorking
+                DefaultLowLatencyWake     = 1,  # PowerSystemWorking
+            )
+
+            capabilities.write(uc, lpspc)
+
+            pVals[0] = makeStructVals(uc, capabilities, lpspc)
+
+            pTypes, pVals = findStringsParms(uc, pTypes,pVals, skip=[0])
+            
+            retVal = 1
+            retValStr = "TRUE"
+            regWriteEax(uc, em, retVal)     
+
+            logged_calls= ("GetPwrCapabilities", hex(callAddr), (retValStr), 'BOOLEAN', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e,traceback.format_exc())
+            breakpoint()
+
     def DeviceIoControl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes= ['HANDLE', 'DWORD', 'LPVOID', 'DWORD', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
