@@ -1,5 +1,8 @@
-from ctypes import LittleEndianStructure, sizeof
+import ctypes
+from ctypes import LittleEndianStructure, sizeof, c_char
 from struct import pack, unpack
+from datetime import datetime, timedelta, timezone
+from random import randint
 from time import gmtime, localtime, time_ns
 from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
 from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
@@ -1362,7 +1365,7 @@ def makeObjectTypeInformation(typeName: str, totalObjects: int, arch: int):
         typeInfo = OBJECT_TYPE_INFORMATION64()
     else:
         typeInfo = OBJECT_TYPE_INFORMATION32()
-    
+
     # Set counts
     typeInfo.TotalNumberOfObjects = totalObjects
     typeInfo.TotalNumberOfHandles = 0
@@ -1381,7 +1384,7 @@ def makeObjectTypeInformation(typeName: str, totalObjects: int, arch: int):
     typeInfo.PoolType = 0  # NonPagedPool
     typeInfo.DefaultPagedPoolCharge = 0
     typeInfo.DefaultNonPagedPoolCharge = 0
-    
+
     # TypeName will be filled in separately when writing to memory
     return typeInfo
 
@@ -1392,69 +1395,69 @@ def writeObjectTypesInformation(uc: Uc, buffer: int, debugged: bool, arch: int):
     Returns the total size written.
     """
     from ctypes import sizeof
-    
+
     is64 = (arch == 64)
-    
+
     # Define the types we'll create
     typeInfos = [
         ("File", 100),
         ("Process", 50),
         ("DebugObject", 1 if debugged else 0),
     ]
-    
+
     # Write header: NumberOfTypes
     numTypes = len(typeInfos)
     uc.mem_write(buffer, numTypes.to_bytes(4, 'little'))
     uc.mem_write(buffer + 4, (0).to_bytes(4, 'little'))  # Reserved[1]
     uc.mem_write(buffer + 8, (0).to_bytes(4, 'little')) #Reserved[2]
-    
+
     print(f"DEBUG: Writing {numTypes} object types at 0x{buffer:x}")
-    
+
     # Calculate layout
     header_size = 12
     if is64:
         type_struct_size = sizeof(OBJECT_TYPE_INFORMATION64)
     else:
         type_struct_size = sizeof(OBJECT_TYPE_INFORMATION32)
-    
+
     # Structures start immediately after header
     structs_start = buffer + header_size
     structs_size = type_struct_size * numTypes
-    
+
     # Strings start after all structures, aligned
     strings_start = structs_start + structs_size
     strings_start = (strings_start + 15) & ~15  # Align to 16 bytes
-    
+
     print(f"DEBUG: Structs at 0x{structs_start:x}, Strings at 0x{strings_start:x}")
-    
+
     current_struct_offset = structs_start
     current_string_offset = strings_start
-    
+
     for idx, (typeName, totalObjects) in enumerate(typeInfos):
         print(f"DEBUG: Type #{idx}: '{typeName}' with {totalObjects} objects")
-        
+
         # Create the structure
         typeInfo = makeObjectTypeInformation(typeName, totalObjects, arch)
-        
+
         # Write the string to the buffer FIRST
         nameBytes = typeName.encode('utf-16le') + b'\x00\x00'
         uc.mem_write(current_string_offset, nameBytes)
         print(f"DEBUG:   String at 0x{current_string_offset:x} (within buffer)")
-        
+
         # Set up UNICODE_STRING to point to the string IN THE BUFFER
         typeInfo.TypeName.Length = len(nameBytes) - 2
         typeInfo.TypeName.MaximumLength = len(nameBytes)
         typeInfo.TypeName.Buffer = current_string_offset  # Pointer is within buffer!
-        
+
         # Write the structure
         uc.mem_write(current_struct_offset, bytes(typeInfo))
         print(f"DEBUG:   Struct at 0x{current_struct_offset:x}, points to string at 0x{current_string_offset:x}")
-        
+
         # Move to next positions
         current_struct_offset += type_struct_size
         current_string_offset += len(nameBytes)
         current_string_offset = (current_string_offset + 7) & ~7  # Align strings to 8 bytes
-    
+
     total_size = current_string_offset - buffer
     print(f"DEBUG: Total size: {total_size} bytes")
     return total_size
@@ -1500,14 +1503,14 @@ class LIST_ENTRY64(C.Structure):
 
 class RTLP_HEAP_COMMIT_LIMIT_DATA32(C.Structure):
     _fields_ = [
-        ("CommitLimitBytes",       SIZE_T_32BIT), 
+        ("CommitLimitBytes",       SIZE_T_32BIT),
         ("CommitLimitFailureCode", SIZE_T_32BIT),
     ]
 
 class RTLP_HEAP_COMMIT_LIMIT_DATA64(C.Structure):
     _fields_ = [
-        ("CommitLimitBytes",       SIZE_T_64BIT), 
-        ("CommitLimitFailureCode", SIZE_T_64BIT), 
+        ("CommitLimitBytes",       SIZE_T_64BIT),
+        ("CommitLimitFailureCode", SIZE_T_64BIT),
     ]
 
 class HEAP32(C.Structure):
@@ -1674,7 +1677,7 @@ def setHeapDebugState(uc, address: int, arch: int, debugged: bool):
     # Update flags based on debug state
     heap.Flags = 0x50000062 if debugged else 0x00000002
     heap.ForceFlags = 0x40000060 if debugged else 0x00000000
-    
+
     # Write back to memory
     uc.mem_write(address, bytes(heap))
     print(f"DEBUG: sanity check heap at 0x{address:x}: Flags=0x{heap.Flags:x}, ForceFlags=0x{heap.ForceFlags:x}, Signature=0x{heap.Signature:x}")
@@ -2472,7 +2475,7 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
         self.BootId = 457 # Arbitrarily chosen high value
 
         self.TimeZoneId = 0 # TIME_ZONE_ID_UNKNOWN
-        
+
         self.NtProductType = 1 # NtProductWinNt: client OS
         self.ProductTypeIsValid = 1
 
@@ -4843,7 +4846,7 @@ class GUID(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         # value <<= 64
         # value |= self.Data4
         return value
-    
+
     def __eq__(self, value):
         if value is None:
             return False
@@ -4885,7 +4888,7 @@ class GUID(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         b5 = [int(p5[i:i+2], 16) for i in range(0, 12, 2)]
         data4_bytes = b4 + b5
         return cls(Data1, Data2, Data3, (UCHAR * 8)(*data4_bytes))
-    
+
 class DEVPROPKEY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     fmtid: GUID
     pid: ULONG
@@ -4899,7 +4902,7 @@ class DEVPROPKEY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         value <<= 32
         value |= self.pid
         return value
-    
+
     def __eq__(self, value):
         return int(self).__eq__(int(value))
 
@@ -4927,7 +4930,7 @@ class SP_DEVINFO_DATA:
         Reserved: ULONG_PTR_64BIT
 
 
-    
+
 
 # Struct SECURITY_ATTRIBUTES
 # Alias Names: _SECURITY_ATTRIBUTES
@@ -5636,6 +5639,2033 @@ class MSG:
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
+
+
+#------------------------------------------------------------------------
+
+# Struct SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+# Alias Names: _SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+# Alias Pointer Names:  *PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, *LPSYSTEM_LOGICAL_PROCESSOR_INFORMATION;
+
+def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(em: EMU):
+    payload = bytearray()
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
+
+    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
+        entry = structClass()
+        entry.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
+        payload.extend(bytes(entry))
+
+    # Now we can define the topology
+    # First, start with the cores
+    addEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
+    addEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
+    addEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
+    addEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
+
+    # Secondly, the processor caches
+    for mask in [0x03, 0x0C, 0x30, 0xC0]:
+        addEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
+        addEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
+    addEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
+
+    # Finally, some containers
+    addEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
+    addEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
+
+    return len(payload)
+
+def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
+    currentAddress = address
+    totalLength = 0
+
+    # JUST FOR DEBUGGING
+    payload = bytearray()
+    # END DEBUGGING
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
+
+    def writeEntry(mask, relationship, cacheLevel=0, cacheSize=0):
+        # Make a processor instance, write it to memory, then update the address tracker and the total bytes counter
+        nonlocal currentAddress, totalLength
+        info = structClass()
+        entrySize = info.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
+
+        uc.mem_write(currentAddress, bytes(info))
+
+        # JUST FOR DEBUGGING
+        payload.extend(bytes(info))
+        # END DEBUGGING
+
+
+        currentAddress += entrySize
+        totalLength += entrySize
+
+    # Now we can define the topology
+    # First, start with the cores
+    writeEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
+    writeEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
+    writeEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
+    writeEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
+
+    # Secondly, the processor caches
+    for mask in [0x03, 0x0C, 0x30, 0xC0]:
+        writeEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
+        writeEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
+    writeEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
+
+    # Finally, some containers
+    writeEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
+    writeEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
+
+    # JUST FOR DEBUGGING
+    bytes(payload)
+    # END DEBUGGING
+
+    return totalLength
+
+# Struct Aliases:
+# get__SYSTEM_LOGICAL_PROCESSOR_INFORMATION = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+
+# Struct Pointers:
+# PDISPLAY_32BIT = POINTER_32BIT
+# PDISPLAY_64BIT = POINTER_64BIT
+# LPDISPLAY_32BIT = POINTER_32BIT
+# LPDISPLAY_64BIT = POINTER_64BIT
+
+class ProcessorCore(LittleEndianStructure):
+    _fields_ = [
+        ("Flags", BYTE)
+    ]
+
+class NumaNode(LittleEndianStructure):
+    _fields_ = [
+        ("NodeNumber", DWORD)
+    ]
+
+class CacheDescriptor(LittleEndianStructure):
+    _fields_ = [
+        ("Level", BYTE),
+        ("Associativity", BYTE),
+        ("LineSize", WORD),
+        ("Size", DWORD),
+        ("Type", INT)  # PROCESSOR_CACHE_TYPE enum
+    ]
+
+class DUMMYUNIONNAME(LittleEndianUnion):
+    _fields_ = [
+        ("ProcessorCore", ProcessorCore),
+        ("NumaNode", NumaNode),
+        ("Cache", CacheDescriptor),
+        ("Reserved", ULONGLONG * 2)  # Ensures the union stays exactly 16 bytes
+    ]
+
+class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
+    class BASE:
+        # ARCH32 and ARCH64 will just inherit this GetProcessorInfo function and use it
+        def GetProcessorInfo(self, mask: int, relationship: int, cacheLevel=0, cacheSize=0):
+            self.ProcessorMask = mask
+            self.Relationship = relationship
+
+            if relationship == 0:
+                self.DummyUnionName.ProcessorCore.Flags = 1
+            elif relationship == 1:
+                self.DummyUnionName.NumaNode.NodeNumber = 0
+            elif relationship == 2:
+                self.DummyUnionName.Cache.Level = cacheLevel
+                self.DummyUnionName.Cache.Associativity = 8 if cacheLevel < 3 else 16
+                self.DummyUnionName.Cache.LineSize = 64
+                self.DummyUnionName.Cache.Size = cacheSize
+                self.DummyUnionName.Cache.Type = 1 if cacheLevel == 1 else 0
+            elif relationship == 3:
+                self.DummyUnionName.ProcessorCore.Flags = 0
+            return ctypes.sizeof(self)
+
+
+    class ARCH32(LittleEndianStructure, BASE):
+        _fields_ = [
+            ("ProcessorMask", ctypes.c_uint32),  # 32-bit ULONG_PTR
+            ("Relationship", INT),  # LOGICAL_PROCESSOR_RELATIONSHIP enum
+            ("DummyUnionName", DUMMYUNIONNAME),  # The 16-byte fixed classic union
+        ]
+
+
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            self.ProcessorMask = ULONG_PTR_32BIT(count)
+            uc.mem_write(address, pack('<I', self.ProcessorMask))
+            # objLength will be added to with each variable to track the size of the overall object as it is formed
+            objLength = sizeof(ctypes.c_uint32(count))
+
+            self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if (dummyType == 0):  # RelationProcessorCore
+                self.DummyUnionName = ProcessorCore
+                self.DummyUnionName.Flags = ctypes.c_byte(0x0)
+                objLength += sizeof(self.DummyUnionName.Flags)
+                uc.mem_write(address, pack('<B', self.DummyUnionName.Flags.value))
+            if (dummyType == 1):  # RelationNumaNode
+                self.DummyUnionName = NumaNode
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                objLength += sizeof(self.DummyUnionName.NodeNumber)
+                uc.mem_write(address, pack('<I', self.DummyUnionName.NodeNumber.value))
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheDescriptor
+                # Hardcoded values from a real machine; can change these to be randomized or such later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if (cacheType == 1):
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int32(1)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 2):
+                    self.DummyUnionName.Level = ctypes.c_byte(2)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 3):
+                    self.DummyUnionName.Level = ctypes.c_byte(3)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint32(16777216)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int32(2)
+                    objLength += sizeof(self.DummyUnionName.Type)
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorPackage means there's nothing here
+            try:
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Level))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Associativity))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.LineSize))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Size))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Type))
+            except Exception as e:
+                pass
+            return objLength
+
+    class ARCH64(LittleEndianStructure, BASE):
+        _fields_ = [
+            ("ProcessorMask", ctypes.c_uint64),  # 64-bit ULONG_PTR
+            ("Relationship", INT),  # LOGICAL_PROCESSOR_RELATIONSHIP enum
+            ("DummyUnionName", DUMMYUNIONNAME),  # The 16-byte fixed classic union
+        ]
+
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            # self.ProcessorMask = hex(count)
+            self.ProcessorMask = ULONG_PTR_64BIT(count)
+            uc.mem_write(address, pack('<I', self.ProcessorMask))
+            # objLength will be added to with each variable to track the size of the overall object as it is formed
+            objLength = sizeof(ctypes.c_uint64(count))
+
+            self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if (dummyType == 0):  # RelationProcessorCore
+                self.DummyUnionName = ProcessorCore
+                self.DummyUnionName.Flags = ctypes.c_byte(0x0)
+                objLength += sizeof(self.DummyUnionName.Flags)
+                uc.mem_write(address, pack('<B', self.DummyUnionName.Flags.value))
+            if (dummyType == 1):  # RelationNumaNode
+                self.DummyUnionName = NumaNode
+                self.DummyUnionName.NodeNumber = ctypes.c_uint64(0)
+                objLength += sizeof(self.DummyUnionName.NodeNumber)
+                uc.mem_write(address, pack('<I', self.DummyUnionName.NodeNumber.value))
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheDescriptor
+                # Hardcoded some values for now; can change these to be randomized or such later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if (cacheType == 1):
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint64(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int64(1)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 2):
+                    self.DummyUnionName.Level = ctypes.c_byte(2)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint64(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int64(0)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 3):
+                    self.DummyUnionName.Level = ctypes.c_byte(3)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint64(16777216)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int64(0)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint64(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int64(2)
+                    objLength += sizeof(self.DummyUnionName.Type)
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorPackage means there's nothing here
+            try:
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Level))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Associativity))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.LineSize))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Size))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Type))
+            except Exception as e:
+                pass
+            return objLength
+
+KAFFINITY_32 = ctypes.c_uint32
+KAFFINITY_64 = ctypes.c_uint64
+
+class GroupAffinity:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("Mask", KAFFINITY_32),  # Auto-scales natively via 32-bit/64-bit execution contexts
+            ("Group", WORD),
+            ("Reserved", WORD * 3)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _fields_ = [
+            ("Mask", KAFFINITY_64),  # Auto-scales natively via 32-bit/64-bit execution contexts
+            ("Group", WORD),
+            ("Reserved", WORD * 3)
+        ]
+
+class GroupMaskUnion_32(LittleEndianUnion):
+    _pack_ = 4
+    _fields_ = [
+        ("GroupMask", GroupAffinity.ARCH32),
+        ("GroupMasks", GroupAffinity.ARCH32 * 1)
+    ]
+
+class GroupMaskUnion_64(LittleEndianUnion):
+    _pack_ = 8
+    _fields_ = [
+        ("GroupMask", GroupAffinity.ARCH64),
+        ("GroupMasks", GroupAffinity.ARCH64 * 1)
+    ]
+
+class ProcessorRelationship:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("Flags", BYTE),
+            ("EfficiencyClass", BYTE),
+            ("Reserved", BYTE * 20),  # Correct Windows SDK sizing
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH32 * 1)  # Variable trailing array pattern
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _fields_ = [
+            ("Flags", BYTE),
+            ("EfficiencyClass", BYTE),
+            ("Reserved", BYTE * 20),  # Correct Windows SDK sizing
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH64 * 1)  # Variable trailing array pattern
+        ]
+
+class NumaNodeRelationship:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _anonymous_ = ("DUMMYUNIONNAME",)
+        _fields_ = [
+            ("NodeNumber", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("DUMMYUNIONNAME", GroupMaskUnion_32)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _anonymous_ = ("DUMMYUNIONNAME",)
+        _fields_ = [
+            ("NodeNumber", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("DUMMYUNIONNAME", GroupMaskUnion_64)
+        ]
+
+class ProcessorGroupInfo:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("MaximumProcessorCount", BYTE),
+            ("ActiveProcessorCount", BYTE),
+            ("Reserved", BYTE * 38),
+            ("ActiveProcessorMask", KAFFINITY_32)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _fields_ = [
+            ("MaximumProcessorCount", BYTE),
+            ("ActiveProcessorCount", BYTE),
+            ("Reserved", BYTE * 38),
+            ("ActiveProcessorMask", ctypes.c_uint64)
+        ]
+
+class GroupRelationship:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("MaximumGroupCount", WORD),
+            ("ActiveGroupCount", WORD),
+            ("Reserved", BYTE * 20),
+            ("GroupInfo", ProcessorGroupInfo.ARCH32 * 1)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _fields_ = [
+            ("MaximumGroupCount", WORD),
+            ("ActiveGroupCount", WORD),
+            ("Reserved", BYTE * 20),
+            ("GroupInfo", ProcessorGroupInfo.ARCH64 * 1)
+        ]
+
+class CacheRelationship:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _anonymous_ = ("DUMMYUNIONNAME",)
+        _fields_ = [
+            ("Level", BYTE),
+            ("Associativity", BYTE),
+            ("LineSize", WORD),
+            ("CacheSize", DWORD),
+            ("Type", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("DUMMYUNIONNAME", GroupMaskUnion_32)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _anonymous_ = ("DUMMYUNIONNAME",)
+        _fields_ = [
+            ("Level", BYTE),
+            ("Associativity", BYTE),
+            ("LineSize", WORD),
+            ("CacheSize", DWORD),
+            ("Type", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("DUMMYUNIONNAME", GroupMaskUnion_64)
+        ]
+
+class DUMMYUNIONNAMEEX_32(LittleEndianUnion):
+    _fields_ = [
+        ("Processor", ProcessorRelationship.ARCH32),
+        ("NumaNode", NumaNodeRelationship.ARCH32),
+        ("Cache", CacheRelationship.ARCH32),
+        ("Group", GroupRelationship.ARCH32)
+    ]
+class DUMMYUNIONNAMEEX_64(LittleEndianUnion):
+    _fields_ = [
+        ("Processor", ProcessorRelationship.ARCH64),
+        ("NumaNode", NumaNodeRelationship.ARCH64),
+        ("Cache", CacheRelationship.ARCH64),
+        ("Group", GroupRelationship.ARCH64)
+    ]
+
+class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
+    class BASE:
+        def GetProcessorInfo(self, em: EMU, mask: int, relationship: int, cacheLevel=0, cacheSize=0):
+            self.Relationship = relationship
+
+            # Define some size maps to handle the dynamic size calculation
+            SizeMaps = {
+                32: {
+                    0: 44,  # Core
+                    1: 44,  # NumaNode
+                    2: 52,  # Cache
+                    3: 44,  # Package
+                    4: 76  # Group
+                },
+                64: {
+                    0: 48,  # Core
+                    1: 48,  # NumaNode
+                    2: 56,  # Cache
+                    3: 48,  # Package
+                    4: 80  # Group
+                }
+            }
+            self.Size = SizeMaps[em.arch].get(relationship, 32)
+
+            if relationship in (0,3):
+                self.DummyUnionName.Processor.Flags = 1 if relationship == 0 else 0
+                self.DummyUnionName.Processor.EfficiencyClass = 0
+                self.DummyUnionName.Processor.GroupCount = 1
+                self.DummyUnionName.Processor.GroupMask[0].Group = 0
+                self.DummyUnionName.Processor.GroupMask[0].Mask = mask
+            elif relationship == 1:
+                self.DummyUnionName.NumaNode.NodeNumber = 0
+                self.DummyUnionName.NumaNode.GroupCount = 1
+                self.DummyUnionName.NumaNode.Group = 0
+                self.DummyUnionName.NumaNode.Mask = mask
+            elif relationship == 2:
+                self.DummyUnionName.Cache.Level = cacheLevel
+                self.DummyUnionName.Cache.Associativity = 8 if cacheLevel < 3 else 16
+                self.DummyUnionName.Cache.LineSize = 64
+                self.DummyUnionName.Cache.CacheSize = cacheSize
+                self.DummyUnionName.Cache.Type = 1 if cacheLevel == 1 else 0
+                self.DummyUnionName.Cache.GroupCount = 1
+                self.DummyUnionName.Cache.GroupMask.Group = 0
+                self.DummyUnionName.Cache.GroupMask.Mask = mask
+            elif relationship == 4:
+                self.DummyUnionName.Group.MaximumGroupCount = 1
+                self.DummyUnionName.Group.ActiveGroupCount = 1
+                self.DummyUnionName.Group.GroupInfo[0].MaximumProcessorCount = 64
+                self.DummyUnionName.Group.GroupInfo[0].ActiveProcessorCount = bin(mask).count('1')
+                self.DummyUnionName.Group.GroupInfo[0].ActiveProcessorMask = mask
+            return self.Size
+
+
+    class ARCH32(LittleEndianStructure, BASE):
+        # Struct Members
+        _fields_ = [
+            ("Relationship", INT),
+            ("Size", DWORD),
+            ("DummyUnionName", DUMMYUNIONNAMEEX_32)
+        ]
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            #self.ProcessorMask = ULONG_PTR_32BIT(count)
+            #uc.mem_write(address, pack('<I', self.ProcessorMask))
+            # objLength will be added to with each variable to track the size of the overall object as it is formed
+            #objLength = sizeof(ctypes.c_uint32(count))
+
+            self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if (dummyType == 0):  # RelationProcessorCore
+                self.DummyUnionName = ProcessorRelationship.ARCH32  # ProcessorPackage means make a ProcessorRelationship
+                self.DummyUnionName.Flags = ctypes.c_byte(0)
+                self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
+                if count == 1:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(1)
+                elif count == 2:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(2)
+                elif count == 3:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(4)
+                elif count == 4:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(8)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
+            if (dummyType == 1):  # RelationNumaNode
+                self.DummyUnionName = NumaNodeRelationship.ARCH32
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(0)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheRelationship.ARCH32
+                # Hardcoded values from a real machine; can change these to be randomized or such later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if (cacheType == 1):
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(32768)
+                    self.DummyUnionName.Type = ctypes.c_int32(1)
+                if (cacheType == 2):
+                    self.DummyUnionName.Level = ctypes.c_byte(2)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                if (cacheType == 3):
+                    self.DummyUnionName.Level = ctypes.c_byte(3)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(16777216)
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    self.DummyUnionName.Type = ctypes.c_int32(2)
+
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(1)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = ProcessorRelationship.ARCH32  # ProcessorPackage means make a ProcessorRelationship
+                self.DummyUnionName.Flags = ctypes.c_byte(0)
+                self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(15)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
+            if (dummyType == 4):  # RelationGroup
+                self.DummyUnionName = GroupRelationship.ARCH32
+                self.DummyUnionName.MaximumGroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.ActiveGroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 20 bytes long
+                self.DummyUnionName.GroupInfo = ProcessorGroupInfo.ARCH32
+                self.DummyUnionName.GroupInfo.MaximumProcessorCount = ctypes.c_byte(4)
+                self.DummyUnionName.GroupInfo.ActiveProcessorCount = ctypes.c_byte(4)
+                self.DummyUnionName.GroupInfo.Reserved = ctypes.c_byte(0)   # Should be 38 bytes long
+                self.DummyUnionName.GroupInfo.ActiveProcessorMask = ctypes.c_ulong(15)
+            if (dummyType == 5):  # RelationProcessorDie
+                self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorDie did not show up in test data
+            if (dummyType == 6):  # RelationNumaNodeEx
+                self.DummyUnionName = NumaNodeRelationship().ARCH32
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(0)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
+            if (dummyType == 7):  # RelationProcessorModule
+                self.DummyUnionName = DUMMYUNIONNAME()  # Not observed
+
+            self.Size = sizeof(self)
+            structBytes = bytes(self)
+            try:
+                uc.mem_write(address, structBytes)
+            except Exception as e:
+                pass
+            return self.Size
+
+
+    class ARCH64(LittleEndianStructure, BASE):
+        _fields_ = [
+            ("Relationship", INT),
+            ("Size", DWORD),
+            ("DummyUnionName", DUMMYUNIONNAMEEX_64)
+        ]
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            # self.ProcessorMask = hex(count)
+            self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if (dummyType == 0):  # RelationProcessorCore
+                self.DummyUnionName = ProcessorRelationship.ARCH64  # ProcessorPackage means make a ProcessorRelationship
+                self.DummyUnionName.Flags = ctypes.c_byte(0)
+                self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
+                if count == 1:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(1)
+                elif count == 2:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(2)
+                elif count == 3:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(4)
+                elif count == 4:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(8)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
+            if (dummyType == 1):  # RelationNumaNode
+                self.DummyUnionName = NumaNodeRelationship.ARCH64
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(0)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheRelationship.ARCH64
+                # Hardcoded values from a real machine; can change these to be randomized or such later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if (cacheType == 1):
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(32768)
+                    self.DummyUnionName.Type = ctypes.c_int32(1)
+                if (cacheType == 2):
+                    self.DummyUnionName.Level = ctypes.c_byte(2)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                if (cacheType == 3):
+                    self.DummyUnionName.Level = ctypes.c_byte(3)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(16777216)
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    self.DummyUnionName.Type = ctypes.c_int32(2)
+
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_longlong(1)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)
+
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = ProcessorRelationship.ARCH64  # ProcessorPackage means make a ProcessorRelationship
+                self.DummyUnionName.Flags = ctypes.c_byte(0)
+                self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(15)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
+            if (dummyType == 4):  # RelationGroup
+                self.DummyUnionName = GroupRelationship.ARCH64
+                self.DummyUnionName.MaximumGroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.ActiveGroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 20 bytes long
+                self.DummyUnionName.GroupInfo = ProcessorGroupInfo.ARCH64
+                self.DummyUnionName.GroupInfo.MaximumProcessorCount = ctypes.c_byte(4)
+                self.DummyUnionName.GroupInfo.ActiveProcessorCount = ctypes.c_byte(4)
+                self.DummyUnionName.GroupInfo.Reserved = ctypes.c_byte(0)   # Should be 38 bytes long
+                self.DummyUnionName.GroupInfo.ActiveProcessorMask = ctypes.c_ulonglong(15)
+            if (dummyType == 5):  # RelationProcessorDie
+                self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorDie did not show up in test data
+            if (dummyType == 6):  # RelationNumaNodeEx
+                self.DummyUnionName = NumaNodeRelationship.ARCH64
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(0)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
+            if (dummyType == 7):  # RelationProcessorModule
+                self.DummyUnionName = DUMMYUNIONNAME()  # Not observed
+
+            self.Size = sizeof(self)
+            structBytes = bytes(self)
+            try:
+                uc.mem_write(address, structBytes)
+            except Exception as e:
+                pass
+
+            return self.Size
+
+def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc: Uc, address: int, em: EMU, relationshipFilter):
+
+    currentAddress = address
+    totalLength = 0
+
+    # JUST FOR DEBUGGING
+    payload = bytearray()
+    # END DEBUGGING
+
+    RelationALL = 0xFFFF
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
+
+    def writeEntryEx(mask, relationship, cacheLevel=0, cacheSize=0):
+        nonlocal currentAddress, totalLength
+        if relationshipFilter == RelationALL or relationshipFilter == relationship:
+            info = structClass()
+            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
+
+            serializedData = bytes(info)[:entrySize]
+
+            uc.mem_write(currentAddress, serializedData)
+
+            # JUST FOR DEBUGGING
+            payload.extend(serializedData)
+            # END DEBUGGING
+
+            currentAddress += entrySize
+            totalLength += entrySize
+
+    # Now, we define the topology
+    # First, we define core blocks
+    writeEntryEx(relationship=0, mask=0x03)
+    writeEntryEx(relationship=0, mask=0x0C)
+    writeEntryEx(relationship=0, mask=0x30)
+    writeEntryEx(relationship=0, mask=0xC0)
+
+    # Secondly, we define the cache blocks now
+    for m in [0x03, 0x0C, 0x30, 0xC0]:
+        writeEntryEx(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
+        writeEntryEx(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
+    writeEntryEx(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
+
+    # Finally, let's define the NUMA, Package, and Processor Group blocks
+    writeEntryEx(relationship=1, mask=0xFF)
+    writeEntryEx(relationship=3, mask=0xFF)
+    writeEntryEx(relationship=4, mask=0xFF)
+
+    # JUST FOR DEBUGGING
+    bytes(payload)
+    # END DEBUGGING
+
+    return totalLength
+
+def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(em: EMU, relationshipFilter):
+    payload = bytearray()
+
+    RelationALL = 0xFFFF
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
+
+    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
+        if relationshipFilter == RelationALL or relationshipFilter == relationship:
+            info = structClass()
+            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
+
+            serializedData = bytes(info)[:entrySize]
+
+            # JUST FOR DEBUGGING
+            payload.extend(serializedData)
+            # END DEBUGGING
+
+    # Now, we define the topology
+    # First, we define core blocks
+    addEntry(relationship=0, mask=0x03)
+    addEntry(relationship=0, mask=0x0C)
+    addEntry(relationship=0, mask=0x30)
+    addEntry(relationship=0, mask=0xC0)
+
+    # Secondly, we define the cache blocks now
+    for m in [0x03, 0x0C, 0x30, 0xC0]:
+        addEntry(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
+        addEntry(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
+    addEntry(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
+
+    # Finally, let's define the NUMA, Package, and Processor Group blocks
+    addEntry(relationship=1, mask=0xFF)
+    addEntry(relationship=3, mask=0xFF)
+    addEntry(relationship=4, mask=0xFF)
+
+    return len(payload)
+
+class IpAdapterDnsSuffix(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Next: POINTER_32BIT
+        String: WCHAR * 256
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Next: POINTER_64BIT
+        String: WCHAR * 256
+
+class NetLuidLh(LittleEndianUnion):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        class _INFO(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+            _fields_ = [
+                ("Reserved", ctypes.c_uint64, 24),
+                ("NetLuidIndex", ctypes.c_uint64, 24),
+                ("IfType", ctypes.c_uint64, 16)
+        ]
+
+        _fields_ = [
+            ("Value", ctypes.c_uint64),
+            ("Info", _INFO)
+        ]
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        class _INFO(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+            _fields_ = [
+                ("Reserved", ctypes.c_uint64, 24),
+                ("NetLuidIndex", ctypes.c_uint64, 24),
+                ("IfType", ctypes.c_uint64, 16)
+            ]
+
+        _fields_ = [
+            ("Value", ctypes.c_uint64),
+            ("Info", _INFO)
+        ]
+
+class SocketAddress(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("lpSockAddr", PVOID_32BIT),
+            ("iSockAddrLength", INT)
+        ]
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("lpSockAddr", PVOID_64BIT),
+            ("iSockAddrLength", INT)
+        ]
+
+class IpAdapterUnicastAddress(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Length: ULONG
+        Flags: DWORD
+        Next: PVOID_32BIT  # Points to next IpAdapterUnicastAddress.ARCH32
+        Address: SocketAddress.ARCH32
+        PrefixOrigin: INT
+        SuffixOrigin: INT
+        DadState: INT
+        ValidLifetime: ULONG
+        PreferredLifetime: ULONG
+        LeaseLifetime: ULONG
+        OnLinkPrefixLength: ctypes.c_uint8
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Length: ULONG
+        Flags: DWORD
+        Next: PVOID_64BIT  # Points to next IpAdapterUnicastAddress.ARCH64
+        Address: SocketAddress.ARCH64
+        PrefixOrigin: INT
+        SuffixOrigin: INT
+        DadState: INT
+        ValidLifetime: ULONG
+        PreferredLifetime: ULONG
+        LeaseLifetime: ULONG
+        OnLinkPrefixLength: ctypes.c_uint8
+
+class IpAdapterFlagsUnion(LittleEndianStructure):
+    class ARCH32(LittleEndianUnion, metaclass=UnionFieldsFromTypeHints):
+        class _Bitfields(LittleEndianStructure):
+            _fields_ = [
+                ("DdnsEnabled", ULONG, 1),
+                ("RegisterAdapterName", ULONG, 1),
+                ("Dhcpv4Enabled", ULONG, 1),
+                ("ReceiveOnly", ULONG, 1),
+                ("NoMulticast", ULONG, 1),
+                ("Ipv6OtherStatefulConfig", ULONG, 1),
+                ("NetbiosOverTcpipEnabled", ULONG, 1),
+                ("Ipv4Enabled", ULONG, 1),
+                ("Ipv6Enabled", ULONG, 1),
+                ("Ipv6ManageAddressConfig", ULONG, 1),
+                ("Reserved", ULONG, 22)
+            ]
+
+        Flags: ULONG
+        s: _Bitfields
+        _anonymous_ = ("s",)
+
+    class ARCH64(LittleEndianUnion, metaclass=UnionFieldsFromTypeHints):
+        class _Bitfields(LittleEndianStructure):
+            _fields_ = [
+                ("DdnsEnabled", ULONG, 1),
+                ("RegisterAdapterName", ULONG, 1),
+                ("Dhcpv4Enabled", ULONG, 1),
+                ("ReceiveOnly", ULONG, 1),
+                ("NoMulticast", ULONG, 1),
+                ("Ipv6OtherStatefulConfig", ULONG, 1),
+                ("NetbiosOverTcpipEnabled", ULONG, 1),
+                ("Ipv4Enabled", ULONG, 1),
+                ("Ipv6Enabled", ULONG, 1),
+                ("Ipv6ManageAddressConfig", ULONG, 1),
+                ("Reserved", ULONG, 22)
+            ]
+
+        Flags: ULONG
+        s: _Bitfields
+        _anonymous_ = ("s",)
+
+class IpAdapterAddressesAlignmentUnion(LittleEndianUnion):
+    class _InternalStruct(LittleEndianStructure):
+        _fields_ = [
+            ("Length", ULONG),
+            ("IfIndex", DWORD)
+        ]
+    _fields_ = [
+        ("Alignment", ctypes.c_uint64),
+        ("s", _InternalStruct)
+    ]
+    _anonymous_ = ("s",)
+
+class IpAdapterAddressesLh(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        # Alignment Union
+        AlignmentUnion: IpAdapterAddressesAlignmentUnion
+
+        Next: PVOID_32BIT  # Points to IpAdapterAddressesLh
+        AdapterName: PCHAR_32BIT
+        FirstUnicastAddress: PVOID_32BIT  # Points to IpAdapterUnicastAddress
+        FirstAnycastAddress: PVOID_32BIT
+        FirstMulticastAddress: PVOID_32BIT
+        FirstDnsServerAddress: PVOID_32BIT
+
+        DnsSuffix: LPWSTR_32BIT
+        Description: LPWSTR_32BIT
+        FriendlyName: LPWSTR_32BIT
+
+        PhysicalAddress: ctypes.c_ubyte * 8  # 8 = MAX_ADAPTER_ADDRESS_LENGTH; can change this
+        PhysicalAddressLength: DWORD
+
+        Flags: IpAdapterFlagsUnion.ARCH32
+        Mtu: ULONG
+        IfType: DWORD
+        OperStatus: INT
+        Ipv6IfIndex: DWORD
+        ZoneIndices: DWORD * 16
+        FirstPrefix: PVOID_32BIT
+
+        # Trailing Fields ("Deep" Recon Targets)
+        TransmitLinkSpeed: ctypes.c_uint64
+        ReceiveLinkSpeed: ctypes.c_uint64
+        FirstWinsServerAddress: PVOID_32BIT
+        FirstGatewayAddress: PVOID_32BIT
+        Ipv4Metric: ULONG
+        Ipv6Metric: ULONG
+        Luid: NetLuidLh.ARCH32
+        Dhcpv4Server: SocketAddress.ARCH32
+        CompartmentId: ctypes.c_uint32
+        NetworkGuid: ctypes.c_byte * 16
+        ConnectionType: INT
+        TunnelType: INT
+        Dhcpv6Server: SocketAddress.ARCH32
+        Dhcpv6ClientDuid: ctypes.c_byte * 130  # 130 = MAX_DHCPv6_DUID_LENGTH; this is changeable
+        Dhcpv6ClientDuidLength: ULONG
+        Dhcpv6Iaid: ULONG
+
+        # --- 32-bit PADDING CALCULATION ---
+        # Data so far: ... + 130 + 4 + 4 = 138 bytes in this sub-block.
+        # Since the structure uses 8-byte packing (due to c_uint64 fields),
+        # the 'FirstDnsSuffix' pointer must align to an 8-byte boundary relative
+        # to the start of the struct.
+        # On x86, depending on the compiler, you often need 6 bytes here
+        # to hit that 144-byte mark.
+        Padding: ctypes.c_ubyte * 2
+        FirstDnsSuffix: POINTER_32BIT # Points to IpAdapterDnsSuffix
+
+
+        _anonymous_ = ("AlignmentUnion",)
+
+        pass
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        AlignmentUnion: IpAdapterAddressesAlignmentUnion
+
+        Next: PVOID_64BIT
+        AdapterName: PCHAR_64BIT
+        FirstUnicastAddress: PVOID_64BIT
+        FirstAnycastAddress: PVOID_64BIT
+        FirstMulticastAddress: PVOID_64BIT
+        FirstDnsServerAddress: PVOID_64BIT
+        DnsSuffix: LPWSTR_64BIT
+        Description: LPWSTR_64BIT
+        FriendlyName: LPWSTR_64BIT
+        PhysicalAddress: ctypes.c_ubyte * 8
+        PhysicalAddressLength: DWORD
+        Flags: IpAdapterFlagsUnion.ARCH64
+        Mtu: ULONG
+        IfType: DWORD
+        OperStatus: INT
+        Ipv6IfIndex: DWORD
+        ZoneIndices: DWORD * 16
+        FirstPrefix: PVOID_64BIT
+        TransmitLinkSpeed: ctypes.c_uint64
+        ReceiveLinkSpeed: ctypes.c_uint64
+        FirstWinsServerAddress: PVOID_64BIT
+        FirstGatewayAddress: PVOID_64BIT
+        Ipv4Metric: ULONG
+        Ipv6Metric: ULONG
+        Luid: NetLuidLh.ARCH64
+        Dhcpv4Server: SocketAddress.ARCH64
+        CompartmentId: ctypes.c_uint32
+        NetworkGuid: ctypes.c_byte * 16
+        ConnectionType: INT
+        TunnelType: INT
+        Dhcpv6Server: SocketAddress.ARCH64
+        Dhcpv6ClientDuid: ctypes.c_byte * 130
+        Dhcpv6ClientDuidLength: ULONG
+        Dhcpv6Iaid: ULONG
+        Padding: ctypes.c_ubyte * 6
+        FirstDnsSuffix: POINTER_64BIT
+
+        _anonymous_ = ("AlignmentUnion",)
+
+
+def createAdapters(uc: Uc, address: int, em: EMU, conr):
+    adapterAddresses = []
+    if em.arch == 32:
+        structCls = IpAdapterAddressesLh.ARCH32
+        #pointer = 0xDEADBEEF
+    elif em.arch == 64:
+        structCls = IpAdapterAddressesLh.ARCH64
+        #pointer = 0xDEADBEEFDEADBEEF
+
+    # Move this definition somewhere else, like the config file (Will might have a MAC address defined there)
+    configs = conr.simulatedValues_adapters
+    # configs = [
+    #     {
+    #         'name': '{F83E3456-1234-5678-abcd-ef123456789a}',
+    #         'friendly': 'Ethernet 1',
+    #         'desc': 'Intel(R) Ethernet Connection',
+    #         'mac': [0x00, 0x15, 0x5d, 0xaa, 0xbb, 0xcc],
+    #         'type': 6,
+    #         'dnsSuffixes': ['corp.internal', 'guest.net']
+    #     },
+    #     {
+    #         'name': '{84B12345-6789-abcd-ef12-3456789abcdef}',
+    #         'friendly': 'Loopback Pseudo-Interface 1',
+    #         'desc': 'Software Loopback Interface 1',
+    #         'mac': [0] * 6,
+    #         'type': 24
+    #     }
+    # ]
+
+    # NEW
+
+    numAdapters = len(configs)
+    structSize = ctypes.sizeof(structCls)
+
+    adapterAddresses = [address + (i * structSize) for i in range(numAdapters)]
+    heapStart = address + (numAdapters * structSize)
+
+    # NEW
+
+    #heap = EmulatorHeap(uc, address)
+    heap = EmulatorHeap(uc, heapStart)
+
+
+    for i, config in enumerate(configs):
+        adapter = structCls()
+        adapter.Length = structSize
+
+        #adapter.Length = ctypes.sizeof(structCls)
+
+        adapter.Next = adapterAddresses[i + 1] if (i + 1) < numAdapters else 0
+
+        # Write the strings to memory and store pointers to them
+        adapter.AdapterName = heap.write_ansi(config['name'])
+        adapter.FriendlyName = heap.write_unicode(config['friendly'])
+        adapter.Description = heap.write_unicode(config['desc'])
+
+        mac = config.get('mac', [0]*6)
+        for j, b in enumerate(mac):
+            adapter.PhysicalAddress[j] = b
+        adapter.PhysicalAddressLength = len(mac)
+
+        adapter.Flags.Ipv4Enabled = 1
+        adapter.Flags.Dhcpv4Enabled = 1
+        adapter.Mtu = 1500
+        adapter.OperStatus = 1
+        adapter.IfType = config.get('type', 6)
+        adapter.TransmitLinkSpeed = 1000000000
+        adapter.ReceiveLinkSpeed = 1000000000
+
+        adapter.Ipv4Metric = 25
+        adapter.Ipv6Metric = 25
+        adapter.CompartmentId = 1
+        adapter.ConnectionType = 1
+        adapter.TunnelType = 0
+        if 'dnsSuffixes' in config:
+            adapter.FirstDnsSuffix = createDnsSuffixList(uc, em, config['dnsSuffixes'], heap)
+        else:
+            adapter.FirstDnsSuffix = 0
+        #adapterAddresses.append(adapter)
+        adapter.FirstUnicastAddress = 0
+        adapter.FirstAnycastAddress = 0
+        adapter.FirstMulticastAddress = 0
+        adapter.FirstPrefix = 0
+
+        uc.mem_write(adapterAddresses[i], bytes(adapter))
+    return address
+
+
+def createDnsSuffixList(uc: Uc, em: EMU, suffixes, heap):
+    nextPointer = 0
+    if em.arch == 32:
+        suffixCls = IpAdapterDnsSuffix.ARCH32
+    else:
+        suffixCls = IpAdapterDnsSuffix.ARCH64
+
+    for suffix in reversed(suffixes):
+        struct = suffixCls()
+        struct.Next = nextPointer
+        struct.String = suffix
+        nextPointer = heap.write_struct(struct)
+    return nextPointer
+
+class EmulatorHeap:
+    def __init__(self, uc, base_address):
+        self.uc = uc
+        self.current_ptr = base_address
+
+    def alloc(self, size, align=8):
+        # Align the pointer
+        padding = (align - (self.current_ptr % align)) % align
+        self.current_ptr += padding
+
+        addr = self.current_ptr
+        self.current_ptr += size
+        return addr
+
+    def write_ansi(self, string):
+        addr = self.alloc(len(string) + 1)
+        self.uc.mem_write(addr, string.encode('ascii') + b'\x00')
+        return addr
+
+    def write_unicode(self, string, align=2):
+        data = string.encode('utf-16-le') + b'\x00\x00'
+        addr = self.alloc(len(data), align)
+        self.uc.mem_write(addr, data)
+        return addr
+
+    def write_struct(self, struct_obj):
+        raw_bytes = bytes(struct_obj)
+        addr = self.alloc(len(raw_bytes), align=8)
+        self.uc.mem_write(addr, raw_bytes)
+        return addr
+
+
+class IpAdapterAddresses:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        pass
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        pass
+
+
+class SystemBasicInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        reserved: ULONG
+        timerResolution: ULONG
+        pageSize: ULONG
+        numberOfPhysicalPages: ULONG
+        lowestPhysicalPageNumber: ULONG
+        highestPhysicalPageNumber: ULONG
+        allocationGranularity: ULONG
+        minimumUserModeAddress: ULONG_PTR_32BIT
+        maximumUserModeAddress : ULONG_PTR_32BIT
+        #activeProcessorsAffinityMask : KAFFINITY = ULONGPTR32BIT + WORD + WORD + WORD + WORD?
+        numberOfProcessors : CHAR
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        reserved: ULONG
+        timerResolution: ULONG
+        pageSize: ULONG
+        numberOfPhysicalPages: ULONG
+        lowestPhysicalPageNumber: ULONG
+        highestPhysicalPageNumber: ULONG
+        allocationGranularity: ULONG
+        minimumUserModeAddress: ULONG_PTR_64BIT
+        maximumUserModeAddress: ULONG_PTR_64BIT
+        # activeProcessorsAffinityMask : KAFFINITY
+        numberOfProcessors: CHAR
+
+class SystemKernelDebuggerInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        KernelDebuggerEnabled : BOOL
+        KernelDebuggerNotPresent : BOOL
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        KernelDebuggerEnabled : BOOL
+        KernelDebuggerNotPresent : BOOL
+
+class SystemCodeIntegrityInformation:
+    length : ULONG
+    codeIntegrityOptions : ULONG
+
+class SystemProcessInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        nextEntryOffset : ULONG
+        numberOfThreads : ULONG
+        readTransferCount : LARGE_INTEGER
+        spareLi1 : LARGE_INTEGER
+        workingSetPrivateSize : LARGE_INTEGER
+        writeTransferCount : LARGE_INTEGER
+        spareLi2 : LARGE_INTEGER
+        hardFaultCount : ULONG
+        numberOfThreadsHighWatermark : ULONG
+        otherTransferCount : LARGE_INTEGER
+        spareLi3 : LARGE_INTEGER
+        cycleTime : ULONGLONG
+        createTime : LARGE_INTEGER
+        userTime : LARGE_INTEGER
+        kernelTime : LARGE_INTEGER
+        imageName : UNICODE_STRING32
+        basePriority : LONG
+        uniqueProcessId: PVOID_32BIT
+        inheritedFromUniqueProcessId : PVOID_32BIT
+        readOperationCount : ULONG
+        spareUl1 : ULONG
+        handleCount : ULONG
+        writeOperationCount : ULONG
+        spareUl2 : ULONG
+        sessionId : ULONG
+        otherOperationCount : ULONG
+        spareUl3 : ULONG
+        uniqueProcessKey : ULONG_PTR_32BIT
+        peakVirtualSize : ULONG_PTR_32BIT
+        virtualSize : ULONG_PTR_32BIT
+        pageFaultCount : ULONG
+        peakWorkingSetSize : ULONG_PTR_32BIT
+        workingSetSize : ULONG_PTR_32BIT
+        quotaPeakPagedPoolUsage : ULONG_PTR_32BIT
+        quotaPagedPoolUsage : ULONG_PTR_32BIT
+        quotaPeakNonPagedPoolUsage : ULONG_PTR_32BIT
+        quotaNonPagedPoolUsage : ULONG_PTR_32BIT
+        pagefileUsage : ULONG_PTR_32BIT
+        peakPagefileUsage : ULONG_PTR_32BIT
+        privatePageCount : ULONG_PTR_32BIT
+        readOperationCountLI : LARGE_INTEGER
+        writeOperationCountLI : LARGE_INTEGER
+        otherOperationCountLI : LARGE_INTEGER
+        readTransferCountLI : LARGE_INTEGER
+        writeTransferCountLI : LARGE_INTEGER
+        otherTransferCountLI : LARGE_INTEGER
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        nextEntryOffset : ULONG
+        numberOfThreads : ULONG
+        spareLi1 : LARGE_INTEGER
+        workingSetPrivateSize : LARGE_INTEGER
+        spareLi2 : LARGE_INTEGER
+        hardFaultCount : ULONG
+        # CONTINUE
+
+class SystemTimeOfDayInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        bootTime : LARGE_INTEGER
+        currentTime : LARGE_INTEGER
+        timeZoneBias : LARGE_INTEGER
+        timeZoneId : ULONG
+        reserved : ULONG
+        bootTimeBias : ULONGLONG
+        sleepTimeBias : ULONGLONG
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        bootTime : LARGE_INTEGER
+        currentTime : LARGE_INTEGER
+        timeZoneBias : LARGE_INTEGER
+        timeZoneId : ULONG
+        reserved : ULONG
+        bootTimeBias : ULONGLONG
+        sleepTimeBias : ULONGLONG
+
+
+def datetime_to_filetime(dt):
+    # This function takes time formatted like the output of datetime.now(timezone.utc) and makes it Windows filetime
+    # Windows epoch starts Jan 1, 1601.
+    # Python epoch is Jan 1, 1970.
+    # The difference is 11,644,473,600 seconds.
+    EPOCH_AS_FILETIME = 116444736000000000
+    HUNDRED_NS_INTERVALS = 10000000
+
+    return int(dt.timestamp() * HUNDRED_NS_INTERVALS) + EPOCH_AS_FILETIME
+
+class SystemBigPoolEntry:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        virtualAddress : PVOID_32BIT
+        sizeInBytes : SIZE_T_32BIT
+        tag : CHAR * 4
+        nonPaged : BOOL
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        virtualAddress : PVOID_64BIT
+        sizeInBytes : SIZE_T_64BIT
+        tag : CHAR * 4
+        nonPaged : BOOL
+# SystemBigPool needs more work. Commented it out for now to work on GetAdaptersAddresses
+# class SystemBigPoolInformation:
+#     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+#         count : ULONG
+#         allocatedInfo : SystemBigPoolEntry
+#     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+#         count : ULONG
+#         allocatedInfo : SystemBigPoolEntry
+#
+#         def __init__(self):
+#             self.count = 0
+#             self.allocatedInfo = []
+#         def addEntry(self, virtualAddress, sizeInBytes, tag, nonPaged):
+#             self.count += 1
+#             self.allocatedInfo = []
+
+
+def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, systemClass: int, em: EMU, ):
+    if systemClass == 0: # Querying for SystemBasicInformation
+        if em.arch == 32:
+            basicInfo = SystemBasicInformation.ARCH32
+            basicInfo.reserved = 0                          # Always 0
+            basicInfo.timerResolution = 156250              # ~15.625ms
+            basicInfo.pageSize = 0x1000                     # 4KB pages
+            basicInfo.numberOfPhysicalPages = 0x3FD000      # Sim ~16GB RAM with 4,194,304 pages, but some should be hardware reserved, so report 4,182,016 pages
+            basicInfo.lowestPhysicalPageNumber = 0x1        # Start at page 1
+            basicInfo.highestPhysicalPageNumber = basicInfo.numberOfPhysicalPages   # Last physical page
+            basicInfo.allocationGranularity = 0x10000       # 64KB allocation granularity
+            basicInfo.minimumUserModeAddress = 0x0000000000010000      # 64KB minimum user address
+            basicInfo.maximumUserModeAddress = 0x00007FFFFFFEFFFF   # ~2GB user-mode ceiling
+            basicInfo.activeProcessorsAffinityMask = 0xFF   # 8 active processors
+            basicInfo.numberOfProcessors = 8                # 8 processors
+            # Entire structure should be 0x2C (44) bytes on 32-bit Windows
+            returnLength = 0x2C
+
+        if em.arch == 64:
+            basicInfo = SystemBasicInformation.ARCH64
+            basicInfo.reserved = 0  # Always 0
+            basicInfo.timerResolution = 156250  # ~15.625ms
+            basicInfo.pageSize = 0x1000  # 4KB pages
+            # Check sim_values.py for defaults for these
+            basicInfo.numberOfPhysicalPages = 0x3FD000      # Sim ~16GB RAM with 4,194,304 pages, but some should be hardware reserved, so report 4,182,016 pages
+            basicInfo.lowestPhysicalPageNumber = 0x1        # Start at page 1
+            basicInfo.highestPhysicalPageNumber = basicInfo.numberOfPhysicalPages   # Last physical page
+            basicInfo.allocationGranularity = 0x10000       # 64KB allocation granularity
+            basicInfo.minimumUserModeAddress = 0x0000000000010000      # 64KB minimum user address
+            basicInfo.maximumUserModeAddress = 0x00007FFFFFFEFFFF   # ~2GB user-mode ceiling
+            basicInfo.activeProcessorsAffinityMask = 0xFF   # 8 active processors
+            basicInfo.numberOfProcessors = 8                # 8 processors
+            # Entire structure should be 0x2C (44) bytes on 64-bit Windows
+            returnLength = 0x2C     # Ensure that 64 bit version is the same length
+
+        if systemInfoLength <= returnLength:
+            # Provided buffer should be big enough, so write our struct to it
+            uc.mem_write(address, pack('<Q', basicInfo.reserved))
+            uc.mem_write(address, pack('<Q', basicInfo.timerResolution))
+            uc.mem_write(address, pack('<Q', basicInfo.pageSize))
+            uc.mem_write(address, pack('<Q', basicInfo.numberOfPhysicalPages))
+            uc.mem_write(address, pack('<Q', basicInfo.lowestPhysicalPageNumber))
+            uc.mem_write(address, pack('<Q', basicInfo.highestPhysicalPageNumber))
+            uc.mem_write(address, pack('<Q', basicInfo.allocationGranularity))
+            uc.mem_write(address, pack('<Q', basicInfo.minimumUserModeAddress))
+            uc.mem_write(address, pack('<Q', basicInfo.maximumUserModeAddress))
+            uc.mem_write(address, pack('<Q', basicInfo.activeProcessorsAffinityMask))
+            uc.mem_write(address, pack('<Q', basicInfo.numberOfProcessors))
+        return returnLength
+
+    if systemClass == 0x23:     # Querying for SystemKernelDebuggerInformation
+        if em.arch == 32:
+            debuggerInfo = SystemKernelDebuggerInformation.ARCH32
+            debuggerInfo.KernelDebuggerEnabled = 0
+            debuggerInfo.KernelDebuggerNotPresent = 1
+        if em.arch == 64:
+            debuggerInfo = SystemKernelDebuggerInformation.ARCH64
+            debuggerInfo.KernelDebuggerEnabled = 0
+            debuggerInfo.KernelDebuggerNotPresent = 1
+        returnLength = 0x02
+        if systemInfoLength <= returnLength:
+            uc.mem_write(address, pack('<Q', debuggerInfo.KernelDebuggerNotPresent))
+            uc.mem_write(address, pack('<Q', debuggerInfo.KernelDebuggerEnabled))
+        return returnLength
+
+    if systemClass == 0x67:     # Querying for SystemCodeIntegrityInformation
+        codeIntegrity = SystemCodeIntegrityInformation
+        codeIntegrity.length = 8
+        codeIntegrity.codeIntegrityOptions = 0x02
+        returnLength = 0x08
+        if systemInfoLength <= returnLength:
+            uc.mem_write(address, pack('<L', codeIntegrity.codeIntegrityOptions))
+            uc.mem_write(address, pack('<L', codeIntegrity.length))
+        return returnLength
+
+    if systemClass == 0x03:     # Querying for SYSTEM_TIMEOFDAY_INFORMATION
+        if em.arch == 32:
+            timeOfDayInfo = SystemTimeOfDayInformation.ARCH32
+            timeOfDayInfo.reserved = 0
+            # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
+            current_filetime = em.currentFileTime()
+            # Set boot time to a random amount of time ago, up to a day ago
+            #boot_utc = current_utc - timedelta(hours=7, minutes=12, seconds=22)
+            # can check emu.py for internal emulated clock info
+            boot_filetime = em.boot_offset_ns // 100
+
+
+            timeOfDayInfo.bootTime.QuadPart = boot_filetime
+            timeOfDayInfo.currentTime.QuadPart = current_filetime
+
+            # TimeZoneBias: 300 minutes for CDT (UTC-5)
+            # 300 * 60 seconds * 10,000,000 intervals
+            timeOfDayInfo.timeZoneBias.QuadPart = 300 * 60 * 10_000_000
+            timeOfDayInfo.timeZoneId = 2 # Daylight savings
+            timeOfDayInfo.sleepTimeBias = 12 * 60 * 10_000_000  # 12 * 60 seconds * 10,000,000 intervals
+
+            returnLength = 0x30
+            if systemInfoLength <= returnLength:
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.sleepTimeBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTimeBias))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.reserved))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.timeZoneId))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.timeZoneBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.currentTime))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
+            return returnLength
+
+        if em.arch == 64:
+            timeOfDayInfo = SystemTimeOfDayInformation.ARCH64
+            # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
+            current_filetime = em.currentFileTime()
+            # Set boot time to a random amount of time ago, up to a day ago
+            boot_filetime = em.boot_offset_ns // 100
+
+            timeOfDayInfo.bootTime.QuadPart = boot_filetime
+            timeOfDayInfo.currentTime.QuadPart = current_filetime
+
+            # TimeZoneBias: 300 minutes for CDT (UTC-5)
+            # 300 * 60 seconds * 10,000,000 intervals
+            timeOfDayInfo.timeZoneBias.QuadPart = 300 * 60 * 10_000_000
+            timeOfDayInfo.timeZoneId = 2  # Daylight savings
+            timeOfDayInfo.sleepTimeBias = 12 * 60 * 10_000_000  # 12 * 60 seconds * 10,000,000 intervals
+
+            returnLength = 0x30
+            if systemInfoLength <= returnLength:
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.sleepTimeBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTimeBias))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.reserved))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.timeZoneId))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.timeZoneBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.currentTime))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
+            return returnLength
+
+        # SystemBigPool needs more work. Commented this section and the struct def out for now
+        # if systemClass == 0x42:     # Querying for SystemBigPool
+        #     if em.arch == 32:
+        #         bigPoolInfo = SystemBigPoolInformation.ARCH32
+
+    return 0
+
+class PrinterStruct(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmOrientation", ctypes.c_int16),
+        ("dmPaperSize", ctypes.c_int16),
+        ("dmPaperLength", ctypes.c_int16),
+        ("dmPaperWidth", ctypes.c_int16),
+        ("dmScale", ctypes.c_int16),
+        ("dmCopies", ctypes.c_int16),
+        ("dmDefaultSource", ctypes.c_int16),
+        ("dmPrintQuality", ctypes.c_int16)
+    ]
+
+class POINTL(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [("x", LONG), ("y", LONG)]
+
+class DisplayStruct(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDisplayOrientation", DWORD),
+        ("dmDisplayFixedOutput", DWORD)
+    ]
+
+class DevmodeUnion1(LittleEndianUnion):
+    _pack_ = 1
+    _fields_ = [
+        ("printer", PrinterStruct),
+        ("dmPosition", POINTL),
+        ("display", DisplayStruct)
+    ]
+
+class DevmodeUnion2(LittleEndianUnion):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDisplayFlags", DWORD),
+        ("dmNup", DWORD)
+    ]
+
+class DevModeA(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDeviceName", ctypes.c_char * 32),
+        ("dmSpecVersion", WORD),
+        ("dmDriverVersion", WORD),
+        ("dmSize", WORD),
+        ("dmDriverExtra", WORD),
+        ("dmFields", DWORD),
+        ("u1", DevmodeUnion1),
+        ("dmColor", ctypes.c_int16),
+        ("dmDuplex", ctypes.c_int16),
+        ("dmYResolution", ctypes.c_int16),
+        ("dmTTOption", ctypes.c_int16),
+        ("dmCollate", ctypes.c_int16),
+        ("dmFormName", ctypes.c_char * 32),
+        ("dmLogPixels", WORD),
+        ("dmBitsPerPel", DWORD),
+        ("dmPelsWidth", DWORD),
+        ("dmPelsHeight", DWORD),
+        ("u2", DevmodeUnion2),
+        ("dmDisplayFrequency", DWORD),
+        ("dmICMMethod", DWORD),
+        ("dmICMIntent", DWORD),
+        ("dmMediaType", DWORD),
+        ("dmDitherType", DWORD),
+        ("dmReserved1", DWORD),
+        ("dmReserved2", DWORD),
+        ("dmPanningWidth", DWORD),
+        ("dmPanningHeight", DWORD)
+    ]
+
+
+class DevModeW(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDeviceName", ctypes.c_wchar * 32),
+        ("dmSpecVersion", WORD),
+        ("dmDriverVersion", WORD),
+        ("dmSize", WORD),
+        ("dmDriverExtra", WORD),
+        ("dmFields", DWORD),
+        ("u1", DevmodeUnion1),
+        ("dmColor", ctypes.c_int16),
+        ("dmDuplex", ctypes.c_int16),
+        ("dmYResolution", ctypes.c_int16),
+        ("dmTTOption", ctypes.c_int16),
+        ("dmCollate", ctypes.c_int16),
+        ("dmFormName", ctypes.c_wchar * 32),
+        ("dmLogPixels", WORD),
+        ("dmBitsPerPel", DWORD),
+        ("dmPelsWidth", DWORD),
+        ("dmPelsHeight", DWORD),
+        ("u2", DevmodeUnion2),
+        ("dmDisplayFrequency", DWORD),
+        ("dmICMMethod", DWORD),
+        ("dmICMIntent", DWORD),
+        ("dmMediaType", DWORD),
+        ("dmDitherType", DWORD),
+        ("dmReserved1", DWORD),
+        ("dmReserved2", DWORD),
+        ("dmPanningWidth", DWORD),
+        ("dmPanningHeight", DWORD)
+    ]
+    # These structures should all be 220 bytes long on both 32 and 64 bit architectures
+    # DevModeW may be different from 220 bytes since it uses WChar for the strings instead;
+    # The byte array for DevModeA is 32 bytes long, while DevModeW is 64 bytes long
+
+def get_DisplaySettingsA(uc: Uc, address: int, deviceName, em: EMU):
+
+    devInfo = DevModeA()
+
+    devInfo.dmSpecVersion = 0x0400
+    devInfo.dmSize = sizeof(devInfo)
+    devInfo.dmDriverExtra = 0
+    devInfo.dmFields = 0x80000 | 0x100000 | 0x40000 | 0x400000 | 0x80
+
+    devInfo.dmFormName = b"Letter"
+
+    # Based on the iModeNum, make an instance of one out of three monitor options
+    if deviceName == "DISPLAY2" :
+        devInfo.dmDeviceName = b"DISPLAY2"
+        devInfo.dmPelsWidth = 2560
+        devInfo.dmPelsHeight = 1440
+        devInfo.dmBitsPerPel = 24
+        devInfo.dmDisplayFrequency = 60
+        #devInfo.dmDisplayOrientation = 1
+        devInfo.u1.display.dmDisplayOrientation = 1
+    elif deviceName == "DISPLAY3":
+        devInfo.dmDeviceName = b"DISPLAY3"
+        devInfo.dmPelsWidth = 1280
+        devInfo.dmPelsHeight = 720
+        devInfo.dmBitsPerPel = 16
+        devInfo.dmDisplayFrequency = 75
+        devInfo.u1.display.dmDisplayOrientation = 0
+        #devInfo.dmDisplayOrientation = 0
+    else:
+        devInfo.dmDeviceName = b"DISPLAY1"
+        devInfo.dmPelsWidth = 1920
+        devInfo.dmPelsHeight = 1080
+        devInfo.dmBitsPerPel = 32
+        devInfo.dmDisplayFrequency = 144
+        devInfo.u1.display.dmDisplayOrientation = 0
+            #dmDisplayOrientation = 0
+
+    # OR for mask   #WIDTH      HEIGHT   BITSPER     FREQ      ORIENTATION
+    #fieldsBitmask = 0x80000 | 0x100000 | 0x40000 |0x400000 | 0x80
+    # Should be 0x5C0080
+    #devInfo.dmFields = fieldsBitmask
+
+    devInfo.u1.dmPosition.x = 0
+    devInfo.u1.dmPosition.y = 0
+
+    uc.mem_write(address, bytes(devInfo))
+
+    return
+
+def get_DisplaySettingsW(uc: Uc, address: int, deviceName, em: EMU):
+
+    devInfo = DevModeW()
+
+    devInfo.dmSpecVersion = 0x0400
+    devInfo.dmSize = sizeof(devInfo)
+    devInfo.dmDriverExtra = 0
+    devInfo.dmFields = 0x80000 | 0x100000 | 0x40000 | 0x400000 | 0x80
+
+    devInfo.dmFormName = "Letter"
+
+    # Based on the iModeNum, make an instance of one out of three monitor options
+    if deviceName == "DISPLAY2":
+        devInfo.dmDeviceName = "DISPLAY2"
+        devInfo.dmPelsWidth = 2560
+        devInfo.dmPelsHeight = 1440
+        devInfo.dmBitsPerPel = 24
+        devInfo.dmDisplayFrequency = 60
+        # devInfo.dmDisplayOrientation = 1
+        devInfo.u1.display.dmDisplayOrientation = 1
+    elif deviceName == "DISPLAY3":
+        devInfo.dmDeviceName = "DISPLAY3"
+        devInfo.dmPelsWidth = 1280
+        devInfo.dmPelsHeight = 720
+        devInfo.dmBitsPerPel = 16
+        devInfo.dmDisplayFrequency = 75
+        devInfo.u1.display.dmDisplayOrientation = 0
+        # devInfo.dmDisplayOrientation = 0
+    else:
+        devInfo.dmDeviceName = "DISPLAY1"
+        devInfo.dmPelsWidth = 1920
+        devInfo.dmPelsHeight = 1080
+        devInfo.dmBitsPerPel = 32
+        devInfo.dmDisplayFrequency = 144
+        devInfo.u1.display.dmDisplayOrientation = 0
+        # dmDisplayOrientation = 0
+
+    # OR for mask   #WIDTH      HEIGHT   BITSPER     FREQ      ORIENTATION
+    # fieldsBitmask = 0x80000 | 0x100000 | 0x40000 |0x400000 | 0x80
+    # Should be 0x5C0080
+    # devInfo.dmFields = fieldsBitmask
+
+    devInfo.u1.dmPosition.x = 0
+    devInfo.u1.dmPosition.y = 0
+
+    uc.mem_write(address, bytes(devInfo))
+    return
+
+    # Primary Monitor (User-Modified)
+#     DEVMODE primary = {
+#     .dmDeviceName = "DISPLAY1",  // or your actual display friendly name
+#     .dmSize = sizeof(DEVMODE),
+#     .dmPelsWidth = 1920,
+#     .dmPelsHeight = 1080,
+#     .dmBitsPerPel = 32,
+#     .dmDisplayFrequency = 144,
+#     .dmDisplayOrientation = DMDO_DEFAULT,
+#     .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
+# };
+
+# Secondary Monitor (Rotated)
+# DEVMODE secondary = {
+#     .dmDeviceName = "DISPLAY2",
+#     .dmSize = sizeof(DEVMODE),
+#     .dmPelsWidth = 2560,
+#     .dmPelsHeight = 1440,
+#     .dmBitsPerPel = 24,
+#     .dmDisplayFrequency = 60,
+#     .dmDisplayOrientation = DMDO_90,
+#     .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
+# };
+
+# Tertiary Monitor (Legacy Resolution)
+# DEVMODE tertiary = {
+#     .dmDeviceName = "DISPLAY3",
+#     .dmSize = sizeof(DEVMODE),
+#     .dmPelsWidth = 1280,
+#     .dmPelsHeight = 720,
+#     .dmBitsPerPel = 16,
+#     .dmDisplayFrequency = 75,
+#     .dmDisplayOrientation = DMDO_DEFAULT,
+#     .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
+# };
+
+class WNDCLASSA:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        style: UINT
+        #lpfnWndProc: WNDPROC
+        cbClsExtra: INT
+        cbWndExtra: INT
+        #hInstance: HINSTANCE
+        #hIcon: HICON
+        #hCursor: HCURSOR
+        #hbrBackground: HBRUSH
+        #lpszMenuName: LPCSTR
+        #lpszClassName: LPCSTR
+
+
+
+def getMonitorInfo(uc: Uc, address: int, em: EMU, isWide: bool = False):
+    try:
+        sizeBytes = uc.mem_read(address, 4)
+        appCbSize = int.from_bytes(sizeBytes, byteorder='little')
+    except:
+        appCbSize = 40
+    if em.arch == 32:
+        if isWide and appCbSize == 104:
+            monitorInfo = MONITORINFOEXW.ARCH32().initialize()
+        elif not isWide and appCbSize == 72:
+            monitorInfo = MONITORINFOEXA.ARCH32().initialize()
+        else:
+            monitorInfo = MONITORINFO.ARCH32().initialize()
+    elif em.arch == 64:
+        if isWide and appCbSize == 104:
+            monitorInfo = MONITORINFOEXW.ARCH64().initialize()
+        elif not isWide and appCbSize == 72:
+            monitorInfo = MONITORINFOEXA.ARCH64().initialize()
+        else:
+            monitorInfo = MONITORINFO.ARCH64().initialize()
+    monitorInfo.writeToMemory(uc, address)
+
+
+class RECT(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    left: LONG
+    top: LONG
+    right: LONG
+    bottom: LONG
+
+    def __init__(self, l, t, r, b):
+        super().__init__()
+        self.left = LONG(l)
+        self.top = LONG(t)
+        self.right = LONG(r)
+        self.bottom = LONG(b)
+
+
+class MONITORINFO:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            temp = bytes(self)
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(0, 0, 1920, 1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(0, 0, 1920, 1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+class MONITORINFOEXA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+        szDevice: ctypes.c_char * 32
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 72
+            self.rcMonitor = RECT(0, 0, 1920, 1080)
+            self.rcWork = RECT(0, 0, 1920, 1040)
+            self.dwFlags = 1
+            self.szDevice = b"\\\\.\\Display1"
+            return self
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+        szDevice: ctypes.c_char * 32
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 72
+            self.rcMonitor = RECT(0, 0, 1920, 1080)
+            self.rcWork = RECT(0, 0, 1920, 1040)
+            self.dwFlags = 1
+            self.szDevice = b"\\\\.\\Display1"
+            return self
+
+
+class MONITORINFOEXW:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+        szDevice: ctypes.c_wchar * 32
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 104
+            self.rcMonitor = RECT(0, 0, 1920, 1080)
+            self.rcWork = RECT(0, 0, 1920, 1040)
+            self.dwFlags = 1
+            self.szDevice = "\\\\.\\Display1"
+            return self
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+        szDevice: ctypes.c_wchar * 32
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 104
+            self.rcMonitor = RECT(0, 0, 1920, 1080)
+            self.rcWork = RECT(0, 0, 1920, 1040)
+            self.dwFlags = 1
+            self.szDevice = "\\\\.\\Display1"
+            return self
+
+
+
+
+
+class WNDCLASSA:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        style: UINT
+        #lpfnWndProc: WNDPROC
+        cbClsExtra: INT
+        cbWndExtra: INT
+        #hInstance: HINSTANCE
+        #hIcon: HICON
+        #hCursor: HCURSOR
+        #hbrBackground: HBRUSH
+        #lpszMenuName: LPCSTR
+        #lpszClassName: LPCSTR
+
+
+
+def getMonitorInfo(uc: Uc, address: int, em: EMU):
+    if em.arch == 32:
+        monitorInfo = MONITORINFO.ARCH32.initialize()
+    else:
+        monitorInfo = MONITORINFO.ARCH64.initialize()
+    monitorInfo.writeToMemory(uc, address)
+
+
+class RECT:
+    corner1 : LONG
+    corner2 : LONG
+    corner3 : LONG
+    corner4 : LONG
+
+    def __init__(self, c1, c2, c3, c4):
+        self.corner1 = LONG(c1)
+        self.corner2 = LONG(c2)
+        self.corner3 = LONG(c3)
+        self.corner4 = LONG(c4)
+
+
+class MONITORINFO:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = []
+        lookUps = {}
+        cbSize : DWORD
+        # rcMonitor : RECT
+        # rcWork : RECT
+        dwFlags : DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(0, 0, 1920, 1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = []
+        lookUps = {}
+        cbSize: DWORD
+        # rcMonitor: RECT
+        # rcWork: RECT
+        dwFlags: DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(c1=0, c2=0, c3=1920, c4=1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+
+#------------------------------------------------------------------------
 
 # Struct DISPLAY_DEVICEA
 # Alias Names: _DISPLAY_DEVICEA
