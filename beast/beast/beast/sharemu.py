@@ -2526,6 +2526,74 @@ def hook_trace_range(uc, address, size, user_data):
         at_rsp = 0
     print(f"[TRACE] RIP=0x{rip:016X}  RSP=0x{rsp:016X}  [RSP]=0x{at_rsp:016X}  RAX=0x{rax:016X}  RCX=0x{rcx:016X}")
 
+def buildSegmentDescriptor(base: int, privilege_level: int, size_flag: bool, long_mode: bool, executable: bool = False,
+                           direction_and_conforming: bool = False, readable_writable: bool = True, is_code_or_data: bool = True,
+                           granularity: bool = True, limit: int = 0xFFFFF, present: bool = True, accessed: bool = True) -> bytes:
+    base_low = base & 0xFFFF
+    base_mid = (base >> 16) & 0xFF
+    base_hi  = (base >> 24) & 0xFF
+    limit_low = limit & 0xFFFF
+    limit_hi  = (limit >> 16) & 0xF
+
+    access_byte = (int(present) << 7) | (privilege_level << 5) | (int(is_code_or_data) << 4) | (int(executable) << 3) | (int(direction_and_conforming) << 2) | (int(readable_writable) << 1) | (int(accessed))
+    flags = (int(granularity) << 3) | (int(size_flag) << 2) | (int(long_mode) << 1)
+
+    flags_plus_limit_hi = (flags << 4) | limit_hi
+
+    return struct.pack("<HHBBBB", limit_low, base_low, base_mid, access_byte, flags_plus_limit_hi, base_hi)
+
+def buildCodeSegment(is64: bool, base: int = 0x0, privilege_level: int = 3, readable: bool = True, conforming: bool = True, granularity: bool = True, limit: int = 0xFFFFF):
+    return buildSegmentDescriptor(
+        base                     = base,
+        privilege_level          = privilege_level,
+        size_flag                = not is64, # Cleared if 64 bit mode
+        long_mode                = is64,
+        executable               = True,
+        direction_and_conforming = conforming,
+        readable_writable        = readable,
+        is_code_or_data          = True,
+        granularity              = granularity,
+        limit                    = limit,
+        present                  = True,
+        accessed                 = True
+    )
+
+def buildDataSegment(base: int = 0x0, privilege_level: int = 3, writable: bool = True, grows_down: bool = False, granularity: bool = True, limit: int = 0xFFFFF):
+    return buildSegmentDescriptor(
+        base                     = base,
+        privilege_level          = privilege_level,
+        size_flag                = True, # 32-bit protected mode segment
+        long_mode                = False,
+        executable               = False,
+        direction_and_conforming = grows_down,
+        readable_writable        = writable,
+        is_code_or_data          = True,
+        granularity              = granularity,
+        limit                    = limit,
+        present                  = True,
+        accessed                 = True
+    )
+
+def writeSegmentDescriptor(uc: Uc, base: int, offset: int, data: bytes):
+    assert (len(data) in [8,16]), "Invalid segment descriptor length"
+
+    address = base + offset * 8
+    uc.mem_write(address, data)
+
+def enterUsermode(uc: Uc):
+    # Hacky solution to update the Code Protection Level to 3
+    VM_MASK = 0x00020000
+    original_ss = uc.reg_read(UC_X86_REG_SS)
+    original_eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+
+    # Being in VM mode will cause the SS data protection level to be updated to 3
+    uc.reg_write(UC_X86_REG_EFLAGS, original_eflags | VM_MASK)
+    uc.reg_write(UC_X86_REG_SS, original_ss)
+    uc.reg_write(UC_X86_REG_EFLAGS, original_eflags)
+
+def segmentSelector(index: int, priv_level: int, use_ldt: bool = False) -> int:
+    return (index << 3) | (int(use_ldt) << 2) | priv_level
+
 def buildIdtGateDescriptor(offset: int, selector: int = 0x33, ist: int = 0,
                             gate_type: int = 0xE, dpl: int = 3) -> bytes:
     offset_low  = offset & 0xFFFF
@@ -2535,8 +2603,10 @@ def buildIdtGateDescriptor(offset: int, selector: int = 0x33, ist: int = 0,
     return struct.pack('<HHBBHI4x', offset_low, selector, ist & 0x7,
                         type_attr, offset_mid, offset_high)
 
-def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
+def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
+
+    assert (em.arch in [32,64]), "Invalid system architecture size"
 
     global artifacts2
     global outFile
@@ -2553,9 +2623,10 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
 
     # Bypass GDT location checks
     # NOTE: The GDT is currently uninitialized
+    GDT_ADDR = 0x4b590000
     mu.reg_write(UC_X86_REG_GDTR, UcRegMMR(
         limit = 0x007f,
-        base = 0x4b590000
+        base = GDT_ADDR
     ).value)
 
     # Bypass IDT location checks
@@ -2565,7 +2636,26 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         limit = 0x0fff,
         base = IDT_ADDR  # this is an impossible address on real windows, but we dont map high enough to get into the kernel space
     ).value)
-    
+
+    mu.mem_map(GDT_ADDR, 0x1000) # Allocate a full page for the GDT
+
+    # Popualte the GDT with data-segments
+    writeSegmentDescriptor(mu, GDT_ADDR, 1, buildDataSegment())
+
+    # Populate the GDT with 32-bit and 64-bit code segments
+    writeSegmentDescriptor(mu, GDT_ADDR, 4, buildCodeSegment(is64=False))
+    writeSegmentDescriptor(mu, GDT_ADDR, 6, buildCodeSegment(is64=True))
+
+    enterUsermode(mu) # Set the code protection level to 3 (usermode)
+
+    if em.arch == 32:
+        mu.reg_write(UC_X86_REG_CS, segmentSelector(index=4, priv_level=3)) # 0x23
+    else:
+        mu.reg_write(UC_X86_REG_CS, segmentSelector(index=6, priv_level=3)) # 0x33
+
+    mu.reg_write(UC_X86_REG_SS, segmentSelector(index=1, priv_level=3)) # 0xB
+    mu.reg_write(UC_X86_REG_DS, segmentSelector(index=1, priv_level=3)) # 0xB
+
     try:
         codeLen = len(code)
         try:
