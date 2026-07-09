@@ -384,6 +384,73 @@ def BITMAPINFO(colorCount: int):
             uc.mem_write(address, bytes(self))
     return BITMAPINFO
 
+# ============================================================
+# Power Capabilities
+# ============================================================
+
+class BATTERY_REPORTING_SCALE(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['DWORD', 'DWORD']
+    lookUps = {}
+
+    Granularity: DWORD
+    Capacity:    DWORD
+
+class SYSTEM_POWER_CAPABILITIES(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    from .reverseLookUps import ReverseLookUpEnum
+
+    class SYSTEM_POWER_STATE(ReverseLookUpEnum):
+        PowerSystemUnspecified = 0
+        PowerSystemWorking     = 1
+        PowerSystemSleeping1   = 2
+        PowerSystemSleeping2   = 3
+        PowerSystemSleeping3   = 4
+        PowerSystemHibernate   = 5
+        PowerSystemShutdown    = 6
+        PowerSystemMaximum     = 7
+
+    types = ['BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BYTE', 'BYTE', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BYTE', 'BOOLEAN', 'BYTE', 'BOOLEAN', 'BOOLEAN', 'BATTERY_REPORTING_SCALE', 'SYSTEM_POWER_STATE', 'SYSTEM_POWER_STATE', 'SYSTEM_POWER_STATE', 'SYSTEM_POWER_STATE', 'SYSTEM_POWER_STATE']
+    lookUps = {28: SYSTEM_POWER_STATE, 29: SYSTEM_POWER_STATE, 30: SYSTEM_POWER_STATE, 31: SYSTEM_POWER_STATE, 32: SYSTEM_POWER_STATE}
+    
+    PowerButtonPresent:        UBYTE
+    SleepButtonPresent:        UBYTE
+    LidPresent:                UBYTE
+    SystemS1:                  UBYTE
+    SystemS2:                  UBYTE
+    SystemS3:                  UBYTE
+    SystemS4:                  UBYTE
+    SystemS5:                  UBYTE
+    HiberFilePresent:          UBYTE
+    FullWake:                  UBYTE
+    VideoDimPresent:           UBYTE
+    ApmPresent:                UBYTE
+    UpsPresent:                UBYTE
+    ThermalControl:            UBYTE
+    ProcessorThrottle:         UBYTE
+    ProcessorMinThrottle:      UBYTE
+    ProcessorMaxThrottle:      UBYTE
+    FastSystemS4:              UBYTE
+    Hiberboot:                 UBYTE
+    WakeAlarmPresent:          UBYTE
+    AoAc:                      UBYTE
+    DiskSpinDown:              UBYTE
+    HiberFileType:             UBYTE
+    AoAcConnectivitySupported: UBYTE
+    spare3:                    UBYTE * 6
+    SystemBatteriesPresent:    UBYTE
+    BatteriesAreShortTerm:     UBYTE
+    BatteryScale:              BATTERY_REPORTING_SCALE * 3
+    AcOnLineWake:              DWORD
+    SoftLidWake:               DWORD
+    RtcWake:                   DWORD
+    MinDeviceWakeState:        DWORD
+    DefaultLowLatencyWake:     DWORD
+
+    def write(self, uc: Uc, address: int) -> None:
+            uc.mem_write(address, bytes(self))
+
+    @classmethod
+    def read(cls, uc: Uc, addr: int):
+        return cls.from_buffer_copy(uc.mem_read(addr, sizeof(cls)))
 
 
 # ============================================================
