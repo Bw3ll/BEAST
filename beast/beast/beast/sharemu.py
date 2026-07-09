@@ -2721,11 +2721,6 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                 if exstack[-1].redirect_eip != 0:
                     currentStart = exstack[-1].redirect_eip
                     exstack[-1].redirect_eip = 0
-                live_rip = mu.reg_read(UC_X86_REG_RIP)
-                live_rsp = mu.reg_read(UC_X86_REG_RSP)
-                print(f"[RESTART] currentStart=0x{currentStart:016X}  "
-                      f"live RIP=0x{live_rip:016X}  RSP=0x{live_rsp:016X}  "
-                      f"exstack depth={len(exp.exceptionStack)}")
                 if mode == UC_MODE_32:
                     eip = mu.reg_read(UC_X86_REG_EIP)
                     readable = bytes(mu.mem_read(eip, 4))

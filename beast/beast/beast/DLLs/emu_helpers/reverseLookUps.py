@@ -7248,6 +7248,40 @@ class ReverseLookUps:
             31: "ProcessDebugObjectHandle",
         }
 
+    class ThreadInformationClass:
+        lookups = {
+            0:  "ThreadBasicInformation",
+            1:  "ThreadTimes",
+            2:  "ThreadPriority",
+            3:  "ThreadBasePriority",
+            4:  "ThreadAffinityMask",
+            5:  "ThreadImpersonationToken",
+            6:  "ThreadDescriptorTableEntry",
+            7:  "ThreadEnableAlignmentFaultFixup",
+            8:  "ThreadEventPair",
+            9:  "ThreadQuerySetWin32StartAddress",
+            10: "ThreadZeroTlsCell",
+            11: "ThreadPerformanceCount",
+            12: "ThreadAmILastThread",
+            13: "ThreadIdealProcessor",
+            14: "ThreadPriorityBoost",
+            15: "ThreadSetTlsArrayAddress",
+            16: "ThreadIsIoPending",
+            17: "ThreadHideFromDebugger",
+            18: "ThreadBreakOnTermination",
+            19: "ThreadSwitchLegacyState",
+            20: "ThreadIsTerminated",
+            21: "ThreadLastSystemCall",
+            22: "ThreadIoPriority",
+            23: "ThreadCycleTime",
+            24: "ThreadPagePriority",
+            25: "ThreadActualBasePriority",
+            26: "ThreadTebInformation",
+            27: "ThreadCSwitchMon",
+            28: "ThreadCSwitchPmu",
+            29: "ThreadWow64Context",
+        }
+    
     class SystemInformationClass:
         lookups = {
             0x23: "SystemKernelDebuggerInformation",

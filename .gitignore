@@ -1,5 +1,6 @@
 *.pyc
 beast/beast/beast/emulationLog.txt
+beast/beast/beast/exceptionLog.txt
 timetestNT2.obj
 timetestNT2.exe
 TGT_GTC_QPCtest.obj

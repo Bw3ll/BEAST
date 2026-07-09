@@ -33,7 +33,7 @@ from unicorn.unicorn_const import *
 from unicorn.x86_const import *
 from struct import pack, unpack
 from ..helper.emuHelpers import Uc
-from ..modules import allDllsDict
+from ..modules import allDllsDict, getTIBAddr
 import traceback
 # import ref
 import ctypes as C
@@ -3037,6 +3037,150 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
 
+
+    ###########################July 2026 APIs############################
+
+    def NtQueryInformationThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'THREADINFOCLASS', 'PVOID', 'ULONG', 'PULONG']
+            pNames = ['ThreadHandle', 'ThreadInformationClass', 'ThreadInformation',
+                      'ThreadInformationLength', 'ReturnLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            handle        = pVals[0]
+            infoClass     = pVals[1]
+            buffer        = pVals[2]
+            bufferLength  = pVals[3]
+            pReturnLength = pVals[4]
+
+            currentPID    = emuSimVals.getCurrentProcessId()
+            currentProcess = emuSimVals.getProcessByPid(currentPID)
+            debugged, _   = currentProcess.getDebugState()
+
+            currentTID    = emuSimVals.currentThread
+            teb_addr      = getTIBAddr(em.arch)
+
+            ptr_size = 8 if em.arch == 64 else 4
+
+            def write_ptr(addr: int, value: int):
+                uc.mem_write(addr, value.to_bytes(ptr_size, 'little'))
+
+            def write_dword(addr: int, value: int):
+                uc.mem_write(addr, value.to_bytes(4, 'little'))
+
+            def set_return_length(n: int):
+                if pReturnLength != 0:
+                    write_dword(pReturnLength, n)
+
+            STATUS_SUCCESS           = 0x00000000
+            STATUS_INFO_LEN_MISMATCH = 0xC0000004
+            STATUS_NOT_IMPLEMENTED   = 0xC0000002
+            STILL_ACTIVE             = 259
+
+            retVal = STATUS_SUCCESS
+
+            # ── ThreadBasicInformation (0) ──────────────────────────────────────────
+            if infoClass == 0:
+                # THREAD_BASIC_INFORMATION:
+                #   NTSTATUS ExitStatus;      4 bytes (+4 pad on x64 before next ptr field)
+                #   PVOID    TebBaseAddress;  ptr_size
+                #   CLIENT_ID ClientId;       2 * ptr_size  (UniqueProcess, UniqueThread)
+                #   KAFFINITY AffinityMask;   ptr_size
+                #   KPRIORITY Priority;       4 bytes
+                #   LONG      BasePriority;   4 bytes
+                if em.arch == 64:
+                    needed = 4 + 4 + 8 + 16 + 8 + 4 + 4   # = 48, matches real x64 padding/alignment
+                else:
+                    needed = 4 + 4 + 8 + 4 + 4 + 4          # = 28, no padding needed on x86
+
+                set_return_length(needed)
+                if buffer == 0 or bufferLength < needed:
+                    retVal = STATUS_INFO_LEN_MISMATCH
+                else:
+                    off = buffer
+                    write_dword(off, STILL_ACTIVE); off += 4
+                    if em.arch == 64:
+                        off += 4  # padding to align TebBaseAddress on 8-byte boundary
+                    write_ptr(off, teb_addr); off += ptr_size
+                    write_ptr(off, currentPID); off += ptr_size   # ClientId.UniqueProcess
+                    write_ptr(off, currentTID); off += ptr_size   # ClientId.UniqueThread
+                    write_ptr(off, 1); off += ptr_size             # AffinityMask (dummy: 1 CPU)
+                    write_dword(off, 8); off += 4                  # Priority (THREAD_PRIORITY_NORMAL-ish)
+                    write_dword(off, 0); off += 4                  # BasePriority
+
+            # ── ThreadHideFromDebugger (0x11) ───────────────────────────────────────
+            elif infoClass == 0x11:
+                # Real Windows: ThreadInformation is ignored on query; returns a BOOLEAN
+                # (1 byte) indicating whether NtSetInformationThread(..HideFromDebugger..)
+                # was previously called on this thread.
+                needed = 1
+                set_return_length(needed)
+                if buffer == 0 or bufferLength < needed:
+                    retVal = STATUS_INFO_LEN_MISMATCH
+                else:
+                    hidden = getattr(currentProcess, 'thread_hidden_from_debugger', False)
+                    uc.mem_write(buffer, (1 if hidden else 0).to_bytes(1, 'little'))
+
+            # ── Unimplemented ────────────────────────────────────────────────────────
+            else:
+                set_return_length(0)
+                retVal = STATUS_NOT_IMPLEMENTED
+
+            retValStr = hex(retVal)
+            pVals[1]  = getLookUpVal(pVals[1], ReverseLookUps.ThreadInformationClass.lookups)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 4])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtQueryInformationThread", hex(callAddr), retValStr,
+                            'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"NtQueryInformationThread EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def NtDelayExecution(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['BOOLEAN', 'PLARGE_INTEGER']
+        pNames = ['Alertable', 'DelayInterval']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        alertable      = pVals[0]
+        pDelayInterval = pVals[1]
+
+        STATUS_SUCCESS           = 0x00000000
+        STATUS_INVALID_PARAMETER = 0xC000000D
+
+        retVal = STATUS_SUCCESS
+        retValStr = 'STATUS_SUCCESS'
+
+        if pDelayInterval == 0:
+            retVal = STATUS_INVALID_PARAMETER
+            retValStr = 'STATUS_INVALID_PARAMETER'
+        else:
+            raw = bytes(uc.mem_read(pDelayInterval, 8))
+            delay100ns = struct.unpack('<q', raw)[0]  # signed LARGE_INTEGER
+
+            if delay100ns < 0:
+                # Negative = relative delay, in 100ns units
+                nanosecs = abs(delay100ns) * 100
+                em.emuSleep(nanosecs)
+            else:
+                # Positive = absolute wake time, in 100ns units since 1601-01-01 —
+                # same unit/epoch as em.currentFileTime()
+                targetFileTime = delay100ns
+                nowFileTime = em.currentFileTime()
+                remaining100ns = targetFileTime - nowFileTime
+                if remaining100ns > 0:
+                    em.emuSleep(remaining100ns * 100)
+                # if remaining100ns <= 0, the target time has already passed —
+                # real NtDelayExecution returns immediately in that case, so no sleep needed
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("NtDelayExecution", hex(callAddr), retValStr, 'NTSTATUS',
+                         pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    #####################################################################
+
     #Alex Wood suggested improvements: consider possible points of failure. some complicated privilege
     #stuff is hidden in the underlying logic here, the debugging process might need SE_DEBUG_NAME privilege for example
     def DebugActiveProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
@@ -3906,7 +4050,6 @@ class CustomWinAPIs():
             if exists:
                 process = emuSimVals.getProcessByName(name)
                 debugged, debugger = process.getDebugState()
-                #print("Alex Wood testing", debugged, debugger)
                 if debugged:
                     retVal = -1
                     retValStr = hex(retVal) + " (INVALID_HANDLE_VALUE)"
@@ -3949,7 +4092,6 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
-    #Alex Wood- needs testing
     def CreateFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwShareMode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
         pTypes=['LPCWSTR', 'DWORD', 'DWORD', 'LPSECURITY_ATTRIBUTES', 'DWORD', 'DWORD', 'HANDLE']
@@ -15039,7 +15181,8 @@ class CustomWinAPIs():
         pTypes = ['DWORD', 'BOOL']
         pNames = ['dwMilliseconds', 'bAlertable']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        nanosecs = pVals[0]*1000000
+        em.emuSleep(nanosecs)
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         
         retVal = 0x0

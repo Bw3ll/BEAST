@@ -1720,7 +1720,7 @@ def eh3TryScope(uc, em):
             return
         visited.add(level)
         entry = readScopeEntry(uc, info.scope_ptr, level)
-        log("FilterFunc: ", entry.FilterFunc)
+        log(f"FilterFunc: {entry.FilterFunc}")
         if entry.FilterFunc == 0:
             info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
             continue
@@ -1890,9 +1890,9 @@ def eh4TryScope(uc, em):
             return
         visited.add(level)
         entry = readScopeEntry(uc, info.scope_ptr, level)
-        log("[EH4] Filter Function: ", entry.FilterFunc)
-        log("[EH4] Try Level: ", info.try_level)
-        log("[EH4] Enclosing Level: ", entry.EnclosingLevel)
+        log(f"[EH4] Filter Function: {entry.FilterFunc}")
+        log(f"[EH4] Try Level: {info.try_level}")
+        log(f"[EH4] Enclosing Level: {entry.EnclosingLevel}")
         if entry.FilterFunc == 0:
             info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
             continue
