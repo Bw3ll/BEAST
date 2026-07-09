@@ -187,6 +187,7 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
                 exception_information: list = None,
                 resume_eip: int = None,
                 parent_record: int = 0):
+
     handlers = em.vehHandlers
     is64 = (em.arch == 64)
     if em.verbose_exceptions:
@@ -346,7 +347,9 @@ def vehCallNext(uc, em):
         return vehCallNext(uc, em)
 
     handler_va = h.data["handlerFunc"]
-
+    live_eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+    if live_eflags & 0x100:
+        uc.reg_write(UC_X86_REG_EFLAGS, live_eflags & ~0x100)
     if is64:
         # x64 fastcall: first arg in RCX, shadow space + return address on stack
         rsp = uc.reg_read(UC_X86_REG_RSP)
@@ -2063,6 +2066,7 @@ def initSEH(mu):
                         (VCH_RETURN_ADDR,    'VCH sentinel')):
         try:
             mu.mem_read(addr, 1)
+            log(f"[SEH] initialized {label} at 0x{addr:016X}")
         except Exception:
             try:
                 mu.mem_write(addr, b'\xC3')

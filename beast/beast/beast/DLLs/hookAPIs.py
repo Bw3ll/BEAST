@@ -17835,9 +17835,7 @@ class CustomWinAPIs():
 
             hThread = pVals[0]
             lpContext = pVals[1]
-
             context = readContext(uc, lpContext, em.arch)
-
             flags = context.ContextFlags
 
             # TODO: Figure out why writing to UC_X86_REG_SS causes an error
@@ -17846,10 +17844,11 @@ class CustomWinAPIs():
                 if em.arch == 32:
                     uc.reg_write(UC_X86_REG_EBP,     context.Ebp)
                     uc.reg_write(UC_X86_REG_EIP,     context.Eip)
-                    uc.reg_write(UC_X86_REG_CS,      context.SegCs)
+                    # uc.reg_write(UC_X86_REG_CS,      context.SegCs)
                     uc.reg_write(UC_X86_REG_EFLAGS,  context.EFlags)
                     uc.reg_write(UC_X86_REG_ESP,     context.Esp)
-                    #breakpoint()
+                    uc.ctl_remove_cache(context.Eip, context.Eip + 0x20)
+                    # breakpoint()
                     #uc.reg_write(UC_X86_REG_SS,      context.SegSs)
                 else:
                     #uc.reg_write(UC_X86_REG_SS,      context.SegSs)
@@ -17969,11 +17968,10 @@ class CustomWinAPIs():
             #pVals[1] = makeStructVals(uc, context, lpContext)
 
             pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
+            print(f"[SetThreadContext] new Eip=0x{context.Eip:x} new Esp=0x{context.Esp:x}")
             retVal = 1
             retValStr='TRUE'
             regWriteEax(uc,em,retVal)     
-
             logged_calls= ("SetThreadContext", hex(callAddr), (retValStr), 'Bool', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
@@ -17990,14 +17988,13 @@ class CustomWinAPIs():
 
             hThread = pVals[0]
             lpContext = pVals[1]
-
+            print("GetThreadContext old ESP: ", hex(uc.reg_read(UC_X86_REG_ESP)))
             context = readContext(uc, lpContext, em.arch)
 
             flags = context.ContextFlags
 
             context = snapshotContext(uc, em.arch)
             context.ContextFlags = flags # restore original flags
-
             # I am just going to assume full context
             writeContext(uc, lpContext, em.arch, context)
 

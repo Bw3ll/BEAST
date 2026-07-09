@@ -386,6 +386,7 @@ def restoreContext(uc, ctx, arch: int):
         uc.reg_write(UC_X86_REG_EBP,    ctx.Ebp)
         uc.reg_write(UC_X86_REG_EIP,    ctx.Eip)
         uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
+        print("restored eip: ctx.Eip")
     else:
         uc.reg_write(UC_X86_REG_RAX,    ctx.Rax)
         uc.reg_write(UC_X86_REG_RBX,    ctx.Rbx)
