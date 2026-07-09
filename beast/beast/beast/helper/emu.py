@@ -1,6 +1,9 @@
 from beast.beast.singleton.helpers import Singleton
 WINDOWS_EPOCH_OFFSET_NS = 11_644_473_600_000_000_000  # nanoseconds between 1601 and 1970
 import time as time
+from .kernelstack import KERNELSTACK
+
+KERNEL_STACK_ADDR = 0x89000000
 
 class EMU(metaclass=Singleton):
     def __init__(self):
@@ -50,9 +53,14 @@ class EMU(metaclass=Singleton):
         self.stack_top = 0
         self.stack_bottom = 0
         self.sehop_enforce = True
+        self.stack_overflow = False
+        self.unhandled_terminate = False
+        self.verbose_exceptions = False
 
         # Console output
         self.conout = bytes()
+
+        self.kernelStack = KERNELSTACK(KERNEL_STACK_ADDR)
 
 
 
