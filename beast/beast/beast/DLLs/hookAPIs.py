@@ -21089,6 +21089,156 @@ class CustomWinAPIs():
         logged_calls = ("GetDiskFreeSpaceExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def QueryInterruptTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PULONGLONG"]
+        pNames = ["lpInterruptTime"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        interruptTimePtr = pVals[0]
+
+        currentTime = em.currentTimeSinceBootNs() // 100
+
+        if interruptTimePtr != 0:
+            uc.mem_write(interruptTimePtr, currentTime.to_bytes(8, byteorder='little'))
+
+        retVal = 0
+        retValStr = ""
+
+        #regWriteEax(uc, em, retVal)
+        logged_calls = ("QueryInterruptTime", hex(callAddr), retValStr, 'VOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def QueryInterruptTimePrecise(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PULONGLONG"]
+        pNames = ["lpInterruptTimePrecise"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        interruptTimePtr = pVals[0]
+
+        currentTime = em.currentTimeSinceBootNs() // 100
+
+        if interruptTimePtr != 0:
+            uc.mem_write(interruptTimePtr, currentTime.to_bytes(8, byteorder='little'))
+
+        retVal = 0
+        retValStr = ""
+
+        #regWriteEax(uc, em, retVal)
+        logged_calls = ("QueryInterruptTimePrecise", hex(callAddr), retValStr, 'VOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetKeyboardLayout(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["DWORD"]
+        pNames = ["idThread"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        idThread = pVals[0]
+
+        # Simulate a realistic workstation response: English - United States (0x00000409)
+        retVal = 0x00000409
+        retValStr = "0x00000409 (en-US)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetKeyboardLayout", hex(callAddr), retValStr, 'HKL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetKeyboardLayoutList(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["int", "HKL*"]
+        pNames = ["nBuff", "lpList"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        nBuff = pVals[0]
+        lpList = pVals[1]
+
+        # The following are the defined keyboard layouts
+        # Having just one layout may appear more like an analysis sandbox that was just spun up, so
+        # respond with both US English and UK English
+        layouts = [
+            0x00000409,  # English (United States)
+            0x00000809,  # English (United Kingdom)
+        ]
+        if nBuff == 0 or lpList == 0:
+            # Must be the first call of the two-call pattern, so tell them how big to make their buffer
+            retVal = len(layouts)
+            retValStr = f"{retVal} (Total Layout Count)"
+        else:
+            # We actually have a buffer, so let's write to it without going over
+            countToCopy = min(nBuff, len(layouts))
+
+            for i in range(countToCopy):
+                # Calculate the explicit memory target for each array entry
+                # Handles are 4 bytes wide on 32-bit x86 architectures
+                target_addr = lpList + (i * 4)
+                uc.mem_write(target_addr, layouts[i].to_bytes(4, byteorder='little'))
+
+            retVal = countToCopy
+            retValStr = f"{retVal} (Handles Copied)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetKeyboardLayoutList", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetKeyboardLayoutNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPSTR"]
+        pNames = ["pwszKLID"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pwszKLID = pVals[0]
+
+        # The string identifier for English (United States).
+        # It must be exactly 8 characters plus a null terminator byte (\x00).
+        layout_name = b"00000409\x00"
+
+        if pwszKLID != 0:
+            # Write the 9-byte string directly into the guest application's buffer
+            uc.mem_write(pwszKLID, layout_name)
+
+            # Return TRUE (1) to indicate the buffer was successfully populated
+            retVal = 1
+            retValStr = "TRUE (Wrote '00000409')"
+        else:
+            # Defensive Check: If malware passes a NULL pointer, simulate a native failure
+            print("[-] Warning: Guest program passed a NULL pointer to GetKeyboardLayoutNameA!")
+            retVal = 0
+            retValStr = "FALSE (NULL Pointer)"
+
+        # Write the BOOL return value into the EAX register
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetKeyboardLayoutNameA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetKeyboardLayoutNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPWSTR"]
+        pNames = ["pwszKLID"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pwszKLID = pVals[0]
+
+        # The string identifier for English (United States) encoded in UTF-16LE.
+        # L"00000409" -> 8 wide characters + 1 wide null terminator (18 bytes total).
+        layout_name_w = b"0\x000\x000\x000\x000\x004\x000\x009\x00\x00\x00"
+
+        if pwszKLID != 0:
+            # Write the 18-byte wide string directly into the guest application's buffer
+            uc.mem_write(pwszKLID, layout_name_w)
+
+            # Return TRUE (1) to indicate success
+            retVal = 1
+            retValStr = "TRUE (Wrote L'00000409')"
+        else:
+            # Defensive Check: Handle NULL pointer gracefully
+            print("[-] Warning: Guest program passed a NULL pointer to GetKeyboardLayoutNameW!")
+            retVal = 0
+            retValStr = "FALSE (NULL Pointer)"
+
+        # Write the BOOL return value into the EAX register
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetKeyboardLayoutNameW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     # Place Other Function Above Here
 
