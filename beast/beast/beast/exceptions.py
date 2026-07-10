@@ -1255,7 +1255,6 @@ def continueSEH32(uc, em):
                 exceptionStack.pop()
                 restoreContext(uc, ctx, em.arch)
                 log(f"[SEH] context restored — resuming execution")
-
         elif ret_val == DISP_CONTINUE_SEARCH:
             reg        = readExceptionRegistration(uc, info.frame, em.arch)
             next_frame = reg.Next
@@ -1657,10 +1656,10 @@ def dispatchUnhandled(uc, em) -> bool:
     log(f"[SEH] dispatchUnhandled called from RIP=0x{rip:016X}")
     if em.unhandled_exception_filter == 0:
         log("[SEH] no UnhandledExceptionFilter registered - stopping")
-        if exceptionStack:
-            exceptionStack.pop()
+        exceptionStack.pop()
         em.unhandled_terminate = True
         uc.emu_stop()
+        return False
     info = exceptionStack[-1]
     log(f"[SEH] → UnhandledExceptionFilter at 0x{em.unhandled_exception_filter:x}")
     info.in_unhandled_filter = True

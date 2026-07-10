@@ -2609,7 +2609,6 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
 
         # Push entry point addr to top of stack. Represents calling of entry point.
         if mode == UC_MODE_32:
-        
             push(mu, em.arch, ENTRY_ADDR)
             mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90')
         elif mode == UC_MODE_64:
