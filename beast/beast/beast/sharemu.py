@@ -26,7 +26,7 @@ from .DLLs.emu_helpers.sharem_artifacts import Artifacts_regex
 from .peInfo import *
 from . import state as st
 from dataclasses import dataclass
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Sequence
 from . import exceptions as exp
 
 
@@ -284,6 +284,7 @@ STACK_ADDR = 0x19000000
 EXTRA_ADDR = 0x20000000
 MOD_LOW = 0x14100000
 MOD_HIGH = 0x14100000
+SYSRET_ADDR = 0x24000000
 codeLen = 0
 with open(os.path.join(os.path.dirname(__file__), 'WinSysCalls.json'), 'r') as syscall_file:
     syscall_dict = json.load(syscall_file)
@@ -1310,16 +1311,6 @@ def hook_code(uc, address, size, user_data):
     except Exception:
         opcode_bytes = b''
 
-    if isPrivilegedInstruction(opcode_bytes):
-        print(f"[PRIV] privileged instruction detected at 0x{address:016X} "
-              f"bytes={opcode_bytes.hex()} — synthesizing #GP")
-        next_rip = address + size
-        uc.reg_write(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP, next_rip)
-        from beast.beast.exceptions import dispatchVEH, STATUS_PRIVILEGED_INSTRUCTION
-        dispatchVEH(uc, em,
-                   except_code=STATUS_PRIVILEGED_INSTRUCTION,
-                   except_address=address)
-        return
     if checkDivideByZero(uc, em, address, size):
         return
     
@@ -1407,28 +1398,8 @@ def hook_code(uc, address, size, user_data):
     bad_instruct = False
 
     shell_hex = shells.hex()
-    if False:
-        ...
-    # if shell_hex.startswith('0f31'):        # RDTSC - 2 bytes
-    #     tsc = em.currentTimeRDTSC()
-    #     uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
-    #     uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
-    #     uc.reg_write(UC_X86_REG_EIP, address + 2)
-    #     eax_check = uc.reg_read(UC_X86_REG_EAX)
-    #     edx_check = uc.reg_read(UC_X86_REG_EDX)
-    #     print(f"\t[RDTSC] TSC={tsc} wrote EAX=0x{tsc & 0xFFFFFFFF:x} EDX=0x{(tsc>>32) & 0xFFFFFFFF:x}")
-    #     print(f"\t[RDTSC] verify EAX=0x{eax_check:x} EDX=0x{edx_check:x}")
-    #     print(f"\t[RDTSC] TSC={tsc}")
 
-    # elif shell_hex.startswith('0f01f9'):    # RDTSCP - 3 bytes
-    #     tsc = em.currentTimeRDTSC()
-    #     uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
-    #     uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
-    #     uc.reg_write(UC_X86_REG_ECX, 0)
-    #     uc.reg_write(UC_X86_REG_EIP, address + 3)
-    #     print(f"\t[RDTSCP] TSC={tsc} ECX=0x0")
-
-    elif shell_hex.startswith('0f33'):      # RDPMC - 2 bytes
+    if shell_hex.startswith('0f33'):      # RDPMC - 2 bytes
         tsc = em.currentTimeRDTSC()
         uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
         uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
@@ -2542,7 +2513,7 @@ def buildSegmentDescriptor(base: int, privilege_level: int, size_flag: bool, lon
 
     return struct.pack("<HHBBBB", limit_low, base_low, base_mid, access_byte, flags_plus_limit_hi, base_hi)
 
-def buildCodeSegment(is64: bool, base: int = 0x0, privilege_level: int = 3, readable: bool = True, conforming: bool = True, granularity: bool = True, limit: int = 0xFFFFF):
+def buildCodeSegment(is64: bool, base: int = 0x0, privilege_level: int = 3, readable: bool = True, conforming: bool = False, granularity: bool = True, limit: int = 0xFFFFF):
     return buildSegmentDescriptor(
         base                     = base,
         privilege_level          = privilege_level,
@@ -2580,16 +2551,25 @@ def writeSegmentDescriptor(uc: Uc, base: int, offset: int, data: bytes):
     address = base + offset * 8
     uc.mem_write(address, data)
 
-def enterUsermode(uc: Uc):
-    # Hacky solution to update the Code Protection Level to 3
-    VM_MASK = 0x00020000
-    original_ss = uc.reg_read(UC_X86_REG_SS)
+def enterUsermode(uc: UcIntel, em: EMU):
+    # NOTE: Does not restore the original SS or CS register values
+    MSR_EFER = 0xC0000080
+    
+    ip_reg = UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP
+    original_ecx  = uc.reg_read(UC_X86_REG_ECX)
+    original_efer = uc.msr_read(MSR_EFER)
     original_eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+    original_ip = uc.reg_read(ip_reg)
 
-    # Being in VM mode will cause the SS data protection level to be updated to 3
-    uc.reg_write(UC_X86_REG_EFLAGS, original_eflags | VM_MASK)
-    uc.reg_write(UC_X86_REG_SS, original_ss)
+    uc.reg_write(UC_X86_REG_ECX, SYSRET_ADDR+2)
+    uc.msr_write(MSR_EFER, original_efer | 1) # Enable syscall
+
+    uc.emu_start(SYSRET_ADDR, SYSRET_ADDR+2) # Run only sysret
+
+    uc.msr_write(MSR_EFER, original_efer)
     uc.reg_write(UC_X86_REG_EFLAGS, original_eflags)
+    uc.reg_write(ip_reg, original_ip)
+    uc.reg_write(UC_X86_REG_ECX, original_ecx)
 
 def segmentSelector(index: int, priv_level: int, use_ldt: bool = False) -> int:
     return (index << 3) | (int(use_ldt) << 2) | priv_level
@@ -2646,7 +2626,13 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     writeSegmentDescriptor(mu, GDT_ADDR, 4, buildCodeSegment(is64=False))
     writeSegmentDescriptor(mu, GDT_ADDR, 6, buildCodeSegment(is64=True))
 
-    enterUsermode(mu) # Set the code protection level to 3 (usermode)
+    mu.mem_map(SYSRET_ADDR, 0x1000)
+    if mode == UC_MODE_32:
+        mu.mem_write(SYSRET_ADDR, b'\x0F\x07\x90') # sysret + nop
+    elif mode == UC_MODE_64:
+        mu.mem_write(SYSRET_ADDR, b'\x48\x0F\x07\x90') # sysretq + nop
+
+    enterUsermode(mu, em) # Set the code protection level to 3 (usermode)
 
     if em.arch == 32:
         mu.reg_write(UC_X86_REG_CS, segmentSelector(index=4, priv_level=3)) # 0x23
@@ -2846,9 +2832,6 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                         exc_info       = getattr(e, 'exception_information', None)
                     elif instr == b'\xcc':        # INT3
                         except_code = exp.STATUS_BREAKPOINT
-                    elif instr == b'\xf4':      # HLT
-                        print(f"[SEH] HLT at 0x{eip:x} - stopping")
-                        break
                     else:
                         except_code = exp.STATUS_ILLEGAL_INSTRUCTION
 
@@ -2881,9 +2864,6 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                         exc_info       = getattr(e, 'exception_information', None)
                     elif instr == b'\xcc':        # INT3
                         except_code = exp.STATUS_BREAKPOINT
-                    elif instr == b'\xf4':      # HLT
-                        print(f"[SEH64] HLT at 0x{rip:x} - stopping")
-                        break
                     else:
                         except_code = exp.STATUS_ILLEGAL_INSTRUCTION
 
