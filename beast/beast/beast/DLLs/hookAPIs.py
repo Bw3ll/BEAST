@@ -62,6 +62,42 @@ RtlHeapAllocSizes = {}
 
 class CustomWinAPIs():
 
+    def RtlInitUnicodeString(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["PUNICODE_STRING", "PCWSTR"]
+            pNames = ["DestinationString", "SourceString"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            pDestinationString = pVals[0]
+            pSourceString      = pVals[1]
+
+            _UNICODE_STRING = UNICODE_STRING.ARCH32 if em.arch == 32 else UNICODE_STRING.ARCH64
+
+            with ptr(uc, pDestinationString, _UNICODE_STRING) as destStr:
+                if pSourceString != 0:
+                    srcStr = read_unicode(uc, pSourceString, raw=True)
+                    src_bytes = bytes(srcStr, encoding="utf-16LE")
+                    destStr.Length = len(src_bytes)
+                    destStr.MaximumLength = len(src_bytes) + 2
+                else:
+                    destStr.MaximumLength = 0
+                    destStr.Length = 0
+                
+                destStr.Buffer = pSourceString
+                pVals[0] = makeStructVals(uc, destStr, pDestinationString)
+
+            retValStr = "None"
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("RtlInitUnicodeString", hex(callAddr), retValStr,
+                          'VOID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
 
     ##########Teijen in progress###########################################
     def GetLogicalDrives(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -21281,6 +21317,10 @@ class CustomWinAPIs():
     def NtShutdownSystem(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtShutdownSystem)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+
+    def NtQueryLicenseValue(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueryLicenseValue)
+        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
     
     def NtCreateNamedPipeFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtCreateNamedPipeFile)
@@ -21616,6 +21656,36 @@ class CustomWinSysCalls():
         except Exception as e:
             print ("NtWaitForMultipleObjects32", e, traceback.format_exc())
             breakpoint()
+
+    def NtQueryLicenseValue(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        pTypes = ['PUNICODE_STRING', 'PULONG', 'PVOID', 'ULONG', 'PULONG']
+        pNames = ['ValueName', 'Type', 'Data', 'DataSize', 'ResultDataSize']
+        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+
+        pValueName = pVals[0]
+        pType = pVals[1]
+        pData = pVals[2]
+        DataSize = pVals[3]
+        pResultDataSize = pVals[4]
+
+        pVals[0] = hex(pValueName)
+
+        if pValueName != 0x0:
+            us = get_UNICODE_STRING(uc, pValueName, em)
+            if us.Buffer != 0x0:
+                name = read_unicode(uc, us.Buffer)
+                pVals[0] = name
+
+        if pResultDataSize != 0x0:
+            uc.mem_write(pResultDataSize, bytes(ULONG(0)))
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        retVal = 0xC0000034 # STATUS_OBJECT_NAME_NOT_FOUND
+        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+
+        logged_calls = ["NtQueryLicenseValue", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        return logged_calls
 
     def NtCreateProcess(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'HANDLE', 'BOOLEAN', 'HANDLE', 'HANDLE', 'HANDLE']
