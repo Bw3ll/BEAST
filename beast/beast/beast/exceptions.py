@@ -187,7 +187,6 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
                 exception_information: list = None,
                 resume_eip: int = None,
                 parent_record: int = 0):
-
     handlers = em.vehHandlers
     is64 = (em.arch == 64)
     if em.verbose_exceptions:
@@ -1108,7 +1107,6 @@ def dispatchSEH32(uc, em):
     try:
         info = exceptionStack[-1]
         head = getSEHChainHead(uc, em.arch)
-
         log(f"[SEH-CHAIN-DUMP] fs:[0] = {hex(head)}")
         frame = head
         depth = 0
@@ -1132,6 +1130,7 @@ def dispatchSEH32(uc, em):
             if getattr(em, "sehop_enforce", False):
                 log(f"[SEHOP] enforcement enabled — terminating dispatch")
                 uc.emu_stop()
+                em.unhandled_terminate = True
                 return False
 
         if head == SEH_CHAIN_END_32 or head == 0:
@@ -1153,6 +1152,7 @@ def dispatchSEH32(uc, em):
             log(f"[SafeSEH] REJECT @ frame 0x{head:x}: {reason}")
             if getattr(em, "safeseh_enforce", False):
                 uc.emu_stop()
+                em.unhandled_terminate = True
                 return False
         else:
             log(f"[SafeSEH] OK @ frame 0x{head:x}: {reason}")
@@ -1175,7 +1175,10 @@ def dispatchSEH32(uc, em):
 def continueSEH32(uc, em):
     info     = exceptionStack[-1]
     eh4      = info.is_eh4
+    log(f"Frame before pop: {info.frame}")
     popDispatcherMarker(uc, em, info)
+    log(f"Frame after pop: {info.frame}")
+
     in_filter = info.in_filter
     ret_val   = uc.reg_read(UC_X86_REG_EAX)
     esp       = uc.reg_read(UC_X86_REG_ESP)
@@ -1272,6 +1275,7 @@ def continueSEH32(uc, em):
                 if not allowed:
                     log(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
                     if getattr(em, "safeseh_enforce", False):
+                        em.unhandled_terminate = True
                         uc.emu_stop()
                         return
                 if isExceptHandler4(uc, next_reg.Handler, frame=next_frame, em=em):
@@ -1647,6 +1651,7 @@ def callSEHHandler(uc, em, handler: int):
     uc.reg_write(UC_X86_REG_ESP, esp)
     uc.reg_write(UC_X86_REG_EIP, handler)
     uc.reg_write(UC_X86_REG_EBX, 0xFFFFFFFF)
+    em.handling_exception = True
     log(f"[SEH] → handler 0x{handler:x}  esp=0x{esp:x}")
 
 
@@ -2106,35 +2111,31 @@ def pushDispatcherMarker(uc, em, info, frame: int = None):
     if frame is None:
         frame = getSEHChainHead(uc, em.arch)
     if frame == SEH_DISPATCHER_MARKER_FRAME:
-        info.dispatcher_marker_active = False
         return
     try:
-        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME,
-                     frame.to_bytes(4, 'little'))
-        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME + 4,
-                     SEH_DISPATCHER_MARKER_HANDLER.to_bytes(4, 'little'))
+        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME, frame.to_bytes(4, 'little'))
+        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME + 4, SEH_DISPATCHER_MARKER_HANDLER.to_bytes(4, 'little'))
         setSEHChainHead(uc, em.arch, SEH_DISPATCHER_MARKER_FRAME)
     except Exception as e:
         log(f"[SEH] _pushDispatcherMarker write failed: {e}")
-        info.dispatcher_marker_active = False
         return
-    info.dispatcher_marker_active    = True
-    info.dispatcher_marker_saved_fs0 = frame
-    log(f"[SEH] marker pushed  shadows frame=0x{frame:x}")
-
+    if not hasattr(em, 'dispatcher_marker_stack'):
+        em.dispatcher_marker_stack = []
+    em.dispatcher_marker_stack.append(frame)
+    log(f"[SEH] marker pushed  shadows frame=0x{frame:x}  depth={len(em.dispatcher_marker_stack)}")
 
 def popDispatcherMarker(uc, em, info):
-    if not getattr(info, 'dispatcher_marker_active', False):
+    stack = getattr(em, 'dispatcher_marker_stack', None)
+    if not stack:
         return
-    saved = info.dispatcher_marker_saved_fs0
+    saved = stack.pop()
     try:
         setSEHChainHead(uc, em.arch, saved)
     except Exception as e:
         log(f"[SEH] _popDispatcherMarker failed: {e}")
+        stack.append(saved)  # put it back, restoration failed
         return
-    info.dispatcher_marker_active    = False
-    info.dispatcher_marker_saved_fs0 = 0
-    log(f"[SEH] marker popped  fs:[0] restored to 0x{saved:x}")
+    log(f"[SEH] marker popped  fs:[0] restored to 0x{saved:x}  depth={len(stack)}")
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -2202,6 +2203,7 @@ def installSEHTerminator(uc, em, stack_top: int):
 
 
 def validateSEHChain(uc, em):
+    log(f"[DEBUG] em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)} at validateSEHChain")
     if em.arch != 32:
         return True, "SEHOP not applicable on 64-bit"
     head = getSEHChainHead(uc, em.arch)
@@ -2290,6 +2292,7 @@ def hook_interrupt(uc, intnum, user_data):
     elif intnum == 8:   # #DF double fault
         log(f"[#DF] double fault at RIP=0x{rip:016X}  RSP=0x{rsp:016X}  "
               f"exstack depth={len(exceptionStack)}. Aborting . . .")
+        em.unhandled_terminate = True
         uc.emu_stop()
     elif intnum == 13:    # #GP general protection — privileged instruction
         dispatchVEH(uc, em, except_code=STATUS_PRIVILEGED_INSTRUCTION,
@@ -2327,6 +2330,7 @@ def hook_interrupt(uc, intnum, user_data):
     elif intnum == 0x29:  # __fastfail
         ecx = uc.reg_read(UC_X86_REG_ECX)
         log(f"[FASTFAIL] code=0x{ecx:x} at {'RIP' if is64 else 'EIP'}=0x{eip:x} — terminating")
+        em.unhandled_terminate = True
         uc.emu_stop()
 
     else:

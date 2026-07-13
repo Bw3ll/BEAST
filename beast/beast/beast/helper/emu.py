@@ -56,6 +56,7 @@ class EMU(metaclass=Singleton):
         self.stack_overflow = False
         self.unhandled_terminate = False
         self.verbose_exceptions = False
+        self.handling_exception = False # Debug only
 
         # Console output
         self.conout = bytes()

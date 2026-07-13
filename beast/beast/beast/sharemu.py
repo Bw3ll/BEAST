@@ -904,7 +904,8 @@ def hook_mem_access(uc, access, address, size, value, user_data):
         #         %(address, size, value))
         # if address > 0x12000000 and address <0x12990070:
         # if address == 0x00000000:
-        #     diagSnapshot(uc, address)
+        #     diagSnapshot(uc, address)            
+
         if 1==1:
             if 0x1000 <= address < 0x2000:
                 print(f"[IDT-WATCH] write into IDT region at 0x{address:x}, size={size}, from RIP=0x{uc.reg_read(UC_X86_REG_RIP):x}")
@@ -1252,6 +1253,9 @@ def hook_code(uc, address, size, user_data):
          stopProcess=True
          print ("special end", hex(address))
 
+    # if em.handling_exception == True:
+    #     ctx = snapshotContext(uc, em.arch)
+        # breakpoint()
 
     debug=True
     debug=False
@@ -2561,7 +2565,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         exp.initSEH(mu)
         mu.mem_write(CODE_ADDR, code)
         mu.mem_write(EXTRA_ADDR, b'\xC3')
-        mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 600)
+        mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 0x600)
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
         em.stack_bottom   = STACK_ADDR - 0x10000 
         PAGE_SIZE = 0x1000
@@ -2574,7 +2578,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                 page_info["perm_bits"] |= PERM_G
             else:
                 print(f"[STACK] WARNING: no page_info at 0x{page_addr:x} — guard page not armed")
-        em.sehop_enforce  = False                  
+        em.sehop_enforce  = True                  
         addImgsToEmulation(peDict, mu)
 
         if mode == UC_MODE_32:
@@ -2588,7 +2592,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
             wa = allocateWinStructs64(mu, mods)
             mu.msr_write(0xC000_0101, wa.tib_addr) # IA32_GS_BASE
 
-        exp.installSEHTerminator(mu, em, STACK_ADDR)
+        
 
         # initialize stack
         stackTop = STACK_ADDR - 0x600
@@ -2617,8 +2621,13 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
             mu.mem_write(rsp, ENTRY_ADDR.to_bytes(8, "little"))
             mu.reg_write(UC_X86_REG_RSP, rsp)
             mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
+        
 
-
+        exp.installSEHTerminator(mu, em, em.stack_top)
+        exp.log(f"[DEBUG] right after installSEHTerminator: em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)}")
+        term_addr = (em.stack_top - 8) & 0xFFFFFFFF
+        raw = bytes(mu.mem_read(term_addr, 8))
+        exp.log(f"[DEBUG] terminator raw bytes @ 0x{term_addr:x} immediately after install: {raw.hex()}")
         # addImgsToEmulation(peDict,mu)
         
         mu.hook_add(UC_HOOK_MEM_READ_UNMAPPED, exp.hook_invalid_mem, user_data=em)
@@ -2631,7 +2640,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access, user_data=em)
         #mu.hook_add(UC_HOOK_MEM_FETCH, check_guard_pages) # TODO: Consider only adding guard page hooks to guarded pages for performance
         mu.hook_add(UC_HOOK_CODE, hook_code)
-        mu.hook_add(UC_HOOK_CODE, hook_trace_range, begin=0x140014E1, end=0x14001500) # remove later
+        # mu.hook_add(UC_HOOK_CODE, hook_trace_range, begin=0x140014E1, end=0x14001500) # remove later
 
         mu.hook_add(UC_HOOK_INSN, hook_cpuid, None, aux1 = UC_X86_INS_CPUID)
         mu.hook_add(UC_HOOK_INTR, exp.hook_interrupt, user_data=em)
@@ -2774,8 +2783,8 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                         print(f"[SEH64] restarting from 0x{currentStart:x}")
                         continue
                     else:
-                        outFile.write("[SEH64] no UnhandledExceptionFilter registered - stopping")
-                        print("[SEH64] no UnhandledExceptionFilter registered - stopping")
+                        outFile.write("[SEH] no valid exception handlers or invalid exception handler - stopping")
+                        print("[SEH] no valid exception handlers or invalid exception handler - stopping")
                         mu.emu_stop()
                         break
             elif e.errno in (UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED,
@@ -2803,7 +2812,7 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                     print(f"[SEH] restarting from 0x{currentStart:x}")
                     continue
                 else:
-                    print("[SEH] no UnhandledExceptionFilter registered - stopping")
+                    print("[SEH] no valid exception handlers or invalid exception handler - stopping")
                     mu.emu_stop()
                     break
             else:
