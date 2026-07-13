@@ -198,9 +198,9 @@ class PEInfo:
 	            return
 	        machine = int(getattr(pe.FILE_HEADER, "Machine", 0) or 0)
 	        # IMAGE_FILE_MACHINE_AMD64 = 0x8664, IMAGE_FILE_MACHINE_IA64 = 0x200
-	        if machine not in (0x8664, 0x200):
-	            print(f"[PDATA] {self.modName}: not x64/IA64 (machine=0x{machine:x}) — no .pdata to parse")
-	            return
+	        # if machine not in (0x8664, 0x200):
+	        #     print(f"[PDATA] {self.modName}: not x64/IA64 (machine=0x{machine:x}) — no .pdata to parse")
+	        #     return
 
 	        if not hasattr(pe, "DIRECTORY_ENTRY_EXCEPTION"):
 	            print(f"[PDATA] {self.modName}: no DIRECTORY_ENTRY_EXCEPTION present")

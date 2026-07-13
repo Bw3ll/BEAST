@@ -904,7 +904,8 @@ def hook_mem_access(uc, access, address, size, value, user_data):
         #         %(address, size, value))
         # if address > 0x12000000 and address <0x12990070:
         # if address == 0x00000000:
-        #     diagSnapshot(uc, address)
+        #     diagSnapshot(uc, address)            
+
         if 1==1:
             if 0x1000 <= address < 0x2000:
                 print(f"[IDT-WATCH] write into IDT region at 0x{address:x}, size={size}, from RIP=0x{uc.reg_read(UC_X86_REG_RIP):x}")
@@ -1224,7 +1225,6 @@ def checkDivideByZero(uc, em, address, size):
     return True
 
 def hook_code(uc, address, size, user_data):
-    
     global cleanBytes, verbose
     global outFile
     global stackFile
@@ -1253,6 +1253,9 @@ def hook_code(uc, address, size, user_data):
          stopProcess=True
          print ("special end", hex(address))
 
+    # if em.handling_exception == True:
+    #     ctx = snapshotContext(uc, em.arch)
+        # breakpoint()
 
     debug=True
     debug=False
@@ -1361,8 +1364,6 @@ def hook_code(uc, address, size, user_data):
     # em.maxCounter=400000
     programCounter += 1
     em.programCounter+=1
-    #Alex Wood working on this
-    # em.simulatedtime += 1/cycles_per_ns
     if programCounter > em.maxCounter and em.maxCounter > 0:
         print(red + "\t[*] " +res2+" Exiting emulation because max counter of "  +gre +  str(em.maxCounter) + res2 + " reached.\n")
         print (red,"uc.emu_stop() 2",res) 
@@ -1480,6 +1481,15 @@ def hook_code(uc, address, size, user_data):
     # Jump to code coverage branch if shellcode is already done
     # if em.beginCoverage == True and em.codeCoverage == True:
     #     coverage_branch(uc, address, mnemonic, bad_instruct)
+    if insn is None:
+        print(f"[hook_code] WARNING: failed to disassemble at 0x{address:x} "
+              f"size={size} shells={shells.hex()}")
+        try:
+            surrounding = bytes(uc.mem_read(address - 8, 24))
+            print(f"  bytes around 0x{address:x}: {surrounding.hex()}")
+        except Exception:
+            pass
+        raise exp.WindowsException(exp.STATUS_ILLEGAL_INSTRUCTION)
 
     jumpAddr = controlFlow(uc, em,mnemonic, op_str, insn.address, insn.size)
 
@@ -2682,7 +2692,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         exp.initSEH(mu)
         mu.mem_write(CODE_ADDR, code)
         mu.mem_write(EXTRA_ADDR, b'\xC3')
-        mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 600)
+        mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 0x600)
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
         em.stack_bottom   = STACK_ADDR - 0x10000 
         PAGE_SIZE = 0x1000
@@ -2695,7 +2705,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                 page_info["perm_bits"] |= PERM_G
             else:
                 print(f"[STACK] WARNING: no page_info at 0x{page_addr:x} — guard page not armed")
-        em.sehop_enforce  = False                  
+        em.sehop_enforce  = True                  
         addImgsToEmulation(peDict, mu)
 
         if mode == UC_MODE_32:
@@ -2709,7 +2719,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             wa = allocateWinStructs64(mu, mods)
             mu.msr_write(0xC000_0101, wa.tib_addr) # IA32_GS_BASE
 
-        exp.installSEHTerminator(mu, em, STACK_ADDR)
+        
 
         # initialize stack
         stackTop = STACK_ADDR - 0x600
@@ -2730,7 +2740,6 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
 
         # Push entry point addr to top of stack. Represents calling of entry point.
         if mode == UC_MODE_32:
-        
             push(mu, em.arch, ENTRY_ADDR)
             mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90')
         elif mode == UC_MODE_64:
@@ -2739,8 +2748,13 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             mu.mem_write(rsp, ENTRY_ADDR.to_bytes(8, "little"))
             mu.reg_write(UC_X86_REG_RSP, rsp)
             mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
+        
 
-
+        exp.installSEHTerminator(mu, em, em.stack_top)
+        exp.log(f"[DEBUG] right after installSEHTerminator: em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)}")
+        term_addr = (em.stack_top - 8) & 0xFFFFFFFF
+        raw = bytes(mu.mem_read(term_addr, 8))
+        exp.log(f"[DEBUG] terminator raw bytes @ 0x{term_addr:x} immediately after install: {raw.hex()}")
         # addImgsToEmulation(peDict,mu)
         
         mu.hook_add(UC_HOOK_MEM_READ_UNMAPPED, exp.hook_invalid_mem, user_data=em)
@@ -2753,7 +2767,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access, user_data=em)
         #mu.hook_add(UC_HOOK_MEM_FETCH, check_guard_pages) # TODO: Consider only adding guard page hooks to guarded pages for performance
         mu.hook_add(UC_HOOK_CODE, hook_code)
-        mu.hook_add(UC_HOOK_CODE, hook_trace_range, begin=0x140014E1, end=0x14001500) # remove later
+        # mu.hook_add(UC_HOOK_CODE, hook_trace_range, begin=0x140014E1, end=0x14001500) # remove later
 
         mu.hook_add(UC_HOOK_INSN, hook_cpuid, None, aux1 = UC_X86_INS_CPUID)
         hook_timing(mu, hook_rdtsc,  em, insn=UC_X86_INS_RDTSC)
@@ -2899,8 +2913,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                         print(f"[SEH64] restarting from 0x{currentStart:x}")
                         continue
                     else:
-                        outFile.write("[SEH64] no UnhandledExceptionFilter registered - stopping")
-                        print("[SEH64] no UnhandledExceptionFilter registered - stopping")
+                        outFile.write("[SEH] no valid exception handlers or invalid exception handler - stopping")
+                        print("[SEH] no valid exception handlers or invalid exception handler - stopping")
                         mu.emu_stop()
                         break
             elif e.errno in (UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED,
@@ -2928,7 +2942,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                     print(f"[SEH] restarting from 0x{currentStart:x}")
                     continue
                 else:
-                    print("[SEH] no UnhandledExceptionFilter registered - stopping")
+                    print("[SEH] no valid exception handlers or invalid exception handler - stopping")
                     mu.emu_stop()
                     break
             else:
