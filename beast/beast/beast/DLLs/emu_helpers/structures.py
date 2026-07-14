@@ -7606,28 +7606,6 @@ class WNDCLASSA:
         #lpszClassName: LPCSTR
 
 
-
-def getMonitorInfo(uc: Uc, address: int, em: EMU):
-    if em.arch == 32:
-        monitorInfo = MONITORINFO.ARCH32.initialize()
-    else:
-        monitorInfo = MONITORINFO.ARCH64.initialize()
-    monitorInfo.writeToMemory(uc, address)
-
-
-class RECT:
-    corner1 : LONG
-    corner2 : LONG
-    corner3 : LONG
-    corner4 : LONG
-
-    def __init__(self, c1, c2, c3, c4):
-        self.corner1 = LONG(c1)
-        self.corner2 = LONG(c2)
-        self.corner3 = LONG(c3)
-        self.corner4 = LONG(c4)
-
-
 class MONITORINFO:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         types = []
