@@ -4866,6 +4866,9 @@ class GUID(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         d4_1 = ''.join(f"{int(b):02X}" for b in self.Data4[2:])
         return "{" + f"{d1}-{d2}-{d3}-{d4_0}-{d4_1}" + "}"
 
+    def __str__(self):
+        return self.to_ansi()
+
     @classmethod
     def from_ansi(cls, s: str):
         """Parse ANSI GUID string (with or without braces) and return GUID instance."""
