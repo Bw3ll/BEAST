@@ -99,6 +99,71 @@ class CustomWinAPIs():
             breakpoint()
 
 
+    def StrStrIA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["PCSTR", "PCSTR"]
+            pNames = ["pszFirst", "pszSrch"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            pszFirst = pVals[0]
+            pszSrch  = pVals[1]
+
+            retVal = 0
+
+            if pszFirst != 0 and pszSrch != 0:
+                firstStr  = read_string(uc, pszFirst, raw=True).lower()
+                secondStr = read_string(uc, pszSrch,  raw=True).lower()
+                
+                index = firstStr.find(secondStr)
+                if index >= 0:
+                    retVal = pszFirst + index
+
+            regWriteEax(uc, em, retVal)
+            retValStr = "NULL" if retVal == 0 else hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("StrStrIA", hex(callAddr), retValStr,
+                          'PCSTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def StrStrIW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["PCWSTR", "PCWSTR"]
+            pNames = ["pszFirst", "pszSrch"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            pszFirst = pVals[0]
+            pszSrch  = pVals[1]
+
+            retVal = 0
+
+            if pszFirst != 0 and pszSrch != 0:
+                firstStr  = read_unicode(uc, pszFirst, raw=True).lower()
+                secondStr = read_unicode(uc, pszSrch,  raw=True).lower()
+                
+                index = firstStr.find(secondStr)
+                if index >= 0:
+                    retVal = pszFirst + index
+
+            regWriteEax(uc, em, retVal)
+            retValStr = "NULL" if retVal == 0 else hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("StrStrIW", hex(callAddr), retValStr,
+                          'PCWSTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+
     ##########Teijen in progress###########################################
     def GetLogicalDrives(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -937,6 +1002,224 @@ class CustomWinAPIs():
             print(f"SetupDiEnumDeviceInfo EXCEPTION: {e}")
             print(traceback.format_exc())
             input() # To pause
+
+    def SetupDiGetDeviceRegistryPropertyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from itertools import chain
+            from .emu_helpers.registry import RegValueTypes as RVT
+            from .emu_helpers.reverseLookUps import Bitfield
+            from .emu_helpers.devices import DeviceManager, DEVICE, DeviceRegistryProperty
+            pTypes = ['HDEVINFO', 'PSP_DEVINFO_DATA', 'DWORD', 'PDWORD', 'PBYTE', 'DWORD', 'PDWORD']
+            pNames = ['DeviceInfoSet', 'DeviceInfoData', "Property", "PropertyRegDataType", "PropertyBuffer", "PropertyBufferSize", "RequiredSize"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            pVals[2] &= 0xFFFFFFFF
+            pVals[5] &= 0xFFFFFFFF
+
+            DeviceInfoSet        = pVals[0]
+            pDeviceInfoData      = pVals[1]
+            Property             = pVals[2]
+            pPropertyRegDataType = pVals[3]
+            pPropertyBuffer      = pVals[4]
+            PropertyBufferSize   = pVals[5]
+            pRequiredSize        = pVals[6]
+
+            NULL = 0
+
+            NO_ERROR = 0
+            ERROR_INVALID_DATA = 13
+            ERROR_INVALID_PARAMETER = 87
+            ERROR_INSUFFICIENT_BUFFER = 0x7A
+            ERROR_NO_SUCH_DEVINST = 0xE0000205
+
+            encoding = "utf-8"
+
+            def getDeviceRegistryProperty() -> bool:
+                if pDeviceInfoData == NULL or (PropertyBufferSize != 0 and pPropertyBuffer == NULL):
+                    emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                    return False
+
+                with ptr(uc, pDeviceInfoData, SP_DEVINFO_DATA.ARCH32 if em.arch == 32 else SP_DEVINFO_DATA.ARCH64) as devInfo:
+                    pVals[1] = makeStructVals(uc, devInfo, pDeviceInfoData)
+
+                    if devInfo.cbSize != sizeof(devInfo):
+                        emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                        return False
+                    
+                    device = DeviceManager.DEVICE_LIST.get(devInfo.DevInst)
+                    if device is None:
+                        emuSimVals.setLastErrorCode(ERROR_NO_SUCH_DEVINST)
+                        return False
+
+                    prop_val, reg_type = device.getRegistryProperty(Property)
+
+                    if prop_val is None:
+                        emuSimVals.setLastErrorCode(ERROR_INVALID_DATA)
+                        return False
+
+                    if reg_type == RVT.REG_MULTI_SZ:
+                        data = bytes("\0".join(chain(prop_val, ("\0",))), encoding=encoding)
+                        display = repr(prop_val)
+                    elif reg_type == RVT.REG_SZ:
+                        data = bytes(prop_val + "\0", encoding=encoding)
+                        display = repr(prop_val)
+                    elif reg_type == RVT.REG_DWORD:
+                        data = bytes(DWORD(prop_val))
+                        display = hex(prop_val)
+                    elif reg_type == RVT.REG_BINARY:
+                        data = prop_val
+                        display = repr(prop_val)
+                    else:
+                        emuSimVals.setLastErrorCode(ERROR_INVALID_DATA)
+                        return False
+                    
+                    requiredSize = len(data)
+
+                    if pRequiredSize != NULL:
+                        uc.mem_write(pRequiredSize, bytes(DWORD(requiredSize)))
+
+                    if pPropertyRegDataType != NULL:
+                        uc.mem_write(pPropertyRegDataType, bytes(DWORD(int(reg_type))))
+                        pVals[3] = f"{hex(pPropertyRegDataType)} -> {getLookUpVal(reg_type, RVT)}"
+                    
+                    if PropertyBufferSize < requiredSize or pPropertyBuffer == NULL:
+                        emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+                        return False
+                    else:
+                        emuSimVals.setLastErrorCode(NO_ERROR)
+                        uc.mem_write(pPropertyBuffer, data)
+                        pVals[4] = f"{hex(pPropertyBuffer)} -> {display}"
+                        return True
+                ...
+
+            pVals[1] = hex(pDeviceInfoData)
+            pVals[2] = getLookUpVal(Property, DeviceRegistryProperty)
+            pVals[3] = hex(pPropertyRegDataType)
+            pVals[4] = hex(pPropertyBuffer)
+
+            retVal = int(getDeviceRegistryProperty())
+
+            regWriteEax(uc, em, retVal)
+            retValStr = "TRUE" if retVal != 0 else "FALSE"
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,3,4])
+
+            logged_calls = ("SetupDiGetDeviceRegistryPropertyA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"SetupDiGetDeviceRegistryPropertyA EXCEPTION: {e}")
+            print(traceback.format_exc())
+            breakpoint()
+
+    def SetupDiGetDeviceRegistryPropertyW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from itertools import chain
+            from .emu_helpers.registry import RegValueTypes as RVT
+            from .emu_helpers.reverseLookUps import Bitfield
+            from .emu_helpers.devices import DeviceManager, DEVICE, DeviceRegistryProperty
+            pTypes = ['HDEVINFO', 'PSP_DEVINFO_DATA', 'DWORD', 'PDWORD', 'PBYTE', 'DWORD', 'PDWORD']
+            pNames = ['DeviceInfoSet', 'DeviceInfoData', "Property", "PropertyRegDataType", "PropertyBuffer", "PropertyBufferSize", "RequiredSize"]
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            pVals[2] &= 0xFFFFFFFF
+            pVals[5] &= 0xFFFFFFFF
+
+            DeviceInfoSet        = pVals[0]
+            pDeviceInfoData      = pVals[1]
+            Property             = pVals[2]
+            pPropertyRegDataType = pVals[3]
+            pPropertyBuffer      = pVals[4]
+            PropertyBufferSize   = pVals[5]
+            pRequiredSize        = pVals[6]
+
+            NULL = 0
+
+            NO_ERROR = 0
+            ERROR_INVALID_DATA = 13
+            ERROR_INVALID_PARAMETER = 87
+            ERROR_INSUFFICIENT_BUFFER = 0x7A
+            ERROR_NO_SUCH_DEVINST = 0xE0000205
+
+            encoding = "utf-16le"
+
+            def getDeviceRegistryProperty() -> bool:
+                if pDeviceInfoData == NULL or (PropertyBufferSize != 0 and pPropertyBuffer == NULL):
+                    emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                    return False
+
+                with ptr(uc, pDeviceInfoData, SP_DEVINFO_DATA.ARCH32 if em.arch == 32 else SP_DEVINFO_DATA.ARCH64) as devInfo:
+                    pVals[1] = makeStructVals(uc, devInfo, pDeviceInfoData)
+
+                    if devInfo.cbSize != sizeof(devInfo):
+                        emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                        return False
+                    
+                    device = DeviceManager.DEVICE_LIST.get(devInfo.DevInst)
+                    if device is None:
+                        emuSimVals.setLastErrorCode(ERROR_NO_SUCH_DEVINST)
+                        return False
+
+                    prop_val, reg_type = device.getRegistryProperty(Property)
+
+                    if prop_val is None:
+                        emuSimVals.setLastErrorCode(ERROR_INVALID_DATA)
+                        return False
+
+                    if reg_type == RVT.REG_MULTI_SZ:
+                        data = bytes("\0".join(chain(prop_val, ("\0",))), encoding=encoding)
+                        display = repr(prop_val)
+                    elif reg_type == RVT.REG_SZ:
+                        data = bytes(prop_val + "\0", encoding=encoding)
+                        display = repr(prop_val)
+                    elif reg_type == RVT.REG_DWORD:
+                        data = bytes(DWORD(prop_val))
+                        display = hex(prop_val)
+                    elif reg_type == RVT.REG_BINARY:
+                        data = prop_val
+                        display = repr(prop_val)
+                    else:
+                        emuSimVals.setLastErrorCode(ERROR_INVALID_DATA)
+                        return False
+                    
+                    requiredSize = len(data)
+
+                    if pRequiredSize != NULL:
+                        uc.mem_write(pRequiredSize, bytes(DWORD(requiredSize)))
+
+                    if pPropertyRegDataType != NULL:
+                        uc.mem_write(pPropertyRegDataType, bytes(DWORD(int(reg_type))))
+                        pVals[3] = f"{hex(pPropertyRegDataType)} -> {getLookUpVal(reg_type, RVT)}"
+                    
+                    if PropertyBufferSize < requiredSize or pPropertyBuffer == NULL:
+                        emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+                        return False
+                    else:
+                        emuSimVals.setLastErrorCode(NO_ERROR)
+                        uc.mem_write(pPropertyBuffer, data)
+                        pVals[4] = f"{hex(pPropertyBuffer)} -> {display}"
+                        return True
+                ...
+
+            pVals[1] = hex(pDeviceInfoData)
+            pVals[2] = getLookUpVal(Property, DeviceRegistryProperty)
+            pVals[3] = hex(pPropertyRegDataType)
+            pVals[4] = hex(pPropertyBuffer)
+
+            retVal = int(getDeviceRegistryProperty())
+
+            regWriteEax(uc, em, retVal)
+            retValStr = "TRUE" if retVal != 0 else "FALSE"
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,3,4])
+
+            logged_calls = ("SetupDiGetDeviceRegistryPropertyW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"SetupDiGetDeviceRegistryPropertyW EXCEPTION: {e}")
+            print(traceback.format_exc())
+            breakpoint()
 
     def CM_Get_Device_ID_ListA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
