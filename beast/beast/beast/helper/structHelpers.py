@@ -3,7 +3,7 @@ from struct import unpack
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandlesDict
 import traceback
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
-from ..helper.emuHelpers import Uc
+from unicorn import Uc
 from typing import TypeVar, Generic
 import typing
 
@@ -134,6 +134,17 @@ class UnionFieldsFromTypeHints(type(LittleEndianUnion)):
         namespace["_fields_"] = list(annotations.items())
         namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianUnion).__new__(cls, name, bases, namespace)
+    
+class UcStructure(LittleEndianStructure):
+
+    def write(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+        return self
+    
+    @classmethod
+    def read(cls, uc: Uc, address: int):
+        data = uc.mem_read(address, sizeof(cls))
+        return cls.from_buffer_copy(data)
 
 CData = TypeVar("T", bound=typing.Union[_SimpleCData,Structure])
 

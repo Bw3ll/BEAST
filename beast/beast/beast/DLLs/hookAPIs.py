@@ -1957,6 +1957,41 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             input() # To pause
 
+    def GetLastInputInfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PLASTINPUTINFO']
+            pNames = ['plii']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            plii = pVals[0]
+
+            inputFrequency = 36 # ms
+
+            # round down to closest interval of inputFrequency
+            time = (em.currentTimeTicks() // inputFrequency) * inputFrequency
+
+            inputInfo = LASTINPUTINFO(
+                cbSize = sizeof(LASTINPUTINFO),
+                dwTime = time
+            )
+
+            inputInfo.write(uc, plii)
+
+            regWriteEax(uc, em, 1)
+            retValStr = "TRUE"
+
+            pVals[0] = makeStructVals(uc, inputInfo, plii)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            logged_calls = ("GetLastInputInfo", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetLastInputInfo EXCEPTION: {e}")
+            print(traceback.format_exc())
+            breakpoint()
+
     def GetSystemMetrics(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['int']
