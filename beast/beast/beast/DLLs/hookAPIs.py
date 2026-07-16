@@ -2185,14 +2185,12 @@ class CustomWinAPIs():
     # #KiUserExceptionDispatcher (entry point from kernel)
     # KiUserApcDispatcher, KiUserCallbackDispatcher (related dispatch entry points the kernel also uses)
     # RtlDispatchException
-    # RtlUnwindEx (x64/ARM64)
     # RtlVirtualUnwind, RtlLookupFunctionEntry, RtlpLookupDynamicFunctionEntry
     # RtlAddFunctionTable, RtlDeleteFunctionTable, RtlInstallFunctionTableCallback, RtlGrowFunctionTable — needed for JIT support
     # RtlpCallVectoredHandlers (or RtlCallVectoredExceptionHandlers / RtlCallVectoredContinueHandlers)
     # RtlpExecuteHandlerForException, RtlpExecuteHandlerForUnwind 
     # RtlEncodePointer, RtlDecodePointer (and the process cookie at PEB->ProcessCookie)
     # RtlGuardCheckLongJumpTarget and the CFG bitmap for modeling Windows 10+ binaries that use guarded longjmp inside __except
-
 
 
     def RtlUnwindEx(self, uc, eip, esp, export_dict, callAddr, em):
@@ -2583,6 +2581,114 @@ class CustomWinAPIs():
         if handled:
             em.api_control_transferred = True
         return logged_calls, 0
+
+
+    def RtlInstallFunctionTableCallback(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['DWORD64', 'DWORD64', 'DWORD', 'PGET_RUNTIME_FUNCTION_CALLBACK', 'PVOID', 'PCWSTR']
+        pNames = ['TableIdentifier', 'BaseAddress', 'Length', 'Callback', 'Context', 'OutOfProcessCallbackDll']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        from beast.beast.exceptions import exceptionAlloc
+        tableID = pVals[0]
+        baseAddr = pVals[1]
+        length = pVals[2]
+        callback = pVals[3]
+        context = pVals[4]
+        oopcDll = pVals[5]
+
+        retVal = 1
+        try:
+            if tableID & 3 != 3:
+                retVal = 0 #bottom two bits must be set
+            else:
+                if oopcDll:
+                    name = read_unicode(uc, pVals[5])
+                else:
+                    name = ""
+                allocSize = C.sizeof(DYNAMIC_FUNCTION_TABLE) + len(name)*C.sizeof(WCHAR)
+                dynamicTable = exceptionAlloc(uc, allocSize)
+                success = writeDynamicTable(uc, em, dynamicTable,
+                             function_table_field=tableID,
+                             entry_count=0,
+                             base_addr=baseAddr,
+                             min_addr=baseAddr,
+                             max_addr=baseAddr + length,
+                             callback=callback,
+                             context=context,
+                             oopc_dll=oopcDll,
+                             table_type=2)
+                if success:
+                    em.dynamicTableAddresses.append(dynamicTable)
+                else:
+                    retVal = 0
+        except Exception as e:
+            print(e, traceback.format_exc())
+            retVal = 0
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlInstallFunctionTableCallback", hex(callAddr), retValStr,
+            "BOOLEAN", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlAddFunctionTable(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PRUNTIME_FUNCTION', 'DWORD', 'DWORD64']
+        pNames = ['FunctionTable', 'EntryCount', 'BaseAddress']
+        from beast.beast.exceptions import log
+        log(f"[RtlAddFunctionTable] ") #pVals={pVals}  FunctionTable=0x{pVals[0]:X}  EntryCount={pVals[1]}  BaseAddress=0x{pVals[2]:X}"
+        print("ENTERED RTLADDFUNCTIONTABLE")
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        from beast.beast.exceptions import exceptionAlloc
+        functionTable = pVals[0]
+        entries = pVals[1]
+        address = pVals[2]
+
+        retVal = 1
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readRuntimeFunction, SIZEOF_RUNTIME_FUNCTION
+
+            minAddress = 0xFFFFFFFFFFFFFFFF
+            maxAddress = 0
+            for i in range(entries):
+                entry = readRuntimeFunction(uc, functionTable + i * SIZEOF_RUNTIME_FUNCTION)
+                minAddress = min(minAddress, entry.BeginAddress)
+                maxAddress = max(maxAddress, entry.EndAddress)
+            minAddress += address
+            maxAddress += address
+
+            allocSize = C.sizeof(DYNAMIC_FUNCTION_TABLE)
+            dynamicTable = exceptionAlloc(uc, allocSize)
+            success = writeDynamicTable(uc, em, dynamicTable,
+                                         function_table_field=functionTable,
+                                         entry_count=entries,
+                                         base_addr=address,
+                                         min_addr=minAddress,
+                                         max_addr=maxAddress,
+                                         callback=0,
+                                         context=0,
+                                         oopc_dll=0,
+                                         table_type=1)  # RF_UNSORTED, matching ReactOS
+            if success:
+                em.dynamicTableAddresses.append(dynamicTable)
+                log(f"[RtlAddFunctionTable] appended, dynamicTableAddresses now: {[hex(a) for a in em.dynamicTableAddresses]}")
+                t = readDynamicTable(uc, dynamicTable)
+                log(f"[RtlAddFunctionTable] readback: Type={t.Type} Min=0x{t.MinimumAddress:X} Max=0x{t.MaximumAddress:X}")
+            else:
+                retVal = 0
+        except Exception as e:
+            print(e, traceback.format_exc())
+            retVal = 0
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlAddFunctionTable", hex(callAddr), retValStr,
+            "BOOLEAN", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     def RtlAddVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']

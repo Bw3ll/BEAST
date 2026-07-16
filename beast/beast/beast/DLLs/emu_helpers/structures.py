@@ -1,7 +1,7 @@
 from ctypes import LittleEndianStructure, sizeof
 from struct import pack, unpack
 from time import gmtime, localtime, time_ns
-from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
+from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps, ReverseLookUpEnum
 from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from unicorn.x86_const import *
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
@@ -45,6 +45,7 @@ from unicorn.x86_const import (
     UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15,
     UC_X86_REG_MXCSR,
 )
+
 
 
 # ============================================================
@@ -681,7 +682,17 @@ class RUNTIME_FUNCTION(C.Structure):
 
 SIZEOF_RUNTIME_FUNCTION = C.sizeof(RUNTIME_FUNCTION)
 
+# ============================================================
+# RUNTIME_FUNCTION helpers
+# ============================================================
 
+def writeRuntimeFunction(uc, address: int, rf: RUNTIME_FUNCTION) -> int:
+    uc.mem_write(address, bytes(rf))
+    return address
+
+def readRuntimeFunction(uc, address: int) -> RUNTIME_FUNCTION:
+    buf = bytes(uc.mem_read(address, SIZEOF_RUNTIME_FUNCTION))
+    return RUNTIME_FUNCTION.from_buffer_copy(buf)
 # ============================================================
 # DISPATCHER_CONTEXT (x64 only)
 # ============================================================
@@ -742,17 +753,7 @@ class UNWIND_HISTORY_TABLE(C.Structure):
     ]                                                                   # 0xF8 total
 
 SIZEOF_UNWIND_HISTORY_TABLE = C.sizeof(UNWIND_HISTORY_TABLE)
-# ============================================================
-# RUNTIME_FUNCTION helpers
-# ============================================================
 
-def writeRuntimeFunction(uc, address: int, rf: RUNTIME_FUNCTION) -> int:
-    uc.mem_write(address, bytes(rf))
-    return address
-
-def readRuntimeFunction(uc, address: int) -> RUNTIME_FUNCTION:
-    buf = bytes(uc.mem_read(address, SIZEOF_RUNTIME_FUNCTION))
-    return RUNTIME_FUNCTION.from_buffer_copy(buf)
 
 
 
@@ -1104,6 +1105,94 @@ class RTLP_HEAP_COMMIT_LIMIT_DATA64(C.Structure):
         ("CommitLimitBytes",       SIZE_T_64BIT), 
         ("CommitLimitFailureCode", SIZE_T_64BIT), 
     ]
+
+
+# ============================================================
+# DYNAMIC_FUNCTION_TABLE
+# ============================================================
+class LARGE_INTEGER(C.Union):
+    class _S(C.Structure):
+        _fields_ = [("LowPart", C.c_uint32), ("HighPart", C.c_int32)]
+    _fields_ = [("u", _S), ("QuadPart", C.c_int64)]
+
+class DYNAMIC_FUNCTION_TABLE(C.Structure):
+    types = ['LIST_ENTRY', 'PRUNTIME_FUNCTION', 'LARGE_INTEGER', 'ULONG64', 'ULONG64', 'ULONG64', 'PGET_RUNTIME_FUNCTION_CALLBACK',
+    'PVOID', 'PWCHAR', 'FUNCTION_TABLE_TYPE', 'ULONG']
+    class FUNCTION_TABLE_TYPE(ReverseLookUpEnum):
+        RF_SORTED = 0
+        RF_UNSORTED = 1
+        RF_CALLBACK = 2
+        RF_KERNEL_DYNAMIC = 3
+    lookUps = {9: FUNCTION_TABLE_TYPE} 
+    _fields_ = [
+        ("ListEntry", LIST_ENTRY64),
+        ("FunctionTable", POINTER_64BIT),
+        ("TimeStamp", LARGE_INTEGER),
+        ("MinimumAddress", ULONG64),
+        ("MaximumAddress", ULONG64),
+        ("BaseAddress", ULONG64),
+        ("Callback", POINTER_64BIT),
+        ("Context", POINTER_64BIT),
+        ("OutOfProcessCallbackDll", POINTER_64BIT),
+        ("Type", DWORD),
+        ("EntryCount", ULONG)
+        #TreeNode, TreeNodeMin, and TreeNodeMax might need to be included for Windows 10 
+    ]
+
+def writeDynamicTable(uc, em, address, function_table_field, entry_count,
+                       base_addr, min_addr, max_addr, callback, context,
+                       oopc_dll, table_type):
+    try:
+        table = DYNAMIC_FUNCTION_TABLE()
+        listentry = LIST_ENTRY64()
+        table.ListEntry = insertDynamicTable(uc, em, table, address)
+        table.FunctionTable = function_table_field
+        table.EntryCount    = entry_count
+        table.BaseAddress   = base_addr
+        table.Callback      = callback
+        table.Context       = context
+        table.Type          = table_type
+        table.MinimumAddress = min_addr
+        table.MaximumAddress = max_addr
+        table.OutOfProcessCallbackDll = oopc_dll
+        uc.mem_write(address, bytes(table))
+        return True
+    except Exception as e:
+        print(e, traceback.format_exc())
+        return False
+    
+def insertDynamicTable(uc, em, table, address):
+    listentry = LIST_ENTRY64()
+    if len(em.dynamicTableAddresses) != 0:
+        previousTable = readDynamicTable(uc, em.dynamicTableAddresses[-1])
+        listentry.Blink = em.dynamicTableAddresses[-1]
+        previousTable.ListEntry.Flink = address
+    else:
+        listentry.Blink = em.functionTableListTail
+    return listentry
+
+
+def readDynamicTable(uc, address):
+    try:
+        buf = bytes(uc.mem_read(address, C.sizeof(DYNAMIC_FUNCTION_TABLE)))
+        return DYNAMIC_FUNCTION_TABLE.from_buffer_copy(buf)
+    except Exception as e:
+        print(e, traceback.format_exc()) 
+
+# class MEMORYSTATUSEX(C.Structure):
+#     types = ['DWORD', 'DWORD', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG']
+#     lookUps = {}
+#     _fields_ = [
+#         ("dwLength",                C.c_int32), # DWORD
+#         ("dwMemoryLoad",            C.c_int32), # DWORD
+#         ("ullTotalPhys",            C.c_int64), # DWORDLONG
+#         ("ullAvailPhys",            C.c_int64), # DWORDLONG
+#         ("ullTotalPageFile",        C.c_int64), # DWORDLONG
+#         ("ullAvailPageFile",        C.c_int64), # DWORDLONG
+#         ("ullTotalVirtual",         C.c_int64), # DWORDLONG
+#         ("ullAvailVirtual",         C.c_int64), # DWORDLONG
+#         ("ullAvailExtendedVirtual", C.c_int64)  # DWORDLONG
+#     ]
 
 class HEAP32(C.Structure):
     _fields_ = [

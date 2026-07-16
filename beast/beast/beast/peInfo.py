@@ -177,9 +177,7 @@ class PEInfo:
 
 	def extractExceptionsDirectory(self):
 	    """
-	    Parse IMAGE_DIRECTORY_ENTRY_EXCEPTION (x64/IA64 only — pefile returns None
-	    for x86, where this directory doesn't exist; x86 SEH is the fs:[0] chain
-	    already handled elsewhere).
+	    Parse IMAGE_DIRECTORY_ENTRY_EXCEPTION 
 
 	    Populates:
 	        self.pdata_entries     sorted list of dicts, one per RUNTIME_FUNCTION,
