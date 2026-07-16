@@ -279,8 +279,11 @@ def setWinDebugState(mu: Uc, arch:int, debugged: bool):
     else:
         mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0)) #BeingDebugged
 
-def allocateWinStructs32(mu, mods):
+def allocateWinStructs32(mu: Uc, mods):
     global wa
+
+    from .DLLs.emu_helpers.sim_values import emuSimVals
+
     wa = Win32Addresses()
     # Put location of PEB at FS:30 and TIB at FS:18
     mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
@@ -311,6 +314,9 @@ def allocateWinStructs32(mu, mods):
 
     #Add BeingDebugged
     mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0))
+
+    #Add NumberOfProcessors
+    mu.mem_write(wa.peb_addr+0x64, bytes(ULONG(emuSimVals.logicalProcessorCount)))
 
     #Add NtGlobalFlags
     mu.mem_write(wa.peb_addr+0x68, pack("<I", 0x00000000))
@@ -356,8 +362,11 @@ def allocateWinStructs32(mu, mods):
 
     return wa
 
-def allocateWinStructs64(mu, mods):
+def allocateWinStructs64(mu: Uc, mods):
     global wa
+
+    from .DLLs.emu_helpers.sim_values import emuSimVals
+
     wa = Win64Addresses()
     # Put location of PEB at GS:60
     mu.mem_write(wa.tib_addr+0x60, pack("<Q", wa.peb_addr))
@@ -383,6 +392,9 @@ def allocateWinStructs64(mu, mods):
 
     #Add BeingDebugged
     mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0))
+
+    #Add NumberOfProcessors
+    mu.mem_write(wa.peb_addr+0xB8, bytes(ULONG(emuSimVals.logicalProcessorCount)))
 
     #Add NtGlobalFlags
     mu.mem_write(wa.peb_addr+0xBC, pack("<I", int(1)))
