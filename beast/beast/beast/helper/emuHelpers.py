@@ -10,6 +10,8 @@ from ..DLLs.dict2_signatures import *
 from ..DLLs.dict4_ALL import *
 from ..DLLs.dict5_signatures import *
 from ..DLLs.dict6 import *
+from ..DLLs.dict7 import *
+
 
 from ..DLLs.hookAPIs import *
 from ..DLLs.syscall_signatures import *

@@ -23,6 +23,12 @@ class EMU(metaclass=Singleton):
         # self.winVersion = "Windows 7" # "Windows 10" ## Should make these value config. 
         # self.winSP = "SP1" # "2004"
         self.restartSeen=set()
+        self.ranSigsLoad=False
+        self.runSigsBefore=True
+        self.ranSigsBefore=False
+
+        self.runSigsAfter=False
+        self.ranSigsAfter=False
         #self.winVersion = "Windows 10"
         #self.winSP = "2004"
         self.timeless_debugging_stack = False
@@ -109,7 +115,7 @@ class EMU(metaclass=Singleton):
     def emuSleep(self, sleepNs: int):
         """Accumulate sleep time in nanoseconds."""
         self.sleep_time += sleepNs
-
+        
 
 class emulationOptions(metaclass=Singleton):
     def __init__(self):

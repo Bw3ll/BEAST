@@ -5817,6 +5817,7 @@ class CustomWinAPIs():
 
     def InitializeCriticalSectionAndSpinCount(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # print ("**********InitializeCriticalSectionAndSpinCount")
+        # input()
         pTypes=  ['CRITICAL_SECTION*', 'DWORD']
         pNames= ['lpCriticalSection', 'dwSpinCount']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -5825,12 +5826,12 @@ class CustomWinAPIs():
         writeCriticalSection(uc,pVals[0],mySpin,em)
         
         ourStruc=getCriticalSection(uc, pVals[0], em)
-        # print("ctypes",dump_ctypes_struct(ourStruc))
-        # print(4,dumpStruct(ourStruc, wordSize=4))
-        # print(dumpStruct(ourStruc, wordSize=4))
+        print("ctypes",dump_ctypes_struct(ourStruc))
+        print(4,dumpStruct(ourStruc, wordSize=4))
+        print(dumpStruct(ourStruc, wordSize=4))
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
         retVal = 0x1
-
+        # input()
         # print ('pVals[0] 2', pVals)
         retValStr='0x1'
         regWriteEax(uc,em,retVal)     
@@ -5850,10 +5851,9 @@ class CustomWinAPIs():
             ourStruc=getCriticalSection(uc, pVals[0], em)
             # print("ctypes",dump_ctypes_struct(ourStruc))
             # print(4,dumpStruct(ourStruc, wordSize=4))
-             #print(dumpStruct(ourStruc, wordSize=4))
+            # print(dumpStruct(ourStruc, wordSize=4))
             pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
             retVal = 0x1
-
             # print ('pVals[0] 2', pVals)
             retValStr='0x1'
             regWriteEax(uc,em,retVal)     
@@ -13590,13 +13590,13 @@ class CustomWinAPIs():
                 pVals[6] = hex(int(pVals[6]))
             regWriteEax(uc, em, retVal)
             logged_calls = ("WideCharToMultiByte", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
-            #print ("WideCharToMultiByte", hex(retVal))
+            # print ("WideCharToMultiByte", hex(retVal))
             # input()
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
         except Exception as e:
             print("WideCharToMultiByte", e,traceback.format_exc())
-            input()
+            # input()
 
     def MultiByteToWideChar(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         
@@ -15565,7 +15565,7 @@ class CustomWinAPIs():
             pNames = ['processToken','*policy']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             policyVal =0
-            #print (pVals[1], policyVal, type(pVals[1]),type(policyVal))
+            # #print (pVals[1], policyVal, type(pVals[1]),type(policyVal))
             uc.mem_write(pVals[1], pack('<I', policyVal))
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             retVal = 0x0
