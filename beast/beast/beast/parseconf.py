@@ -157,7 +157,7 @@ class Configuration(metaclass=Singleton):
 		self.simulatedValues_current_user = 'Administrator'
 		self.simulatedValues_computer_name = 'Desktop-beast'
 		self.simulatedValues_computer_ip_address = '192.168.1.111'
-		self.simulatedValues_timezone = 'UTC'
+		self.simulatedValues_timezone = '+05:00'
 		self.simulatedValues_default_registry_value = '(beast Default Value)'
 		self.simulatedValues_system_time_since_epoch = 0
 		self.simulatedValues_system_uptime_minutes = 300
@@ -169,6 +169,23 @@ class Configuration(metaclass=Singleton):
 		# self.simulatedValues_file_to_read_from = []
 		# self.simulatedValues_output_emulated_files = True
 		self.simulatedValues_download_files = False
+		self.simulatedValues_adapters = [
+			{
+				'name': '{F83E3456-1234-5678-abcd-ef123456789a}',
+				'friendly': 'Ethernet 1',
+				'desc': 'Intel(R) Ethernet Connection',
+				'mac': [0, 21, 93, 170, 187, 204],
+				'type': 6,
+				'dnsSuffixes': ['corp.internal', 'guest.net']
+			},
+			{
+				'name': '{84B12345-6789-abcd-ef12-3456789abcdef}',
+				'friendly': 'Loopback Pseudo-Interface 1',
+				'desc': 'Software Loopback Interface 1',
+				'mac': [0, 0, 0, 0, 0, 0],
+				'type': 24
+			}
+		]
 
 		#[COMPLETE CODE COVERAGE CCC]
 		self.ccctest = 333
@@ -485,7 +502,9 @@ class Configuration(metaclass=Singleton):
 		self.simulatedValues_drive_letter = conr['beast EMULATION SIMULATED VALUES']['drive_letter']
 		self.simulatedValues_start_directory = conr['beast EMULATION SIMULATED VALUES']['start_directory']  
 		self.simulatedValues_download_files = conr['beast EMULATION SIMULATED VALUES']['file_download']
-		
+		self.simulatedValues_adapters = ast.literal_eval(conr['beast EMULATION SIMULATED VALUES']['adapters'])
+
+
 	def stringsConf(self,conr):
 		# global bPushStackStrings
 		# global bWideCharStrings

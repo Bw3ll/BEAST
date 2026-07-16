@@ -1,0 +1,2346 @@
+import ctypes as C
+import traceback
+from unicorn import Uc, UcError
+from unicorn.x86_const import *
+from beast.beast.DLLs.emu_helpers.structures import *
+import struct
+from beast.beast.helper.structHelpers import ptr
+from .DLLs.emu_helpers.handles import HandlesDict
+from dataclasses import dataclass, field
+from typing import Optional, Callable, Any
+
+
+# ── EXCEPTION_DISPOSITION values (frame-based handlers) ──────────────────────
+DISP_CONTINUE_EXECUTION = 0
+DISP_CONTINUE_SEARCH    = 1
+DISP_NESTED_EXCEPTION   = 2
+DISP_COLLIDED_UNWIND    = 3
+
+# ── Filter return values ──────────────────────────────────────────────────────
+FILTER_CONTINUE_EXECUTION = 0xFFFFFFFF
+FILTER_CONTINUE_SEARCH    = 0x00000000
+FILTER_EXECUTE_HANDLER    = 0x00000001
+
+# ── Sentinel / magic addresses ────────────────────────────────────────────────
+SEH_CHAIN_END_32              = 0xFFFFFFFF
+SEH_RETURN_ADDR               = 0x00DEAD00
+UNWIND_RETURN_ADDR            = 0x00DEAD10
+VEH_RETURN_ADDR               = 0x00DEAD20
+VCH_RETURN_ADDR               = 0x00DEAD30
+SEHOP_SENTINEL_DEFAULT        = 0x00DEAD40
+SEH_DISPATCHER_MARKER_HANDLER = 0x00DEAD50
+SEH_DISPATCHER_MARKER_FRAME   = 0x00DEAD60
+
+# x64 sentinels live above 4 GB so they never alias x86 sentinels
+SEH_RETURN_ADDR_64    = 0x00000000DEAD0000
+UNWIND_RETURN_ADDR_64 = 0x00000000DEAD0010
+VEH_RETURN_ADDR_64    = 0x00000000DEAD0020
+VCH_RETURN_ADDR_64    = 0x00000000DEAD0030
+
+# ── Status codes ──────────────────────────────────────────────────────────────
+STATUS_GUARD_PAGE_VIOLATION     = 0x80000001
+STATUS_DATATYPE_MISALIGNMENT    = 0x80000002
+STATUS_BREAKPOINT               = 0x80000003
+STATUS_SINGLE_STEP              = 0x80000004
+STATUS_UNWIND_CONSOLIDATE       = 0X80000029
+STATUS_NONCONTINUABLE_EXCEPTION = 0xC0000025
+STATUS_ACCESS_VIOLATION         = 0xC0000005
+STATUS_INVALID_HANDLE           = 0xC0000008
+STATUS_ILLEGAL_INSTRUCTION      = 0xC000001D
+STATUS_PRIVILEGED_INSTRUCTION   = 0xC0000096
+STATUS_ARRAY_BOUNDS_EXCEEDED    = 0xC000008C
+STATUS_FLOAT_DIVIDE_BY_ZERO     = 0xC000008E
+STATUS_FLOAT_INVALID_OPERATION  = 0xC0000090
+STATUS_INTEGER_DIVIDE_BY_ZERO   = 0xC0000094
+STATUS_FLOAT_INEXACT_RESULT     = 0xC000008F
+STATUS_FLOAT_OVERFLOW           = 0xC0000091
+STATUS_INTEGER_OVERFLOW         = 0xC0000095
+STATUS_FLOAT_UNDERFLOW          = 0xC0000093
+STATUS_STACK_OVERFLOW           = 0xC00000FD
+
+EXCEPTION_UNWINDING       = 0x2
+EXCEPTION_EXIT_UNWIND     = 0x4
+EXCEPTION_STACK_INVALID   = 0x8
+EXCEPTION_NESTED_CALL     = 0x10
+EXCEPTION_TARGET_UNWIND   = 0x20
+EXCEPTION_COLLIDED_UNWIND = 0x40
+EH3_TOPMOST_TRY_LEVEL = 0xFFFFFFFF   # -1
+EH4_TOPMOST_TRY_LEVEL = 0xFFFFFFFE   # -2
+EH4_NO_GS_COOKIE      = 0xFFFFFFFE   # -2
+
+global EH3_VA
+global EH4_VA
+global cached_security_cookie
+global eh4cookieaddr
+EH3_VA = None
+EH4_VA = None
+cached_security_cookie = None
+eh4cookieaddr = None
+
+UNW_FLAG_EHANDLER = 1
+UNW_FLAG_UHANDLER = 2
+UNW_FLAG_CHAININFO = 4
+
+global exceptOutFile
+exceptOutFile = None
+
+# ── ExceptionDispatch dataclass ───────────────────────────────────────────────
+@dataclass
+class ExceptionDispatch:
+    # identity (constant for this whole event)
+    except_code:  int = 0
+    except_flags: int = 0
+    except_addr:  int = 0
+    exc_info:     Optional[list] = None
+    prev_pc:      int = 0
+
+    # the package (built once, flows VEH → SEH → VCH)
+    p_record:  int = 0
+    p_context: int = 0
+    p_ptrs:    int = 0
+    saved_esp: int = 0          # RSP on x64, ESP on x86
+
+    # per-phase state
+    run_VEH:   set = field(default_factory=set)
+    run_VCH:   set = field(default_factory=set)
+    veh_index: int = 0
+    vch_index: int = 0
+
+    # SEH states (x86 chain walk)
+    frame:               int  = 0
+    in_unhandled_filter: bool = False
+
+    # EH3/EH4 states (x86 only)
+    scope_ptr:       int  = 0
+    scope_header:    int  = 0
+    saved_ebp:       int  = 0
+    try_level:       int  = 0
+    entry_try_level: int  = 0
+    in_filter:       bool = False
+    is_eh4:          bool = False
+
+    # x64 SEH states
+    establisher_frame: int = 0   # RSP value after function prologue
+    scope_index64:     int = 0   # current index into flat C-specific-handler scope table
+
+    # unwind states
+    queue:        list             = field(default_factory=list)
+    ret_eax:      int              = 0
+    real_ret:     int              = 0
+    real_esp:     int              = 0
+    continuation: Optional[Callable] = None
+    in_finally:   bool             = False
+
+    # internal redirect
+    redirect_eip: int = 0
+
+    # dispatcher marker (x86 NT shadow for generic handler calls)
+    dispatcher_marker_active:    bool = False
+    dispatcher_marker_saved_fs0: int  = 0
+
+     # x64 unwind continuation state
+    unwind_context:     object = None   # CONTEXT64 copy being walked
+    unwind_nested_frame: int   = 0      # Used in nested exceptions for x64
+    puw_context:        int    = 0      # guest addr of unwindContext copy
+    pdc:                int    = 0      # guest addr of DISPATCHER_CONTEXT
+    prf:                int    = 0      # guest addr of current RUNTIME_FUNCTION
+    unwind_image_base:  int    = 0
+    unwind_target_frame:int    = 0
+    unwind_return_value:int    = 0
+    unwind_target_ip:   int    = 0
+    unwind_handler_type:int    = 0
+    unwind_history:     int    = 0
+    pending_establisher_frame: int  = 0
+    pending_is_target_frame:   bool = False
+    pending_handler_type:      int  = 0
+    pending_pexc_record:       int  = 0
+    pending_pctx_record:       int  = 0
+    pending_terminator:        bool = False
+
+
+exceptionStack = []
+global trace_on
+trace_on = False
+
+class WindowsException(UcError):
+    def __init__(self, code, address=0, info=None):
+        super().__init__(code)
+        self.fault_address = address
+        self.exception_information = info
+
+def log(msg):
+    global exceptOutFile
+    global trace_on
+    try:
+        if trace_on:
+            print(msg) 
+        exceptOutFile.write(msg + "\n")
+    except Exception:
+        pass
+
+# ════════════════════════════════════════════════════════════════════════════
+# VEH  –  arch-agnostic (same handler list on x86 and x64)
+# ════════════════════════════════════════════════════════════════════════════
+
+def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
+                except_address: int = 0,
+                exception_information: list = None,
+                resume_eip: int = None,
+                parent_record: int = 0):
+    handlers = em.vehHandlers
+    is64 = (em.arch == 64)
+    if em.verbose_exceptions:
+        global trace_on
+        trace_on = True
+    log(f"[VEH] dispatchVEH called")
+    log(f"[VEH]   except_code    = 0x{except_code:08X}")
+    log(f"[VEH]   except_flags   = 0x{except_flags:08X}")
+    log(f"[VEH]   except_address = 0x{except_address:016X}" if is64
+        else f"[VEH]   except_address = 0x{except_address:08X}")
+    log(f"[VEH]   handler count  = {len(handlers)}")
+
+    # arch-aware live stack pointer log
+    if is64:
+        live_rsp = uc.reg_read(UC_X86_REG_RSP)
+        log(f"[VEH]   RSP = 0x{live_rsp:016X}")
+    else:
+        ebp = uc.reg_read(UC_X86_REG_EBP)
+        ebp_minus_18 = (ebp - 0x18) & 0xFFFFFFFF
+        try:
+            stored_esp = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
+        except Exception:
+            stored_esp = 0
+        log(f"[VEH]   ESP = 0x{stored_esp:08X}")
+
+    for i, hv in enumerate(handlers):
+        h = HandlesDict.get(hv)
+        if h is None:
+            continue
+        h.data["refCount"] += 1
+        fn = h.data["handlerFunc"]
+        log(f"[VEH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
+
+
+    # while exceptionStack and getattr(exceptionStack[-1], 'finalized', False):
+    #     log(f"[VEH]   popping finalized entry (except_code=0x{exceptionStack[-1].except_code:08X})")
+    #     exceptionStack.pop()
+    record_ptr = 0
+    if exceptionStack:
+        record_ptr = exceptionStack[-1].p_record
+        except_flags |= 0x10
+    if parent_record != 0:
+        record_ptr = parent_record
+        except_flags |= 0x10
+
+    try:
+        context = snapshotContext(uc, em.arch)
+
+        # apply esp/rsp override if set
+        if em.esp_override:
+            if is64:
+                context.Rsp = em.esp_override
+            else:
+                context.Esp = em.esp_override
+            em.esp_override = None
+
+        # bake resume address into the saved context
+        if resume_eip is not None:
+            if is64:
+                context.Rip = resume_eip
+            else:
+                context.Eip = resume_eip
+
+        if is64:
+            log(f"[VEH]   context snapshot: RIP=0x{context.Rip:016X}  RSP=0x{context.Rsp:016X}")
+        else:
+            log(f"[VEH]   context snapshot: EIP=0x{context.Eip:08X}  ESP=0x{context.Esp:08X}")
+
+        # second pass esp_override (belt-and-suspenders)
+        resume_esp = getattr(em, 'esp_override', None)
+        if resume_esp is not None:
+            em.esp_override = None
+            if is64:
+                context.Rsp = resume_esp
+            else:
+                context.Esp = resume_esp
+
+        # allocate the exception package with arch-correct sizes
+        rec_size = SIZEOF_EXCEPTION_RECORD64 if is64 else SIZEOF_EXCEPTION_RECORD32
+        ctx_size = SIZEOF_CONTEXT64          if is64 else SIZEOF_CONTEXT32
+        ptr_size = SIZEOF_EXCEPTION_POINTERS64 if is64 else SIZEOF_EXCEPTION_POINTERS32
+
+        p_record  = exceptionAlloc(uc, rec_size)
+        p_context = exceptionAlloc(uc, ctx_size)
+        p_ptrs    = exceptionAlloc(uc, ptr_size)
+
+        log(f"[VEH]   alloc: p_record=0x{p_record:08X}  p_context=0x{p_context:08X}  p_ptrs=0x{p_ptrs:08X}")
+
+        if not all([p_record, p_context, p_ptrs]):
+            log("[VEH]   ERROR: allocation failed — aborting VEH dispatch")
+            return False
+
+        writeExceptionRecord(uc, p_record, em.arch,
+                             exception_code        = except_code,
+                             exception_flags       = except_flags,
+                             exception_address     = except_address,
+                             exception_record_ptr  = record_ptr,
+                             number_parameters     = len(exception_information)
+                                                     if exception_information else 0,
+                             exception_information = exception_information)
+        uc.mem_write(p_context, bytes(context))
+        writeExceptionPointers(uc, p_ptrs, em.arch, p_record, p_context)
+
+        saved_sp = context.Rsp if is64 else context.Esp
+
+        currentDispatch = ExceptionDispatch(
+            except_code  = except_code,
+            except_flags = except_flags,
+            except_addr  = except_address,
+            exc_info     = exception_information,
+            prev_pc      = except_address,
+            p_record     = p_record,
+            p_context    = p_context,
+            p_ptrs       = p_ptrs,
+            saved_esp    = saved_sp,
+        )
+        exceptionStack.append(currentDispatch)
+
+        if not handlers:
+            log("[VEH]   no VEH handlers — falling through to SEH")
+            return dispatchSEH(uc, em)
+
+        log(f"[VEH]   state stored — calling vehCallNext (index=0)")
+        vehCallNext(uc, em)
+        return True
+
+    except Exception as e:
+        log(f"[VEH]   dispatchVEH EXCEPTION: {e}")
+        log(traceback.format_exc())
+        return False
+
+
+def vehCallNext(uc, em):
+    handlers = em.vehHandlers
+    info     = exceptionStack[-1]
+    is64     = (em.arch == 64)
+
+    if info.veh_index >= len(handlers):
+        log("[VEH]   exhausted all VEH handlers — falling through to SEH")
+        p_record  = info.p_record
+        p_context = info.p_context
+        p_ptrs    = info.p_ptrs
+        saved_esp = info.saved_esp
+        removeVEHHandlers(em)
+        log(f"[VEH]   SEH fallthrough: p_record=0x{p_record:08X}  "
+              f"p_context=0x{p_context:08X}  p_ptrs=0x{p_ptrs:08X}  "
+              f"sp=0x{(saved_esp or 0):016X}")
+        if saved_esp is not None:
+            em.esp_override = saved_esp
+        dispatchSEH(uc, em)
+        return
+
+    hv = handlers[info.veh_index]
+    h  = HandlesDict.get(hv)
+    if h is None or hv in info.run_VEH:
+        info.veh_index += 1
+        return vehCallNext(uc, em)
+
+    handler_va = h.data["handlerFunc"]
+    live_eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+    if live_eflags & 0x100:
+        uc.reg_write(UC_X86_REG_EFLAGS, live_eflags & ~0x100)
+    if is64:
+        # x64 fastcall: first arg in RCX, shadow space + return address on stack
+        rsp = uc.reg_read(UC_X86_REG_RSP)
+        rsp -= 32
+        rsp -= 8;  uc.mem_write(rsp, VEH_RETURN_ADDR_64.to_bytes(8, 'little'))
+        uc.reg_write(UC_X86_REG_RSP, rsp)
+        uc.reg_write(UC_X86_REG_RCX, info.p_ptrs)   # EXCEPTION_POINTERS* → RCX
+        uc.reg_write(UC_X86_REG_RIP, handler_va)
+        log(f"[VEH]   RIP set to 0x{handler_va:016X}  RSP=0x{rsp:016X}  RCX=0x{info.p_ptrs:016X}")
+    else:
+        esp = uc.reg_read(UC_X86_REG_ESP)
+        esp -= 4;  uc.mem_write(esp, info.p_ptrs.to_bytes(4, 'little'))
+        esp -= 4;  uc.mem_write(esp, VEH_RETURN_ADDR.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_ESP, esp)
+        uc.reg_write(UC_X86_REG_EIP, handler_va)
+        log(f"[VEH]   EIP set to 0x{handler_va:08X}  ESP set to 0x{esp:08X}")
+
+    info.run_VEH.add(hv)
+
+
+def continueVEH(uc, em):
+    is64    = (em.arch == 64)
+    ret_val = uc.reg_read(UC_X86_REG_RAX if is64 else UC_X86_REG_EAX)
+    info    = exceptionStack[-1]
+    log(f"[VEH] continueVEH: {'RAX' if is64 else 'EAX'}=0x{ret_val:08X}")
+
+    if ret_val == FILTER_CONTINUE_EXECUTION:
+        record = readExceptionRecord(uc, info.p_record, em.arch)
+        removeVEHHandlers(em)
+        if record.ExceptionFlags & 0x1:
+            saved_esp = info.saved_esp
+            prev_pc   = info.except_addr
+            parent    = info.p_record
+            exceptionStack.pop()
+            raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
+            return
+        p_record, p_context, p_ptrs = info.p_record, info.p_context, info.p_ptrs
+        dispatched = dispatchVCH(uc, em)
+        if not dispatched:
+            exceptionStack.pop()
+            ctx = readContext(uc, p_context, em.arch)
+            restoreContext(uc, ctx, em.arch)
+        return
+
+    log(f"[VEH]   handler returned EXCEPTION_CONTINUE_SEARCH — advancing")
+    info.veh_index += 1
+    vehCallNext(uc, em)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# VCH  –  arch-agnostic
+# ════════════════════════════════════════════════════════════════════════════
+
+def dispatchVCH(uc, em):
+    info  = exceptionStack[-1]
+    is64  = (em.arch == 64)
+    handlers = em.vchHandlers
+
+    log(f"[VCH] dispatchVCH called")
+    log(f"[VCH]   except_code    = 0x{info.except_code:08X}")
+    log(f"[VCH]   except_flags   = 0x{info.except_flags:08X}")
+    log(f"[VCH]   except_address = 0x{info.except_addr:08X}")
+    log(f"[VCH]   handler count  = {len(handlers)}")
+
+    if not handlers:
+        log("[VCH]   no VCH handlers — resuming execution directly")
+        return False
+
+    for i, hv in enumerate(handlers):
+        h = HandlesDict.get(hv)
+        if h is None:
+            continue
+        h.data["refCount"] += 1
+        fn = h.data["handlerFunc"]
+        log(f"[VCH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
+
+    try:
+        log(f"[VCH]: p_record=0x{info.p_record:08X}  p_context=0x{info.p_context:08X}  "
+              f"p_ptrs=0x{info.p_ptrs:08X}")
+        vchCallNext(uc, em)
+        return True
+    except Exception as e:
+        log(f"[VCH]   dispatchVCH EXCEPTION: {e}")
+        log(traceback.format_exc())
+        return False
+
+
+def vchCallNext(uc, em):
+    handlers = em.vchHandlers
+    info     = exceptionStack[-1]
+    is64     = (em.arch == 64)
+
+    log(f"[VCH] vchCallNext: index={info.vch_index}  total={len(handlers)}")
+
+    if info.vch_index >= len(handlers):
+        log(f"[VCH]   exhausted all VCH handlers — resuming execution")
+        removeVCHHandlers(em)
+        ctx = readContext(uc, info.p_context, em.arch)
+        restoreContext(uc, ctx, em.arch)
+        exceptionStack.pop()
+        log(f"[VCH]   context restored — resuming execution")
+        return
+
+    hv = handlers[info.vch_index]
+    h  = HandlesDict.get(hv)
+    if h is None or hv in info.run_VCH:
+        info.vch_index += 1
+        return vchCallNext(uc, em)
+
+    info.run_VCH.add(hv)
+    handler_va = h.data["handlerFunc"]
+
+    if is64:
+        rsp = uc.reg_read(UC_X86_REG_RSP)
+        rsp -= 32  # shadow space
+        rsp -= 8;  uc.mem_write(rsp, VCH_RETURN_ADDR_64.to_bytes(8, 'little'))
+        uc.reg_write(UC_X86_REG_RSP, rsp)
+        uc.reg_write(UC_X86_REG_RCX, info.p_ptrs)
+        uc.reg_write(UC_X86_REG_RIP, handler_va)
+        log(f"[VCH]   RIP=0x{handler_va:016X}  RSP=0x{rsp:016X}  RCX=0x{info.p_ptrs:016X}")
+    else:
+        esp = uc.reg_read(UC_X86_REG_ESP)
+        esp -= 4;  uc.mem_write(esp, info.p_ptrs.to_bytes(4, 'little'))
+        esp -= 4;  uc.mem_write(esp, VCH_RETURN_ADDR.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_ESP, esp)
+        uc.reg_write(UC_X86_REG_EIP, handler_va)
+        log(f"[VCH]   EIP=0x{handler_va:08X}  ESP=0x{esp:08X}")
+
+
+def continueVCH(uc, em):
+    is64    = (em.arch == 64)
+    ret_val = C.c_int32(uc.reg_read(UC_X86_REG_RAX if is64 else UC_X86_REG_EAX)).value
+    info    = exceptionStack[-1]
+
+    if ret_val < 0:   # FILTER_CONTINUE_EXECUTION
+        record = readExceptionRecord(uc, info.p_record, em.arch)
+        ctx    = readContext(uc, info.p_context, em.arch)
+        removeVCHHandlers(em)
+        if record.ExceptionFlags & 0x1:
+            saved_esp = info.saved_esp
+            prev_pc   = info.except_addr
+            parent    = info.p_record
+            exceptionStack.pop()
+            raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
+            return
+        restoreContext(uc, ctx, em.arch)
+        exceptionStack.pop()
+        return
+
+    info.vch_index += 1
+    vchCallNext(uc, em)
+
+
+def removeVCHHandlers(em):
+    kept = []
+    for hv in em.vchHandlers:
+        h = HandlesDict.get(hv)
+        if h is None:
+            continue
+        h.data["refCount"] -= 1
+        if removableHandle(h):
+            h.forceHandleRelease()
+        else:
+            kept.append(hv)
+    em.vchHandlers = kept
+
+
+def removeVEHHandlers(em):
+    kept = []
+    for hv in em.vehHandlers:
+        h = HandlesDict.get(hv)
+        if h is None:
+            continue
+        h.data["refCount"] -= 1
+        if removableHandle(h):
+            h.forceHandleRelease()
+        else:
+            kept.append(hv)
+    em.vehHandlers = kept
+
+
+def removableHandle(handle):
+    if handle is None:
+        return False
+    return (handle.data["refCount"] <= 0) and (handle.data["removed"] == True)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# SEH dispatch  –  thin router
+# ════════════════════════════════════════════════════════════════════════════
+
+def dispatchSEH(uc, em):
+    if em.arch == 64:
+        return dispatchSEH64(uc, em)
+    return dispatchSEH32(uc, em)
+
+def continueSEH(uc, em):
+    if em.arch == 64:
+        continueSEH64(uc, em)
+    else:
+        continueSEH32(uc, em)
+
+# ════════════════════════════════════════════════════════════════════════════
+# x64 prologue simulation + frame helpers
+# ════════════════════════════════════════════════════════════════════════════
+
+UWOP_PUSH_NONVOL    = 0
+UWOP_ALLOC_LARGE    = 1
+UWOP_ALLOC_SMALL    = 2
+UWOP_SET_FPREG      = 3
+UWOP_SAVE_NONVOL    = 4
+UWOP_SAVE_NONVOL_FAR= 5
+UWOP_EPILOG         = 6
+UWOP_SPARE_CODE     = 7
+UWOP_SAVE_XMM128    = 8
+UWOP_SAVE_XMM128_FAR= 9
+UWOP_PUSH_MACHFRAME = 10
+UWOP_SET_FPREG_LARGE = 11
+
+UNWIND_REG_TO_UC = {
+    0: "UC_X86_REG_RAX", 1: "UC_X86_REG_RCX", 2: "UC_X86_REG_RDX",
+    3: "UC_X86_REG_RBX", 4: "UC_X86_REG_RSP", 5: "UC_X86_REG_RBP",
+    6: "UC_X86_REG_RSI", 7: "UC_X86_REG_RDI", 8: "UC_X86_REG_R8",
+    9: "UC_X86_REG_R9",  10:"UC_X86_REG_R10",11: "UC_X86_REG_R11",
+    12:"UC_X86_REG_R12", 13:"UC_X86_REG_R13",14: "UC_X86_REG_R14",
+    15:"UC_X86_REG_R15",
+}
+
+# DISPATCHER_CONTEXT field offsets (winnt.h)
+DC_ControlPc        = 0x00
+DC_ImageBase        = 0x08
+DC_FunctionEntry    = 0x10
+DC_EstablisherFrame = 0x18
+DC_TargetIp         = 0x20
+DC_ContextRecord    = 0x28
+DC_LanguageHandler  = 0x30
+DC_HandlerData      = 0x38
+DC_HistoryTable     = 0x40
+DC_ScopeIndex       = 0x48
+DC_SIZE             = 0x50
+
+SCOPE_ENTRY_SIZE    = 16
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# x64 handling 
+# ════════════════════════════════════════════════════════════════════════════
+def rtlUnwindChain64(uc, em, target_frame:int, p_exc_record:int, return_value:int, target_ip:int=0):
+    log(f"[UNWIND64] rtlUnwindChain64: target_frame=0x{target_frame:016X}  "
+          f"target_ip=0x{target_ip:016X}  return_value=0x{return_value:016X}")
+    if not exceptionStack:
+        log(f"[UNWIND64] WARNING: exceptionStack empty, pushing synthetic entry")
+        exceptionStack.append(ExceptionDispatch(
+            p_record  = p_exc_record,
+            saved_esp = uc.reg_read(UC_X86_REG_RSP),
+        ))
+    info = exceptionStack[-1]
+    log(f"[UNWIND64] info.p_context=0x{info.p_context:016X}  "
+          f"info.p_record=0x{info.p_record:016X}")
+    
+    pctx_record = info.p_context
+    if pctx_record == 0:
+        log(f"[UNWIND64] ERROR: p_context is 0 — cannot unwind")
+        return
+    with ptr(uc, p_exc_record, EXCEPTION_RECORD.EXCEPTION_RECORD64) as ExceptionRecord:
+        if ExceptionRecord is not None:
+            ExceptionRecord.ExceptionFlags = EXCEPTION_UNWINDING
+            if target_frame == 0:
+                ExceptionRecord.ExceptionFlags |= EXCEPTION_EXIT_UNWIND
+
+    rtlpUnwindInternal(uc, em,
+                       handler_type  = UNW_FLAG_UHANDLER,
+                       target_frame  = target_frame,
+                       pexc_record   = p_exc_record,
+                       return_value  = return_value,
+                       pctx_record   = pctx_record,
+                       history       = 0,
+                       target_ip     = target_ip)
+
+
+def rtlpUnwindInternal(uc, em, handler_type:int, target_frame:int, pexc_record:int, 
+                        return_value:int, pctx_record:int, history:int, target_ip:int=0):
+    from .peInfo import maps, peDict
+    ctx_record    = readContext(uc, pctx_record, em.arch)
+    terminator    = (handler_type == 2)
+    unwindContext = copyContext(ctx_record, em.arch)
+    puwContext    = exceptionAlloc(uc, SIZEOF_CONTEXT64)
+    writeContext(uc, puwContext, em.arch, unwindContext)
+    pdc = exceptionAlloc(uc, SIZEOF_DISPATCHER_CONTEXT)
+    prf = exceptionAlloc(uc, SIZEOF_RUNTIME_FUNCTION)
+    dc  = DISPATCHER_CONTEXT()
+    dc.ContextRecord = puwContext if terminator else pctx_record
+    dc.HistoryTable  = history
+    dc.TargetIp      = target_ip
+
+    log(f"[SEH64] rtlpUnwindInternal: handler_type={handler_type}  "
+          f"target_frame=0x{target_frame:016X}  target_ip=0x{target_ip:016X}  "
+          f"terminator={terminator}")
+    log(f"[SEH64]   RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
+
+    info = exceptionStack[-1]
+    info.unwind_context      = unwindContext
+    info.puw_context         = puwContext
+    info.pdc                 = pdc
+    info.prf                 = prf
+    info.unwind_target_frame = target_frame
+    info.unwind_return_value = return_value
+    info.unwind_target_ip    = target_ip
+    info.unwind_handler_type = handler_type
+    info.unwind_history      = history
+
+    unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
+
+
+def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, terminator:bool):
+    info          = exceptionStack[-1]
+    unwindContext = info.unwind_context
+    target_frame  = info.unwind_target_frame
+    return_value  = info.unwind_return_value
+    handler_type  = info.unwind_handler_type
+    frame_num     = 0
+    while True:
+        log(f"[SEH64] unwindWalk frame {frame_num}: "
+              f"RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
+        frame_num += 1
+
+        functionEntry, imageBase = rtlLookupFunctionEntryInternal(uc, em, unwindContext.Rip)
+        if not functionEntry:
+            if unwindContext.Rip == 0:
+                log(f"[SEH64]   RIP=0 with no function entry — no handler found, dispatching unhandled")
+                dispatchUnhandled(uc, em)
+                return
+            log(f"[SEH64]   no RUNTIME_FUNCTION — treating as leaf, popping return address")
+            unwindContext.Rip  = struct.unpack_from('<Q', bytes(uc.mem_read(unwindContext.Rsp, 8)))[0]
+            unwindContext.Rsp += 8
+            if terminator:
+                writeContext(uc, pctx_record, em.arch, unwindContext)
+            continue
+
+        log(f"[SEH64]   RUNTIME_FUNCTION: begin=0x{functionEntry.BeginAddress:08X}  "
+              f"end=0x{functionEntry.EndAddress:08X}  "
+              f"unwind=0x{functionEntry.UnwindData:08X}  "
+              f"imageBase=0x{imageBase:016X}")
+
+        dc.ControlPc = unwindContext.Rip
+        writeRuntimeFunction(uc, info.prf, functionEntry)
+        exceptionRoutine, establisherFrame = virtualUnwindInternal(
+            uc, em, handler_type, imageBase, unwindContext.Rip,
+            functionEntry, unwindContext, dc, None)
+
+        log(f"[SEH64]   virtualUnwind → routine=0x{exceptionRoutine:016X}  "
+              f"establisherFrame=0x{establisherFrame:016X}"
+              if exceptionRoutine else
+              f"[SEH64]   virtualUnwind → no handler  "
+              f"establisherFrame=0x{establisherFrame:016X}")
+        log(f"[SEH64]   context after unwind: "
+              f"RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
+
+        if exceptionRoutine:
+            if info.unwind_nested_frame and establisherFrame == info.unwind_nested_frame:
+                exc_flags  = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
+                exc_flags &= ~EXCEPTION_NESTED_CALL
+                uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
+                info.unwind_nested_frame = 0
+
+            exc_flags = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
+            if establisherFrame == target_frame:
+                exc_flags |= EXCEPTION_TARGET_UNWIND
+                uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
+            dc.ImageBase        = imageBase
+            dc.FunctionEntry    = info.prf
+            dc.LanguageHandler  = exceptionRoutine
+            dc.EstablisherFrame = establisherFrame
+            dc.ScopeIndex       = 0
+            unwindContext.Rax   = return_value
+            dc.ContextRecord    = info.puw_context
+            writeContext(uc, info.puw_context, em.arch, unwindContext)
+            writeDispatcherContext(uc, info.pdc, dc)
+            info.unwind_image_base = imageBase
+            info.establisher_frame = establisherFrame
+            ctx_arg = info.puw_context if handler_type == UNW_FLAG_UHANDLER else pctx_record
+            log(f"[SEH64]   → calling language handler 0x{exceptionRoutine:016X}  "
+                  f"establisher=0x{establisherFrame:016X}  "
+                  f"ctx_arg={'puw' if handler_type == UNW_FLAG_UHANDLER else 'orig'}")
+            info.pending_establisher_frame = establisherFrame
+            info.pending_is_target_frame   = (establisherFrame == target_frame)
+            info.pending_handler_type      = handler_type
+            info.pending_pexc_record       = pexc_record
+            info.pending_pctx_record       = pctx_record
+            info.pending_terminator        = terminator
+            log(f"[SEH64]   pending: establisher=0x{establisherFrame:016X}  "
+                  f"is_target={establisherFrame == target_frame}  "
+                  f"handler_type={handler_type}")
+            runHandler64(uc, em, pexc_record, establisherFrame, ctx_arg, info.pdc)
+            return
+
+        if establisherFrame == target_frame:
+            log(f"[SEH64]   reached target_frame 0x{target_frame:016X} — finalizing")
+            break
+        if handler_type == UNW_FLAG_UHANDLER:
+            writeContext(uc, pctx_record, em.arch, unwindContext)
+
+        if unwindContext.Rsp == 0 or unwindContext.Rip == 0:
+            log(f"[SEH64]   RSP/RIP went to zero — no handler found, dispatching unhandled")
+            dispatchUnhandled(uc, em)
+            return
+
+    unwindFinalize(uc, em, pexc_record, pctx_record)
+
+
+# def unwindFinalize(uc, em, pexc_record, pctx_record):
+#     info     = exceptionStack[-1]
+#     exc_code = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record, 4)))[0]
+#     log(f"[SEH64] unwindFinalize: exc_code=0x{exc_code:08X}  "
+#           f"target_ip=0x{info.unwind_target_ip:016X}  "
+#           f"return_value=0x{info.unwind_return_value:016X}")
+
+#     unwind_ctx = info.unwind_context
+#     orig_ctx   = readContext(uc, pctx_record, em.arch)
+#     log(f"[SEH64]   orig_ctx   RIP=0x{orig_ctx.Rip:016X}  RSP=0x{orig_ctx.Rsp:016X}")
+#     log(f"[SEH64]   unwind_ctx RIP=0x{unwind_ctx.Rip:016X}  RSP=0x{unwind_ctx.Rsp:016X}")
+
+#     if exc_code != STATUS_UNWIND_CONSOLIDATE:
+#         unwind_ctx.Rip = info.unwind_target_ip
+#     unwind_ctx.Rax = info.unwind_return_value
+#     unwind_ctx.Rsp = orig_ctx.Rsp
+
+#     restoreContext(uc, unwind_ctx, em.arch)
+#     log(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
+#           f"RSP=0x{uc.reg_read(UC_X86_REG_RSP):016X}")
+#     info.finalized = True
+
+def unwindFinalize(uc, em, pexc_record, pctx_record):
+    info     = exceptionStack[-1]
+    exc_code = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record, 4)))[0]
+    log(f"[SEH64] unwindFinalize: exc_code=0x{exc_code:08X}  "
+          f"target_ip=0x{info.unwind_target_ip:016X}  "
+          f"return_value=0x{info.unwind_return_value:016X}")
+
+    final_ctx = readContext(uc, pctx_record, em.arch)
+    log(f"[SEH64]   base ctx (pre-target-frame) RIP=0x{final_ctx.Rip:016X}  RSP=0x{final_ctx.Rsp:016X}")
+
+    if exc_code != STATUS_UNWIND_CONSOLIDATE:
+        final_ctx.Rip = info.unwind_target_ip
+    final_ctx.Rax = info.unwind_return_value
+
+    restoreContext(uc, final_ctx, em.arch)
+    log(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
+          f"RSP=0x{uc.reg_read(UC_X86_REG_RSP):016X}")
+    exceptionStack.pop()
+    # info.finalized = True
+
+
+def rtlLookupFunctionEntryInternal(uc, em, rip:int):
+    from .peInfo import maps, peDict
+    mod = maps.containsAddr(rip)
+    if not mod:
+        return None, 0
+    pe_info = peDict[mod["name"]]
+    entry = pe_info.findRuntimeFunction(rip - pe_info.emBase)
+    return entry, pe_info.emBase
+
+def runHandler64(uc, em, pexc_record:int, establisherFrame:int, pctx_record:int, pdc:int):
+    dc      = readDispatcherContext(uc, pdc)
+    handler = dc.LanguageHandler
+    rsp     = uc.reg_read(UC_X86_REG_RSP)
+    rsp    -= 32               # shadow space (home area for RCX/RDX/R8/R9)
+    rsp    -= 8                # return address slot
+    uc.mem_write(rsp, UNWIND_RETURN_ADDR_64.to_bytes(8, 'little'))
+    uc.reg_write(UC_X86_REG_RSP, rsp)
+    uc.reg_write(UC_X86_REG_RCX, pexc_record)
+    uc.reg_write(UC_X86_REG_RDX, establisherFrame)
+    uc.reg_write(UC_X86_REG_R8,  pctx_record)
+    uc.reg_write(UC_X86_REG_R9,  pdc)
+    uc.reg_write(UC_X86_REG_RIP, handler)
+
+REG64_FIELD = ["Rax","Rcx","Rdx","Rbx","Rsp","Rbp","Rsi","Rdi",
+               "R8","R9","R10","R11","R12","R13","R14","R15"]
+
+def getEstablisherFrame(ctx, uwInfo, codeOffset):
+    if uwInfo.FrameRegister == 0:
+        return ctx.Rsp
+    if (codeOffset >= uwInfo.SizeOfProlog) or (uwInfo.Flags & UNW_FLAG_CHAININFO):
+        return getattr(ctx, REG64_FIELD[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
+    for i in range(uwInfo.CountOfCodes):
+        code = uwInfo.UnwindCode[i]
+        if code.CodeOffset > codeOffset:
+            continue
+        if code.UnwindOp == UWOP_SET_FPREG:
+            return getattr(ctx, REG64_FIELD[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
+    return ctx.Rsp
+
+def virtualUnwindInternal(uc, em, handler_type:int, imageBase:int, rip:int, function:RUNTIME_FUNCTION, ctx:CONTEXT.CONTEXT64, dc:DISPATCHER_CONTEXT, ctx_ptrs:int):
+    unwindInfoAddr = imageBase + function.UnwindData
+    uwInfo = readUnwindInfo(uc, unwindInfoAddr)
+    controlRVA = rip - imageBase
+    codeOffset = controlRVA - function.BeginAddress
+    inProlog = codeOffset < uwInfo.SizeOfProlog
+    establisherFrame = getEstablisherFrame(ctx, uwInfo, codeOffset)
+    i = 0
+    while i < uwInfo.CountOfCodes and uwInfo.UnwindCode[i].CodeOffset > codeOffset:
+        i += UWOPSlots(uwInfo.UnwindCode[i])
+    while True:
+        i = runUWOPS(i, uwInfo, uc, ctx, ctx_ptrs)
+        if not (uwInfo.Flags & UNW_FLAG_CHAININFO):
+            break
+        function = readRuntimeFunction(uc, ((uwInfo.CountOfCodes + 1) & ~1) * 2 + 4 + unwindInfoAddr)
+        unwindInfoAddr = imageBase + function.UnwindData
+        uwInfo = readUnwindInfo(uc, unwindInfoAddr)
+        i = 0
+    ctx.Rip = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp, 8)))[0]
+    ctx.Rsp += 8
+    handler, handler_data_ptr = getHandler(uc, uwInfo, unwindInfoAddr)
+    if handler and (uwInfo.Flags & (handler_type & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER))):
+        dc.HandlerData = handler_data_ptr
+        return imageBase + handler, establisherFrame
+    return None, establisherFrame
+
+def getHandler(uc, uwInfo, unwindInfoAddr):
+    if not (uwInfo.Flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER | UNW_FLAG_CHAININFO)):
+        return None, 0
+    handlerOffset = 4 + ((uwInfo.CountOfCodes + 1) & ~1) * 2
+    rva = struct.unpack_from('<I', bytes(uc.mem_read(unwindInfoAddr + handlerOffset, 4)))[0]
+    handler_data_ptr = unwindInfoAddr + handlerOffset + 4
+    return rva, handler_data_ptr
+
+def checkPrologEpilog(codeOffset, uwInfo):
+    inProlog = codeOffset < uwInfo.SizeOfProlog
+    return inProlog
+
+def readUnwindInfo(uc, addr):
+    raw = bytes(uc.mem_read(addr, 4))
+    ver_flags, size_of_prolog, count_of_codes, frame_info = struct.unpack_from('BBBB', raw)
+    flags = ver_flags >> 3
+    version = ver_flags & 0x7
+    frame_register = frame_info & 0xF
+    frame_offset = (frame_info >> 4) & 0xF
+    codes_addr = addr + 4
+    codes_raw = bytes(uc.mem_read(codes_addr, count_of_codes * 2))
+    codes = [UnwindCode(codes_raw[j], codes_raw[j+1]) for j in range(0, count_of_codes * 2, 2)]
+    return UnwindInfo(version, flags, size_of_prolog, count_of_codes, frame_register, frame_offset, codes)
+
+def readRuntimeFunction(uc, addr):
+    raw = bytes(uc.mem_read(addr, 12))
+    begin, end, unwind = struct.unpack_from('<III', raw)
+    return RuntimeFunction(begin, end, unwind)
+
+def UWOPSlots(code):
+    extraSlots = [0, 1, 0, 0, 1, 2, 1, 2, 1, 2, 0, 2]
+    if code.UnwindOp == UWOP_ALLOC_LARGE and code.OpInfo != 0:
+        return 3
+    return extraSlots[code.UnwindOp] + 1
+
+def runUWOPS(index, uwInfo, uc, ctx, ctx_ptrs):
+    reg64 = ["Rax","Rcx","Rdx","Rbx","Rsp","Rbp","Rsi","Rdi","R8","R9","R10","R11","R12","R13","R14","R15"]
+    i = index
+    while i < uwInfo.CountOfCodes:
+        code = uwInfo.UnwindCode[i]
+        op = code.UnwindOp
+        info = code.OpInfo
+        if op == UWOP_PUSH_NONVOL:
+            ctx.Rsp += 8
+            val = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp - 8, 8)))[0]
+            setattr(ctx, reg64[info], val)
+            if ctx_ptrs:
+                ctx_ptrs.IntegerContext[info] = ctx.Rsp - 8
+            i += 1
+        elif op == UWOP_ALLOC_LARGE:
+            if info == 0:
+                slot = uwInfo.UnwindCode[i+1]
+                size = (slot.CodeOffset | (slot.UnwindOp << 8)) * 8
+                ctx.Rsp += size
+                i += 2
+            else:
+                lo = uwInfo.UnwindCode[i+1]
+                hi = uwInfo.UnwindCode[i+2]
+                size = (lo.CodeOffset | (lo.UnwindOp << 8)) | ((hi.CodeOffset | (hi.UnwindOp << 8)) << 16)
+                ctx.Rsp += size
+                i += 3
+        elif op == UWOP_ALLOC_SMALL:
+            ctx.Rsp += info * 8 + 8
+            i += 1
+        elif op == UWOP_SET_FPREG:
+            setattr(ctx, reg64[uwInfo.FrameRegister], ctx.Rsp)
+            ctx.Rsp = getattr(ctx, reg64[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
+            i += 1
+        elif op == UWOP_SAVE_NONVOL:
+            slot = uwInfo.UnwindCode[i+1]
+            offset = (slot.CodeOffset | (slot.UnwindOp << 8)) * 8
+            val = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp + offset, 8)))[0]
+            setattr(ctx, reg64[info], val)
+            if ctx_ptrs:
+                ctx_ptrs.IntegerContext[info] = ctx.Rsp + offset
+            i += 2
+        elif op == UWOP_SAVE_NONVOL_FAR:
+            lo = uwInfo.UnwindCode[i+1]
+            hi = uwInfo.UnwindCode[i+2]
+            offset = (lo.CodeOffset | (lo.UnwindOp << 8)) | ((hi.CodeOffset | (hi.UnwindOp << 8)) << 16)
+            val = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp + offset, 8)))[0]
+            setattr(ctx, reg64[info], val)
+            if ctx_ptrs:
+                ctx_ptrs.IntegerContext[info] = ctx.Rsp + offset
+            i += 3
+        elif op == UWOP_EPILOG:
+            i += 2
+        elif op == UWOP_SPARE_CODE:
+            i += 3
+        elif op == UWOP_SAVE_XMM128:
+            slot = uwInfo.UnwindCode[i+1]
+            offset = (slot.CodeOffset | (slot.UnwindOp << 8)) * 16
+            raw = bytes(uc.mem_read(ctx.Rsp + offset, 16))
+            ctx.FltSave.XmmRegisters[info] = raw
+            if ctx_ptrs:
+                ctx_ptrs.FloatingContext[info] = ctx.Rsp + offset
+            i += 2
+        elif op == UWOP_SAVE_XMM128_FAR:
+            lo = uwInfo.UnwindCode[i+1]
+            hi = uwInfo.UnwindCode[i+2]
+            offset = (lo.CodeOffset | (lo.UnwindOp << 8)) | ((hi.CodeOffset | (hi.UnwindOp << 8)) << 16)
+            raw = bytes(uc.mem_read(ctx.Rsp + offset, 16))
+            ctx.FltSave.XmmRegisters[info] = raw
+            if ctx_ptrs:
+                ctx_ptrs.FloatingContext[info] = ctx.Rsp + offset
+            i += 3
+        elif op == UWOP_PUSH_MACHFRAME:
+            if info == 1:
+                ctx.Rsp += 8
+            ctx.Rip = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp, 8)))[0]
+            ctx.Rsp += 8
+            ctx.Rsp = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp + 16, 8)))[0]
+            i += 1
+        elif op == UWOP_SET_FPREG_LARGE:
+            lo = uwInfo.UnwindCode[i+1]
+            hi = uwInfo.UnwindCode[i+2]
+            offset = ((lo.CodeOffset | (lo.UnwindOp << 8)) | ((hi.CodeOffset | (hi.UnwindOp << 8)) << 16)) * 16
+            ctx.Rsp = getattr(ctx, reg64[uwInfo.FrameRegister]) - offset
+            i += 3
+        else:
+            i += 1
+    return i
+
+def dispatchSEH64(uc, em):
+    info = exceptionStack[-1]
+    pexc_record = info.p_record
+    pctx_record = info.p_context
+    log(f"[SEH64] dispatchSEH64: except_code=0x{info.except_code:08X}  "
+          f"except_addr=0x{info.except_addr:016X}  "
+          f"p_record=0x{pexc_record:08X}  p_context=0x{pctx_record:08X}")
+    rtlpUnwindInternal(uc, em,
+                       handler_type  = UNW_FLAG_EHANDLER,
+                       target_frame  = 0,
+                       pexc_record   = pexc_record,
+                       return_value  = 0,
+                       pctx_record   = pctx_record,
+                       history       = 0,
+                       target_ip     = 0)
+    return True
+
+def continueSEH64(uc, em):
+    rip = uc.reg_read(UC_X86_REG_RIP)
+    log(f"[SEH64] continueSEH64 entered  RIP=0x{rip:016X}")
+    info        = exceptionStack[-1]
+    ret_val     = uc.reg_read(UC_X86_REG_RAX)
+    pexc_record = info.pending_pexc_record or info.p_record
+    pctx_record = info.pending_pctx_record or info.p_context
+    terminator  = info.pending_terminator
+    log(f"[SEH64] continueSEH64: RAX=0x{ret_val:08X}  "
+          f"establisher=0x{info.pending_establisher_frame:016X}  "
+          f"is_target={info.pending_is_target_frame}  "
+          f"handler_type={info.pending_handler_type}")
+
+    # clear transient flags regardless of disposition
+    exc_flags = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
+    exc_flags &= ~(EXCEPTION_TARGET_UNWIND | EXCEPTION_COLLIDED_UNWIND)
+    uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
+
+    if ret_val == DISP_CONTINUE_EXECUTION:
+        log(f"[SEH64]   DISP_CONTINUE_EXECUTION")
+        rec_flags = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
+        if rec_flags & 0x1:
+            prev_pc   = info.prev_pc
+            saved_esp = info.saved_esp
+            parent    = info.p_record
+            exceptionStack.pop()
+            raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
+            return
+        ctx = readContext(uc, pctx_record, em.arch)
+        dispatched = dispatchVCH(uc, em)
+        if not dispatched:
+            exceptionStack.pop()
+            restoreContext(uc, ctx, em.arch)
+
+    elif ret_val == DISP_CONTINUE_SEARCH:
+        if info.pending_handler_type == UNW_FLAG_UHANDLER and info.pending_is_target_frame:
+            log(f"[SEH64]   DISP_CONTINUE_SEARCH on target UHANDLER frame — finalizing")
+            unwindFinalize(uc, em, pexc_record, pctx_record)
+        else:
+            log(f"[SEH64]   DISP_CONTINUE_SEARCH — resuming walk")
+            if info.pending_handler_type == UNW_FLAG_UHANDLER:
+                writeContext(uc, pctx_record, em.arch, info.unwind_context)
+            dc = readDispatcherContext(uc, info.pdc)
+            unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
+
+    elif ret_val == DISP_COLLIDED_UNWIND:
+        log(f"[SEH64]   DISP_COLLIDED_UNWIND")
+        exc_flags  = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
+        exc_flags |= EXCEPTION_COLLIDED_UNWIND
+        uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
+        dc        = readDispatcherContext(uc, info.pdc)
+        unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
+
+    elif ret_val == DISP_NESTED_EXCEPTION:
+        log(f"[SEH64]   DISP_NESTED_EXCEPTION")
+        dc = readDispatcherContext(uc, info.pdc)
+        nested_frame = dc.EstablisherFrame
+        exc_flags  = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
+        exc_flags |= EXCEPTION_NESTED_CALL
+        uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
+        info.unwind_nested_frame = nested_frame
+        unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
+
+    else:
+        log(f"[SEH64]   unexpected disposition 0x{ret_val:08X}")
+
+def continueUnhandledFilter64(uc, em):
+    info    = exceptionStack[-1]
+    ret_val = C.c_int32(uc.reg_read(UC_X86_REG_RAX)).value
+    info.in_unhandled_filter = False
+    log(f"[SEH64] UEF returned RAX=0x{ret_val & 0xFFFFFFFF:08X}")
+    if ret_val < 0:   # EXCEPTION_CONTINUE_EXECUTION = -1
+        ctx = readContext(uc, info.p_context, em.arch)
+        rec = readExceptionRecord(uc, info.p_record, em.arch)
+        if rec.ExceptionFlags & 0x1:
+            exceptionStack.pop()
+            raiseNoncontinuable(uc, em, info.prev_pc, info.saved_esp, info.p_record)
+            return
+        dispatched = dispatchVCH(uc, em)
+        if not dispatched:
+            exceptionStack.pop()
+            restoreContext(uc, ctx, em.arch)
+    elif ret_val == 0:  # EXCEPTION_CONTINUE_SEARCH
+        log(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
+        em.unhandled_terminate = True
+        exceptionStack.pop()
+        uc.emu_stop()
+    else:               # EXCEPTION_EXECUTE_HANDLER
+        log(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
+        em.unhandled_terminate = True
+        exceptionStack.pop()
+        uc.emu_stop()
+# ════════════════════════════════════════════════════════════════════════════
+# x86 SEH  –  fs:[0] chain walk  (renamed from dispatchSEH / continueSEH)
+# ════════════════════════════════════════════════════════════════════════════
+
+def dispatchSEH32(uc, em):
+    try:
+        info = exceptionStack[-1]
+        head = getSEHChainHead(uc, em.arch)
+        log(f"[SEH-CHAIN-DUMP] fs:[0] = {hex(head)}")
+        frame = head
+        depth = 0
+        while frame != 0xFFFFFFFF and depth < 10:
+            try:
+                data     = bytes(uc.mem_read(frame, 8))
+                next_ptr = int.from_bytes(data[0:4], 'little')
+                handler  = int.from_bytes(data[4:8], 'little')
+                log(f"  frame[{depth}] @ {hex(frame)}: Next={hex(next_ptr)} Handler={hex(handler)}")
+            except Exception as e:
+                log(f"  frame[{depth}] @ {hex(frame)}: read failed: {e}")
+                break
+            frame = next_ptr
+            depth += 1
+
+        valid, reason = validateSEHChain(uc, em)
+        if valid:
+            log(f"[SEHOP] OK: {reason}")
+        else:
+            log(f"[SEHOP] REJECT: {reason}")
+            if getattr(em, "sehop_enforce", False):
+                log(f"[SEHOP] enforcement enabled — terminating dispatch")
+                uc.emu_stop()
+                em.unhandled_terminate = True
+                return False
+
+        if head == SEH_CHAIN_END_32 or head == 0:
+            return dispatchUnhandled(uc, em)
+
+        info.frame = head
+        reg        = readExceptionRegistration(uc, head, em.arch)
+        sentinel   = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+        if reg.Handler == sentinel:
+            return dispatchUnhandled(uc, em)
+
+        is_eh4 = isExceptHandler4(uc, reg.Handler, frame=head, em=em)
+        is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=head, em=em)
+        log(f"[SEH] dispatchSEH32: head=0x{head:x} Handler=0x{reg.Handler:x} "
+              f"is_eh4={is_eh4} is_eh3={is_eh3}")
+
+        allowed, reason = validateSafeSEH(uc, em, reg.Handler)
+        if not allowed:
+            log(f"[SafeSEH] REJECT @ frame 0x{head:x}: {reason}")
+            if getattr(em, "safeseh_enforce", False):
+                uc.emu_stop()
+                em.unhandled_terminate = True
+                return False
+        else:
+            log(f"[SafeSEH] OK @ frame 0x{head:x}: {reason}")
+
+        if isExceptHandler4(uc, reg.Handler, frame=head, em=em):
+            handleEH4(uc, em, head)
+        elif isExceptHandler3(uc, reg.Handler, frame=head, em=em):
+            handleEH3(uc, em, head)
+        else:
+            pushDispatcherMarker(uc, em, info, frame=head)
+            callSEHHandler(uc, em, reg.Handler)
+        return True
+
+    except Exception as e:
+        log(f"[SEH] dispatchSEH32 EXCEPTION: {e}")
+        log(traceback.format_exc())
+        return False
+
+
+def continueSEH32(uc, em):
+    info     = exceptionStack[-1]
+    eh4      = info.is_eh4
+    log(f"Frame before pop: {info.frame}")
+    popDispatcherMarker(uc, em, info)
+    log(f"Frame after pop: {info.frame}")
+
+    in_filter = info.in_filter
+    ret_val   = uc.reg_read(UC_X86_REG_EAX)
+    esp       = uc.reg_read(UC_X86_REG_ESP)
+    head      = getSEHChainHead(uc, em.arch)
+    log(f"[continueSEH] EAX=0x{ret_val:x}  ESP=0x{esp:x}  fs:[0]=0x{head:x}  "
+          f"frame=0x{info.frame:x}")
+    try:
+        next_ptr = int.from_bytes(bytes(uc.mem_read(info.frame,     4)), 'little')
+        handler  = int.from_bytes(bytes(uc.mem_read(info.frame + 4, 4)), 'little')
+        log(f"[continueSEH] frame contents: Next=0x{next_ptr:x}  Handler=0x{handler:x}")
+    except Exception as e:
+        log(f"[continueSEH] could not read frame: {e}")
+
+    try:
+        if in_filter and not eh4:
+            eh3FilterReturned(uc, em)
+            return
+        if in_filter and eh4:
+            eh4FilterReturned(uc, em)
+            return
+
+        if info.in_unhandled_filter:
+            info.in_unhandled_filter = False
+            ret_val = uc.reg_read(UC_X86_REG_EAX) & 0xFFFFFFFF
+            log(f"[SEH] UnhandledExceptionFilter returned 0x{ret_val:x}")
+
+            if ret_val == 0xFFFFFFFF:   # EXCEPTION_CONTINUE_EXECUTION
+                ctx = readContext(uc, info.p_context, em.arch)
+                rec = readExceptionRecord(uc, info.p_record, em.arch)
+                if rec.ExceptionFlags & 0x1:
+                    prev_pc   = info.prev_pc
+                    saved_esp = info.saved_esp
+                    parent    = info.p_record
+                    exceptionStack.pop()
+                    raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
+                    return
+                uc.mem_write(info.p_context, bytes(ctx))
+                log(f"[SEH] handing off to VCH dispatch")
+                dispatched = dispatchVCH(uc, em)
+                if not dispatched:
+                    exceptionStack.pop()
+                    restoreContext(uc, ctx, em.arch)
+                    log(f"[SEH] context restored — resuming execution")
+                    log(f"[SEH] UEF: resuming at 0x{ctx.Eip:08x}")
+
+            elif ret_val == 0x0:
+                log("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
+                exceptionStack.pop()
+                em.unhandled_terminate = True
+                uc.emu_stop()
+            else:
+                log(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
+                exceptionStack.pop()
+                em.unhandled_terminate = True
+                uc.emu_stop()
+            return
+
+        ret_val = uc.reg_read(UC_X86_REG_EAX)
+        log(f"[SEH] continueSEH32: ret_val=0x{ret_val:x}  frame=0x{info.frame:x}  "
+              f"prev_pc=0x{info.prev_pc:x}  saved_esp=0x{info.saved_esp:x}")
+
+        if ret_val == DISP_CONTINUE_EXECUTION:
+            log("[SEH] ExceptionContinueExecution")
+            ctx = readContext(uc, info.p_context, em.arch)
+            rec = readExceptionRecord(uc, info.p_record, em.arch)
+            if rec.ExceptionFlags & 0x1:
+                prev_pc   = info.prev_pc
+                saved_esp = info.saved_esp
+                parent    = info.p_record
+                exceptionStack.pop()
+                raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
+                return
+            uc.mem_write(info.p_context, bytes(ctx))
+            log(f"[SEH] handing off to VCH dispatch")
+            dispatched = dispatchVCH(uc, em)
+            if not dispatched:
+                exceptionStack.pop()
+                restoreContext(uc, ctx, em.arch)
+                log(f"[SEH] context restored — resuming execution")
+        elif ret_val == DISP_CONTINUE_SEARCH:
+            reg        = readExceptionRegistration(uc, info.frame, em.arch)
+            next_frame = reg.Next
+            if next_frame == SEH_CHAIN_END_32 or next_frame == 0:
+                dispatchUnhandled(uc, em)
+            else:
+                info.frame  = next_frame
+                next_reg    = readExceptionRegistration(uc, next_frame, em.arch)
+                sentinel    = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+                if next_reg.Handler == sentinel and next_reg.Next in (SEH_CHAIN_END_32, 0):
+                    log(f"[SEH] next frame 0x{next_frame:x} is SEHOP terminator — unhandled")
+                    dispatchUnhandled(uc, em)
+                    return
+                allowed, reason = validateSafeSEH(uc, em, next_reg.Handler)
+                if not allowed:
+                    log(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
+                    if getattr(em, "safeseh_enforce", False):
+                        em.unhandled_terminate = True
+                        uc.emu_stop()
+                        return
+                if isExceptHandler4(uc, next_reg.Handler, frame=next_frame, em=em):
+                    handleEH4(uc, em, next_frame)
+                elif isExceptHandler3(uc, next_reg.Handler, frame=next_frame, em=em):
+                    handleEH3(uc, em, next_frame)
+                else:
+                    pushDispatcherMarker(uc, em, info, frame=next_frame)
+                    callSEHHandler(uc, em, next_reg.Handler)
+
+        elif ret_val in (2, 3):
+            reg        = readExceptionRegistration(uc, info.frame, em.arch)
+            next_frame = reg.Next
+            if next_frame in (SEH_CHAIN_END_32, 0):
+                dispatchUnhandled(uc, em)
+            else:
+                info.frame = next_frame
+                next_reg   = readExceptionRegistration(uc, next_frame, em.arch)
+                if isExceptHandler4(uc, next_reg.Handler, frame=next_frame, em=em):
+                    handleEH4(uc, em, next_frame)
+                elif isExceptHandler3(uc, next_reg.Handler, frame=next_frame, em=em):
+                    handleEH3(uc, em, next_frame)
+                else:
+                    callSEHHandler(uc, em, next_reg.Handler)
+        else:
+            log(f"[SEH] unexpected return value: 0x{ret_val:x} - stopping")
+
+    except Exception as e:
+        log(f"[SEH] continueSEH32 EXCEPTION: {e}")
+        log(traceback.format_exc())
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# EH3 / EH4 helpers  (x86 only — unchanged from original)
+# ════════════════════════════════════════════════════════════════════════════
+
+def getEH3VA():
+    global EH3_VA
+    if EH3_VA is None:
+        from .peInfo import findApi
+        entry = findApi('_except_handler3')
+        if entry:
+            EH3_VA = entry['va']
+    return EH3_VA
+
+
+def getEH4VA():
+    global EH4_VA
+    if EH4_VA is None:
+        from .peInfo import findApi
+        for name in ('_except_handler4', '_except_handler4_common'):
+            entry = findApi(name)
+            if entry:
+                EH4_VA = entry['va']
+                break
+    return EH4_VA
+
+
+def getSecurityCookie(uc, em) -> int:
+    global cached_security_cookie, eh4cookieaddr
+    if eh4cookieaddr is not None and eh4cookieaddr != 0:
+        try:
+            if em.arch == 32:
+                data = bytes(uc.mem_read(eh4cookieaddr, 4))
+                cached_security_cookie = struct.unpack("<I", data)[0]
+            else:
+                data = bytes(uc.mem_read(eh4cookieaddr, 8))
+                cached_security_cookie = struct.unpack("<Q", data)[0]
+            return cached_security_cookie
+        except Exception as e:
+            log(f"[GS] Failed to read security cookie @ 0x{eh4cookieaddr:x}: {e}")
+    cached_security_cookie = 0
+    return 0
+
+
+def decodeScopePtr(raw: int, cookie: int):
+    return (raw ^ cookie) & 0xFFFFFFFF
+
+
+def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
+    info   = exceptionStack[-1]
+    eh4_va = getEH4VA()
+    if not eh4_va:
+        return False
+    if handler_va == eh4_va:
+        info.is_eh4 = True
+        return True
+    try:
+        stub = bytes(uc.mem_read(handler_va, 6))
+        if stub[0] == 0xFF and stub[1] == 0x25:
+            iat_slot = int.from_bytes(stub[2:6], 'little')
+            target   = int.from_bytes(bytes(uc.mem_read(iat_slot, 4)), 'little')
+            if target == eh4_va:
+                info.is_eh4 = True
+                return True
+    except Exception:
+        pass
+    if frame and em is not None:
+        try:
+            raw_scope = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
+            try_level = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
+            saved_ebp = int.from_bytes(bytes(uc.mem_read(frame + 0x10, 4)), 'little')
+            level_valid = (try_level == 0xFFFFFFFF or try_level <= 0xFF)
+            ebp_valid   = (saved_ebp > 0x1000)
+            def inImage(p):
+                return (0x10000 < p < 0x80000000
+                        and not (0x10000000 <= p <= 0x20000000)
+                        and readableMemory(uc, p, 12))
+            if not inImage(raw_scope) and level_valid and ebp_valid:
+                cookie  = getSecurityCookie(uc, em)
+                decoded = decodeScopePtr(raw_scope, cookie)
+                if cookie and inImage(decoded):
+                    info.is_eh4 = True
+                    return True
+        except Exception as e:
+            log(f"[EH4] structural check failed: {e}")
+    return False
+
+
+def isExceptHandler3(uc, handler_va: int, frame: int = 0, em=None) -> bool:
+    info   = exceptionStack[-1]
+    eh3_va = getEH3VA()
+    if eh3_va and handler_va == eh3_va:
+        info.is_eh3 = True
+        return True
+    if eh3_va:
+        try:
+            stub = bytes(uc.mem_read(handler_va, 6))
+            if stub[0] == 0xFF and stub[1] == 0x25:
+                iat_slot = int.from_bytes(stub[2:6], 'little')
+                target   = int.from_bytes(bytes(uc.mem_read(iat_slot, 4)), 'little')
+                if target == eh3_va:
+                    eh4_va = getEH4VA()
+                    if eh4_va and target == eh4_va:
+                        return False
+                    info.is_eh3 = True
+                    return True
+        except Exception:
+            pass
+    if frame:
+        try:
+            raw_scope = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
+            try_level = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
+            saved_ebp = int.from_bytes(bytes(uc.mem_read(frame + 0x10, 4)), 'little')
+            level_valid = (try_level == 0xFFFFFFFF or try_level <= 0xFF)
+            ebp_valid   = (saved_ebp > 0x1000)
+            def inImage(p):
+                return (0x10000 < p < 0x80000000
+                        and not (0x10000000 <= p <= 0x20000000)
+                        and readableMemory(uc, p, 12))
+            if inImage(raw_scope) and level_valid and ebp_valid:
+                if em is not None:
+                    cookie = getSecurityCookie(uc, em)
+                    if cookie:
+                        decoded = decodeScopePtr(raw_scope, cookie)
+                        if inImage(decoded) and decoded != raw_scope:
+                            return False
+                info.is_eh3 = True
+                return True
+        except Exception as e:
+            log(f"[EH3] structural check failed: {e}")
+    return False
+
+
+def eh4ValidateCookies(uc, em, scope_header: int, frame_pointer: int):
+    cookie = getSecurityCookie(uc, em)
+    def rd_s32(addr):
+        return C.c_int32(int.from_bytes(bytes(uc.mem_read(addr, 4)), 'little')).value
+    def rd_u32(addr):
+        return int.from_bytes(bytes(uc.mem_read(addr, 4)), 'little')
+    try:
+        gs_off  = rd_s32(scope_header + 0x00)
+        gs_xoff = rd_s32(scope_header + 0x04)
+        eh_off  = rd_s32(scope_header + 0x08)
+        eh_xoff = rd_s32(scope_header + 0x0C)
+        if gs_off != -2:
+            gs_slot    = (frame_pointer + gs_off)  & 0xFFFFFFFF
+            gs_xor_addr = (frame_pointer + gs_xoff) & 0xFFFFFFFF
+            gs_val     = rd_u32(gs_slot)
+            gs_decoded = (gs_val ^ gs_xor_addr) & 0xFFFFFFFF
+            if gs_decoded != cookie:
+                log(f"[EH4-COOKIE] GS mismatch: got=0x{gs_decoded:x} expected=0x{cookie:x}")
+                return False
+        eh_slot    = (frame_pointer + eh_off)  & 0xFFFFFFFF
+        eh_xor_addr = (frame_pointer + eh_xoff) & 0xFFFFFFFF
+        eh_val     = rd_u32(eh_slot)
+        eh_decoded = (eh_val ^ eh_xor_addr) & 0xFFFFFFFF
+        if eh_decoded != cookie:
+            return False
+        return True
+    except Exception as e:
+        log(f"[EH4-COOKIE] validation error: {e}")
+        return False
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# RtlUnwind / __finally helpers  (x86 only)
+# ════════════════════════════════════════════════════════════════════════════
+
+def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int):
+    try:
+        reg = readExceptionRegistration(uc, frame, em.arch)
+    except Exception as e:
+        log(f"[UNWIND] cannot read frame 0x{frame:x}: {e}")
+        return []
+    is_eh4 = isExceptHandler4(uc, reg.Handler, frame=frame, em=em)
+    is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=frame, em=em)
+    if not (is_eh3 or is_eh4):
+        return []
+    try:
+        raw_scope = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
+    except Exception as e:
+        log(f"[UNWIND] cannot read scope ptr @ 0x{frame+8:x}: {e}")
+        return []
+    if is_eh4:
+        cookie     = getSecurityCookie(uc, em)
+        scope_base = decodeScopePtr(raw_scope, cookie) + 0x10
+        topmost    = EH4_TOPMOST_TRY_LEVEL
+    else:
+        scope_base = raw_scope
+        topmost    = EH3_TOPMOST_TRY_LEVEL
+    saved_ebp = frame + 0x10
+    stop_norm = stop_level & 0xFFFFFFFF
+    level     = start_level & 0xFFFFFFFF
+    finallys  = []
+    visited   = set()
+    while level != topmost and level != stop_norm:
+        if level in visited:
+            log(f"[UNWIND] cycle at level {level} in frame 0x{frame:x}")
+            break
+        visited.add(level)
+        try:
+            entry = readScopeEntry(uc, scope_base, level)
+        except Exception as e:
+            log(f"[UNWIND] cannot read scope entry @ level {level}: {e}")
+            break
+        if entry.FilterFunc == 0 and entry.HandlerFunc != 0:
+            tag = 'EH4' if is_eh4 else 'EH3'
+            log(f"[UNWIND] [{tag}] __finally @ 0x{entry.HandlerFunc:x}  "
+                  f"frame=0x{frame:x}  level={level}")
+            finallys.append((saved_ebp, entry.HandlerFunc))
+        level = entry.EnclosingLevel & 0xFFFFFFFF
+    return finallys
+
+
+def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
+                   return_value: int, hook_esp: int, target_ip: int = 0):
+    if em.arch == 64:
+        return rtlUnwindChain64(uc, em, target_frame, p_exc_record,
+                                return_value, target_ip)
+    from beast.beast.DLLs.emu_helpers.structures import getSEHChainHead, setSEHChainHead
+    log(f"[UNWIND] rtlUnwindChain: target=0x{target_frame:x}  "
+          f"p_exc_record=0x{p_exc_record:x}  return_value=0x{return_value:x}")
+    pushed_synthetic = False
+    if not exceptionStack:
+        exceptionStack.append(ExceptionDispatch(
+            p_record  = p_exc_record,
+            saved_esp = uc.reg_read(UC_X86_REG_ESP),
+        ))
+        pushed_synthetic = True
+    info = exceptionStack[-1]
+    unwind_queue = []
+    frame = getSEHChainHead(uc, em.arch)
+    while frame not in (SEH_CHAIN_END_32, 0):
+        if target_frame != 0 and frame == target_frame:
+            break
+        try:
+            reg = readExceptionRegistration(uc, frame, em.arch)
+        except Exception as e:
+            log(f"[UNWIND] could not read frame 0x{frame:x}: {e}")
+            break
+        is_eh4 = isExceptHandler4(uc, reg.Handler, frame=frame, em=em)
+        is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=frame, em=em)
+        if is_eh3 or is_eh4:
+            try:
+                current_level = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
+            except Exception:
+                current_level = 0xFFFFFFFF
+            topmost = EH4_TOPMOST_TRY_LEVEL if is_eh4 else EH3_TOPMOST_TRY_LEVEL
+            unwind_queue.extend(collectFinallys(uc, em, frame, current_level, topmost))
+        else:
+            if p_exc_record:
+                try:
+                    rec = readExceptionRecord(uc, p_exc_record, em.arch)
+                    rec.ExceptionFlags |= EXCEPTION_UNWINDING
+                    uc.mem_write(p_exc_record, bytes(rec))
+                except Exception as e:
+                    log(f"[UNWIND] could not flag unwinding on record: {e}")
+                callSEHHandler(uc, em, reg.Handler)
+        frame = reg.Next
+    log(f"[UNWIND] {len(unwind_queue)} __finally block(s) queued")
+    new_head = SEH_CHAIN_END_32 if target_frame == 0 else target_frame
+    setSEHChainHead(uc, em.arch, new_head)
+    log(f"[UNWIND] fs:[0] → 0x{new_head:x}")
+    if not unwind_queue:
+        uc.reg_write(UC_X86_REG_EAX, return_value & 0xFFFFFFFF)
+        ret_eip = int.from_bytes(bytes(uc.mem_read(hook_esp, 4)), 'little')
+        new_esp = hook_esp + 4 + 16
+        if target_ip != 0:
+            ret_eip = target_ip
+        uc.reg_write(UC_X86_REG_EIP, ret_eip)
+        uc.reg_write(UC_X86_REG_ESP, new_esp)
+        log(f"[UNWIND] complete (no finally blocks), EAX=0x{return_value:x}, "
+              f"resuming at 0x{ret_eip:x} ESP=0x{new_esp:x}")
+        if pushed_synthetic:
+            exceptionStack.pop()
+        return
+    real_ret = int.from_bytes(bytes(uc.mem_read(hook_esp, 4)), 'little')
+    new_esp_after_finallys = hook_esp + 4 + 16
+    info.queue        = unwind_queue
+    info.ret_eax      = return_value & 0xFFFFFFFF
+    info.real_ret     = real_ret if target_ip == 0 else target_ip
+    info.real_esp     = new_esp_after_finallys
+    info.continuation = None
+    unwindExecuteNext(uc, em)
+
+
+def unwindExecuteNext(uc, em):
+    info = exceptionStack[-1]
+    if not info.queue:
+        cont = info.continuation
+        if cont is not None:
+            log(f"[UNWIND] queue drained, firing continuation")
+            info.continuation = None
+            info.queue        = []
+            info.in_finally   = False
+            cont(uc, em)
+            return
+        log(f"[UNWIND] queue drained, resuming at 0x{info.real_ret:x}  EAX=0x{info.ret_eax:x}")
+        if info.real_esp:
+            uc.reg_write(UC_X86_REG_ESP, info.real_esp)
+        uc.reg_write(UC_X86_REG_EAX, info.ret_eax)
+        uc.reg_write(UC_X86_REG_EIP, info.real_ret)
+        info.real_esp   = 0
+        info.queue      = []
+        info.real_ret   = 0
+        info.ret_eax    = 0
+        info.in_finally = False
+        exceptionStack.pop()
+        return
+    saved_ebp, finally_addr = info.queue.pop(0)
+    log(f"[UNWIND] executing __finally @ 0x{finally_addr:x}  ebp=0x{saved_ebp:x}  "
+          f"remaining={len(info.queue)}")
+    esp = uc.reg_read(UC_X86_REG_ESP)
+    esp -= 4
+    uc.mem_write(esp, UNWIND_RETURN_ADDR.to_bytes(4, 'little'))
+    uc.reg_write(UC_X86_REG_ESP, esp)
+    uc.reg_write(UC_X86_REG_EBP, saved_ebp)
+    uc.reg_write(UC_X86_REG_EIP, finally_addr)
+    info.in_finally = True
+
+def continueUnwind(uc, em):
+    exceptionStack[-1].in_finally = False
+    unwindExecuteNext(uc, em)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# x86 SEH handler helpers  (unchanged)
+# ════════════════════════════════════════════════════════════════════════════
+
+def callSEHHandler(uc, em, handler: int):
+    esp  = uc.reg_read(UC_X86_REG_ESP)
+    info = exceptionStack[-1]
+    def push(val):
+        nonlocal esp
+        esp -= 4
+        uc.mem_write(esp, val.to_bytes(4, 'little'))
+    push(0)
+    push(info.p_context)
+    push(info.frame)
+    push(info.p_record)
+    push(SEH_RETURN_ADDR)
+    uc.reg_write(UC_X86_REG_ESP, esp)
+    uc.reg_write(UC_X86_REG_EIP, handler)
+    uc.reg_write(UC_X86_REG_EBX, 0xFFFFFFFF)
+    em.handling_exception = True
+    log(f"[SEH] → handler 0x{handler:x}  esp=0x{esp:x}")
+
+
+def dispatchUnhandled(uc, em) -> bool:
+    is64 = (em.arch == 64)
+    rip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
+    log(f"[SEH] dispatchUnhandled called from RIP=0x{rip:016X}")
+    if em.unhandled_exception_filter == 0:
+        log("[SEH] no UnhandledExceptionFilter registered - stopping")
+        exceptionStack.pop()
+        em.unhandled_terminate = True
+        uc.emu_stop()
+        return False
+    info = exceptionStack[-1]
+    log(f"[SEH] → UnhandledExceptionFilter at 0x{em.unhandled_exception_filter:x}")
+    info.in_unhandled_filter = True
+
+    if is64:
+        # x64: fastcall — EXCEPTION_POINTERS* in RCX, shadow space + return sentinel
+        rsp = info.saved_esp
+        rsp -= 32  # shadow space
+        rsp -= 8
+        uc.mem_write(rsp, SEH_RETURN_ADDR_64.to_bytes(8, 'little'))
+        uc.reg_write(UC_X86_REG_RSP, rsp)
+        uc.reg_write(UC_X86_REG_RCX, info.p_ptrs)
+        uc.reg_write(UC_X86_REG_RIP, em.unhandled_exception_filter)
+    else:
+        esp = info.saved_esp
+        def push(val):
+            nonlocal esp
+            esp -= 4
+            uc.mem_write(esp, val.to_bytes(4, 'little'))
+        push(info.p_ptrs)
+        push(SEH_RETURN_ADDR)
+        uc.reg_write(UC_X86_REG_ESP, esp)
+        uc.reg_write(UC_X86_REG_EIP, em.unhandled_exception_filter)
+    return True
+
+
+def handleEH3(uc, em, frame: int):
+    try:
+        log(f"[EH3] handleEH3 entered  frame=0x{frame:x}")
+        scope_ptr = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
+        try_level = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
+        saved_ebp = frame + 0x10
+        if try_level == EH3_TOPMOST_TRY_LEVEL or scope_ptr == 0:
+            eh3EmitContinue(uc)
+            return
+        info = exceptionStack[-1]
+        info.scope_ptr       = scope_ptr
+        info.saved_ebp       = saved_ebp
+        info.try_level       = try_level
+        info.entry_try_level = try_level
+        info.in_filter       = False
+        eh3TryScope(uc, em)
+    except Exception as e:
+        log(f"[EH3] handleEH3 EXCEPTION: {e}")
+        log(traceback.format_exc())
+
+
+def eh3TryScope(uc, em):
+    visited = set()
+    info    = exceptionStack[-1]
+    log(f"[EH3] eh3TryScope entered  scope_ptr=0x{info.scope_ptr:x}  "
+          f"try_level={info.try_level}  entry_try_level={info.entry_try_level}")
+    while True:
+        level = info.try_level
+        if level == EH3_TOPMOST_TRY_LEVEL:
+            eh3EmitContinue(uc)
+            return
+        if level in visited:
+            eh3EmitContinue(uc)
+            return
+        visited.add(level)
+        entry = readScopeEntry(uc, info.scope_ptr, level)
+        log(f"FilterFunc: {entry.FilterFunc}")
+        if entry.FilterFunc == 0:
+            info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
+            continue
+        saved_ebp = info.saved_ebp
+        slot_addr = (saved_ebp - 0x14) & 0xFFFFFFFF
+        try:
+            uc.mem_write(slot_addr, info.p_ptrs.to_bytes(4, 'little'))
+        except Exception as e:
+            log(f"[EH3] WARNING: could not write p_ptrs slot: {e}")
+        esp = uc.reg_read(UC_X86_REG_ESP)
+        esp -= 4
+        uc.mem_write(esp, SEH_RETURN_ADDR.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_ESP, esp)
+        log(f"[EH3 FILTER] dispatching FilterFunc=0x{entry.FilterFunc:x}  "
+              f"HandlerFunc=0x{entry.HandlerFunc:x}  level={level}")
+        uc.reg_write(UC_X86_REG_EBP, saved_ebp)
+        uc.reg_write(UC_X86_REG_EIP, entry.FilterFunc)
+        info.redirect_eip = entry.FilterFunc
+        info.in_filter    = True
+        return
+
+
+def eh3FilterReturned(uc, em):
+    info          = exceptionStack[-1]
+    info.in_filter = False
+    filter_result  = C.c_int32(uc.reg_read(UC_X86_REG_EAX)).value
+    level          = info.try_level
+    entry          = readScopeEntry(uc, info.scope_ptr, level)
+    log(f"[EH3] eh3FilterReturned  EAX=0x{uc.reg_read(UC_X86_REG_EAX):x}  try_level={info.try_level}")
+    if filter_result > 0:
+        eh3AcceptHandler(uc, em, entry)
+    elif filter_result == 0:
+        info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
+        eh3TryScope(uc, em)
+    else:
+        ctx = readContext(uc, info.p_context, em.arch)
+        uc.mem_write(info.p_context, bytes(ctx))
+        log(f"[EH3] handing off to VCH dispatch")
+        rec = readExceptionRecord(uc, info.p_record, em.arch)
+        if rec.ExceptionFlags & 0x1:
+            prev_pc   = info.prev_pc
+            saved_esp = info.saved_esp
+            parent    = info.p_record
+            exceptionStack.pop()
+            raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
+            return
+        dispatched = dispatchVCH(uc, em)
+        if not dispatched:
+            exceptionStack.pop()
+            restoreContext(uc, ctx, em.arch)
+            log(f"[EH3] context restored — resuming execution")
+
+
+def eh3AcceptHandler(uc, em, entry):
+    info            = exceptionStack[-1]
+    frame           = info.frame
+    saved_ebp       = info.saved_ebp
+    handler_addr    = entry.HandlerFunc
+    enclosing_level = entry.EnclosingLevel & 0xFFFFFFFF
+    entry_level     = info.entry_try_level
+    log(f"[EH3] accept @ 0x{handler_addr:x}  frame=0x{frame:x}  "
+          f"entry_level={entry_level} -> enclosing={enclosing_level}")
+    unwind_queue = []
+    f = getSEHChainHead(uc, em.arch)
+    while f not in (SEH_CHAIN_END_32, 0) and f != frame:
+        try:
+            reg_f = readExceptionRegistration(uc, f, em.arch)
+        except Exception as e:
+            log(f"[EH3] unwind walk: cannot read frame 0x{f:x}: {e}")
+            break
+        is_eh4_f = isExceptHandler4(uc, reg_f.Handler, frame=f, em=em)
+        is_eh3_f = (not is_eh4_f) and isExceptHandler3(uc, reg_f.Handler, frame=f, em=em)
+        if is_eh3_f or is_eh4_f:
+            try:
+                lvl = int.from_bytes(bytes(uc.mem_read(f + 0x0C, 4)), 'little')
+            except Exception:
+                lvl = 0xFFFFFFFF
+            topmost = EH4_TOPMOST_TRY_LEVEL if is_eh4_f else EH3_TOPMOST_TRY_LEVEL
+            unwind_queue.extend(collectFinallys(uc, em, f, lvl, topmost))
+        f = reg_f.Next
+    unwind_queue.extend(collectFinallys(uc, em, frame, entry_level, enclosing_level))
+    setSEHChainHead(uc, em.arch, frame)
+    log(f"[EH3] fs:[0] → 0x{frame:x}")
+
+    def jumpToExcept(uc, em):
+        ebp_minus_18 = (saved_ebp - 0x18) & 0xFFFFFFFF
+        try:
+            stored_esp = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
+        except Exception:
+            stored_esp = frame + 0x18
+        if stored_esp <= frame:
+            log(f"[EH3 jump] WARNING: stored_esp 0x{stored_esp:x} <= frame 0x{frame:x} "
+                  f"— clamping")
+            stored_esp = frame + 0x10
+        uc.mem_write(frame + 0x0C, enclosing_level.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_EBP, saved_ebp)
+        uc.reg_write(UC_X86_REG_ESP, stored_esp)
+        uc.reg_write(UC_X86_REG_EIP, handler_addr)
+        from .sharemu import resetStackCleanup
+        resetStackCleanup()
+        log(f"[EH3 jump] → handler 0x{handler_addr:x}  ESP=0x{stored_esp:x}  "
+              f"EBP=0x{saved_ebp:x}  TryLevel now={enclosing_level}")
+        exceptionStack.pop()
+
+    if not unwind_queue:
+        jumpToExcept(uc, em)
+        return
+    info.queue        = unwind_queue
+    info.continuation = jumpToExcept
+    info.real_ret     = 0
+    info.ret_eax      = 0
+    log(f"[EH3] queued {len(unwind_queue)} __finally block(s) before handler")
+    unwindExecuteNext(uc, em)
+
+
+def eh3EmitContinue(uc):
+    uc.reg_write(UC_X86_REG_EAX, DISP_CONTINUE_SEARCH)
+    esp = uc.reg_read(UC_X86_REG_ESP)
+    esp -= 4
+    uc.mem_write(esp, SEH_RETURN_ADDR.to_bytes(4, 'little'))
+    uc.reg_write(UC_X86_REG_ESP, esp)
+    uc.reg_write(UC_X86_REG_EIP, SEH_RETURN_ADDR)
+
+
+def handleEH4(uc, em, frame: int):
+    try:
+        raw_scope_ptr = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
+        try_level     = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
+        saved_ebp     = frame + 0x10
+        info          = exceptionStack[-1]
+        cookie        = getSecurityCookie(uc, em)
+        scope_ptr     = decodeScopePtr(raw_scope_ptr, cookie)
+        scope_entries_base = scope_ptr + 0x10
+        if try_level == EH4_TOPMOST_TRY_LEVEL or scope_ptr == 0:
+            log("[EH4] TryLevel == -1 or no scope table → CONTINUE_SEARCH")
+            eh4EmitContinue(uc)
+            return
+        scope_header = scope_ptr
+        if not eh4ValidateCookies(uc, em, scope_header, saved_ebp):
+            log("[EH4] cookie validation failed at entry → CONTINUE_SEARCH")
+            eh4EmitContinue(uc)
+            return
+        info.frame         = frame
+        info.scope_ptr     = scope_entries_base
+        info.scope_header  = scope_header
+        info.saved_ebp     = saved_ebp
+        info.try_level     = try_level
+        info.entry_try_level = try_level
+        info.in_filter     = False
+        eh4TryScope(uc, em)
+    except Exception as e:
+        log(f"[EH4] handleEH4 EXCEPTION: {e}")
+        log(traceback.format_exc())
+
+
+def eh4TryScope(uc, em):
+    visited = set()
+    info    = exceptionStack[-1]
+    log("[EH4] Entered Eh4TryScope")
+    while True:
+        level = info.try_level
+        if level == EH4_TOPMOST_TRY_LEVEL:
+            eh4EmitContinue(uc)
+            return
+        if level in visited:
+            eh4EmitContinue(uc)
+            return
+        visited.add(level)
+        entry = readScopeEntry(uc, info.scope_ptr, level)
+        log(f"[EH4] Filter Function: {entry.FilterFunc}")
+        log(f"[EH4] Try Level: {info.try_level}")
+        log(f"[EH4] Enclosing Level: {entry.EnclosingLevel}")
+        if entry.FilterFunc == 0:
+            info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
+            continue
+        saved_ebp = info.saved_ebp
+        slot_addr = (saved_ebp - 0x14) & 0xFFFFFFFF
+        try:
+            uc.mem_write(slot_addr, info.p_ptrs.to_bytes(4, 'little'))
+        except Exception as e:
+            log(f"[EH4] WARNING: could not write p_ptrs slot: {e}")
+        esp = uc.reg_read(UC_X86_REG_ESP)
+        esp -= 4
+        uc.mem_write(esp, SEH_RETURN_ADDR.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_ESP, esp)
+        uc.reg_write(UC_X86_REG_EBP, saved_ebp)
+        uc.reg_write(UC_X86_REG_EIP, entry.FilterFunc)
+        info.redirect_eip = entry.FilterFunc
+        info.in_filter    = True
+        return
+
+
+def eh4AcceptHandler(uc, em, entry):
+    info            = exceptionStack[-1]
+    frame           = info.frame
+    saved_ebp       = info.saved_ebp
+    handler_addr    = entry.HandlerFunc
+    enclosing_level = entry.EnclosingLevel & 0xFFFFFFFF
+    entry_level     = info.entry_try_level
+    scope_header    = info.scope_header
+    if not eh4ValidateCookies(uc, em, scope_header, saved_ebp):
+        log("[EH4] cookie validation failed in accept_handler → CONTINUE_SEARCH")
+        eh4EmitContinue(uc)
+        return
+    ebp_minus_18 = (saved_ebp - 0x18) & 0xFFFFFFFF
+    stored_esp   = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
+    log(f"[EH4] accept @ 0x{handler_addr:x}  frame=0x{frame:x}  "
+          f"entry_level={entry_level} -> enclosing={enclosing_level}  "
+          f"stored_esp=0x{stored_esp:x}")
+    unwind_queue = []
+    f = getSEHChainHead(uc, em.arch)
+    while f not in (SEH_CHAIN_END_32, 0) and f != frame:
+        try:
+            reg_f = readExceptionRegistration(uc, f, em.arch)
+        except Exception as e:
+            log(f"[EH4] unwind walk: cannot read frame 0x{f:x}: {e}")
+            break
+        is_eh4_f = isExceptHandler4(uc, reg_f.Handler, frame=f, em=em)
+        is_eh3_f = (not is_eh4_f) and isExceptHandler3(uc, reg_f.Handler, frame=f, em=em)
+        if is_eh3_f or is_eh4_f:
+            try:
+                lvl = int.from_bytes(bytes(uc.mem_read(f + 0x0C, 4)), 'little')
+            except Exception:
+                lvl = 0xFFFFFFFF
+            topmost = EH4_TOPMOST_TRY_LEVEL if is_eh4_f else EH3_TOPMOST_TRY_LEVEL
+            unwind_queue.extend(collectFinallys(uc, em, f, lvl, topmost))
+        f = reg_f.Next
+    unwind_queue.extend(collectFinallys(uc, em, frame, entry_level, enclosing_level))
+    setSEHChainHead(uc, em.arch, frame)
+    log(f"[EH4] fs:[0] → 0x{frame:x}")
+
+    def jumpToExcept(uc, em):
+        uc.mem_write(frame + 0x0C, enclosing_level.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_EBP, saved_ebp)
+        uc.reg_write(UC_X86_REG_ESP, stored_esp)
+        uc.reg_write(UC_X86_REG_EIP, handler_addr)
+        from .sharemu import resetStackCleanup
+        resetStackCleanup()
+        exceptionStack.pop()
+        log(f"[EH4] entered __except body @ 0x{handler_addr:x}")
+
+    if not unwind_queue:
+        jumpToExcept(uc, em)
+        return
+    info.queue        = unwind_queue
+    info.continuation = jumpToExcept
+    info.real_ret     = 0
+    info.ret_eax      = 0
+    log(f"[EH4] queued {len(unwind_queue)} __finally block(s) before handler")
+    unwindExecuteNext(uc, em)
+
+
+def eh4FilterReturned(uc, em):
+    info           = exceptionStack[-1]
+    info.in_filter = False
+    filter_result  = C.c_int32(uc.reg_read(UC_X86_REG_EAX)).value
+    level          = info.try_level
+    entry          = readScopeEntry(uc, info.scope_ptr, level)
+    if filter_result > 0:
+        eh4AcceptHandler(uc, em, entry)
+    elif filter_result == 0:
+        info.try_level = entry.EnclosingLevel & 0xFFFFFFFF
+        eh4TryScope(uc, em)
+    else:
+        ctx = readContext(uc, info.p_context, em.arch)
+        uc.mem_write(info.p_context, bytes(ctx))
+        rec = readExceptionRecord(uc, info.p_record, em.arch)
+        if rec.ExceptionFlags & 0x1:
+            prev_pc   = info.prev_pc
+            saved_esp = info.saved_esp
+            parent    = info.p_record
+            exceptionStack.pop()
+            raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent)
+            return
+        log(f"[EH4] handing off to VCH dispatch")
+        dispatched = dispatchVCH(uc, em)
+        if not dispatched:
+            exceptionStack.pop()
+            restoreContext(uc, ctx, em.arch)
+            log(f"[EH4] context restored — resuming execution")
+
+
+def eh4EmitContinue(uc):
+    uc.reg_write(UC_X86_REG_EAX, DISP_CONTINUE_SEARCH)
+    esp = uc.reg_read(UC_X86_REG_ESP)
+    esp -= 4
+    uc.mem_write(esp, SEH_RETURN_ADDR.to_bytes(4, 'little'))
+    uc.reg_write(UC_X86_REG_ESP, esp)
+    uc.reg_write(UC_X86_REG_EIP, SEH_RETURN_ADDR)
+
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# misc helpers
+# ════════════════════════════════════════════════════════════════════════════
+
+def raiseNoncontinuable(uc, em, prev_pc, saved_esp, parent=0):
+    em.esp_override = saved_esp
+    dispatchVEH(uc, em,
+                except_code    = STATUS_NONCONTINUABLE_EXCEPTION,
+                except_flags   = 0x10,
+                except_address = prev_pc,
+                parent_record  = parent)
+
+
+def readableMemory(uc, addr: int, size: int):
+    try:
+        uc.mem_read(addr, size)
+        return True
+    except Exception:
+        return False
+
+
+def exceptionAlloc(uc, size: int) -> int:
+    try:
+        from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
+        PAGE_SIZE   = 0x1000
+        mapped_size = (size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
+        address     = emuSimVals.availMem
+        uc.mem_map(address, mapped_size)
+        emuSimVals.availMem += mapped_size
+        log(f"[ALLOC] 0x{address:08X} size=0x{mapped_size:X}")
+        return address
+    except Exception as e:
+        log(f"[SEH] exceptionAlloc failed for size {size} at 0x{emuSimVals.availMem:08X}: {e}")
+        return 0
+
+def initLog():
+    import os
+    global exceptOutFile
+    exceptOutFile = open(os.path.join(os.path.dirname(__file__), 'exceptionLog.txt'), 'w', encoding='utf-8')
+
+def initSEH(mu):
+    global exceptOutFile
+    if exceptOutFile is None:
+        initLog()
+    for addr, label in ((SEH_RETURN_ADDR,    'SEH sentinel'),
+                        (UNWIND_RETURN_ADDR, 'unwind sentinel'),
+                        (VEH_RETURN_ADDR,    'VEH sentinel'),
+                        (VCH_RETURN_ADDR,    'VCH sentinel')):
+        try:
+            mu.mem_read(addr, 1)
+            log(f"[SEH] initialized {label} at 0x{addr:016X}")
+        except Exception:
+            try:
+                mu.mem_write(addr, b'\xC3')
+            except Exception as e:
+                log(f"[SEH] failed to initialize {label}: {e}")
+
+    # x64 sentinels — page must be explicitly mapped first
+    x64_page = SEH_RETURN_ADDR_64 & ~0xFFF
+    try:
+        mu.mem_read(x64_page, 1)
+    except Exception:
+        try:
+            mu.mem_map(x64_page, 0x1000)
+            log(f"[SEH] mapped x64 sentinel page at 0x{x64_page:016X}")
+        except Exception as e:
+            log(f"[SEH] failed to map x64 sentinel page: {e}")
+
+    for addr, label in ((SEH_RETURN_ADDR_64,    'SEH sentinel (x64)'),
+                        (UNWIND_RETURN_ADDR_64, 'unwind sentinel (x64)'),
+                        (VEH_RETURN_ADDR_64,    'VEH sentinel (x64)'),
+                        (VCH_RETURN_ADDR_64,    'VCH sentinel (x64)')):
+        try:
+            mu.mem_write(addr, b'\xC3')
+            log(f"[SEH] initialized {label} at 0x{addr:016X}")
+        except Exception as e:
+            log(f"[SEH] failed to initialize {label}: {e}")
+
+    try:
+        mu.mem_write(SEH_DISPATCHER_MARKER_HANDLER,
+                     b'\xB8\x01\x00\x00\x00\xC2\x10\x00')
+    except Exception as e:
+        log(f"[SEH] failed to initialize dispatcher marker stub: {e}")
+
+
+def pushDispatcherMarker(uc, em, info, frame: int = None):
+    if em.arch != 32:
+        return
+    if frame is None:
+        frame = getSEHChainHead(uc, em.arch)
+    if frame == SEH_DISPATCHER_MARKER_FRAME:
+        return
+    try:
+        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME, frame.to_bytes(4, 'little'))
+        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME + 4, SEH_DISPATCHER_MARKER_HANDLER.to_bytes(4, 'little'))
+        setSEHChainHead(uc, em.arch, SEH_DISPATCHER_MARKER_FRAME)
+    except Exception as e:
+        log(f"[SEH] _pushDispatcherMarker write failed: {e}")
+        return
+    if not hasattr(em, 'dispatcher_marker_stack'):
+        em.dispatcher_marker_stack = []
+    em.dispatcher_marker_stack.append(frame)
+    log(f"[SEH] marker pushed  shadows frame=0x{frame:x}  depth={len(em.dispatcher_marker_stack)}")
+
+def popDispatcherMarker(uc, em, info):
+    stack = getattr(em, 'dispatcher_marker_stack', None)
+    if not stack:
+        return
+    saved = stack.pop()
+    try:
+        setSEHChainHead(uc, em.arch, saved)
+    except Exception as e:
+        log(f"[SEH] _popDispatcherMarker failed: {e}")
+        stack.append(saved)  # put it back, restoration failed
+        return
+    log(f"[SEH] marker popped  fs:[0] restored to 0x{saved:x}  depth={len(stack)}")
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# SafeSEH / SEHOP  (x86 only)
+# ════════════════════════════════════════════════════════════════════════════
+
+def validateSafeSEH(uc, em, handler_va: int):
+    from .peInfo import maps, peDict
+    if handler_va == SEH_DISPATCHER_MARKER_HANDLER:
+        return True, f"0x{handler_va:x} is an emulator sentinel"
+    owner = maps.containsAddr(handler_va)
+    if not owner:
+        return False, f"handler 0x{handler_va:x} not in any loaded module"
+    name = owner.get("name", "")
+    info = peDict.get(name) or peDict.get(name.lower())
+    if not info:
+        return False, f"handler 0x{handler_va:x} in unknown module '{name}'"
+    if getattr(info, "no_seh", False):
+        return False, f"handler in '{name}' which has NO_SEH flag"
+    if not getattr(info, "safeseh_enabled", False):
+        return True, f"image '{name}' opts out of SafeSEH"
+    em_base = int(getattr(info, "emBase", 0) or 0)
+    if not em_base:
+        return True, f"image '{name}' has no emBase — cannot validate"
+    handler_rva = handler_va - em_base
+    table = info.safeseh_table or set()
+    if handler_rva in table:
+        return True, f"handler RVA 0x{handler_rva:x} in SafeSEH table of '{name}'"
+    return False, f"handler RVA 0x{handler_rva:x} not in SafeSEH table of '{name}'"
+
+
+def resolveSEHOPSentinel(uc, em):
+    try:
+        from .peInfo import findApi
+        entry = findApi('FinalExceptionHandler')
+        if entry and entry.get('va'):
+            va = int(entry['va'])
+            log(f"[SEHOP] using exported FinalExceptionHandler @ 0x{va:x}")
+            return va
+    except Exception:
+        pass
+    log(f"[SEHOP] using synthetic sentinel 0x{SEHOP_SENTINEL_DEFAULT:x}")
+    return SEHOP_SENTINEL_DEFAULT
+
+
+def installSEHTerminator(uc, em, stack_top: int):
+    sentinel = resolveSEHOPSentinel(uc, em)
+    em.sehop_sentinel = sentinel
+    FINAL_HANDLER_BYTES = b'\xB8\x01\x00\x00\x00\xC2\x10\x00'
+    try:
+        uc.mem_read(sentinel, 1)
+    except Exception:
+        pass
+    try:
+        uc.mem_write(sentinel, FINAL_HANDLER_BYTES)
+    except Exception as e:
+        log(f"[SEHOP] could not write synthetic FinalExceptionHandler at 0x{sentinel:x}: {e}")
+    terminator_addr = (stack_top - 8) & 0xFFFFFFFF
+    uc.mem_write(terminator_addr,     SEH_CHAIN_END_32.to_bytes(4, 'little'))
+    uc.mem_write(terminator_addr + 4, sentinel.to_bytes(4, 'little'))
+    setSEHChainHead(uc, em.arch, terminator_addr)
+    em.sehop_terminator = terminator_addr
+    log(f"[SEHOP] terminator installed at 0x{terminator_addr:x}, "
+          f"sentinel=0x{sentinel:x}")
+
+
+def validateSEHChain(uc, em):
+    log(f"[DEBUG] em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)} at validateSEHChain")
+    if em.arch != 32:
+        return True, "SEHOP not applicable on 64-bit"
+    head = getSEHChainHead(uc, em.arch)
+    if head in (SEH_CHAIN_END_32, 0):
+        return True, "empty chain (no SEH installed)"
+    sentinel     = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+    stack_top    = getattr(em, "stack_top", None)
+    stack_bottom = getattr(em, "stack_bottom", None)
+    visited = set()
+    frame   = head
+    hops    = 0
+    max_hops = 256
+    while hops < max_hops:
+        hops += 1
+        if frame in (SEH_CHAIN_END_32, 0):
+            return False, (f"chain ended at marker without reaching sentinel "
+                           f"(reached after {hops-1} frame(s))")
+        if frame in visited:
+            return False, f"chain cycle detected at frame 0x{frame:x}"
+        visited.add(frame)
+        if frame != SEH_DISPATCHER_MARKER_FRAME:
+            if stack_top is not None and stack_bottom is not None:
+                if not (stack_bottom <= frame < stack_top):
+                    return False, (f"frame 0x{frame:x} not on stack "
+                                   f"[0x{stack_bottom:x}, 0x{stack_top:x})")
+        try:
+            reg = readExceptionRegistration(uc, frame, em.arch)
+        except Exception as e:
+            return False, f"cannot read frame 0x{frame:x}: {e}"
+        if reg.Handler == sentinel:
+            if reg.Next not in (SEH_CHAIN_END_32, 0):
+                return False, (f"terminator at 0x{frame:x} has non-end "
+                               f"Next=0x{reg.Next:x}")
+            return True, f"chain valid ({hops} frame(s), terminator at 0x{frame:x})"
+        if reg.Next not in (SEH_CHAIN_END_32, 0):
+            if reg.Next <= frame:
+                return False, (f"frame 0x{frame:x} Next=0x{reg.Next:x} does "
+                               f"not grow toward stack top")
+        frame = reg.Next
+    return False, f"chain walk exceeded {max_hops} hops"
+
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# hooks
+# ════════════════════════════════════════════════════════════════════════════
+
+def hook_interrupt(uc, intnum, user_data):
+    """UC_HOOK_INTR callback — handles hardware faults and software interrupts."""
+    em  = user_data
+    is64 = (em.arch == 64)
+    eip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
+    log(f"[SEH] hook_interrupt: intnum=0x{intnum:x}  "
+          f"{'RIP' if is64 else 'EIP'}=0x{eip:x}")
+
+    if intnum == 0:       # DE divide by zero
+        # dispatchVEH(uc, em, except_code=STATUS_INTEGER_DIVIDE_BY_ZERO,
+        #             except_address=eip)
+        raise WindowsException(STATUS_INTEGER_DIVIDE_BY_ZERO)
+    elif intnum == 1:     # DB single step / debug
+        eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+        eflags &= ~0x100
+        uc.reg_write(UC_X86_REG_EFLAGS, eflags)
+        handled = dispatchVEH(uc, em, except_code=STATUS_SINGLE_STEP,
+                    except_address=eip)
+        if not handled:
+            eflags |= 0x100
+            uc.reg_write(UC_X86_REG_EFLAGS)
+
+    elif intnum == 3:     # BP breakpoint (INT3 / 0xCC)
+        dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
+                    except_address=eip - 1,
+                    resume_eip=eip - 1)
+
+    elif intnum == 4:     # #OF overflow (INTO)
+        dispatchVEH(uc, em, except_code=STATUS_INTEGER_OVERFLOW,
+                    except_address=eip)
+
+    elif intnum == 5:     # #BR bound range exceeded (BOUND)
+        dispatchVEH(uc, em, except_code=STATUS_ARRAY_BOUNDS_EXCEEDED,
+                    except_address=eip)
+
+    elif intnum == 6:     # #UD invalid opcode (UD2 etc.)
+        dispatchVEH(uc, em, except_code=STATUS_ILLEGAL_INSTRUCTION,
+                    except_address=eip)
+    elif intnum == 8:   # #DF double fault
+        log(f"[#DF] double fault at RIP=0x{rip:016X}  RSP=0x{rsp:016X}  "
+              f"exstack depth={len(exceptionStack)}. Aborting . . .")
+        em.unhandled_terminate = True
+        uc.emu_stop()
+    elif intnum == 13:    # #GP general protection — privileged instruction
+        dispatchVEH(uc, em, except_code=STATUS_PRIVILEGED_INSTRUCTION,
+                    except_address=eip)
+
+    elif intnum == 14:    # #PF page fault — see UC_HOOK_MEM_INVALID for full AV info
+        dispatchVEH(uc, em, except_code=STATUS_ACCESS_VIOLATION,
+                    except_address=eip,
+                    exception_information=[0, 0])
+
+    elif intnum == 16:    # #MF x87 FPU fault
+        dispatchVEH(uc, em, except_code=STATUS_FLOAT_INVALID_OPERATION,
+                    except_address=eip)
+
+    elif intnum == 17:    # #AC alignment check
+        dispatchVEH(uc, em, except_code=STATUS_DATATYPE_MISALIGNMENT,
+                    except_address=eip)
+
+    elif intnum == 19:    # #XM/#XF SSE fault
+        dispatchVEH(uc, em, except_code=STATUS_FLOAT_INVALID_OPERATION,
+                    except_address=eip)
+
+    elif intnum == 0x2c:  # RaiseException fast path (some Windows versions)
+        dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
+                    except_address=eip)
+
+    elif intnum == 0x2d:  # INT 2D debug breakpoint
+        eax = uc.reg_read(UC_X86_REG_EAX)
+        exc_addr = eip
+        resume   = eip + 1
+        if eax in (1, 3, 4, 5):
+            exc_addr += 1
+        dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
+                    except_address=exc_addr, resume_eip=resume)
+    elif intnum == 0x29:  # __fastfail
+        ecx = uc.reg_read(UC_X86_REG_ECX)
+        log(f"[FASTFAIL] code=0x{ecx:x} at {'RIP' if is64 else 'EIP'}=0x{eip:x} — terminating")
+        em.unhandled_terminate = True
+        uc.emu_stop()
+
+    else:
+        log(f"[SEH] unhandled interrupt: 0x{intnum:x}")
+
+def hook_invalid_mem(uc, access, address, size, value, user_data):
+    em = user_data
+    em.last_mem_fault = {
+        'access': access,
+        'address': address,
+        'size': size,
+    }
+    return False

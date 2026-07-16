@@ -1,14 +1,17 @@
-from ctypes import LittleEndianStructure, sizeof
+import ctypes
+from ctypes import LittleEndianStructure, sizeof, c_char
 from struct import pack, unpack
+from datetime import datetime, timedelta, timezone
+from random import randint
 from time import gmtime, localtime, time_ns
 from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
 from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from unicorn.x86_const import *
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from beast.beast.helper.emu import EMU
-from beast.beast.helper.structHelpers import BOOL, BYTE, DWORD, DWORD_PTR_32BIT, DWORD_PTR_64BIT, HANDLE_32BIT, HANDLE_64BIT, HBITMAP_32BIT, HBITMAP_64BIT, HBRUSH_32BIT, HBRUSH_64BIT, HINSTANCE_32BIT, HINSTANCE_64BIT, HKEY_32BIT, HKEY_64BIT, HMENU_32BIT, HMENU_64BIT, HWND_32BIT, HWND_64BIT, INT, LMSTR, LONG, LONGLONG, LPARAM_32BIT, LPARAM_64BIT, LPBYTE_32BIT, LPBYTE_64BIT, LPCSTR_32BIT, LPCSTR_64BIT, LPCWSTR_32BIT, LPCWSTR_64BIT, LPPROC_THREAD_ATTRIBUTE_LIST_32BIT, LPPROC_THREAD_ATTRIBUTE_LIST_64BIT, LPSTR_32BIT, LPSTR_64BIT, LPVOID_32BIT, LPVOID_64BIT, LPWSTR_32BIT, LPWSTR_64BIT, MAX_PATH, PCHAR_32BIT, PCHAR_64BIT, POINTER_32BIT, POINTER_64BIT, PVOID_32BIT, PVOID_64BIT, PWSTR_32BIT, PWSTR_64BIT, QWORD, SECURITY_DESCRIPTOR_CONTROL, SIZE_T_32BIT, SIZE_T_64BIT, UCHAR, UINT, ULONG, ULONG64, ULONG_PTR_32BIT, ULONG_PTR_64BIT, ULONGLONG, USHORT, WCHAR, WORD, CHAR, WPARAM_32BIT, WPARAM_64BIT, StructFieldsFromTypeHints, UnionFieldsFromTypeHints
+from beast.beast.helper.structHelpers import *
 # from beast.beast.peInfo import maps
-from ...helper.emuHelpers import Uc
+from unicorn import Uc
 import ctypes as C
 from typing import Optional, Type
 import traceback
@@ -24,6 +27,1258 @@ import struct
 
 SIGNED   = {C.c_int8, C.c_int16, C.c_int32, C.c_int64}
 UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
+
+
+
+
+
+
+
+################## EXCEPTION HANDLING STRUCTURES ##########################################
+from unicorn.x86_const import (
+    UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX,
+    UC_X86_REG_ESI, UC_X86_REG_EDI, UC_X86_REG_ESP, UC_X86_REG_EBP,
+    UC_X86_REG_EIP, UC_X86_REG_EFLAGS,
+    UC_X86_REG_DR0, UC_X86_REG_DR1, UC_X86_REG_DR2, UC_X86_REG_DR3,
+    UC_X86_REG_DR6, UC_X86_REG_DR7,
+    UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX,
+    UC_X86_REG_RSI, UC_X86_REG_RDI, UC_X86_REG_RSP, UC_X86_REG_RBP,
+    UC_X86_REG_RIP,
+    UC_X86_REG_R8,  UC_X86_REG_R9,  UC_X86_REG_R10, UC_X86_REG_R11,
+    UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15,
+    UC_X86_REG_MXCSR,
+)
+
+
+# ============================================================
+# BITMAPs
+# ============================================================
+
+class RGBQUAD(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['BYTE', 'BYTE', 'BYTE', 'BYTE']
+    lookUps = {}
+
+    rgbBlue:     UBYTE
+    rgbGreen:    UBYTE
+    rgbRed:      UBYTE
+    rgbReserved: UBYTE
+
+    def __int__(self) -> int:
+        return (self.rgbRed << 16) | (self.rgbGreen << 8) | (self.rgbBlue)
+
+    def __str__(self):
+        hex_rep = (hex(self.__int__())[2:]).zfill(6)
+        return "#" + hex_rep
+
+    def __repr__(self):
+        return self.__str__()
+
+RGBQUAD.vgaPalette = [
+    RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0xaa),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xaa, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xaa, rgbBlue=0xaa),
+	RGBQUAD(rgbRed=0xaa, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xaa, rgbGreen=0x00, rgbBlue=0xaa),
+	RGBQUAD(rgbRed=0xaa, rgbGreen=0x55, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xaa, rgbGreen=0xaa, rgbBlue=0xaa),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x55, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x55, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0xff, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x55, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x55, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x14, rgbGreen=0x14, rgbBlue=0x14),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x20, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x2c, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x38, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x45, rgbGreen=0x45, rgbBlue=0x45),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x51, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x61, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x71, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x82, rgbGreen=0x82, rgbBlue=0x82),
+	RGBQUAD(rgbRed=0x92, rgbGreen=0x92, rgbBlue=0x92),
+	RGBQUAD(rgbRed=0xa2, rgbGreen=0xa2, rgbBlue=0xa2),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xb6, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xcb, rgbGreen=0xcb, rgbBlue=0xcb),
+	RGBQUAD(rgbRed=0xe3, rgbGreen=0xe3, rgbBlue=0xe3),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xbe, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0xbe),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xbe, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0xbe, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0xbe),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0xbe, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x9e, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xbe, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xdf, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0xdf),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0xbe),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0x9e),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x7d, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0x9e, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xbe, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xdf, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xdf, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0xbe, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0x9e, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0x7d),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0x9e),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0xbe),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0xdf),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xdf, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0xbe, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x7d, rgbGreen=0x9e, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xc7, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xdb, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xeb, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xeb),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xdb),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xc7),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xb6, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xc7, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xdb, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xeb, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xff, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xeb, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xdb, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xc7, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xb6),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xc7),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xdb),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xeb),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xff, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xeb, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xdb, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0xb6, rgbGreen=0xc7, rgbBlue=0xff),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x1c, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x1c),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x1c, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x55, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x1c, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x1c),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x71, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x55, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x1c, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x45, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x45),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x38, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x45, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x55, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x61, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x55, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x45, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x45),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x55),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x71, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x61, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x55, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x45, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x59, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x69, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x69),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x59),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x51, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x59, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x61, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x69, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x71, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x69, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x61, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x59, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x51),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x59),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x61),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x69),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x71, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x69, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x61, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x51, rgbGreen=0x59, rgbBlue=0x71),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x10, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x10),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x10, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x30, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x10, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x10),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x41, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x30, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x10, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x28, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x28),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x20, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x28, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x30, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x38, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x38, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x28, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x20),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x28),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x38),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x41, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x38, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x30, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x20, rgbGreen=0x28, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x34, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x3c, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x3c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x34),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x2c, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x30, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x34, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x3c, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x41, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x3c, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x34, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x30, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x2c),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x30),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x34),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x3c),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x41, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x3c, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x34, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x2c, rgbGreen=0x30, rgbBlue=0x41),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+	RGBQUAD(rgbRed=0x00, rgbGreen=0x00, rgbBlue=0x00),
+]
+
+class BITMAPCOREHEADER(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['DWORD', 'WORD', 'WORD', 'WORD', 'WORD']
+    lookUps = {}
+    
+    biSize:          DWORD
+    biWidth:         WORD
+    biHeight:        WORD
+    biPlanes:        WORD
+    biBitCount:      WORD
+
+class BITMAPINFOHEADER(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    from .reverseLookUps import ReverseLookUpEnum
+
+    types = ['DWORD', 'LONG', 'LONG', 'WORD', 'WORD', 'DWORD', 'DWORD', 'LONG', 'LONG', 'DWORD', 'DWORD']
+    
+    class Compression(ReverseLookUpEnum):
+        BI_RGB = 0
+        BI_RLE8 = 1
+        BI_RLE4 = 2
+        BI_BITFIELDS = 3
+        BI_JPEG = 4
+        BI_PNG = 5
+    
+    lookUps = {5: Compression}
+    
+    biSize:          DWORD
+    biWidth:         LONG
+    biHeight:        LONG
+    biPlanes:        WORD
+    biBitCount:      WORD
+    biCompression:   DWORD
+    biSizeImage:     DWORD
+    biXPelsPerMeter: LONG
+    biYPelsPerMeter: LONG
+    biClrUsed:       DWORD
+    biClrImportant:  DWORD
+
+    @classmethod
+    def read(cls, uc: Uc, addr: int):
+        return cls.from_buffer_copy(uc.mem_read(addr, sizeof(cls)))
+
+
+def BITMAPINFO(colorCount: int):
+    class BITMAPINFO(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["BITMAPINFOHEADER", "RGBQUAD"]
+        lookUps = {}
+
+        bmiHeader: BITMAPINFOHEADER
+        bmiColors: RGBQUAD * colorCount
+
+        def write(self, uc: Uc, address: int) -> None:
+            uc.mem_write(address, bytes(self))
+    return BITMAPINFO
+
+# ============================================================
+# Power Capabilities
+# ============================================================
+
+class BATTERY_REPORTING_SCALE(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['DWORD', 'DWORD']
+    lookUps = {}
+
+    Granularity: DWORD
+    Capacity:    DWORD
+
+class SYSTEM_POWER_CAPABILITIES(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    from .reverseLookUps import ReverseLookUpEnum
+
+    class SYSTEM_POWER_STATE(ReverseLookUpEnum):
+        PowerSystemUnspecified = 0
+        PowerSystemWorking     = 1
+        PowerSystemSleeping1   = 2
+        PowerSystemSleeping2   = 3
+        PowerSystemSleeping3   = 4
+        PowerSystemHibernate   = 5
+        PowerSystemShutdown    = 6
+        PowerSystemMaximum     = 7
+
+    types = ['BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BYTE', 'BYTE', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'BYTE', 'BOOLEAN', 'BYTE', 'BOOLEAN', 'BOOLEAN', 'BATTERY_REPORTING_SCALE', 'SYSTEM_POWER_STATE', 'SYSTEM_POWER_STATE', 'SYSTEM_POWER_STATE', 'SYSTEM_POWER_STATE', 'SYSTEM_POWER_STATE']
+    lookUps = {28: SYSTEM_POWER_STATE, 29: SYSTEM_POWER_STATE, 30: SYSTEM_POWER_STATE, 31: SYSTEM_POWER_STATE, 32: SYSTEM_POWER_STATE}
+    
+    PowerButtonPresent:        UBYTE
+    SleepButtonPresent:        UBYTE
+    LidPresent:                UBYTE
+    SystemS1:                  UBYTE
+    SystemS2:                  UBYTE
+    SystemS3:                  UBYTE
+    SystemS4:                  UBYTE
+    SystemS5:                  UBYTE
+    HiberFilePresent:          UBYTE
+    FullWake:                  UBYTE
+    VideoDimPresent:           UBYTE
+    ApmPresent:                UBYTE
+    UpsPresent:                UBYTE
+    ThermalControl:            UBYTE
+    ProcessorThrottle:         UBYTE
+    ProcessorMinThrottle:      UBYTE
+    ProcessorMaxThrottle:      UBYTE
+    FastSystemS4:              UBYTE
+    Hiberboot:                 UBYTE
+    WakeAlarmPresent:          UBYTE
+    AoAc:                      UBYTE
+    DiskSpinDown:              UBYTE
+    HiberFileType:             UBYTE
+    AoAcConnectivitySupported: UBYTE
+    spare3:                    UBYTE * 6
+    SystemBatteriesPresent:    UBYTE
+    BatteriesAreShortTerm:     UBYTE
+    BatteryScale:              BATTERY_REPORTING_SCALE * 3
+    AcOnLineWake:              DWORD
+    SoftLidWake:               DWORD
+    RtcWake:                   DWORD
+    MinDeviceWakeState:        DWORD
+    DefaultLowLatencyWake:     DWORD
+
+    def write(self, uc: Uc, address: int) -> None:
+            uc.mem_write(address, bytes(self))
+
+    @classmethod
+    def read(cls, uc: Uc, addr: int):
+        return cls.from_buffer_copy(uc.mem_read(addr, sizeof(cls)))
+
+
+# ============================================================
+# M128A
+# ============================================================
+class M128A(C.Structure):
+    _fields_ = [
+        ("Low",  C.c_uint64),   # 0x00
+        ("High", C.c_int64),    # 0x08
+    ]                           # 0x10 total
+
+    def __int__(self):
+        return int.from_bytes(bytes(self), 'little', signed=False)
+
+    def to_x87_FPR(self):
+        from unicorn.unicorn_py3.arch.intel import UcRegFPR
+        value = int(self)
+        mantissa = value & 0x7FFFFFFFFFFFFFFF
+        exponent = (value >> 64) & 0x7FFF
+        return UcRegFPR(exponent= exponent, mantissa=mantissa).value
+
+
+# ============================================================
+# NEON128
+# ============================================================
+class NEON128(C.Structure):
+    _fields_ = [
+        ("Low",  C.c_uint64),   # 0x00
+        ("High", C.c_uint64),   # 0x08
+    ]                           # 0x10 total
+
+    def __int__(self):
+        return int.from_bytes(bytes(self), 'little', signed=False)
+
+# ============================================================
+# X87_FLOATING_REGISTER # not a windows type but used by CPU
+# ============================================================
+
+class X87_FLOATING_REGISTER(C.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("Data", C.c_ubyte * 10)
+    ]
+
+    def __int__(self):
+        return int.from_bytes(bytes(self), 'little', signed=False)
+
+    def register_type(self):
+        from unicorn.unicorn_py3.arch.intel import UcRegFPR
+        value = int(self)
+        mantissa = value & 0x7FFFFFFFFFFFFFFF
+        exponent = (value >> 64) & 0xFFFF
+        return UcRegFPR(exponent= exponent, mantissa=mantissa).value
+
+# ============================================================
+# FLOATING_SAVE_AREA
+# ============================================================
+class FLOATING_SAVE_AREA(C.Structure):
+    types = ['DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','BYTE[80]','DWORD']
+    lookUps = {}
+    _fields_ = [
+        ("ControlWord",   C.c_uint32),      # 0x00
+        ("StatusWord",    C.c_uint32),      # 0x04
+        ("TagWord",       C.c_uint32),      # 0x08
+        ("ErrorOffset",   C.c_uint32),      # 0x0C
+        ("ErrorSelector", C.c_uint32),      # 0x10
+        ("DataOffset",    C.c_uint32),      # 0x14
+        ("DataSelector",  C.c_uint32),      # 0x18
+        ("RegisterArea",  C.c_uint8 * 80),  # 0x1C
+        ("Cr0NpxState",   C.c_uint32),      # 0x6C
+    ]                                       # 0x70 total
+
+
+# ============================================================
+# XMM_SAVE_AREA32
+# ============================================================
+class XMM_SAVE_AREA32(C.Structure):
+    types = ['WORD','WORD','BYTE','BYTE','WORD','DWORD','WORD','WORD','DWORD','WORD','WORD','DWORD','DWORD','M128A[8]','M128A[16]','BYTE[96]']
+    lookUps = {}
+    _fields_ = [
+        ("ControlWord",    C.c_uint16),        # 0x00
+        ("StatusWord",     C.c_uint16),        # 0x02
+        ("TagWord",        C.c_uint8),         # 0x04
+        ("Reserved1",      C.c_uint8),         # 0x05
+        ("ErrorOpcode",    C.c_uint16),        # 0x06
+        ("ErrorOffset",    C.c_uint32),        # 0x08
+        ("ErrorSelector",  C.c_uint16),        # 0x0C
+        ("Reserved2",      C.c_uint16),        # 0x0E
+        ("DataOffset",     C.c_uint32),        # 0x10
+        ("DataSelector",   C.c_uint16),        # 0x14
+        ("Reserved3",      C.c_uint16),        # 0x16
+        ("MxCsr",          C.c_uint32),        # 0x18
+        ("MxCsr_Mask",     C.c_uint32),        # 0x1C
+        ("FloatRegisters", M128A * 8),         # 0x20
+        ("XmmRegisters",   M128A * 16),        # 0xA0
+        ("Reserved4",      C.c_uint8 * 96),    # 0x1A0
+    ]                                          # 0x200 total
+
+
+# ============================================================
+# CONTEXT64 float/vector union
+# ============================================================
+class CONTEXT64_FLT_UNION(C.Union):
+    types  = ['XMM_SAVE_AREA32', 'NEON128[16]', 'DWORD64[32]', 'DWORD[128]']
+    lookUps = {}
+    _fields_ = [
+        ("FltSave", XMM_SAVE_AREA32),
+        ("Q",       NEON128 * 16),
+        ("D",       C.c_uint64 * 32),
+        ("S",       C.c_uint32 * 128),
+    ]
+
+
+# ============================================================
+# EXCEPTION_RECORD
+# ============================================================
+class EXCEPTION_RECORD:
+    class EXCEPTION_RECORD32(C.Structure):
+        _fields_ = [
+            ("ExceptionCode",        C.c_uint32),       # 0x00
+            ("ExceptionFlags",       C.c_uint32),       # 0x04
+            ("ExceptionRecord",      C.c_uint32),       # 0x08
+            ("ExceptionAddress",     C.c_uint32),       # 0x0C
+            ("NumberParameters",     C.c_uint32),       # 0x10
+            ("ExceptionInformation", C.c_uint32 * 15),  # 0x14
+        ]                                               # 0x50 total
+
+    class EXCEPTION_RECORD64(C.Structure):
+        _fields_ = [
+            ("ExceptionCode",        C.c_uint32),       # 0x00
+            ("ExceptionFlags",       C.c_uint32),       # 0x04
+            ("ExceptionRecord",      C.c_uint64),       # 0x08
+            ("ExceptionAddress",     C.c_uint64),       # 0x10
+            ("NumberParameters",     C.c_uint32),       # 0x18
+            ("unusedAlignment",      C.c_uint32),       # 0x1C
+            ("ExceptionInformation", C.c_uint64 * 15),  # 0x20
+        ]                                               # 0x98 total
+
+
+# ============================================================
+# EXCEPTION_REGISTRATION
+# ============================================================
+class EXCEPTION_REGISTRATION:
+    class EXCEPTION_REGISTRATION32(C.Structure):
+        _fields_ = [
+            ("Next",    C.c_uint32),    # 0x00
+            ("Handler", C.c_uint32),    # 0x04
+        ]                               # 0x08 total
+
+    class EXCEPTION_REGISTRATION64(C.Structure):
+        _fields_ = [
+            ("Next",    C.c_uint64),    # 0x00
+            ("Handler", C.c_uint64),    # 0x08
+        ]                               # 0x10 total
+
+
+# ============================================================
+# EXCEPTION_POINTERS
+# ============================================================
+class EXCEPTION_POINTERS:
+    class EXCEPTION_POINTERS32(C.Structure):
+        _fields_ = [
+            ("ExceptionRecord", C.c_uint32),    # 0x00
+            ("ContextRecord",   C.c_uint32),    # 0x04
+        ]                                       # 0x08 total
+
+    class EXCEPTION_POINTERS64(C.Structure):
+        _fields_ = [
+            ("ExceptionRecord", C.c_uint64),    # 0x00
+            ("ContextRecord",   C.c_uint64),    # 0x08
+        ]                                       # 0x10 total
+
+
+# ============================================================
+# CONTEXT
+# ============================================================
+class CONTEXT:
+    class CONTEXT32(C.Structure):
+        types = ['DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','FLOATING_SAVE_AREA','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','BYTE']
+        lookUps = {0: ReverseLookUps.ThreadContextFlags}
+        _fields_ = [
+            ("ContextFlags",      C.c_uint32),          # 0x00
+            ("Dr0",               C.c_uint32),          # 0x04
+            ("Dr1",               C.c_uint32),          # 0x08
+            ("Dr2",               C.c_uint32),          # 0x0C
+            ("Dr3",               C.c_uint32),          # 0x10
+            ("Dr6",               C.c_uint32),          # 0x14
+            ("Dr7",               C.c_uint32),          # 0x18
+            ("FloatSave",         FLOATING_SAVE_AREA),  # 0x1C
+            ("SegGs",             C.c_uint32),          # 0x8C
+            ("SegFs",             C.c_uint32),          # 0x90
+            ("SegEs",             C.c_uint32),          # 0x94
+            ("SegDs",             C.c_uint32),          # 0x98
+            ("Edi",               C.c_uint32),          # 0x9C
+            ("Esi",               C.c_uint32),          # 0xA0
+            ("Ebx",               C.c_uint32),          # 0xA4
+            ("Edx",               C.c_uint32),          # 0xA8
+            ("Ecx",               C.c_uint32),          # 0xAC
+            ("Eax",               C.c_uint32),          # 0xB0
+            ("Ebp",               C.c_uint32),          # 0xB4
+            ("Eip",               C.c_uint32),          # 0xB8
+            ("SegCs",             C.c_uint32),          # 0xBC
+            ("EFlags",            C.c_uint32),          # 0xC0
+            ("Esp",               C.c_uint32),          # 0xC4
+            ("SegSs",             C.c_uint32),          # 0xC8
+            ("ExtendedRegisters", C.c_uint8 * 512),     # 0xCC
+        ]                                               # 0x2CC total
+
+    class CONTEXT64(C.Structure):
+        types = ['DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD', 'DWORD', 'WORD', 'WORD', 'WORD', 'WORD', 'WORD', 'WORD', 'DWORD', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'XMM_SAVE_AREA32', 'M128A[26]', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64', 'DWORD64']
+        lookUps = {6: ReverseLookUps.ThreadContextFlags}
+        _fields_ = [
+            ("P1Home",               C.c_uint64),           # 0x00
+            ("P2Home",               C.c_uint64),           # 0x08
+            ("P3Home",               C.c_uint64),           # 0x10
+            ("P4Home",               C.c_uint64),           # 0x18
+            ("P5Home",               C.c_uint64),           # 0x20
+            ("P6Home",               C.c_uint64),           # 0x28
+            ("ContextFlags",         C.c_uint32),           # 0x30
+            ("MxCsr",                C.c_uint32),           # 0x34
+            ("SegCs",                C.c_uint16),           # 0x38
+            ("SegDs",                C.c_uint16),           # 0x3A
+            ("SegEs",                C.c_uint16),           # 0x3C
+            ("SegFs",                C.c_uint16),           # 0x3E
+            ("SegGs",                C.c_uint16),           # 0x40
+            ("SegSs",                C.c_uint16),           # 0x42
+            ("EFlags",               C.c_uint32),           # 0x44
+            ("Dr0",                  C.c_uint64),           # 0x48
+            ("Dr1",                  C.c_uint64),           # 0x50
+            ("Dr2",                  C.c_uint64),           # 0x58
+            ("Dr3",                  C.c_uint64),           # 0x60
+            ("Dr6",                  C.c_uint64),           # 0x68
+            ("Dr7",                  C.c_uint64),           # 0x70
+            ("Rax",                  C.c_uint64),           # 0x78
+            ("Rcx",                  C.c_uint64),           # 0x80
+            ("Rdx",                  C.c_uint64),           # 0x88
+            ("Rbx",                  C.c_uint64),           # 0x90
+            ("Rsp",                  C.c_uint64),           # 0x98
+            ("Rbp",                  C.c_uint64),           # 0xA0
+            ("Rsi",                  C.c_uint64),           # 0xA8
+            ("Rdi",                  C.c_uint64),           # 0xB0
+            ("R8",                   C.c_uint64),           # 0xB8
+            ("R9",                   C.c_uint64),           # 0xC0
+            ("R10",                  C.c_uint64),           # 0xC8
+            ("R11",                  C.c_uint64),           # 0xD0
+            ("R12",                  C.c_uint64),           # 0xD8
+            ("R13",                  C.c_uint64),           # 0xE0
+            ("R14",                  C.c_uint64),           # 0xE8
+            ("R15",                  C.c_uint64),           # 0xF0
+            ("Rip",                  C.c_uint64),           # 0xF8
+            ("FltSave",              CONTEXT64_FLT_UNION),  # 0x100
+            ("VectorRegister",       M128A * 26),           # 0x300
+            ("VectorControl",        C.c_uint64),           # 0x4A0
+            ("DebugControl",         C.c_uint64),           # 0x4A8
+            ("LastBranchToRip",      C.c_uint64),           # 0x4B0
+            ("LastBranchFromRip",    C.c_uint64),           # 0x4B8
+            ("LastExceptionToRip",   C.c_uint64),           # 0x4C0
+            ("LastExceptionFromRip", C.c_uint64),           # 0x4C8
+        ]                                                    # 0x4D0 total
+
+
+# ============================================================
+# SCOPETABLE_ENTRY  (EH3 / EH4 scope table entry)
+# ============================================================
+class SCOPETABLE_ENTRY(C.Structure):
+    _fields_ = [
+        ("EnclosingLevel", C.c_int32),   # 0x00  signed; -1 = outermost
+        ("FilterFunc",     C.c_uint32),  # 0x04  0 = __finally block
+        ("HandlerFunc",    C.c_uint32),  # 0x08
+    ]                                    # 0x0C total
+
+# ============================================================
+# CONTEXT helpers
+# ============================================================
+
+def snapshotContext(uc, arch: int):
+    """Snapshot current Unicorn register state into a CONTEXT structure."""
+    if arch == 32:
+        ctx              = CONTEXT.CONTEXT32()
+        ctx.ContextFlags = 0x10007      # CONTEXT_FULL
+        ctx.Eax          = uc.reg_read(UC_X86_REG_EAX)
+        ctx.Ebx          = uc.reg_read(UC_X86_REG_EBX)
+        ctx.Ecx          = uc.reg_read(UC_X86_REG_ECX)
+        ctx.Edx          = uc.reg_read(UC_X86_REG_EDX)
+        ctx.Esi          = uc.reg_read(UC_X86_REG_ESI)
+        ctx.Edi          = uc.reg_read(UC_X86_REG_EDI)
+        ctx.Esp          = uc.reg_read(UC_X86_REG_ESP)
+        ctx.Ebp          = uc.reg_read(UC_X86_REG_EBP)
+        ctx.Eip          = uc.reg_read(UC_X86_REG_EIP)
+        ctx.EFlags       = uc.reg_read(UC_X86_REG_EFLAGS)
+        ctx.Dr0          = uc.reg_read(UC_X86_REG_DR0)
+        ctx.Dr1          = uc.reg_read(UC_X86_REG_DR1)
+        ctx.Dr2          = uc.reg_read(UC_X86_REG_DR2)
+        ctx.Dr3          = uc.reg_read(UC_X86_REG_DR3)
+        ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
+        ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
+        return ctx
+    else:
+        ctx              = CONTEXT.CONTEXT64()
+        ctx.ContextFlags = 0x10007
+        ctx.Rax          = uc.reg_read(UC_X86_REG_RAX)
+        ctx.Rbx          = uc.reg_read(UC_X86_REG_RBX)
+        ctx.Rcx          = uc.reg_read(UC_X86_REG_RCX)
+        ctx.Rdx          = uc.reg_read(UC_X86_REG_RDX)
+        ctx.Rsi          = uc.reg_read(UC_X86_REG_RSI)
+        ctx.Rdi          = uc.reg_read(UC_X86_REG_RDI)
+        ctx.Rsp          = uc.reg_read(UC_X86_REG_RSP)
+        ctx.Rbp          = uc.reg_read(UC_X86_REG_RBP)
+        ctx.R8           = uc.reg_read(UC_X86_REG_R8)
+        ctx.R9           = uc.reg_read(UC_X86_REG_R9)
+        ctx.R10          = uc.reg_read(UC_X86_REG_R10)
+        ctx.R11          = uc.reg_read(UC_X86_REG_R11)
+        ctx.R12          = uc.reg_read(UC_X86_REG_R12)
+        ctx.R13          = uc.reg_read(UC_X86_REG_R13)
+        ctx.R14          = uc.reg_read(UC_X86_REG_R14)
+        ctx.R15          = uc.reg_read(UC_X86_REG_R15)
+        ctx.Rip          = uc.reg_read(UC_X86_REG_RIP)
+        ctx.EFlags       = uc.reg_read(UC_X86_REG_EFLAGS)
+        ctx.Dr0          = uc.reg_read(UC_X86_REG_DR0)
+        ctx.Dr1          = uc.reg_read(UC_X86_REG_DR1)
+        ctx.Dr2          = uc.reg_read(UC_X86_REG_DR2)
+        ctx.Dr3          = uc.reg_read(UC_X86_REG_DR3)
+        ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
+        ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
+        ctx.MxCsr        = uc.reg_read(UC_X86_REG_MXCSR)
+        return ctx
+
+
+def restoreContext(uc, ctx, arch: int):
+    """Restore Unicorn register state from a CONTEXT structure."""
+    if arch == 32:
+        uc.reg_write(UC_X86_REG_EAX,    ctx.Eax)
+        uc.reg_write(UC_X86_REG_EBX,    ctx.Ebx)
+        uc.reg_write(UC_X86_REG_ECX,    ctx.Ecx)
+        uc.reg_write(UC_X86_REG_EDX,    ctx.Edx)
+        uc.reg_write(UC_X86_REG_ESI,    ctx.Esi)
+        uc.reg_write(UC_X86_REG_EDI,    ctx.Edi)
+        uc.reg_write(UC_X86_REG_ESP,    ctx.Esp)
+        uc.reg_write(UC_X86_REG_EBP,    ctx.Ebp)
+        uc.reg_write(UC_X86_REG_EIP,    ctx.Eip)
+        uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
+        print("restored eip: ctx.Eip")
+    else:
+        uc.reg_write(UC_X86_REG_RAX,    ctx.Rax)
+        uc.reg_write(UC_X86_REG_RBX,    ctx.Rbx)
+        uc.reg_write(UC_X86_REG_RCX,    ctx.Rcx)
+        uc.reg_write(UC_X86_REG_RDX,    ctx.Rdx)
+        uc.reg_write(UC_X86_REG_RSI,    ctx.Rsi)
+        uc.reg_write(UC_X86_REG_RDI,    ctx.Rdi)
+        uc.reg_write(UC_X86_REG_RSP,    ctx.Rsp)
+        uc.reg_write(UC_X86_REG_RBP,    ctx.Rbp)
+        uc.reg_write(UC_X86_REG_R8,     ctx.R8)
+        uc.reg_write(UC_X86_REG_R9,     ctx.R9)
+        uc.reg_write(UC_X86_REG_R10,    ctx.R10)
+        uc.reg_write(UC_X86_REG_R11,    ctx.R11)
+        uc.reg_write(UC_X86_REG_R12,    ctx.R12)
+        uc.reg_write(UC_X86_REG_R13,    ctx.R13)
+        uc.reg_write(UC_X86_REG_R14,    ctx.R14)
+        uc.reg_write(UC_X86_REG_R15,    ctx.R15)
+        uc.reg_write(UC_X86_REG_RIP,    ctx.Rip)
+        uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
+
+
+def writeContext(uc, address: int, arch: int, ctx=None) -> int:
+    """
+    Write a CONTEXT to emulated memory.
+    If ctx is None, snapshots current Unicorn register state first.
+    Returns the address written.
+    """
+    if ctx is None:
+        ctx = snapshotContext(uc, arch)
+    uc.mem_write(address, bytes(ctx))
+    return address
+
+
+def readContext(uc, address: int, arch: int):
+    """Read CONTEXT from emulated memory."""
+    if arch == 32:
+        buf = bytes(uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT32)))
+        return CONTEXT.CONTEXT32.from_buffer_copy(buf)
+    else:
+        buf = bytes(uc.mem_read(address, C.sizeof(CONTEXT.CONTEXT64)))
+        return CONTEXT.CONTEXT64.from_buffer_copy(buf)
+
+
+def copyContext(src, arch: int):
+    """
+    Return a deep copy of a CONTEXT struct.
+    Useful when you need to modify fields without mutating the original.
+    """
+    if arch == 32:
+        return CONTEXT.CONTEXT32.from_buffer_copy(bytes(src))
+    else:
+        return CONTEXT.CONTEXT64.from_buffer_copy(bytes(src))
+
+
+# ============================================================
+# SEH chain helpers
+# ============================================================
+
+def getSEHChainHead(uc, arch: int) -> int:
+    """Read fs:[0] to get the head of the SEH chain."""
+    from beast.beast.modules import getTIBAddr
+    tib      = getTIBAddr(arch)
+    ptr_size = 4 if arch == 32 else 8
+    raw      = bytes(uc.mem_read(tib, ptr_size))
+    return int.from_bytes(raw, 'little')
+
+
+def setSEHChainHead(uc, arch: int, address: int):
+    """Write fs:[0] to update the head of the SEH chain."""
+    from beast.beast.modules import getTIBAddr
+    tib      = getTIBAddr(arch)
+    ptr_size = 4 if arch == 32 else 8
+    uc.mem_write(tib, address.to_bytes(ptr_size, 'little'))
+
+
+def dumpSEHChain(uc, arch: int):
+    """Walk and print the full SEH chain."""
+    end_sentinel = 0xFFFFFFFF if arch == 32 else 0xFFFFFFFFFFFFFFFF
+    head    = getSEHChainHead(uc, arch)
+    current = head
+    depth   = 0
+    print(f"SEH Chain (fs:[0] = 0x{head:x}):")
+    while current not in (end_sentinel, 0) and depth < 32:
+        try:
+            reg = readExceptionRegistration(uc, current, arch)
+            print(f"  [{depth}] addr=0x{current:x}  handler=0x{reg.Handler:x}  next=0x{reg.Next:x}")
+            current = reg.Next
+            depth  += 1
+        except Exception as e:
+            print(f"  [{depth}] failed to read at 0x{current:x}: {e}")
+            break
+    if depth == 32:
+        print("  [!] chain depth limit reached - possible corruption")
+
+
+# ============================================================
+# EXCEPTION_RECORD helpers
+# ============================================================
+
+def writeExceptionRecord(uc, address: int, arch: int,
+                          exception_code: int,
+                          exception_flags: int,
+                          exception_address: int,
+                          exception_record_ptr: int = 0,
+                          number_parameters: int = 0,
+                          exception_information: list = None) -> int:
+    """Write EXCEPTION_RECORD to emulated memory. Returns bytes written."""
+    if arch == 32:
+        rec                      = EXCEPTION_RECORD.EXCEPTION_RECORD32()
+        rec.ExceptionCode        = exception_code
+        rec.ExceptionFlags       = exception_flags
+        rec.ExceptionRecord      = exception_record_ptr
+        rec.ExceptionAddress     = exception_address
+        rec.NumberParameters     = number_parameters
+        if exception_information:
+            for i, val in enumerate(exception_information[:15]):
+                rec.ExceptionInformation[i] = val
+        uc.mem_write(address, bytes(rec))
+        return C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32)
+    else:
+        rec                      = EXCEPTION_RECORD.EXCEPTION_RECORD64()
+        rec.ExceptionCode        = exception_code
+        rec.ExceptionFlags       = exception_flags
+        rec.ExceptionRecord      = exception_record_ptr
+        rec.ExceptionAddress     = exception_address
+        rec.NumberParameters     = number_parameters
+        if exception_information:
+            for i, val in enumerate(exception_information[:15]):
+                rec.ExceptionInformation[i] = val
+        uc.mem_write(address, bytes(rec))
+        return C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64)
+
+
+def readExceptionRecord(uc, address: int, arch: int):
+    """Read EXCEPTION_RECORD from emulated memory."""
+    if arch == 32:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32)))
+        return EXCEPTION_RECORD.EXCEPTION_RECORD32.from_buffer_copy(buf)
+    else:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64)))
+        return EXCEPTION_RECORD.EXCEPTION_RECORD64.from_buffer_copy(buf)
+
+
+def updateExceptionRecord(uc, address: int, arch: int, **fields) -> None:
+    """
+    Read an EXCEPTION_RECORD from memory, update named fields, write it back.
+    Example: updateExceptionRecord(uc, addr, 32, ExceptionFlags=1)
+    """
+    rec = readExceptionRecord(uc, address, arch)
+    for name, val in fields.items():
+        setattr(rec, name, val)
+    uc.mem_write(address, bytes(rec))
+
+
+# ============================================================
+# EXCEPTION_REGISTRATION helpers
+# ============================================================
+
+def writeExceptionRegistration(uc, address: int, arch: int,
+                                next_ptr: int,
+                                handler_ptr: int) -> int:
+    """
+    Write EXCEPTION_REGISTRATION node to emulated memory.
+    Returns bytes written.
+    """
+    if arch == 32:
+        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32()
+        reg.Next    = next_ptr
+        reg.Handler = handler_ptr
+        uc.mem_write(address, bytes(reg))
+        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)
+    else:
+        reg         = EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64()
+        reg.Next    = next_ptr
+        reg.Handler = handler_ptr
+        uc.mem_write(address, bytes(reg))
+        return C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)
+
+
+def readExceptionRegistration(uc, address: int, arch: int):
+    """Read EXCEPTION_REGISTRATION node from emulated memory."""
+    if arch == 32:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)))
+        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32.from_buffer_copy(buf)
+    else:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)))
+        return EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64.from_buffer_copy(buf)
+
+
+def updateExceptionRegistration(uc, address: int, arch: int, **fields) -> None:
+    """Read an EXCEPTION_REGISTRATION, update named fields, write it back."""
+    reg = readExceptionRegistration(uc, address, arch)
+    for name, val in fields.items():
+        setattr(reg, name, val)
+    uc.mem_write(address, bytes(reg))
+
+
+# ============================================================
+# EXCEPTION_POINTERS helpers
+# ============================================================
+
+def writeExceptionPointers(uc, address: int, arch: int,
+                            exception_record_ptr: int,
+                            context_ptr: int) -> int:
+    """Write EXCEPTION_POINTERS to emulated memory. Returns bytes written."""
+    if arch == 32:
+        ptrs                 = EXCEPTION_POINTERS.EXCEPTION_POINTERS32()
+        ptrs.ExceptionRecord = exception_record_ptr
+        ptrs.ContextRecord   = context_ptr
+        uc.mem_write(address, bytes(ptrs))
+        return C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32)
+    else:
+        ptrs                 = EXCEPTION_POINTERS.EXCEPTION_POINTERS64()
+        ptrs.ExceptionRecord = exception_record_ptr
+        ptrs.ContextRecord   = context_ptr
+        uc.mem_write(address, bytes(ptrs))
+        return C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64)
+
+
+def readExceptionPointers(uc, address: int, arch: int):
+    """Read EXCEPTION_POINTERS from emulated memory."""
+    if arch == 32:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32)))
+        return EXCEPTION_POINTERS.EXCEPTION_POINTERS32.from_buffer_copy(buf)
+    else:
+        buf = bytes(uc.mem_read(address, C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64)))
+        return EXCEPTION_POINTERS.EXCEPTION_POINTERS64.from_buffer_copy(buf)
+
+
+def updateExceptionPointers(uc, address: int, arch: int, **fields) -> None:
+    """Read EXCEPTION_POINTERS, update named fields, write it back."""
+    ptrs = readExceptionPointers(uc, address, arch)
+    for name, val in fields.items():
+        setattr(ptrs, name, val)
+    uc.mem_write(address, bytes(ptrs))
+
+
+# ============================================================
+# SCOPETABLE_ENTRY helpers
+# ============================================================
+
+def readScopeEntry(uc, scope_ptr: int, index: int) -> SCOPETABLE_ENTRY:
+    """Read SCOPETABLE_ENTRY[index] from emulated memory."""
+    entry_addr = scope_ptr + index * C.sizeof(SCOPETABLE_ENTRY)
+    buf        = bytes(uc.mem_read(entry_addr, C.sizeof(SCOPETABLE_ENTRY)))
+    return SCOPETABLE_ENTRY.from_buffer_copy(buf)
+
+
+def writeScopeEntry(uc, scope_ptr: int, index: int,
+                    enclosing_level: int,
+                    filter_func: int,
+                    handler_func: int) -> None:
+    """Write a single SCOPETABLE_ENTRY[index] to emulated memory."""
+    entry              = SCOPETABLE_ENTRY()
+    entry.EnclosingLevel = enclosing_level
+    entry.FilterFunc     = filter_func
+    entry.HandlerFunc    = handler_func
+    entry_addr = scope_ptr + index * C.sizeof(SCOPETABLE_ENTRY)
+    uc.mem_write(entry_addr, bytes(entry))
+
+
+def writeScopeTable(uc, scope_ptr: int,
+                    entries: list) -> int:
+    """
+    Write a full scope table to emulated memory.
+    entries is a list of (enclosing_level, filter_func, handler_func) tuples.
+    Returns total bytes written.
+    """
+    total = 0
+    for i, (enc, filt, hand) in enumerate(entries):
+        writeScopeEntry(uc, scope_ptr, i, enc, filt, hand)
+        total += C.sizeof(SCOPETABLE_ENTRY)
+    return total
+
+
+def readScopeTable(uc, scope_ptr: int, count: int) -> list:
+    """
+    Read `count` SCOPETABLE_ENTRYs from emulated memory.
+    Returns list of SCOPETABLE_ENTRY objects.
+    """
+    return [readScopeEntry(uc, scope_ptr, i) for i in range(count)]
+
+# ============================================================
+# RUNTIME_FUNCTION (x64 .pdata entry)
+# ============================================================
+class RUNTIME_FUNCTION(C.Structure):
+    _fields_ = [
+        ("BeginAddress", C.c_uint32),   # 0x00
+        ("EndAddress",   C.c_uint32),   # 0x04
+        ("UnwindData",   C.c_uint32),   # 0x08
+    ]                                   # 0x0C total
+
+SIZEOF_RUNTIME_FUNCTION = C.sizeof(RUNTIME_FUNCTION)
+
+
+# ============================================================
+# DISPATCHER_CONTEXT (x64 only)
+# ============================================================
+class DISPATCHER_CONTEXT(C.Structure):
+    _fields_ = [
+        ("ControlPc",        C.c_uint64),   # 0x00
+        ("ImageBase",        C.c_uint64),   # 0x08
+        ("FunctionEntry",    C.c_uint64),   # 0x10  ptr to RUNTIME_FUNCTION in emulated mem
+        ("EstablisherFrame", C.c_uint64),   # 0x18
+        ("TargetIp",         C.c_uint64),   # 0x20
+        ("ContextRecord",    C.c_uint64),   # 0x28  ptr to CONTEXT64 in emulated mem
+        ("LanguageHandler",  C.c_uint64),   # 0x30
+        ("HandlerData",      C.c_uint64),   # 0x38  ptr to language-specific data
+        ("HistoryTable",     C.c_uint64),   # 0x40
+        ("ScopeIndex",       C.c_uint32),   # 0x48
+        ("Fill0",            C.c_uint32),   # 0x4C
+    ]                                       # 0x50 total
+
+SIZEOF_DISPATCHER_CONTEXT = C.sizeof(DISPATCHER_CONTEXT)
+
+
+# ============================================================
+# DISPATCHER_CONTEXT helpers
+# ============================================================
+
+def writeDispatcherContext(uc, address: int, dc: DISPATCHER_CONTEXT) -> int:
+    uc.mem_write(address, bytes(dc))
+    return address
+
+def readDispatcherContext(uc, address: int) -> DISPATCHER_CONTEXT:
+    buf = bytes(uc.mem_read(address, SIZEOF_DISPATCHER_CONTEXT))
+    return DISPATCHER_CONTEXT.from_buffer_copy(buf)
+
+# ============================================================
+# UNWIND_HISTORY_TABLE_ENTRY
+# ============================================================
+class UNWIND_HISTORY_TABLE_ENTRY(C.Structure):
+    _fields_ = [
+        ("ImageBase",     C.c_uint64),   # 0x00
+        ("FunctionEntry", C.c_uint64),   # 0x08
+    ]                                    # 0x10 total
+
+# ============================================================
+# UNWIND_HISTORY_TABLE
+# ============================================================
+UNWIND_HISTORY_TABLE_SIZE = 12
+
+class UNWIND_HISTORY_TABLE(C.Structure):
+    _fields_ = [
+        ("Count",       C.c_uint32),                                    # 0x00
+        ("LocalHint",   C.c_uint8),                                     # 0x04
+        ("GlobalHint",  C.c_uint8),                                     # 0x05
+        ("Search",      C.c_uint8),                                     # 0x06
+        ("Once",        C.c_uint8),                                     # 0x07
+        ("LowAddress",  C.c_uint64),                                    # 0x08
+        ("HighAddress", C.c_uint64),                                    # 0x10
+        ("Entry",       UNWIND_HISTORY_TABLE_ENTRY * UNWIND_HISTORY_TABLE_SIZE),  # 0x18
+    ]                                                                   # 0xF8 total
+
+SIZEOF_UNWIND_HISTORY_TABLE = C.sizeof(UNWIND_HISTORY_TABLE)
+# ============================================================
+# RUNTIME_FUNCTION helpers
+# ============================================================
+
+def writeRuntimeFunction(uc, address: int, rf: RUNTIME_FUNCTION) -> int:
+    uc.mem_write(address, bytes(rf))
+    return address
+
+def readRuntimeFunction(uc, address: int) -> RUNTIME_FUNCTION:
+    buf = bytes(uc.mem_read(address, SIZEOF_RUNTIME_FUNCTION))
+    return RUNTIME_FUNCTION.from_buffer_copy(buf)
+
+
+
+class UnwindCode:
+    __slots__ = ("CodeOffset", "UnwindOp", "OpInfo")
+    def __init__(self, byte0, byte1):
+        self.CodeOffset = byte0
+        self.UnwindOp   = byte1 & 0xF
+        self.OpInfo     = (byte1 >> 4) & 0xF
+
+class UnwindInfo:
+    __slots__ = ("Version", "Flags", "SizeOfProlog", "CountOfCodes",
+                 "FrameRegister", "FrameOffset", "UnwindCode")
+    def __init__(self, version, flags, size_of_prolog, count_of_codes,
+                 frame_register, frame_offset, codes):
+        self.Version       = version
+        self.Flags         = flags
+        self.SizeOfProlog  = size_of_prolog
+        self.CountOfCodes  = count_of_codes
+        self.FrameRegister = frame_register
+        self.FrameOffset   = frame_offset
+        self.UnwindCode    = codes
+# ============================================================
+# Struct size constants (convenience)
+# ============================================================
+
+SIZEOF_EXCEPTION_RECORD32      = C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD32)
+SIZEOF_EXCEPTION_RECORD64      = C.sizeof(EXCEPTION_RECORD.EXCEPTION_RECORD64)
+SIZEOF_EXCEPTION_REGISTRATION32 = C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION32)
+SIZEOF_EXCEPTION_REGISTRATION64 = C.sizeof(EXCEPTION_REGISTRATION.EXCEPTION_REGISTRATION64)
+SIZEOF_EXCEPTION_POINTERS32    = C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS32)
+SIZEOF_EXCEPTION_POINTERS64    = C.sizeof(EXCEPTION_POINTERS.EXCEPTION_POINTERS64)
+SIZEOF_CONTEXT32               = C.sizeof(CONTEXT.CONTEXT32)
+SIZEOF_CONTEXT64               = C.sizeof(CONTEXT.CONTEXT64)
+SIZEOF_SCOPETABLE_ENTRY        = C.sizeof(SCOPETABLE_ENTRY)
+
+
+###########################################################################################
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#############################TIME STRUCTURES################################################
+
+class SYSTEMTIME(C.Structure):
+    _fields_ = [
+        ("wYear",         C.c_uint16),  # 0x00
+        ("wMonth",        C.c_uint16),  # 0x02  1=January, 12=December
+        ("wDayOfWeek",    C.c_uint16),  # 0x04  0=Sunday, 6=Saturday
+        ("wDay",          C.c_uint16),  # 0x06
+        ("wHour",         C.c_uint16),  # 0x08
+        ("wMinute",       C.c_uint16),  # 0x0A
+        ("wSecond",       C.c_uint16),  # 0x0C
+        ("wMilliseconds", C.c_uint16),  # 0x0E
+    ]                                   # 0x10 total
+
+
+def systemTimeFromNs(timeNs: int) -> SYSTEMTIME:
+    """
+    Convert a nanosecond timestamp (Windows epoch, Jan 1 1601)
+    to a SYSTEMTIME structure.
+    Uses em.currentDateTime() convention of subtracting WINDOWS_EPOCH_OFFSET_NS
+    to get a Unix timestamp for localtime conversion.
+    """
+    import time as _time
+
+    unix_ns  = timeNs - WINDOWS_EPOCH_OFFSET_NS
+    unix_sec = unix_ns / 1_000_000_000
+    ms       = (unix_ns % 1_000_000_000) // 1_000_000
+
+    t = _time.localtime(unix_sec)
+
+    st = SYSTEMTIME()
+    st.wYear         = t.tm_year
+    st.wMonth        = t.tm_mon
+    st.wDayOfWeek    = (t.tm_wday + 1) % 7  # Python: 0=Mon, Windows: 0=Sun
+    st.wDay          = t.tm_mday
+    st.wHour         = t.tm_hour
+    st.wMinute       = t.tm_min
+    st.wSecond       = t.tm_sec
+    st.wMilliseconds = ms
+
+    return st
+
+
+def writeSystemTime(uc: Uc, buffer: int, timeNs: int):
+    """
+    Write a SYSTEMTIME structure into emulated memory.
+    timeNs is nanoseconds since Windows epoch (Jan 1 1601).
+    """
+    from ctypes import sizeof
+
+    st = systemTimeFromNs(timeNs)
+    uc.mem_write(buffer, bytes(st))
+
+    print(f"DEBUG: writeSystemTime at 0x{buffer:x}: "
+          f"{st.wYear}-{st.wMonth:02d}-{st.wDay:02d} "
+          f"{st.wHour:02d}:{st.wMinute:02d}:{st.wSecond:02d}.{st.wMilliseconds:03d} "
+          f"DoW={st.wDayOfWeek}")
+
+    return sizeof(SYSTEMTIME)
+
+
+############################################################################################
+
 
 
 
@@ -110,7 +1365,7 @@ def makeObjectTypeInformation(typeName: str, totalObjects: int, arch: int):
         typeInfo = OBJECT_TYPE_INFORMATION64()
     else:
         typeInfo = OBJECT_TYPE_INFORMATION32()
-    
+
     # Set counts
     typeInfo.TotalNumberOfObjects = totalObjects
     typeInfo.TotalNumberOfHandles = 0
@@ -129,7 +1384,7 @@ def makeObjectTypeInformation(typeName: str, totalObjects: int, arch: int):
     typeInfo.PoolType = 0  # NonPagedPool
     typeInfo.DefaultPagedPoolCharge = 0
     typeInfo.DefaultNonPagedPoolCharge = 0
-    
+
     # TypeName will be filled in separately when writing to memory
     return typeInfo
 
@@ -140,69 +1395,69 @@ def writeObjectTypesInformation(uc: Uc, buffer: int, debugged: bool, arch: int):
     Returns the total size written.
     """
     from ctypes import sizeof
-    
+
     is64 = (arch == 64)
-    
+
     # Define the types we'll create
     typeInfos = [
         ("File", 100),
         ("Process", 50),
         ("DebugObject", 1 if debugged else 0),
     ]
-    
+
     # Write header: NumberOfTypes
     numTypes = len(typeInfos)
     uc.mem_write(buffer, numTypes.to_bytes(4, 'little'))
     uc.mem_write(buffer + 4, (0).to_bytes(4, 'little'))  # Reserved[1]
     uc.mem_write(buffer + 8, (0).to_bytes(4, 'little')) #Reserved[2]
-    
+
     print(f"DEBUG: Writing {numTypes} object types at 0x{buffer:x}")
-    
+
     # Calculate layout
     header_size = 12
     if is64:
         type_struct_size = sizeof(OBJECT_TYPE_INFORMATION64)
     else:
         type_struct_size = sizeof(OBJECT_TYPE_INFORMATION32)
-    
+
     # Structures start immediately after header
     structs_start = buffer + header_size
     structs_size = type_struct_size * numTypes
-    
+
     # Strings start after all structures, aligned
     strings_start = structs_start + structs_size
     strings_start = (strings_start + 15) & ~15  # Align to 16 bytes
-    
+
     print(f"DEBUG: Structs at 0x{structs_start:x}, Strings at 0x{strings_start:x}")
-    
+
     current_struct_offset = structs_start
     current_string_offset = strings_start
-    
+
     for idx, (typeName, totalObjects) in enumerate(typeInfos):
         print(f"DEBUG: Type #{idx}: '{typeName}' with {totalObjects} objects")
-        
+
         # Create the structure
         typeInfo = makeObjectTypeInformation(typeName, totalObjects, arch)
-        
+
         # Write the string to the buffer FIRST
         nameBytes = typeName.encode('utf-16le') + b'\x00\x00'
         uc.mem_write(current_string_offset, nameBytes)
         print(f"DEBUG:   String at 0x{current_string_offset:x} (within buffer)")
-        
+
         # Set up UNICODE_STRING to point to the string IN THE BUFFER
         typeInfo.TypeName.Length = len(nameBytes) - 2
         typeInfo.TypeName.MaximumLength = len(nameBytes)
         typeInfo.TypeName.Buffer = current_string_offset  # Pointer is within buffer!
-        
+
         # Write the structure
         uc.mem_write(current_struct_offset, bytes(typeInfo))
         print(f"DEBUG:   Struct at 0x{current_struct_offset:x}, points to string at 0x{current_string_offset:x}")
-        
+
         # Move to next positions
         current_struct_offset += type_struct_size
         current_string_offset += len(nameBytes)
         current_string_offset = (current_string_offset + 7) & ~7  # Align strings to 8 bytes
-    
+
     total_size = current_string_offset - buffer
     print(f"DEBUG: Total size: {total_size} bytes")
     return total_size
@@ -246,48 +1501,79 @@ class LIST_ENTRY64(C.Structure):
         ("Blink",    C.c_uint64),
     ]
 
+class RTLP_HEAP_COMMIT_LIMIT_DATA32(C.Structure):
+    _fields_ = [
+        ("CommitLimitBytes",       SIZE_T_32BIT),
+        ("CommitLimitFailureCode", SIZE_T_32BIT),
+    ]
+
+class RTLP_HEAP_COMMIT_LIMIT_DATA64(C.Structure):
+    _fields_ = [
+        ("CommitLimitBytes",       SIZE_T_64BIT),
+        ("CommitLimitFailureCode", SIZE_T_64BIT),
+    ]
+
 class HEAP32(C.Structure):
     _fields_ = [
-        ("Entry",                           HEAP_ENTRY32),           # 0x00
-        ("SegmentSignature",                C.c_uint32),             # 0x08
-        ("SegmentFlags",                    C.c_uint32),             # 0x0C
-        ("SegmentListEntry",                LIST_ENTRY32),           # 0x10
-        ("Heap",                            C.c_uint32),             # 0x18
-        ("BaseAddress",                     C.c_uint32),             # 0x1C
-        ("NumberOfPages",                   C.c_uint32),             # 0x20
-        ("FirstEntry",                      C.c_uint32),             # 0x24
-        ("LastValidEntry",                  C.c_uint32),             # 0x28
-        ("NumberOfUnCommittedPages",        C.c_uint32),             # 0x2C
-        ("NumberOfUnCommittedRanges",       C.c_uint32),             # 0x30
-        ("SegmentAllocatorBackTraceIndex",  C.c_uint16),             # 0x34
-        ("Reserved",                        C.c_uint16),             # 0x36
-        ("UCRSegmentList",                  LIST_ENTRY32),           # 0x38
-        ("Flags",                           C.c_uint32),             # 0x40 *** HERE ***
-        ("ForceFlags",                      C.c_uint32),             # 0x44 *** HERE ***
-        ("CompatibilityFlags",              C.c_uint32),             # 0x48
-        ("EncodeFlagMask",                  C.c_uint32),             # 0x4C
-        ("Encoding",                        HEAP_ENTRY32),           # 0x50
-        ("PointerKey",                      C.c_uint32),             # 0x58
-        ("Interceptor",                     C.c_uint32),             # 0x5C
-        ("VirtualMemoryThreshold",          C.c_uint32),             # 0x60
-        ("Signature",                       C.c_uint32),             # 0x64
-        ("SegmentReserve",                  C.c_uint32),             # 0x68
-        ("SegmentCommit",                   C.c_uint32),             # 0x6C
-        ("DeCommitFreeBlockThreshold",      C.c_uint32),             # 0x70
-        ("DeCommitTotalFreeThreshold",      C.c_uint32),             # 0x74
-        ("TotalFreeSize",                   C.c_uint32),             # 0x78
-        ("MaximumAllocationSize",           C.c_uint32),             # 0x7C
-        ("ProcessHeapsListIndex",           C.c_uint16),             # 0x80
-        ("HeaderValidateLength",            C.c_uint16),             # 0x82
-        ("HeaderValidateCopy",              C.c_uint32),             # 0x84
-        ("NextAvailableTagIndex",           C.c_uint16),             # 0x88
-        ("MaximumTagIndex",                 C.c_uint16),             # 0x8A
-        ("TagEntries",                      C.c_uint32),             # 0x8C
-        ("UCRList",                         LIST_ENTRY32),           # 0x90
-        ("AlignRound",                      C.c_uint32),             # 0x98
-        ("AlignMask",                       C.c_uint32),             # 0x9C
-        ("VirtualAllocdBlocks",             LIST_ENTRY32),           # 0xA0
-        ("SegmentList",                     LIST_ENTRY32),           # 0xA8
+        ("Entry",                          HEAP_ENTRY32),                  # 0x000
+        ("SegmentSignature",               C.c_uint32),                    # 0x008
+        ("SegmentFlags",                   C.c_uint32),                    # 0x00c
+        ("SegmentListEntry",               LIST_ENTRY32),                  # 0x010
+        ("Heap",                           C.c_uint32),                    # 0x018
+        ("BaseAddress",                    C.c_uint32),                    # 0x01c
+        ("NumberOfPages",                  C.c_uint32),                    # 0x020
+        ("FirstEntry",                     C.c_uint32),                    # 0x024
+        ("LastValidEntry",                 C.c_uint32),                    # 0x028
+        ("NumberOfUnCommittedPages",       C.c_uint32),                    # 0x02c
+        ("NumberOfUnCommittedRanges",      C.c_uint32),                    # 0x030
+        ("SegmentAllocatorBackTraceIndex", C.c_uint16),                    # 0x034
+        ("Reserved",                       C.c_uint16),                    # 0x036
+        ("UCRSegmentList",                 LIST_ENTRY32),                  # 0x038
+        ("Flags",                          C.c_uint32),                    # 0x040
+        ("ForceFlags",                     C.c_uint32),                    # 0x044
+        ("CompatibilityFlags",             C.c_uint32),                    # 0x048
+        ("EncodeFlagMask",                 C.c_uint32),                    # 0x04c
+        ("Encoding",                       HEAP_ENTRY32),                  # 0x050
+        ("Interceptor",                    C.c_uint32),                    # 0x058
+        ("VirtualMemoryThreshold",         C.c_uint32),                    # 0x05c
+        ("Signature",                      C.c_uint32),                    # 0x060
+        ("SegmentReserve",                 C.c_uint32),                    # 0x064
+        ("SegmentCommit",                  C.c_uint32),                    # 0x068
+        ("DeCommitFreeBlockThreshold",     C.c_uint32),                    # 0x06c
+        ("DeCommitTotalFreeThreshold",     C.c_uint32),                    # 0x070
+        ("TotalFreeSize",                  C.c_uint32),                    # 0x074
+        ("MaximumAllocationSize",          C.c_uint32),                    # 0x078
+        ("ProcessHeapsListIndex",          C.c_uint16),                    # 0x07c
+        ("HeaderValidateLength",           C.c_uint16),                    # 0x07e
+        ("HeaderValidateCopy",             C.c_uint32),                    # 0x080
+        ("NextAvailableTagIndex",          C.c_uint16),                    # 0x084
+        ("MaximumTagIndex",                C.c_uint16),                    # 0x086
+        ("TagEntries",                     C.c_uint32),                    # 0x088
+        ("UCRList",                        LIST_ENTRY32),                  # 0x08c
+        ("AlignRound",                     C.c_uint32),                    # 0x094
+        ("AlignMask",                      C.c_uint32),                    # 0x098
+        ("VirtualAllocdBlocks",            LIST_ENTRY32),                  # 0x09c
+        ("SegmentList",                    LIST_ENTRY32),                  # 0x0a4
+        ("AllocatorBackTraceIndex",        USHORT),                        # 0x0ac
+        ("NonDedicatedListLength",         ULONG),                         # 0x0b0
+        ("BlocksIndex",                    PVOID_32BIT),                   # 0x0b4
+        ("UCRIndex",                       PVOID_32BIT),                   # 0x0b8
+        ("PseudoTagEntries",               POINTER_32BIT),                 # 0x0bc
+        ("FreeLists",                      LIST_ENTRY32),                  # 0x0c0
+        ("LockVariable",                   POINTER_32BIT),                 # 0x0c8
+        ("CommitRoutine",                  POINTER_32BIT),                 # 0x0cc
+        ("StackTraceInitVar",              POINTER_32BIT),                 # 0x0d0
+        ("CommitLimitData",                RTLP_HEAP_COMMIT_LIMIT_DATA32), # 0x0d4
+        ("UserContext",                    PVOID_32BIT),                   # 0x0dc
+        ("Spare",                          ULONG_PTR_32BIT),               # 0x0e0
+        ("FrontEndHeap",                   PVOID_32BIT),                   # 0x0e4
+        ("FrontHeapLockCount",             USHORT),                        # 0x0e8
+        ("FrontEndHeapType",               UCHAR),                         # 0x0ea
+        ("RequestedFrontEndHeapType",      UCHAR),                         # 0x0eb
+        ("FrontEndHeapUsageData",          POINTER_32BIT),                 # 0x0ec
+        ("FrontEndHeapMaximumIndex",       USHORT),                        # 0x0f0
+        ("FrontEndHeapStatusBitmap",       UCHAR * 129),                   # 0x0f2
+        ("InternalFlags",                  UCHAR),                         # 0x1f3
     ]
 
 class HEAP64(C.Structure):
@@ -332,24 +1618,52 @@ class HEAP64(C.Structure):
         ("Padding4",                        C.c_uint32),             # 0xE4
         ("TagEntries",                      C.c_uint64),             # 0xE8
         ("UCRList",                         LIST_ENTRY64),           # 0xF0
-        ("AlignRound",                      C.c_uint32),             # 0x100
-        ("AlignMask",                       C.c_uint32),             # 0x104
-        ("VirtualAllocdBlocks",             LIST_ENTRY64),           # 0x108
-        ("SegmentList",                     LIST_ENTRY64),           # 0x118
+        ("AlignRound",                      C.c_uint64),             # 0x100
+        ("AlignMask",                       C.c_uint64),             # 0x108
+        ("VirtualAllocdBlocks",             LIST_ENTRY64),           # 0x110
+        ("SegmentList",                     LIST_ENTRY64),           # 0x120
+        ("AllocatorBackTraceIndex",         USHORT),                 # 0x130
+        ("NonDedicatedListLength",          ULONG),
+        ("BlocksIndex",                     PVOID_64BIT),
+        ("UCRIndex",                        PVOID_64BIT),
+        ("PseudoTagEntries",                POINTER_64BIT),
+        ("FreeLists",                       LIST_ENTRY64),
+        ("LockVariable",                    POINTER_64BIT),
+        ("CommitRoutine",                   POINTER_64BIT),
+        ("StackTraceInitVar",               POINTER_64BIT),
+        ("CommitLimitData",                 RTLP_HEAP_COMMIT_LIMIT_DATA64),
+        ("UserContext",                     PVOID_64BIT),
+        ("Spare",                           ULONG_PTR_64BIT),
+        ("FrontEndHeap",                    PVOID_64BIT),
+        ("FrontHeapLockCount",              USHORT),
+        ("FrontEndHeapType",                UCHAR),
+        ("RequestedFrontEndHeapType",       UCHAR),
+        ("FrontEndHeapUsageData",           POINTER_64BIT),
+        ("FrontEndHeapMaximumIndex",        USHORT),
+        ("FrontEndHeapStatusBitmap",        UCHAR * 129),
+        ("InternalFlags",                   UCHAR),
+        # HEAP_COUNTERS Counters
+        # HEAP_TUNING_PARAMETERS TuningParameters
     ]
 
 # ---- instantiate seeded object (arch from em) ----
 def newHeap(arch: int):
     if arch == 64:
         heap = HEAP64()
-        heap.Flags = 0x00000002       # HEAP_GROWABLE
-        heap.ForceFlags = 0x00000000  # No debugger
-        heap.Signature = 0xEEFFEEFF   # Common heap signature
+        heap.Flags = 0x00000002        # HEAP_GROWABLE
+        heap.ForceFlags = 0x00000000   # No debugger
+        heap.Signature = 0xEEFFEEFF    # Common heap signature
+        heap.FrontEndHeap = 0xEEFFEEFF # Arbitrary non-zero value
+        heap.FrontEndHeapType = 0x2    # Low-Fragmentation Heap
+        heap.RequestedFrontEndHeapType = 0x2    # Low-Fragmentation Heap
     else:
         heap = HEAP32()
-        heap.Flags = 0x00000002       # HEAP_GROWABLE
-        heap.ForceFlags = 0x00000000  # No debugger
-        heap.Signature = 0xEEFFEEFF   # Common heap signature
+        heap.Flags = 0x00000002        # HEAP_GROWABLE
+        heap.ForceFlags = 0x00000000   # No debugger
+        heap.Signature = 0xEEFFEEFF    # Common heap signature
+        heap.FrontEndHeap = 0xEEFFEEFF # Arbitrary non-zero value
+        heap.FrontEndHeapType = 0x2    # Low-Fragmentation Heap
+        heap.RequestedFrontEndHeapType = 0x2    # Low-Fragmentation Heap
     return heap
 
 def writeHeap(uc, address: int, arch: int):
@@ -363,7 +1677,7 @@ def setHeapDebugState(uc, address: int, arch: int, debugged: bool):
     # Update flags based on debug state
     heap.Flags = 0x50000062 if debugged else 0x00000002
     heap.ForceFlags = 0x40000060 if debugged else 0x00000000
-    
+
     # Write back to memory
     uc.mem_write(address, bytes(heap))
     print(f"DEBUG: sanity check heap at 0x{address:x}: Flags=0x{heap.Flags:x}, ForceFlags=0x{heap.ForceFlags:x}, Signature=0x{heap.Signature:x}")
@@ -811,9 +2125,987 @@ class RTL_PROCESS_LOCKS(C.Structure):
 #################################  END EventPairHandles ############################################
 
 
+# ============================================================
+# MEMORYSTATUSEX
+# ============================================================
+
+class MEMORYSTATUSEX(C.Structure):
+    types = ['DWORD', 'DWORD', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG']
+    lookUps = {}
+    _fields_ = [
+        ("dwLength",                C.c_int32), # DWORD
+        ("dwMemoryLoad",            C.c_int32), # DWORD
+        ("ullTotalPhys",            C.c_int64), # DWORDLONG
+        ("ullAvailPhys",            C.c_int64), # DWORDLONG
+        ("ullTotalPageFile",        C.c_int64), # DWORDLONG
+        ("ullAvailPageFile",        C.c_int64), # DWORDLONG
+        ("ullTotalVirtual",         C.c_int64), # DWORDLONG
+        ("ullAvailVirtual",         C.c_int64), # DWORDLONG
+        ("ullAvailExtendedVirtual", C.c_int64)  # DWORDLONG
+    ]
+
+# ======================================================
+# SMBIOS Data
+# ======================================================
+
+class RawSMBIOSData(C.Structure):
+    _fields_ = [
+        ('Used20CallingMethod', UBYTE),
+        ('SMBIOSMajorVersion',  UBYTE),
+        ('SMBIOSMinorVersion',  UBYTE),
+        ('DmiRevsion',          UBYTE),
+        ('Length',              DWORD),
+        # data gets appended
+    ]
+
+# SMBIOS Standard: https://www.dmtf.org/sites/default/files/standards/documents/DSP0134_3.3.0.pdf
+
+class SMBIOS_Header(C.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("type",   UBYTE), # BYTE : 00h
+        ("length", UBYTE), # BYTE : 01h
+        ("handle", C.c_uint16) # WORD : 02h
+    ]
+
+class SMBIOS_BIOSInfo(C.Structure):
+    """Type 0"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',                SMBIOS_Header),
+        ('vendor',                UBYTE), # STRING
+        ('version',               UBYTE), # STRING
+        ('start_address_segment', WORD),
+        ('release_date',          UBYTE), # STRING
+        ('rom_size',              UBYTE),
+        ('characteristics',       QWORD),
+    ]
+
+class SMBIOS_SystemInfo(C.Structure):
+    """Type 1"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',        SMBIOS_Header),
+        ('manufacturer',  UBYTE), # STRING
+        ('product_name',  UBYTE), # STRING
+        ('version',       UBYTE), # STRING
+        ('serial_number', UBYTE), # STRING
+    ]
+
+class SMBIOS_BaseboardInfo(C.Structure):
+    """Type 2; Optional"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',           SMBIOS_Header),
+        ('manufacturer',     UBYTE), # STRING
+        ('product_name',     UBYTE), # STRING
+        ('version',          UBYTE), # STRING
+        ('serial_number',    UBYTE), # STRING
+        ('asset_tag',        UBYTE), # STRING
+        ('feature_flags',    UBYTE), # Bit Field
+        ('chassis_location', UBYTE), # STRING
+        ('chassis_handle',   WORD),
+        ('board_type',       UBYTE), # Enum
+    ]
+
+class SMBIOS_SystemEnclosure(C.Structure):
+    """Type 3"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',           SMBIOS_Header),
+        ('manufacturer',     UBYTE), # STRING
+        ('enclosure_type',   UBYTE),
+        ('version',          UBYTE), # STRING
+        ('serial_number',    UBYTE), # STRING
+        ('asset_tag',        UBYTE), # STRING
+    ]
+
+class SMBIOS_ProcessorInfo(C.Structure):
+    """Type 4"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',             SMBIOS_Header),
+        ('socket_designation', UBYTE), # STRING
+        ('processor_type',     UBYTE), # enum
+        ('processor_family',   UBYTE), # enum
+        ('manufacturer',       UBYTE), # STRING
+        ('processor_id',       QWORD),
+        ('version',            UBYTE), # STRING
+        ('voltage',            UBYTE),
+        ('external_clock',     WORD),  # MHz
+        ('max_speed',          WORD),  # MHz
+        ('current_speed',      WORD),  # MHz
+        ('status',             UBYTE), # bit field
+        ('processor_upgrade',  UBYTE), # enum
+    ]
+
+class SMBIOS_CacheInformation(C.Structure):
+    """Type 7"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',              SMBIOS_Header),
+        ('socket_designation',  UBYTE), # STRING
+        ('configuration',       WORD),
+        ('max_size',            WORD),
+        ('installed_size',      WORD),
+        ('supported_sram_type', WORD), # bit field
+        ('current_sram_type',   WORD), # Bit field
+    ]
+
+class SMBIOS_SystemSlots(C.Structure):
+    """Type 9"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',            SMBIOS_Header),
+        ('slot_designation',  UBYTE), # STRING
+        ('slot_type',         UBYTE), # enum
+        ('bus_width',         UBYTE), # enum
+        ('current_usage',     UBYTE), # enum
+        ('slot_length',       UBYTE), # enum
+        ('slot_id',           WORD),
+        ('characteristics',   UBYTE), # bit field
+    ]
+
+class SMBIOS_CoolingDevice(C.Structure):
+    """Type 27"""
+    strings = []
+
+    _pack_ = 1
+    _anonymous_ = ('header',)
+    _fields_ = [
+        ('header',                    SMBIOS_Header),
+        ('temperature_probe_handle',  WORD),
+        ('device_type_and_status',    UBYTE), # bitfield
+        ('cooling_unit_group',        UBYTE),
+        ('oem_defined',               DWORD)
+    ]
+
+
+# ============================================================
+# Service Status Structures
+# ============================================================
+
+class SERVICE_STATUS_PROCESS(C.Structure):
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    error_codes = ReverseLookUps.ErrorCodes | {0: "NO_ERROR"}
+    lookUps = {0: ReverseLookUps.Service.TYPE, 1: ReverseLookUps.Service.STATE, 2: ReverseLookUps.Service.ACCEPTED_CONTROLS, 3: error_codes, 4: error_codes, 8: ReverseLookUps.Service.SERVICE_FLAGS}
+    _fields_ = [
+        ("dwServiceType",               DWORD),
+        ("dwCurrentState",              DWORD),
+        ("dwControlsAccepted",          DWORD),
+        ("dwWin32ExitCode",             DWORD),
+        ("dwServiceSpecificExitCode",   DWORD),
+        ("dwCheckPoint",                DWORD),
+        ("dwWaitHint",                  DWORD),
+        ("dwProcessId",                 DWORD),
+        ("dwServiceFlags",              DWORD),
+    ]
+
+class ENUM_SERVICE_STATUS_PROCESSA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPSTR', 'LPSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPSTR_32BIT
+        lpDisplayName: LPSTR_32BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPSTR', 'LPSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPSTR_64BIT
+        lpDisplayName: LPSTR_64BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+class ENUM_SERVICE_STATUS_PROCESSW:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPWSTR', 'LPWSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPWSTR_32BIT
+        lpDisplayName: LPWSTR_32BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['LPWSTR', 'LPWSTR', 'SERVICE_STATUS_PROCESS']
+        lookUps = {}
+
+        lpServiceName: LPWSTR_64BIT
+        lpDisplayName: LPWSTR_64BIT
+        ServiceStatusProcess: SERVICE_STATUS_PROCESS
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+# ============================================================
+# DeviceIoCtrl Structures
+# ============================================================
+
+LARGE_INTEGER = C.c_int64 # Signed 64-bit integer
+
+class GET_LENGTH_INFORMATION(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['LARGE_INTEGER']
+    lookUps = {}
+
+    Length: LARGE_INTEGER
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+class DISK_GEOMETRY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['LARGE_INTEGER', 'MEDIA_TYPE', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {1: ReverseLookUps.MEDIA_TYPE}
+
+    Cylinders: LARGE_INTEGER
+    MediaType: DWORD # MEDIA_TYPE
+    TracksPerCylinder: DWORD
+    SectorsPerTrack: DWORD
+    BytesPerSector: DWORD
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+class DISK_GEOMETRY_EX(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['DISK_GEOMETRY', 'LARGE_INTEGER']
+    lookUps = {1: ReverseLookUps.MEDIA_TYPE}
+
+    Geometry: DISK_GEOMETRY
+    DiskSize: LARGE_INTEGER
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+class STORAGE_READ_CAPACITY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['ULONG', 'ULONG', 'ULONG', 'LARGE_INTEGER', 'LARGE_INTEGER']
+    lookUps = {1: ReverseLookUps.MEDIA_TYPE}
+
+    Version: ULONG
+    Size: ULONG
+    BlockLength: ULONG
+    NumberOfBlocks: LARGE_INTEGER
+    DiskLength: LARGE_INTEGER
+
+    def writeToMemory(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+
+
+# ============================================================
+# KUSER_SHARED_DATA Structures
+# ============================================================
+
+class KSYSTEM_TIME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    _pack_ = 4
+
+    LowPart: ULONG
+    High1Time: LONG
+    High2Time: LONG
+
+    def from_time(self, time: int):
+        lowpart = time & 0xFFFF_FFFF
+        highpart = (time & 0xFFFF_FFFF_0000_0000) >> 32
+
+        self.LowPart = lowpart
+        self.High1Time = highpart
+        self.High2Time = highpart
+
+PROCESSOR_FEATURE_MAX = 64
+
+class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    _pack_ = 0
+
+    types = []
+    lookUps = {}
+
+    @classmethod
+    def create_page_buffer(cls):
+        base_buffer = bytearray(4096)
+        shared_data = cls.from_buffer(base_buffer)
+        shared_data._buffer = base_buffer
+
+        return shared_data
+
+    def set_static_fields(self):
+        from ...modules import giveOsMajorMinorVersions
+        from ...parseconf import Configuration
+
+        self.NtMajorVersion, self.NtMinorVersion, buildNumHex = giveOsMajorMinorVersions()
+
+        self.NtBuildNumber = int(buildNumHex, base=16)
+
+        self.TickCountLowDeprecated = 0
+        self.TickCountMultiplier = 0x0FA00000
+
+        self.ActiveConsoleId = 1
+        self.FullNumberOfPhysicalPages = emuSimVals.RAM // 4096
+        self.NumberOfPhysicalPages = min(self.FullNumberOfPhysicalPages, 0xFFFF_FFFF)
+
+        self.TestRetInstruction = 0xC3
+
+        self.BootId = 457 # Arbitrarily chosen high value
+
+        self.TimeZoneId = 0 # TIME_ZONE_ID_UNKNOWN
+
+        self.NtProductType = 1 # NtProductWinNt: client OS
+        self.ProductTypeIsValid = 1
+
+        self.SharedDataFlags = 0x18e
+
+        self.UnparkedProcessorCount = self.ActiveProcessorCount = emuSimVals.logicalProcessorCount
+        self.ActiveGroupCount = 1
+
+        for i in range(0, PROCESSOR_FEATURE_MAX):
+            self.ProcessorFeatures[i] = 1
+
+        self.ConsoleSessionForegroundProcessId = emuSimVals.getCurrentProcessId()
+        self.EnclaveFeatureMask[0] = 0x100
+
+        tz = Configuration().simulatedValues_timezone
+        tz_hour, tz_min = tz[1:].split(":")
+        tz_hour, tz_min = int(tz_hour), int(tz_min)
+
+        tz_bias = int((tz_hour * 60 + tz_min) * 6e+8)
+
+        if tz[0] == "+":
+            tz_bias *= -1 # The sign is intentionally inversed because the bias is subtracted from SystemTime
+
+        self.TimeZoneBias.from_time(tz_bias)
+
+        # EnclaveFeatureMask ; low priority
+
+        #
+        # Less anti-analysis important
+        #
+
+        self.ImageNumberLow = self.ImageNumberHigh = 0x8664
+        self.NtSystemRoot = "C:\\WINDOWS\0"
+        self.MaxStackTraceDepth = 0
+        self.CryptoExponent = 0
+        self.LargePageMinimum = 0x200000
+        self.AitSamplingValue = 0
+        self.AppCompatFlag = 0
+        self.RNGSeedVersion = 0x1e
+        self.GlobalValidationRunlevel = 0
+        self.TimeZoneBiasStamp = 6
+        self.Reserved0[0] = 0
+        self.NativeProcessorArchitecture = 9
+        self.MaximumUserModeAddressDeprecated = 0x7ffeffff
+        self.SystemRangeStartDeprecated = 0x80000000
+        self.TimeSlip = 0
+        self.AlternativeArchitecture = 0
+        self.SystemExpirationDate = 0
+        self.SuiteMask = 0x110
+        self.MitigationPolicies = 0xa
+        self.CyclesPerYield = 0x6b
+        self.DismountCount = 0
+        self.ComPlusPackage = 1 # Causes system to run suitable 32-bit programs as native 64-bit processes
+        self.SafeBootMode = 0
+        self.VirtualizationFlags = 0
+        self.Reserved12[0] = self.Reserved12[1] = 0
+        self.DataFlagsPad[0] = 0
+        self.QpcFrequency = 10000000
+        self.SystemCall = 0
+        self.Reserved2 = 0
+        self.SystemCallPad[0] = 0
+        self.TickCountPad[0] = 0
+        self.Cookie = 0x6337176e
+        self.CookiePad[0] = 0
+        self.TimeUpdateLock = 0x5d4b20
+
+        self.QpcSystemTimeIncrement = 0x8000_7571_3125_e893
+        self.QpcInterruptTimeIncrement = 0x8000_0000_0000_0000
+
+        self.QpcSystemTimeIncrementShift = 1
+        self.QpcInterruptTimeIncrementShift = 1
+
+        self.TelemetryCoverageRound = 1
+
+        for i in range(0,0x10):
+            self.UserModeGlobalLogger[i] = 0x0
+
+        self.ImageFileExecutionOptions = 0
+
+        self.LangGenerationCount = 1
+        self.Reserved4 = 0
+        self.InterruptTimeBias = 0x0000_003b_80c4_8214
+        self.QpcBias = 0x0000_003b_797a_765e
+        self.QpcData = 0x83
+        self.TimeZoneBiasEffectiveStart = 0x01dc_f7df_4fee_8271
+        self.TimeZoneBiasEffectiveEnd = 0x01dd_69ce_9c73_d800
 
 
 
+    def update_dynamic_fields(self, emu: EMU):
+        self.InterruptTime.from_time(emu.currentTimeSinceBootNs() // 100)
+        self.SystemTime.from_time(emu.currentTimeNs() // 100)
+
+        tc = (emu.currentTimeTicks() << 0x18) // self.TickCountMultiplier
+        self.TickCount.from_time(tc)
+        self.LastSystemRITEventTickCount = tc # Just assume that there is always user input
+
+        self.KdDebuggerEnabled = 3 if emuSimVals.kernelDebuggerPresent else 0
+
+        # BaselineSystemTimeQpc
+        # BaselineInterruptTimeQpc
+
+
+
+    #
+    # Current low 32-bit of tick count and tick count multiplier.
+    #
+    # N.B. The tick count is updated each time the clock ticks.
+    #
+
+    TickCountLowDeprecated : ULONG
+    TickCountMultiplier : ULONG
+
+    #
+    # Current 64-bit interrupt time in 100ns units.
+    #
+
+    InterruptTime : KSYSTEM_TIME
+
+    #
+    # Current 64-bit system time in 100ns units.
+    #
+
+    SystemTime : KSYSTEM_TIME
+
+    #
+    # Current 64-bit time zone bias.
+    #
+
+    TimeZoneBias : KSYSTEM_TIME
+
+    #
+    # Support image magic number range for the host system.
+    #
+    # N.B. This is an inclusive range.
+    #
+
+    ImageNumberLow : USHORT
+    ImageNumberHigh : USHORT
+
+    #
+    # Copy of system root in unicode.
+    #
+    # N.B. This field must be accessed via the RtlGetNtSystemRoot API for
+    #      an accurate result.
+    #
+
+    NtSystemRoot : WCHAR * 260
+
+    #
+    # Maximum stack trace depth if tracing enabled.
+    #
+
+    MaxStackTraceDepth : ULONG
+
+    #
+    # Crypto exponent value.
+    #
+
+    CryptoExponent : ULONG
+
+    #
+    # Time zone ID.
+    #
+
+    TimeZoneId : ULONG
+
+    #
+    # Minimum size of a large page on the system, in bytes.
+    #
+    # N.B. Returned by GetLargePageMinimum() function.
+    #
+
+    LargePageMinimum : ULONG
+
+    #
+    # This value controls the Application Impact Telemetry (AIT) Sampling rate.
+    #
+    # This value determines how frequently the system records AIT events,
+    # which are used by the Application Experience and compatibility
+    # subsystems to evaluate application behavior, performance, and
+    # potential compatibility issues.
+    #
+    # Lower values increase sampling frequency, while higher values reduce it.
+    # The kernel updates this field as part of its internal telemetry and
+    # heuristics logic.
+    #
+
+    AitSamplingValue : ULONG
+
+    #
+    # This value controls Application Compatibility (AppCompat) switchback processing.
+    #
+
+    AppCompatFlag : ULONG
+
+    #
+    # Current Kernel Root RNG state seed version
+    #
+
+    RNGSeedVersion : ULONGLONG
+
+    #
+    # This value controls assertion failure handling.
+    #
+    # Historically (prior to Windows 10), this value was also used by
+    # Code Integrity (CI), AppLocker, and related security components to
+    # determine the minimum validation requirements for executable images,
+    # drivers, and privileged operations.
+    #
+    # In modern Windows versions, this field is used primarily by the kernel's
+    # diagnostic and validation infrastructure to decide how assertion failures
+    # should be handled (e.g., logging, debugger break-in, or bugcheck).
+
+    GlobalValidationRunlevel : ULONG
+
+    #
+    # Monotonic stamp incremented by the kernel whenever the system's
+    # time zone bias value changes.
+    #
+    # N.B. This field must be accessed via the RtlGetSystemTimeAndBias API for
+    #      an accurate result.
+    # This value is read before and after accessing the bias fields to determine
+    # whether the time zone data changed during the read. If the stamp differs,
+    # the caller must re-read the bias values to ensure consistency.
+    #
+
+    TimeZoneBiasStamp : LONG
+
+    #
+    # The shared collective build number undecorated with C or F.
+    # GetVersionEx hides the real number
+    #
+
+    NtBuildNumber : ULONG
+
+    #
+    # Product type.
+    #
+    # N.B. This field must be accessed via the RtlGetNtProductType API for
+    #      an accurate result.
+    #
+
+    NtProductType : ULONG
+    ProductTypeIsValid : UCHAR
+    Reserved0 : UCHAR * 1
+
+    #
+    # Native hardware processor architecture of the running system.
+    #
+    # N.B. User-mode components read this field to determine the true system
+    # architecture, especially in WOW64 scenarios where the process architecture
+    # differs from the native one.
+    #
+
+    NativeProcessorArchitecture : USHORT
+
+    #
+    # The NT Version.
+    #
+    # N. B. Note that each process sees a version from its PEB, but if the
+    #       process is running with an altered view of the system version,
+    #       the following two fields are used to correctly identify the
+    #       version
+    #
+
+    NtMajorVersion : ULONG
+    NtMinorVersion : ULONG
+
+    #
+    # Processor features.
+    #
+
+    ProcessorFeatures : UCHAR * PROCESSOR_FEATURE_MAX
+
+    #
+    # Reserved fields - do not use.
+    #
+
+    MaximumUserModeAddressDeprecated : ULONG # Deprecated, use SystemBasicInformation instead.
+    SystemRangeStartDeprecated : ULONG # Deprecated, use SystemRangeStartInformation instead.
+
+    #
+    # Time slippage while in debugger.
+    #
+
+    TimeSlip : ULONG
+
+    #
+    # Alternative system architecture, e.g., NEC PC98xx on x86.
+    #
+
+    AlternativeArchitecture : ULONG
+
+    #
+    # Boot sequence, incremented for each boot attempt by the OS loader.
+    #
+
+    BootId : ULONG
+
+    #
+    # If the system is an evaluation unit, the following field contains the
+    # date and time that the evaluation unit expires. A value of 0 indicates
+    # that there is no expiration. A non-zero value is the UTC absolute time
+    # that the system expires.
+    #
+
+    SystemExpirationDate : LARGE_INTEGER
+
+    #
+    # Suite support.
+    #
+    # N.B. This field must be accessed via the RtlGetSuiteMask API for
+    #      an accurate result.
+    #
+
+    SuiteMask : ULONG
+
+    #
+    # TRUE if a kernel debugger is connected/enabled.
+    #
+
+    KdDebuggerEnabled : UCHAR
+
+    #
+    # Mitigation policies.
+    #
+
+    MitigationPolicies : UCHAR
+
+    #
+    # Measured duration of a single processor yield, in cycles. This is used by
+    # lock packages to determine how many times to spin waiting for a state
+    # change before blocking.
+    #
+
+    CyclesPerYield : USHORT
+
+    #
+    # Current console session Id. Always zero on non-TS systems.
+    #
+    # N.B. This field must be accessed via the RtlGetActiveConsoleId API for an
+    #      accurate result.
+    #
+
+    ActiveConsoleId : ULONG
+
+    #
+    # Force-dismounts cause handles to become invalid. Rather than always
+    # probe handles, a serial number of dismounts is maintained that clients
+    # can use to see if they need to probe handles.
+    #
+
+    DismountCount : ULONG
+
+    #
+    # This field indicates the status of the 64-bit COM+ package on the
+    # system. It indicates whether the Intermediate Language (IL) COM+
+    # images need to use the 64-bit COM+ runtime or the 32-bit COM+ runtime.
+    #
+
+    ComPlusPackage : ULONG
+
+    #
+    # Time in tick count for system-wide last user input across all terminal
+    # sessions. For MP performance, it is not updated all the time (e.g. once
+    # a minute per session). It is used for idle detection.
+    #
+
+    LastSystemRITEventTickCount : ULONG
+
+    #
+    # Number of physical pages in the system. This can dynamically change as
+    # physical memory can be added or removed from a running system.  This
+    # cell is too small to hold the non-truncated value on very large memory
+    # machines so code that needs the full value should access
+    # FullNumberOfPhysicalPages instead.
+    #
+
+    NumberOfPhysicalPages : ULONG
+
+    #
+    # True if the system was booted in safe boot mode.
+    #
+
+    SafeBootMode : UCHAR
+
+    #
+    # Virtualization flags.
+    #
+
+    VirtualizationFlags : UCHAR
+
+    #
+    # Reserved (available for reuse).
+    #
+
+    Reserved12 : UCHAR * 2
+
+    #
+    # This is a packed bitfield that contains various flags concerning
+    # the system state. They must be manipulated using interlocked
+    # operations.
+    #
+    # N.B. DbgMultiSessionSku must be accessed via the RtlIsMultiSessionSku
+    #      API for an accurate result
+    #
+
+    SharedDataFlags : ULONG
+
+    #
+    # Reserved padding field to preserve structure alignment and compatibility.
+    #
+
+    DataFlagsPad : ULONG * 1
+
+    #
+    # Depending on the processor, the code for fast system call will differ,
+    # Stub code is provided pointers below to access the appropriate code.
+    #
+    # N.B. The following field is only used on 32-bit systems.
+    #
+
+    TestRetInstruction : ULONGLONG
+
+    #
+    # Query-performance counter (QPC) frequency, in counts per second.
+    #
+    # N.B. This value represents the fixed frequency of the system's high-resolution
+    # performance counter. It is used by user-mode time routines to convert QPC
+    # ticks into elapsed time without requiring a system call. The frequency is
+    # constant for the lifetime of the system and reflects the hardware or
+    # virtualized timer source selected by the kernel.
+    #
+
+    QpcFrequency : LONGLONG
+
+    #
+    # On AMD64, this value is initialized to a nonzero value if the system
+    # operates with an altered view of the system service call mechanism.
+    #
+
+    SystemCall : ULONG
+
+    #
+    # Reserved field - do not use. Used to be UserCetAvailableEnvironments.
+    #
+
+    Reserved2 : ULONG
+
+    #
+    # Full 64 bit version of the number of physical pages in the system.
+    # This can dynamically change as physical memory can be added or removed
+    # from a running system.
+    #
+
+    FullNumberOfPhysicalPages : ULONGLONG
+
+    #
+    # Reserved, available for reuse.
+    #
+
+    SystemCallPad : ULONGLONG * 1
+
+    #
+    # The 64-bit tick count.
+    #
+
+    TickCount : KSYSTEM_TIME
+    #TickCountQuad : ULONG64
+
+    TickCountPad : ULONG * 1
+
+    #
+    # Cookie for encoding pointers system wide.
+    #
+
+    Cookie : ULONG
+    CookiePad : ULONG * 1
+
+    #
+    # Client id of the process having the focus in the current
+    # active console session id.
+    #
+    # N.B. This field must be accessed via the
+    #      RtlGetConsoleSessionForegroundProcessId API for an accurate result.
+    #
+
+    ConsoleSessionForegroundProcessId : LONGLONG
+
+    #
+    # N.B. The following data is used to implement the precise time
+    #      services. It is aligned on a 64-byte cache-line boundary and
+    #      arranged in the order of typical accesses.
+    #
+    # Placeholder for the (internal) time update lock.
+    #
+
+    TimeUpdateLock : ULONGLONG
+
+    #
+    # The performance counter value used to establish the current system time.
+    #
+
+    BaselineSystemTimeQpc : ULONGLONG
+
+    #
+    # The performance counter value used to compute the last interrupt time.
+    #
+
+    BaselineInterruptTimeQpc : ULONGLONG
+
+    #
+    # The scaled number of system time seconds represented by a single
+    # performance count (this value may vary to achieve time synchronization).
+    #
+
+    QpcSystemTimeIncrement : ULONGLONG
+
+    #
+    # The scaled number of interrupt time seconds represented by a single
+    # performance count (this value is constant after the system is booted).
+    #
+
+    QpcInterruptTimeIncrement : ULONGLONG
+
+    #
+    # The scaling shift count applied to the performance counter system time
+    # increment.
+    #
+
+    QpcSystemTimeIncrementShift : UCHAR
+
+    #
+    # The scaling shift count applied to the performance counter interrupt time
+    # increment.
+    #
+
+    QpcInterruptTimeIncrementShift : UCHAR
+
+    #
+    # The count of unparked processors.
+    #
+
+    UnparkedProcessorCount : USHORT
+
+    #
+    # A bitmask of enclave features supported on this system.
+    #
+    # N.B. This field must be accessed via the RtlIsEnclaveFeaturePresent API for an
+    #      accurate result.
+    #
+
+    EnclaveFeatureMask : ULONG * 4
+
+    #
+    # Current coverage round for telemetry based coverage.
+    #
+
+    TelemetryCoverageRound : ULONG
+
+    #
+    # The following field is used for ETW user mode global logging
+    # (UMGL).
+    #
+
+    UserModeGlobalLogger : USHORT * 16
+
+    #
+    # Settings that can enable the use of Image File Execution Options
+    # from HKCU in addition to the original HKLM.
+    #
+
+    ImageFileExecutionOptions : ULONG
+
+    #
+    # Generation of the kernel structure holding system language information
+    #
+
+    LangGenerationCount : ULONG
+
+    #
+    # Reserved (available for reuse).
+    #
+
+    Reserved4 : ULONGLONG
+
+    #
+    # Current 64-bit interrupt time bias in 100ns units.
+    #
+
+    InterruptTimeBias : ULONGLONG
+
+    #
+    # Current 64-bit performance counter bias, in performance counter units
+    # before the shift is applied.
+    #
+
+    QpcBias : ULONGLONG
+
+    #
+    # Number of active logical processors.
+    #
+
+    ActiveProcessorCount : ULONG
+
+    #
+    # Number of active processor groups.
+    #
+    # N.B. This value is volatile because group membership and processor
+    # availability may change dynamically due to hot-add, hot-remove,
+    # or power management events.
+    #
+
+    ActiveGroupCount : UCHAR
+
+    #
+    # Reserved (available for re-use).
+    #
+
+    Reserved9 : UCHAR
+
+    QpcData : USHORT
+
+    #
+    # Reserved for future use.
+    #
+
+    TimeZoneBiasEffectiveStart : LARGE_INTEGER
+    TimeZoneBiasEffectiveEnd : LARGE_INTEGER
 
 
 def hexdump(buf: bytes, width: int = 16) -> str:
@@ -2538,6 +4830,110 @@ class GUID(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
+    @classmethod
+    def define(cls, Data1, Data2, Data3, *args, **kw):
+        return cls(Data1, Data2, Data3, (UCHAR * 8)(*args), **kw)
+
+    def __int__(self):
+        value = self.Data1
+        value <<= 16
+        value |= self.Data2
+        value <<= 16
+        value |= self.Data3
+        for byte in self.Data4:
+            value <<= 8
+            value |= byte
+        # value <<= 64
+        # value |= self.Data4
+        return value
+
+    def __eq__(self, value):
+        if value is None:
+            return False
+        return int(self).__eq__(int(value))
+
+    def __hash__(self):
+        return int(self).__hash__()
+
+    def to_ansi(self) -> str:
+        """Return ANSI string representation with curly braces: {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}"""
+        # Data4 is 8 bytes: first two bytes -> fourth group (4 hex), remaining 6 bytes -> fifth group (12 hex)
+        d1 = f"{int(self.Data1):08X}"
+        d2 = f"{int(self.Data2):04X}"
+        d3 = f"{int(self.Data3):04X}"
+        d4_0 = f"{int(self.Data4[0]):02X}{int(self.Data4[1]):02X}"
+        d4_1 = ''.join(f"{int(b):02X}" for b in self.Data4[2:])
+        return "{" + f"{d1}-{d2}-{d3}-{d4_0}-{d4_1}" + "}"
+
+    def __str__(self):
+        return self.to_ansi()
+
+    @classmethod
+    def from_ansi(cls, s: str):
+        """Parse ANSI GUID string (with or without braces) and return GUID instance."""
+        if not isinstance(s, str):
+            raise TypeError("GUID string must be str")
+        s = s.strip()
+        if s.startswith('{') and s.endswith('}'):
+            s = s[1:-1]
+        parts = s.split('-')
+        if len(parts) != 5:
+            raise ValueError("Invalid GUID format")
+        p1, p2, p3, p4, p5 = parts
+        if not (len(p1) == 8 and len(p2) == 4 and len(p3) == 4 and len(p4) == 4 and len(p5) == 12):
+            raise ValueError("Invalid GUID parts lengths")
+        Data1 = int(p1, 16)
+        Data2 = int(p2, 16)
+        Data3 = int(p3, 16)
+        # p4 -> two bytes
+        b4 = [int(p4[i:i+2], 16) for i in (0, 2)]
+        # p5 -> six bytes
+        b5 = [int(p5[i:i+2], 16) for i in range(0, 12, 2)]
+        data4_bytes = b4 + b5
+        return cls(Data1, Data2, Data3, (UCHAR * 8)(*data4_bytes))
+
+class DEVPROPKEY(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    fmtid: GUID
+    pid: ULONG
+
+    @classmethod
+    def define(cls, Data1, Data2, Data3, *args, **kw):
+        return cls(GUID(Data1, Data2, Data3, (UCHAR * 8)(*args[:8])), args[-1], **kw)
+
+    def __int__(self):
+        value = int(self.fmtid)
+        value <<= 32
+        value |= self.pid
+        return value
+
+    def __eq__(self, value):
+        return int(self).__eq__(int(value))
+
+    def __hash__(self):
+        return int(self).__hash__()
+
+
+class SP_DEVINFO_DATA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["DWORD", "GUID", "DWORD", "ULONG_PTR"]
+        lookUps = {}
+
+        cbSize: DWORD
+        ClassGuid: GUID
+        DevInst: DWORD
+        Reserved: ULONG_PTR_32BIT
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ["DWORD", "GUID", "DWORD", "ULONG_PTR"]
+        lookUps = {}
+
+        cbSize: DWORD
+        ClassGuid: GUID
+        DevInst: DWORD
+        Reserved: ULONG_PTR_64BIT
+
+
+
 
 # Struct SECURITY_ATTRIBUTES
 # Alias Names: _SECURITY_ATTRIBUTES
@@ -2703,6 +5099,17 @@ class POINT(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
+
+# Struct LASTINPUTINFO
+# Alias Pointer Names: PLASTINPUTINFO, LPLASTINPUTINFO
+
+class LASTINPUTINFO(UcStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['UINT', 'DWORD']
+    lookUps = {}
+
+    # Struct Members
+    cbSize: UINT
+    dwTime: DWORD
 
 # critsec_structs.py
 
@@ -3246,6 +5653,2033 @@ class MSG:
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
+
+
+#------------------------------------------------------------------------
+
+# Struct SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+# Alias Names: _SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+# Alias Pointer Names:  *PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, *LPSYSTEM_LOGICAL_PROCESSOR_INFORMATION;
+
+def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(em: EMU):
+    payload = bytearray()
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
+
+    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
+        entry = structClass()
+        entry.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
+        payload.extend(bytes(entry))
+
+    # Now we can define the topology
+    # First, start with the cores
+    addEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
+    addEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
+    addEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
+    addEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
+
+    # Secondly, the processor caches
+    for mask in [0x03, 0x0C, 0x30, 0xC0]:
+        addEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
+        addEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
+    addEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
+
+    # Finally, some containers
+    addEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
+    addEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
+
+    return len(payload)
+
+def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
+    currentAddress = address
+    totalLength = 0
+
+    # JUST FOR DEBUGGING
+    payload = bytearray()
+    # END DEBUGGING
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
+
+    def writeEntry(mask, relationship, cacheLevel=0, cacheSize=0):
+        # Make a processor instance, write it to memory, then update the address tracker and the total bytes counter
+        nonlocal currentAddress, totalLength
+        info = structClass()
+        entrySize = info.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
+
+        uc.mem_write(currentAddress, bytes(info))
+
+        # JUST FOR DEBUGGING
+        payload.extend(bytes(info))
+        # END DEBUGGING
+
+
+        currentAddress += entrySize
+        totalLength += entrySize
+
+    # Now we can define the topology
+    # First, start with the cores
+    writeEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
+    writeEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
+    writeEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
+    writeEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
+
+    # Secondly, the processor caches
+    for mask in [0x03, 0x0C, 0x30, 0xC0]:
+        writeEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
+        writeEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
+    writeEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
+
+    # Finally, some containers
+    writeEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
+    writeEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
+
+    # JUST FOR DEBUGGING
+    bytes(payload)
+    # END DEBUGGING
+
+    return totalLength
+
+# Struct Aliases:
+# get__SYSTEM_LOGICAL_PROCESSOR_INFORMATION = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION
+
+# Struct Pointers:
+# PDISPLAY_32BIT = POINTER_32BIT
+# PDISPLAY_64BIT = POINTER_64BIT
+# LPDISPLAY_32BIT = POINTER_32BIT
+# LPDISPLAY_64BIT = POINTER_64BIT
+
+class ProcessorCore(LittleEndianStructure):
+    _fields_ = [
+        ("Flags", BYTE)
+    ]
+
+class NumaNode(LittleEndianStructure):
+    _fields_ = [
+        ("NodeNumber", DWORD)
+    ]
+
+class CacheDescriptor(LittleEndianStructure):
+    _fields_ = [
+        ("Level", BYTE),
+        ("Associativity", BYTE),
+        ("LineSize", WORD),
+        ("Size", DWORD),
+        ("Type", INT)  # PROCESSOR_CACHE_TYPE enum
+    ]
+
+class DUMMYUNIONNAME(LittleEndianUnion):
+    _fields_ = [
+        ("ProcessorCore", ProcessorCore),
+        ("NumaNode", NumaNode),
+        ("Cache", CacheDescriptor),
+        ("Reserved", ULONGLONG * 2)  # Ensures the union stays exactly 16 bytes
+    ]
+
+class SYSTEM_LOGICAL_PROCESSOR_INFORMATION:
+    class BASE:
+        # ARCH32 and ARCH64 will just inherit this GetProcessorInfo function and use it
+        def GetProcessorInfo(self, mask: int, relationship: int, cacheLevel=0, cacheSize=0):
+            self.ProcessorMask = mask
+            self.Relationship = relationship
+
+            if relationship == 0:
+                self.DummyUnionName.ProcessorCore.Flags = 1
+            elif relationship == 1:
+                self.DummyUnionName.NumaNode.NodeNumber = 0
+            elif relationship == 2:
+                self.DummyUnionName.Cache.Level = cacheLevel
+                self.DummyUnionName.Cache.Associativity = 8 if cacheLevel < 3 else 16
+                self.DummyUnionName.Cache.LineSize = 64
+                self.DummyUnionName.Cache.Size = cacheSize
+                self.DummyUnionName.Cache.Type = 1 if cacheLevel == 1 else 0
+            elif relationship == 3:
+                self.DummyUnionName.ProcessorCore.Flags = 0
+            return ctypes.sizeof(self)
+
+
+    class ARCH32(LittleEndianStructure, BASE):
+        _fields_ = [
+            ("ProcessorMask", ctypes.c_uint32),  # 32-bit ULONG_PTR
+            ("Relationship", INT),  # LOGICAL_PROCESSOR_RELATIONSHIP enum
+            ("DummyUnionName", DUMMYUNIONNAME),  # The 16-byte fixed classic union
+        ]
+
+
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            self.ProcessorMask = ULONG_PTR_32BIT(count)
+            uc.mem_write(address, pack('<I', self.ProcessorMask))
+            # objLength will be added to with each variable to track the size of the overall object as it is formed
+            objLength = sizeof(ctypes.c_uint32(count))
+
+            self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if (dummyType == 0):  # RelationProcessorCore
+                self.DummyUnionName = ProcessorCore
+                self.DummyUnionName.Flags = ctypes.c_byte(0x0)
+                objLength += sizeof(self.DummyUnionName.Flags)
+                uc.mem_write(address, pack('<B', self.DummyUnionName.Flags.value))
+            if (dummyType == 1):  # RelationNumaNode
+                self.DummyUnionName = NumaNode
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                objLength += sizeof(self.DummyUnionName.NodeNumber)
+                uc.mem_write(address, pack('<I', self.DummyUnionName.NodeNumber.value))
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheDescriptor
+                # Hardcoded values from a real machine; can change these to be randomized or such later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if (cacheType == 1):
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int32(1)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 2):
+                    self.DummyUnionName.Level = ctypes.c_byte(2)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 3):
+                    self.DummyUnionName.Level = ctypes.c_byte(3)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint32(16777216)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int32(2)
+                    objLength += sizeof(self.DummyUnionName.Type)
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorPackage means there's nothing here
+            try:
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Level))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Associativity))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.LineSize))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Size))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Type))
+            except Exception as e:
+                pass
+            return objLength
+
+    class ARCH64(LittleEndianStructure, BASE):
+        _fields_ = [
+            ("ProcessorMask", ctypes.c_uint64),  # 64-bit ULONG_PTR
+            ("Relationship", INT),  # LOGICAL_PROCESSOR_RELATIONSHIP enum
+            ("DummyUnionName", DUMMYUNIONNAME),  # The 16-byte fixed classic union
+        ]
+
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            # self.ProcessorMask = hex(count)
+            self.ProcessorMask = ULONG_PTR_64BIT(count)
+            uc.mem_write(address, pack('<I', self.ProcessorMask))
+            # objLength will be added to with each variable to track the size of the overall object as it is formed
+            objLength = sizeof(ctypes.c_uint64(count))
+
+            self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if (dummyType == 0):  # RelationProcessorCore
+                self.DummyUnionName = ProcessorCore
+                self.DummyUnionName.Flags = ctypes.c_byte(0x0)
+                objLength += sizeof(self.DummyUnionName.Flags)
+                uc.mem_write(address, pack('<B', self.DummyUnionName.Flags.value))
+            if (dummyType == 1):  # RelationNumaNode
+                self.DummyUnionName = NumaNode
+                self.DummyUnionName.NodeNumber = ctypes.c_uint64(0)
+                objLength += sizeof(self.DummyUnionName.NodeNumber)
+                uc.mem_write(address, pack('<I', self.DummyUnionName.NodeNumber.value))
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheDescriptor
+                # Hardcoded some values for now; can change these to be randomized or such later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if (cacheType == 1):
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint64(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int64(1)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 2):
+                    self.DummyUnionName.Level = ctypes.c_byte(2)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint64(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int64(0)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 3):
+                    self.DummyUnionName.Level = ctypes.c_byte(3)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint64(16777216)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int64(0)
+                    objLength += sizeof(self.DummyUnionName.Type)
+                if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    objLength += sizeof(self.DummyUnionName.Level)
+
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    objLength += sizeof(self.DummyUnionName.Associativity)
+
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    objLength += sizeof(self.DummyUnionName.LineSize)
+
+                    self.DummyUnionName.Size = ctypes.c_uint64(262144)
+                    objLength += sizeof(self.DummyUnionName.Size)
+
+                    self.DummyUnionName.Type = ctypes.c_int64(2)
+                    objLength += sizeof(self.DummyUnionName.Type)
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorPackage means there's nothing here
+            try:
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Level))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Associativity))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.LineSize))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Size))
+                uc.mem_write(address, pack('<I', self.DummyUnionName.Type))
+            except Exception as e:
+                pass
+            return objLength
+
+KAFFINITY_32 = ctypes.c_uint32
+KAFFINITY_64 = ctypes.c_uint64
+
+class GroupAffinity:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("Mask", KAFFINITY_32),  # Auto-scales natively via 32-bit/64-bit execution contexts
+            ("Group", WORD),
+            ("Reserved", WORD * 3)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _fields_ = [
+            ("Mask", KAFFINITY_64),  # Auto-scales natively via 32-bit/64-bit execution contexts
+            ("Group", WORD),
+            ("Reserved", WORD * 3)
+        ]
+
+class GroupMaskUnion_32(LittleEndianUnion):
+    _pack_ = 4
+    _fields_ = [
+        ("GroupMask", GroupAffinity.ARCH32),
+        ("GroupMasks", GroupAffinity.ARCH32 * 1)
+    ]
+
+class GroupMaskUnion_64(LittleEndianUnion):
+    _pack_ = 8
+    _fields_ = [
+        ("GroupMask", GroupAffinity.ARCH64),
+        ("GroupMasks", GroupAffinity.ARCH64 * 1)
+    ]
+
+class ProcessorRelationship:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("Flags", BYTE),
+            ("EfficiencyClass", BYTE),
+            ("Reserved", BYTE * 20),  # Correct Windows SDK sizing
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH32 * 1)  # Variable trailing array pattern
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _fields_ = [
+            ("Flags", BYTE),
+            ("EfficiencyClass", BYTE),
+            ("Reserved", BYTE * 20),  # Correct Windows SDK sizing
+            ("GroupCount", WORD),
+            ("GroupMask", GroupAffinity.ARCH64 * 1)  # Variable trailing array pattern
+        ]
+
+class NumaNodeRelationship:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _anonymous_ = ("DUMMYUNIONNAME",)
+        _fields_ = [
+            ("NodeNumber", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("DUMMYUNIONNAME", GroupMaskUnion_32)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _anonymous_ = ("DUMMYUNIONNAME",)
+        _fields_ = [
+            ("NodeNumber", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("DUMMYUNIONNAME", GroupMaskUnion_64)
+        ]
+
+class ProcessorGroupInfo:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("MaximumProcessorCount", BYTE),
+            ("ActiveProcessorCount", BYTE),
+            ("Reserved", BYTE * 38),
+            ("ActiveProcessorMask", KAFFINITY_32)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _fields_ = [
+            ("MaximumProcessorCount", BYTE),
+            ("ActiveProcessorCount", BYTE),
+            ("Reserved", BYTE * 38),
+            ("ActiveProcessorMask", ctypes.c_uint64)
+        ]
+
+class GroupRelationship:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("MaximumGroupCount", WORD),
+            ("ActiveGroupCount", WORD),
+            ("Reserved", BYTE * 20),
+            ("GroupInfo", ProcessorGroupInfo.ARCH32 * 1)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _fields_ = [
+            ("MaximumGroupCount", WORD),
+            ("ActiveGroupCount", WORD),
+            ("Reserved", BYTE * 20),
+            ("GroupInfo", ProcessorGroupInfo.ARCH64 * 1)
+        ]
+
+class CacheRelationship:
+    class ARCH32(LittleEndianStructure):
+        _pack_ = 4
+        _anonymous_ = ("DUMMYUNIONNAME",)
+        _fields_ = [
+            ("Level", BYTE),
+            ("Associativity", BYTE),
+            ("LineSize", WORD),
+            ("CacheSize", DWORD),
+            ("Type", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("DUMMYUNIONNAME", GroupMaskUnion_32)
+        ]
+    class ARCH64(LittleEndianStructure):
+        _pack_ = 8
+        _anonymous_ = ("DUMMYUNIONNAME",)
+        _fields_ = [
+            ("Level", BYTE),
+            ("Associativity", BYTE),
+            ("LineSize", WORD),
+            ("CacheSize", DWORD),
+            ("Type", DWORD),
+            ("Reserved", BYTE * 18),
+            ("GroupCount", WORD),
+            ("DUMMYUNIONNAME", GroupMaskUnion_64)
+        ]
+
+class DUMMYUNIONNAMEEX_32(LittleEndianUnion):
+    _fields_ = [
+        ("Processor", ProcessorRelationship.ARCH32),
+        ("NumaNode", NumaNodeRelationship.ARCH32),
+        ("Cache", CacheRelationship.ARCH32),
+        ("Group", GroupRelationship.ARCH32)
+    ]
+class DUMMYUNIONNAMEEX_64(LittleEndianUnion):
+    _fields_ = [
+        ("Processor", ProcessorRelationship.ARCH64),
+        ("NumaNode", NumaNodeRelationship.ARCH64),
+        ("Cache", CacheRelationship.ARCH64),
+        ("Group", GroupRelationship.ARCH64)
+    ]
+
+class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
+    class BASE:
+        def GetProcessorInfo(self, em: EMU, mask: int, relationship: int, cacheLevel=0, cacheSize=0):
+            self.Relationship = relationship
+
+            # Define some size maps to handle the dynamic size calculation
+            SizeMaps = {
+                32: {
+                    0: 44,  # Core
+                    1: 44,  # NumaNode
+                    2: 52,  # Cache
+                    3: 44,  # Package
+                    4: 76  # Group
+                },
+                64: {
+                    0: 48,  # Core
+                    1: 48,  # NumaNode
+                    2: 56,  # Cache
+                    3: 48,  # Package
+                    4: 80  # Group
+                }
+            }
+            self.Size = SizeMaps[em.arch].get(relationship, 32)
+
+            if relationship in (0,3):
+                self.DummyUnionName.Processor.Flags = 1 if relationship == 0 else 0
+                self.DummyUnionName.Processor.EfficiencyClass = 0
+                self.DummyUnionName.Processor.GroupCount = 1
+                self.DummyUnionName.Processor.GroupMask[0].Group = 0
+                self.DummyUnionName.Processor.GroupMask[0].Mask = mask
+            elif relationship == 1:
+                self.DummyUnionName.NumaNode.NodeNumber = 0
+                self.DummyUnionName.NumaNode.GroupCount = 1
+                self.DummyUnionName.NumaNode.Group = 0
+                self.DummyUnionName.NumaNode.Mask = mask
+            elif relationship == 2:
+                self.DummyUnionName.Cache.Level = cacheLevel
+                self.DummyUnionName.Cache.Associativity = 8 if cacheLevel < 3 else 16
+                self.DummyUnionName.Cache.LineSize = 64
+                self.DummyUnionName.Cache.CacheSize = cacheSize
+                self.DummyUnionName.Cache.Type = 1 if cacheLevel == 1 else 0
+                self.DummyUnionName.Cache.GroupCount = 1
+                self.DummyUnionName.Cache.GroupMask.Group = 0
+                self.DummyUnionName.Cache.GroupMask.Mask = mask
+            elif relationship == 4:
+                self.DummyUnionName.Group.MaximumGroupCount = 1
+                self.DummyUnionName.Group.ActiveGroupCount = 1
+                self.DummyUnionName.Group.GroupInfo[0].MaximumProcessorCount = 64
+                self.DummyUnionName.Group.GroupInfo[0].ActiveProcessorCount = bin(mask).count('1')
+                self.DummyUnionName.Group.GroupInfo[0].ActiveProcessorMask = mask
+            return self.Size
+
+
+    class ARCH32(LittleEndianStructure, BASE):
+        # Struct Members
+        _fields_ = [
+            ("Relationship", INT),
+            ("Size", DWORD),
+            ("DummyUnionName", DUMMYUNIONNAMEEX_32)
+        ]
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            #self.ProcessorMask = ULONG_PTR_32BIT(count)
+            #uc.mem_write(address, pack('<I', self.ProcessorMask))
+            # objLength will be added to with each variable to track the size of the overall object as it is formed
+            #objLength = sizeof(ctypes.c_uint32(count))
+
+            self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if (dummyType == 0):  # RelationProcessorCore
+                self.DummyUnionName = ProcessorRelationship.ARCH32  # ProcessorPackage means make a ProcessorRelationship
+                self.DummyUnionName.Flags = ctypes.c_byte(0)
+                self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
+                if count == 1:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(1)
+                elif count == 2:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(2)
+                elif count == 3:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(4)
+                elif count == 4:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(8)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
+            if (dummyType == 1):  # RelationNumaNode
+                self.DummyUnionName = NumaNodeRelationship.ARCH32
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(0)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheRelationship.ARCH32
+                # Hardcoded values from a real machine; can change these to be randomized or such later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if (cacheType == 1):
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(32768)
+                    self.DummyUnionName.Type = ctypes.c_int32(1)
+                if (cacheType == 2):
+                    self.DummyUnionName.Level = ctypes.c_byte(2)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                if (cacheType == 3):
+                    self.DummyUnionName.Level = ctypes.c_byte(3)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(16777216)
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    self.DummyUnionName.Type = ctypes.c_int32(2)
+
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(1)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = ProcessorRelationship.ARCH32  # ProcessorPackage means make a ProcessorRelationship
+                self.DummyUnionName.Flags = ctypes.c_byte(0)
+                self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(15)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
+            if (dummyType == 4):  # RelationGroup
+                self.DummyUnionName = GroupRelationship.ARCH32
+                self.DummyUnionName.MaximumGroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.ActiveGroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 20 bytes long
+                self.DummyUnionName.GroupInfo = ProcessorGroupInfo.ARCH32
+                self.DummyUnionName.GroupInfo.MaximumProcessorCount = ctypes.c_byte(4)
+                self.DummyUnionName.GroupInfo.ActiveProcessorCount = ctypes.c_byte(4)
+                self.DummyUnionName.GroupInfo.Reserved = ctypes.c_byte(0)   # Should be 38 bytes long
+                self.DummyUnionName.GroupInfo.ActiveProcessorMask = ctypes.c_ulong(15)
+            if (dummyType == 5):  # RelationProcessorDie
+                self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorDie did not show up in test data
+            if (dummyType == 6):  # RelationNumaNodeEx
+                self.DummyUnionName = NumaNodeRelationship().ARCH32
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH32
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulong(0)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
+            if (dummyType == 7):  # RelationProcessorModule
+                self.DummyUnionName = DUMMYUNIONNAME()  # Not observed
+
+            self.Size = sizeof(self)
+            structBytes = bytes(self)
+            try:
+                uc.mem_write(address, structBytes)
+            except Exception as e:
+                pass
+            return self.Size
+
+
+    class ARCH64(LittleEndianStructure, BASE):
+        _fields_ = [
+            ("Relationship", INT),
+            ("Size", DWORD),
+            ("DummyUnionName", DUMMYUNIONNAMEEX_64)
+        ]
+        def OLD_GetProcessorInfo(self, uc: Uc, address: int, dummyType, count=2, cacheType=1):
+            # self.ProcessorMask = hex(count)
+            self.Relationship = dummyType  # dummyType is a LOGICAL_PROCESSOR_RELATIONSHIP enum value
+            if (dummyType == 0):  # RelationProcessorCore
+                self.DummyUnionName = ProcessorRelationship.ARCH64  # ProcessorPackage means make a ProcessorRelationship
+                self.DummyUnionName.Flags = ctypes.c_byte(0)
+                self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
+                if count == 1:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(1)
+                elif count == 2:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(2)
+                elif count == 3:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(4)
+                elif count == 4:
+                    self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(8)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
+            if (dummyType == 1):  # RelationNumaNode
+                self.DummyUnionName = NumaNodeRelationship.ARCH64
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(0)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
+            if (dummyType == 2):  # RelationCache
+                self.DummyUnionName = CacheRelationship.ARCH64
+                # Hardcoded values from a real machine; can change these to be randomized or such later
+                # cacheType is just an internal value used to pick a "profile" of hardcoded cache stats
+                if (cacheType == 1):
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(32768)
+                    self.DummyUnionName.Type = ctypes.c_int32(1)
+                if (cacheType == 2):
+                    self.DummyUnionName.Level = ctypes.c_byte(2)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x4)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                if (cacheType == 3):
+                    self.DummyUnionName.Level = ctypes.c_byte(3)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x10)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(16777216)
+                    self.DummyUnionName.Type = ctypes.c_int32(0)
+                if (cacheType == 4):  # This is just an alternate version of level 1 with a different type
+                    self.DummyUnionName.Level = ctypes.c_byte(1)
+                    self.DummyUnionName.Associativity = ctypes.c_byte(0x8)
+                    self.DummyUnionName.LineSize = ctypes.c_ushort(64)
+                    self.DummyUnionName.Size = ctypes.c_uint32(262144)
+                    self.DummyUnionName.Type = ctypes.c_int32(2)
+
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_longlong(1)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)
+
+            if (dummyType == 3):  # RelationProcessorPackage
+                self.DummyUnionName = ProcessorRelationship.ARCH64  # ProcessorPackage means make a ProcessorRelationship
+                self.DummyUnionName.Flags = ctypes.c_byte(0)
+                self.DummyUnionName.EfficiencyClass = ctypes.c_byte(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0)     # Should be 20 bytes long
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(15)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0) #Should be 3 words long
+            if (dummyType == 4):  # RelationGroup
+                self.DummyUnionName = GroupRelationship.ARCH64
+                self.DummyUnionName.MaximumGroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.ActiveGroupCount = ctypes.c_uint16(1)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 20 bytes long
+                self.DummyUnionName.GroupInfo = ProcessorGroupInfo.ARCH64
+                self.DummyUnionName.GroupInfo.MaximumProcessorCount = ctypes.c_byte(4)
+                self.DummyUnionName.GroupInfo.ActiveProcessorCount = ctypes.c_byte(4)
+                self.DummyUnionName.GroupInfo.Reserved = ctypes.c_byte(0)   # Should be 38 bytes long
+                self.DummyUnionName.GroupInfo.ActiveProcessorMask = ctypes.c_ulonglong(15)
+            if (dummyType == 5):  # RelationProcessorDie
+                self.DummyUnionName = DUMMYUNIONNAME()  # ProcessorDie did not show up in test data
+            if (dummyType == 6):  # RelationNumaNodeEx
+                self.DummyUnionName = NumaNodeRelationship.ARCH64
+                self.DummyUnionName.NodeNumber = ctypes.c_uint32(0)
+                self.DummyUnionName.Reserved = ctypes.c_byte(0) # Should be 18 bytes
+                self.DummyUnionName.GroupCount = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask = GroupAffinity.ARCH64
+                self.DummyUnionName.GroupMask.Mask = ctypes.c_ulonglong(0)
+                self.DummyUnionName.GroupMask.Group = ctypes.c_uint16(0)
+                self.DummyUnionName.GroupMask.Reserved = ctypes.c_uint16(0)  # Should be 3 words long
+            if (dummyType == 7):  # RelationProcessorModule
+                self.DummyUnionName = DUMMYUNIONNAME()  # Not observed
+
+            self.Size = sizeof(self)
+            structBytes = bytes(self)
+            try:
+                uc.mem_write(address, structBytes)
+            except Exception as e:
+                pass
+
+            return self.Size
+
+def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc: Uc, address: int, em: EMU, relationshipFilter):
+
+    currentAddress = address
+    totalLength = 0
+
+    # JUST FOR DEBUGGING
+    payload = bytearray()
+    # END DEBUGGING
+
+    RelationALL = 0xFFFF
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
+
+    def writeEntryEx(mask, relationship, cacheLevel=0, cacheSize=0):
+        nonlocal currentAddress, totalLength
+        if relationshipFilter == RelationALL or relationshipFilter == relationship:
+            info = structClass()
+            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
+
+            serializedData = bytes(info)[:entrySize]
+
+            uc.mem_write(currentAddress, serializedData)
+
+            # JUST FOR DEBUGGING
+            payload.extend(serializedData)
+            # END DEBUGGING
+
+            currentAddress += entrySize
+            totalLength += entrySize
+
+    # Now, we define the topology
+    # First, we define core blocks
+    writeEntryEx(relationship=0, mask=0x03)
+    writeEntryEx(relationship=0, mask=0x0C)
+    writeEntryEx(relationship=0, mask=0x30)
+    writeEntryEx(relationship=0, mask=0xC0)
+
+    # Secondly, we define the cache blocks now
+    for m in [0x03, 0x0C, 0x30, 0xC0]:
+        writeEntryEx(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
+        writeEntryEx(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
+    writeEntryEx(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
+
+    # Finally, let's define the NUMA, Package, and Processor Group blocks
+    writeEntryEx(relationship=1, mask=0xFF)
+    writeEntryEx(relationship=3, mask=0xFF)
+    writeEntryEx(relationship=4, mask=0xFF)
+
+    # JUST FOR DEBUGGING
+    bytes(payload)
+    # END DEBUGGING
+
+    return totalLength
+
+def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(em: EMU, relationshipFilter):
+    payload = bytearray()
+
+    RelationALL = 0xFFFF
+
+    if em.arch == 32:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
+    else:
+        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
+
+    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
+        if relationshipFilter == RelationALL or relationshipFilter == relationship:
+            info = structClass()
+            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
+
+            serializedData = bytes(info)[:entrySize]
+
+            # JUST FOR DEBUGGING
+            payload.extend(serializedData)
+            # END DEBUGGING
+
+    # Now, we define the topology
+    # First, we define core blocks
+    addEntry(relationship=0, mask=0x03)
+    addEntry(relationship=0, mask=0x0C)
+    addEntry(relationship=0, mask=0x30)
+    addEntry(relationship=0, mask=0xC0)
+
+    # Secondly, we define the cache blocks now
+    for m in [0x03, 0x0C, 0x30, 0xC0]:
+        addEntry(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
+        addEntry(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
+    addEntry(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
+
+    # Finally, let's define the NUMA, Package, and Processor Group blocks
+    addEntry(relationship=1, mask=0xFF)
+    addEntry(relationship=3, mask=0xFF)
+    addEntry(relationship=4, mask=0xFF)
+
+    return len(payload)
+
+class IpAdapterDnsSuffix(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Next: POINTER_32BIT
+        String: WCHAR * 256
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Next: POINTER_64BIT
+        String: WCHAR * 256
+
+class NetLuidLh(LittleEndianUnion):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        class _INFO(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+            _fields_ = [
+                ("Reserved", ctypes.c_uint64, 24),
+                ("NetLuidIndex", ctypes.c_uint64, 24),
+                ("IfType", ctypes.c_uint64, 16)
+        ]
+
+        _fields_ = [
+            ("Value", ctypes.c_uint64),
+            ("Info", _INFO)
+        ]
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        class _INFO(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+            _fields_ = [
+                ("Reserved", ctypes.c_uint64, 24),
+                ("NetLuidIndex", ctypes.c_uint64, 24),
+                ("IfType", ctypes.c_uint64, 16)
+            ]
+
+        _fields_ = [
+            ("Value", ctypes.c_uint64),
+            ("Info", _INFO)
+        ]
+
+class SocketAddress(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("lpSockAddr", PVOID_32BIT),
+            ("iSockAddrLength", INT)
+        ]
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        _fields_ = [
+            ("lpSockAddr", PVOID_64BIT),
+            ("iSockAddrLength", INT)
+        ]
+
+class IpAdapterUnicastAddress(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Length: ULONG
+        Flags: DWORD
+        Next: PVOID_32BIT  # Points to next IpAdapterUnicastAddress.ARCH32
+        Address: SocketAddress.ARCH32
+        PrefixOrigin: INT
+        SuffixOrigin: INT
+        DadState: INT
+        ValidLifetime: ULONG
+        PreferredLifetime: ULONG
+        LeaseLifetime: ULONG
+        OnLinkPrefixLength: ctypes.c_uint8
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        Length: ULONG
+        Flags: DWORD
+        Next: PVOID_64BIT  # Points to next IpAdapterUnicastAddress.ARCH64
+        Address: SocketAddress.ARCH64
+        PrefixOrigin: INT
+        SuffixOrigin: INT
+        DadState: INT
+        ValidLifetime: ULONG
+        PreferredLifetime: ULONG
+        LeaseLifetime: ULONG
+        OnLinkPrefixLength: ctypes.c_uint8
+
+class IpAdapterFlagsUnion(LittleEndianStructure):
+    class ARCH32(LittleEndianUnion, metaclass=UnionFieldsFromTypeHints):
+        class _Bitfields(LittleEndianStructure):
+            _fields_ = [
+                ("DdnsEnabled", ULONG, 1),
+                ("RegisterAdapterName", ULONG, 1),
+                ("Dhcpv4Enabled", ULONG, 1),
+                ("ReceiveOnly", ULONG, 1),
+                ("NoMulticast", ULONG, 1),
+                ("Ipv6OtherStatefulConfig", ULONG, 1),
+                ("NetbiosOverTcpipEnabled", ULONG, 1),
+                ("Ipv4Enabled", ULONG, 1),
+                ("Ipv6Enabled", ULONG, 1),
+                ("Ipv6ManageAddressConfig", ULONG, 1),
+                ("Reserved", ULONG, 22)
+            ]
+
+        Flags: ULONG
+        s: _Bitfields
+        _anonymous_ = ("s",)
+
+    class ARCH64(LittleEndianUnion, metaclass=UnionFieldsFromTypeHints):
+        class _Bitfields(LittleEndianStructure):
+            _fields_ = [
+                ("DdnsEnabled", ULONG, 1),
+                ("RegisterAdapterName", ULONG, 1),
+                ("Dhcpv4Enabled", ULONG, 1),
+                ("ReceiveOnly", ULONG, 1),
+                ("NoMulticast", ULONG, 1),
+                ("Ipv6OtherStatefulConfig", ULONG, 1),
+                ("NetbiosOverTcpipEnabled", ULONG, 1),
+                ("Ipv4Enabled", ULONG, 1),
+                ("Ipv6Enabled", ULONG, 1),
+                ("Ipv6ManageAddressConfig", ULONG, 1),
+                ("Reserved", ULONG, 22)
+            ]
+
+        Flags: ULONG
+        s: _Bitfields
+        _anonymous_ = ("s",)
+
+class IpAdapterAddressesAlignmentUnion(LittleEndianUnion):
+    class _InternalStruct(LittleEndianStructure):
+        _fields_ = [
+            ("Length", ULONG),
+            ("IfIndex", DWORD)
+        ]
+    _fields_ = [
+        ("Alignment", ctypes.c_uint64),
+        ("s", _InternalStruct)
+    ]
+    _anonymous_ = ("s",)
+
+class IpAdapterAddressesLh(LittleEndianStructure):
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        # Alignment Union
+        AlignmentUnion: IpAdapterAddressesAlignmentUnion
+
+        Next: PVOID_32BIT  # Points to IpAdapterAddressesLh
+        AdapterName: PCHAR_32BIT
+        FirstUnicastAddress: PVOID_32BIT  # Points to IpAdapterUnicastAddress
+        FirstAnycastAddress: PVOID_32BIT
+        FirstMulticastAddress: PVOID_32BIT
+        FirstDnsServerAddress: PVOID_32BIT
+
+        DnsSuffix: LPWSTR_32BIT
+        Description: LPWSTR_32BIT
+        FriendlyName: LPWSTR_32BIT
+
+        PhysicalAddress: ctypes.c_ubyte * 8  # 8 = MAX_ADAPTER_ADDRESS_LENGTH; can change this
+        PhysicalAddressLength: DWORD
+
+        Flags: IpAdapterFlagsUnion.ARCH32
+        Mtu: ULONG
+        IfType: DWORD
+        OperStatus: INT
+        Ipv6IfIndex: DWORD
+        ZoneIndices: DWORD * 16
+        FirstPrefix: PVOID_32BIT
+
+        # Trailing Fields ("Deep" Recon Targets)
+        TransmitLinkSpeed: ctypes.c_uint64
+        ReceiveLinkSpeed: ctypes.c_uint64
+        FirstWinsServerAddress: PVOID_32BIT
+        FirstGatewayAddress: PVOID_32BIT
+        Ipv4Metric: ULONG
+        Ipv6Metric: ULONG
+        Luid: NetLuidLh.ARCH32
+        Dhcpv4Server: SocketAddress.ARCH32
+        CompartmentId: ctypes.c_uint32
+        NetworkGuid: ctypes.c_byte * 16
+        ConnectionType: INT
+        TunnelType: INT
+        Dhcpv6Server: SocketAddress.ARCH32
+        Dhcpv6ClientDuid: ctypes.c_byte * 130  # 130 = MAX_DHCPv6_DUID_LENGTH; this is changeable
+        Dhcpv6ClientDuidLength: ULONG
+        Dhcpv6Iaid: ULONG
+
+        # --- 32-bit PADDING CALCULATION ---
+        # Data so far: ... + 130 + 4 + 4 = 138 bytes in this sub-block.
+        # Since the structure uses 8-byte packing (due to c_uint64 fields),
+        # the 'FirstDnsSuffix' pointer must align to an 8-byte boundary relative
+        # to the start of the struct.
+        # On x86, depending on the compiler, you often need 6 bytes here
+        # to hit that 144-byte mark.
+        Padding: ctypes.c_ubyte * 2
+        FirstDnsSuffix: POINTER_32BIT # Points to IpAdapterDnsSuffix
+
+
+        _anonymous_ = ("AlignmentUnion",)
+
+        pass
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        AlignmentUnion: IpAdapterAddressesAlignmentUnion
+
+        Next: PVOID_64BIT
+        AdapterName: PCHAR_64BIT
+        FirstUnicastAddress: PVOID_64BIT
+        FirstAnycastAddress: PVOID_64BIT
+        FirstMulticastAddress: PVOID_64BIT
+        FirstDnsServerAddress: PVOID_64BIT
+        DnsSuffix: LPWSTR_64BIT
+        Description: LPWSTR_64BIT
+        FriendlyName: LPWSTR_64BIT
+        PhysicalAddress: ctypes.c_ubyte * 8
+        PhysicalAddressLength: DWORD
+        Flags: IpAdapterFlagsUnion.ARCH64
+        Mtu: ULONG
+        IfType: DWORD
+        OperStatus: INT
+        Ipv6IfIndex: DWORD
+        ZoneIndices: DWORD * 16
+        FirstPrefix: PVOID_64BIT
+        TransmitLinkSpeed: ctypes.c_uint64
+        ReceiveLinkSpeed: ctypes.c_uint64
+        FirstWinsServerAddress: PVOID_64BIT
+        FirstGatewayAddress: PVOID_64BIT
+        Ipv4Metric: ULONG
+        Ipv6Metric: ULONG
+        Luid: NetLuidLh.ARCH64
+        Dhcpv4Server: SocketAddress.ARCH64
+        CompartmentId: ctypes.c_uint32
+        NetworkGuid: ctypes.c_byte * 16
+        ConnectionType: INT
+        TunnelType: INT
+        Dhcpv6Server: SocketAddress.ARCH64
+        Dhcpv6ClientDuid: ctypes.c_byte * 130
+        Dhcpv6ClientDuidLength: ULONG
+        Dhcpv6Iaid: ULONG
+        Padding: ctypes.c_ubyte * 6
+        FirstDnsSuffix: POINTER_64BIT
+
+        _anonymous_ = ("AlignmentUnion",)
+
+
+def createAdapters(uc: Uc, address: int, em: EMU, conr):
+    adapterAddresses = []
+    if em.arch == 32:
+        structCls = IpAdapterAddressesLh.ARCH32
+        #pointer = 0xDEADBEEF
+    elif em.arch == 64:
+        structCls = IpAdapterAddressesLh.ARCH64
+        #pointer = 0xDEADBEEFDEADBEEF
+
+    # Move this definition somewhere else, like the config file (Will might have a MAC address defined there)
+    configs = conr.simulatedValues_adapters
+    # configs = [
+    #     {
+    #         'name': '{F83E3456-1234-5678-abcd-ef123456789a}',
+    #         'friendly': 'Ethernet 1',
+    #         'desc': 'Intel(R) Ethernet Connection',
+    #         'mac': [0x00, 0x15, 0x5d, 0xaa, 0xbb, 0xcc],
+    #         'type': 6,
+    #         'dnsSuffixes': ['corp.internal', 'guest.net']
+    #     },
+    #     {
+    #         'name': '{84B12345-6789-abcd-ef12-3456789abcdef}',
+    #         'friendly': 'Loopback Pseudo-Interface 1',
+    #         'desc': 'Software Loopback Interface 1',
+    #         'mac': [0] * 6,
+    #         'type': 24
+    #     }
+    # ]
+
+    # NEW
+
+    numAdapters = len(configs)
+    structSize = ctypes.sizeof(structCls)
+
+    adapterAddresses = [address + (i * structSize) for i in range(numAdapters)]
+    heapStart = address + (numAdapters * structSize)
+
+    # NEW
+
+    #heap = EmulatorHeap(uc, address)
+    heap = EmulatorHeap(uc, heapStart)
+
+
+    for i, config in enumerate(configs):
+        adapter = structCls()
+        adapter.Length = structSize
+
+        #adapter.Length = ctypes.sizeof(structCls)
+
+        adapter.Next = adapterAddresses[i + 1] if (i + 1) < numAdapters else 0
+
+        # Write the strings to memory and store pointers to them
+        adapter.AdapterName = heap.write_ansi(config['name'])
+        adapter.FriendlyName = heap.write_unicode(config['friendly'])
+        adapter.Description = heap.write_unicode(config['desc'])
+
+        mac = config.get('mac', [0]*6)
+        for j, b in enumerate(mac):
+            adapter.PhysicalAddress[j] = b
+        adapter.PhysicalAddressLength = len(mac)
+
+        adapter.Flags.Ipv4Enabled = 1
+        adapter.Flags.Dhcpv4Enabled = 1
+        adapter.Mtu = 1500
+        adapter.OperStatus = 1
+        adapter.IfType = config.get('type', 6)
+        adapter.TransmitLinkSpeed = 1000000000
+        adapter.ReceiveLinkSpeed = 1000000000
+
+        adapter.Ipv4Metric = 25
+        adapter.Ipv6Metric = 25
+        adapter.CompartmentId = 1
+        adapter.ConnectionType = 1
+        adapter.TunnelType = 0
+        if 'dnsSuffixes' in config:
+            adapter.FirstDnsSuffix = createDnsSuffixList(uc, em, config['dnsSuffixes'], heap)
+        else:
+            adapter.FirstDnsSuffix = 0
+        #adapterAddresses.append(adapter)
+        adapter.FirstUnicastAddress = 0
+        adapter.FirstAnycastAddress = 0
+        adapter.FirstMulticastAddress = 0
+        adapter.FirstPrefix = 0
+
+        uc.mem_write(adapterAddresses[i], bytes(adapter))
+    return address
+
+
+def createDnsSuffixList(uc: Uc, em: EMU, suffixes, heap):
+    nextPointer = 0
+    if em.arch == 32:
+        suffixCls = IpAdapterDnsSuffix.ARCH32
+    else:
+        suffixCls = IpAdapterDnsSuffix.ARCH64
+
+    for suffix in reversed(suffixes):
+        struct = suffixCls()
+        struct.Next = nextPointer
+        struct.String = suffix
+        nextPointer = heap.write_struct(struct)
+    return nextPointer
+
+class EmulatorHeap:
+    def __init__(self, uc, base_address):
+        self.uc = uc
+        self.current_ptr = base_address
+
+    def alloc(self, size, align=8):
+        # Align the pointer
+        padding = (align - (self.current_ptr % align)) % align
+        self.current_ptr += padding
+
+        addr = self.current_ptr
+        self.current_ptr += size
+        return addr
+
+    def write_ansi(self, string):
+        addr = self.alloc(len(string) + 1)
+        self.uc.mem_write(addr, string.encode('ascii') + b'\x00')
+        return addr
+
+    def write_unicode(self, string, align=2):
+        data = string.encode('utf-16-le') + b'\x00\x00'
+        addr = self.alloc(len(data), align)
+        self.uc.mem_write(addr, data)
+        return addr
+
+    def write_struct(self, struct_obj):
+        raw_bytes = bytes(struct_obj)
+        addr = self.alloc(len(raw_bytes), align=8)
+        self.uc.mem_write(addr, raw_bytes)
+        return addr
+
+
+class IpAdapterAddresses:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        pass
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        pass
+
+
+class SystemBasicInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        reserved: ULONG
+        timerResolution: ULONG
+        pageSize: ULONG
+        numberOfPhysicalPages: ULONG
+        lowestPhysicalPageNumber: ULONG
+        highestPhysicalPageNumber: ULONG
+        allocationGranularity: ULONG
+        minimumUserModeAddress: ULONG_PTR_32BIT
+        maximumUserModeAddress : ULONG_PTR_32BIT
+        #activeProcessorsAffinityMask : KAFFINITY = ULONGPTR32BIT + WORD + WORD + WORD + WORD?
+        numberOfProcessors : CHAR
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        reserved: ULONG
+        timerResolution: ULONG
+        pageSize: ULONG
+        numberOfPhysicalPages: ULONG
+        lowestPhysicalPageNumber: ULONG
+        highestPhysicalPageNumber: ULONG
+        allocationGranularity: ULONG
+        minimumUserModeAddress: ULONG_PTR_64BIT
+        maximumUserModeAddress: ULONG_PTR_64BIT
+        # activeProcessorsAffinityMask : KAFFINITY
+        numberOfProcessors: CHAR
+
+class SystemKernelDebuggerInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        KernelDebuggerEnabled : BOOL
+        KernelDebuggerNotPresent : BOOL
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        KernelDebuggerEnabled : BOOL
+        KernelDebuggerNotPresent : BOOL
+
+class SystemCodeIntegrityInformation:
+    length : ULONG
+    codeIntegrityOptions : ULONG
+
+class SystemProcessInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        nextEntryOffset : ULONG
+        numberOfThreads : ULONG
+        readTransferCount : LARGE_INTEGER
+        spareLi1 : LARGE_INTEGER
+        workingSetPrivateSize : LARGE_INTEGER
+        writeTransferCount : LARGE_INTEGER
+        spareLi2 : LARGE_INTEGER
+        hardFaultCount : ULONG
+        numberOfThreadsHighWatermark : ULONG
+        otherTransferCount : LARGE_INTEGER
+        spareLi3 : LARGE_INTEGER
+        cycleTime : ULONGLONG
+        createTime : LARGE_INTEGER
+        userTime : LARGE_INTEGER
+        kernelTime : LARGE_INTEGER
+        imageName : UNICODE_STRING32
+        basePriority : LONG
+        uniqueProcessId: PVOID_32BIT
+        inheritedFromUniqueProcessId : PVOID_32BIT
+        readOperationCount : ULONG
+        spareUl1 : ULONG
+        handleCount : ULONG
+        writeOperationCount : ULONG
+        spareUl2 : ULONG
+        sessionId : ULONG
+        otherOperationCount : ULONG
+        spareUl3 : ULONG
+        uniqueProcessKey : ULONG_PTR_32BIT
+        peakVirtualSize : ULONG_PTR_32BIT
+        virtualSize : ULONG_PTR_32BIT
+        pageFaultCount : ULONG
+        peakWorkingSetSize : ULONG_PTR_32BIT
+        workingSetSize : ULONG_PTR_32BIT
+        quotaPeakPagedPoolUsage : ULONG_PTR_32BIT
+        quotaPagedPoolUsage : ULONG_PTR_32BIT
+        quotaPeakNonPagedPoolUsage : ULONG_PTR_32BIT
+        quotaNonPagedPoolUsage : ULONG_PTR_32BIT
+        pagefileUsage : ULONG_PTR_32BIT
+        peakPagefileUsage : ULONG_PTR_32BIT
+        privatePageCount : ULONG_PTR_32BIT
+        readOperationCountLI : LARGE_INTEGER
+        writeOperationCountLI : LARGE_INTEGER
+        otherOperationCountLI : LARGE_INTEGER
+        readTransferCountLI : LARGE_INTEGER
+        writeTransferCountLI : LARGE_INTEGER
+        otherTransferCountLI : LARGE_INTEGER
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        nextEntryOffset : ULONG
+        numberOfThreads : ULONG
+        spareLi1 : LARGE_INTEGER
+        workingSetPrivateSize : LARGE_INTEGER
+        spareLi2 : LARGE_INTEGER
+        hardFaultCount : ULONG
+        # CONTINUE
+
+class SystemTimeOfDayInformation:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        bootTime : LARGE_INTEGER
+        currentTime : LARGE_INTEGER
+        timeZoneBias : LARGE_INTEGER
+        timeZoneId : ULONG
+        reserved : ULONG
+        bootTimeBias : ULONGLONG
+        sleepTimeBias : ULONGLONG
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        bootTime : LARGE_INTEGER
+        currentTime : LARGE_INTEGER
+        timeZoneBias : LARGE_INTEGER
+        timeZoneId : ULONG
+        reserved : ULONG
+        bootTimeBias : ULONGLONG
+        sleepTimeBias : ULONGLONG
+
+
+def datetime_to_filetime(dt):
+    # This function takes time formatted like the output of datetime.now(timezone.utc) and makes it Windows filetime
+    # Windows epoch starts Jan 1, 1601.
+    # Python epoch is Jan 1, 1970.
+    # The difference is 11,644,473,600 seconds.
+    EPOCH_AS_FILETIME = 116444736000000000
+    HUNDRED_NS_INTERVALS = 10000000
+
+    return int(dt.timestamp() * HUNDRED_NS_INTERVALS) + EPOCH_AS_FILETIME
+
+class SystemBigPoolEntry:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        virtualAddress : PVOID_32BIT
+        sizeInBytes : SIZE_T_32BIT
+        tag : CHAR * 4
+        nonPaged : BOOL
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        virtualAddress : PVOID_64BIT
+        sizeInBytes : SIZE_T_64BIT
+        tag : CHAR * 4
+        nonPaged : BOOL
+# SystemBigPool needs more work. Commented it out for now to work on GetAdaptersAddresses
+# class SystemBigPoolInformation:
+#     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+#         count : ULONG
+#         allocatedInfo : SystemBigPoolEntry
+#     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+#         count : ULONG
+#         allocatedInfo : SystemBigPoolEntry
+#
+#         def __init__(self):
+#             self.count = 0
+#             self.allocatedInfo = []
+#         def addEntry(self, virtualAddress, sizeInBytes, tag, nonPaged):
+#             self.count += 1
+#             self.allocatedInfo = []
+
+
+def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, systemClass: int, em: EMU, ):
+    if systemClass == 0: # Querying for SystemBasicInformation
+        if em.arch == 32:
+            basicInfo = SystemBasicInformation.ARCH32
+            basicInfo.reserved = 0                          # Always 0
+            basicInfo.timerResolution = 156250              # ~15.625ms
+            basicInfo.pageSize = 0x1000                     # 4KB pages
+            basicInfo.numberOfPhysicalPages = 0x3FD000      # Sim ~16GB RAM with 4,194,304 pages, but some should be hardware reserved, so report 4,182,016 pages
+            basicInfo.lowestPhysicalPageNumber = 0x1        # Start at page 1
+            basicInfo.highestPhysicalPageNumber = basicInfo.numberOfPhysicalPages   # Last physical page
+            basicInfo.allocationGranularity = 0x10000       # 64KB allocation granularity
+            basicInfo.minimumUserModeAddress = 0x0000000000010000      # 64KB minimum user address
+            basicInfo.maximumUserModeAddress = 0x00007FFFFFFEFFFF   # ~2GB user-mode ceiling
+            basicInfo.activeProcessorsAffinityMask = 0xFF   # 8 active processors
+            basicInfo.numberOfProcessors = 8                # 8 processors
+            # Entire structure should be 0x2C (44) bytes on 32-bit Windows
+            returnLength = 0x2C
+
+        if em.arch == 64:
+            basicInfo = SystemBasicInformation.ARCH64
+            basicInfo.reserved = 0  # Always 0
+            basicInfo.timerResolution = 156250  # ~15.625ms
+            basicInfo.pageSize = 0x1000  # 4KB pages
+            # Check sim_values.py for defaults for these
+            basicInfo.numberOfPhysicalPages = 0x3FD000      # Sim ~16GB RAM with 4,194,304 pages, but some should be hardware reserved, so report 4,182,016 pages
+            basicInfo.lowestPhysicalPageNumber = 0x1        # Start at page 1
+            basicInfo.highestPhysicalPageNumber = basicInfo.numberOfPhysicalPages   # Last physical page
+            basicInfo.allocationGranularity = 0x10000       # 64KB allocation granularity
+            basicInfo.minimumUserModeAddress = 0x0000000000010000      # 64KB minimum user address
+            basicInfo.maximumUserModeAddress = 0x00007FFFFFFEFFFF   # ~2GB user-mode ceiling
+            basicInfo.activeProcessorsAffinityMask = 0xFF   # 8 active processors
+            basicInfo.numberOfProcessors = 8                # 8 processors
+            # Entire structure should be 0x2C (44) bytes on 64-bit Windows
+            returnLength = 0x2C     # Ensure that 64 bit version is the same length
+
+        if systemInfoLength <= returnLength:
+            # Provided buffer should be big enough, so write our struct to it
+            uc.mem_write(address, pack('<Q', basicInfo.reserved))
+            uc.mem_write(address, pack('<Q', basicInfo.timerResolution))
+            uc.mem_write(address, pack('<Q', basicInfo.pageSize))
+            uc.mem_write(address, pack('<Q', basicInfo.numberOfPhysicalPages))
+            uc.mem_write(address, pack('<Q', basicInfo.lowestPhysicalPageNumber))
+            uc.mem_write(address, pack('<Q', basicInfo.highestPhysicalPageNumber))
+            uc.mem_write(address, pack('<Q', basicInfo.allocationGranularity))
+            uc.mem_write(address, pack('<Q', basicInfo.minimumUserModeAddress))
+            uc.mem_write(address, pack('<Q', basicInfo.maximumUserModeAddress))
+            uc.mem_write(address, pack('<Q', basicInfo.activeProcessorsAffinityMask))
+            uc.mem_write(address, pack('<Q', basicInfo.numberOfProcessors))
+        return returnLength
+
+    if systemClass == 0x23:     # Querying for SystemKernelDebuggerInformation
+        if em.arch == 32:
+            debuggerInfo = SystemKernelDebuggerInformation.ARCH32
+            debuggerInfo.KernelDebuggerEnabled = 0
+            debuggerInfo.KernelDebuggerNotPresent = 1
+        if em.arch == 64:
+            debuggerInfo = SystemKernelDebuggerInformation.ARCH64
+            debuggerInfo.KernelDebuggerEnabled = 0
+            debuggerInfo.KernelDebuggerNotPresent = 1
+        returnLength = 0x02
+        if systemInfoLength <= returnLength:
+            uc.mem_write(address, pack('<Q', debuggerInfo.KernelDebuggerNotPresent))
+            uc.mem_write(address, pack('<Q', debuggerInfo.KernelDebuggerEnabled))
+        return returnLength
+
+    if systemClass == 0x67:     # Querying for SystemCodeIntegrityInformation
+        codeIntegrity = SystemCodeIntegrityInformation
+        codeIntegrity.length = 8
+        codeIntegrity.codeIntegrityOptions = 0x02
+        returnLength = 0x08
+        if systemInfoLength <= returnLength:
+            uc.mem_write(address, pack('<L', codeIntegrity.codeIntegrityOptions))
+            uc.mem_write(address, pack('<L', codeIntegrity.length))
+        return returnLength
+
+    if systemClass == 0x03:     # Querying for SYSTEM_TIMEOFDAY_INFORMATION
+        if em.arch == 32:
+            timeOfDayInfo = SystemTimeOfDayInformation.ARCH32
+            timeOfDayInfo.reserved = 0
+            # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
+            current_filetime = em.currentFileTime()
+            # Set boot time to a random amount of time ago, up to a day ago
+            #boot_utc = current_utc - timedelta(hours=7, minutes=12, seconds=22)
+            # can check emu.py for internal emulated clock info
+            boot_filetime = em.boot_offset_ns // 100
+
+
+            timeOfDayInfo.bootTime.QuadPart = boot_filetime
+            timeOfDayInfo.currentTime.QuadPart = current_filetime
+
+            # TimeZoneBias: 300 minutes for CDT (UTC-5)
+            # 300 * 60 seconds * 10,000,000 intervals
+            timeOfDayInfo.timeZoneBias.QuadPart = 300 * 60 * 10_000_000
+            timeOfDayInfo.timeZoneId = 2 # Daylight savings
+            timeOfDayInfo.sleepTimeBias = 12 * 60 * 10_000_000  # 12 * 60 seconds * 10,000,000 intervals
+
+            returnLength = 0x30
+            if systemInfoLength <= returnLength:
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.sleepTimeBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTimeBias))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.reserved))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.timeZoneId))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.timeZoneBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.currentTime))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
+            return returnLength
+
+        if em.arch == 64:
+            timeOfDayInfo = SystemTimeOfDayInformation.ARCH64
+            # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
+            current_filetime = em.currentFileTime()
+            # Set boot time to a random amount of time ago, up to a day ago
+            boot_filetime = em.boot_offset_ns // 100
+
+            timeOfDayInfo.bootTime.QuadPart = boot_filetime
+            timeOfDayInfo.currentTime.QuadPart = current_filetime
+
+            # TimeZoneBias: 300 minutes for CDT (UTC-5)
+            # 300 * 60 seconds * 10,000,000 intervals
+            timeOfDayInfo.timeZoneBias.QuadPart = 300 * 60 * 10_000_000
+            timeOfDayInfo.timeZoneId = 2  # Daylight savings
+            timeOfDayInfo.sleepTimeBias = 12 * 60 * 10_000_000  # 12 * 60 seconds * 10,000,000 intervals
+
+            returnLength = 0x30
+            if systemInfoLength <= returnLength:
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.sleepTimeBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTimeBias))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.reserved))
+                uc.mem_write(address, pack('<L', timeOfDayInfo.timeZoneId))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.timeZoneBias))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.currentTime))
+                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
+            return returnLength
+
+        # SystemBigPool needs more work. Commented this section and the struct def out for now
+        # if systemClass == 0x42:     # Querying for SystemBigPool
+        #     if em.arch == 32:
+        #         bigPoolInfo = SystemBigPoolInformation.ARCH32
+
+    return 0
+
+class PrinterStruct(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmOrientation", ctypes.c_int16),
+        ("dmPaperSize", ctypes.c_int16),
+        ("dmPaperLength", ctypes.c_int16),
+        ("dmPaperWidth", ctypes.c_int16),
+        ("dmScale", ctypes.c_int16),
+        ("dmCopies", ctypes.c_int16),
+        ("dmDefaultSource", ctypes.c_int16),
+        ("dmPrintQuality", ctypes.c_int16)
+    ]
+
+class POINTL(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [("x", LONG), ("y", LONG)]
+
+class DisplayStruct(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDisplayOrientation", DWORD),
+        ("dmDisplayFixedOutput", DWORD)
+    ]
+
+class DevmodeUnion1(LittleEndianUnion):
+    _pack_ = 1
+    _fields_ = [
+        ("printer", PrinterStruct),
+        ("dmPosition", POINTL),
+        ("display", DisplayStruct)
+    ]
+
+class DevmodeUnion2(LittleEndianUnion):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDisplayFlags", DWORD),
+        ("dmNup", DWORD)
+    ]
+
+class DevModeA(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDeviceName", ctypes.c_char * 32),
+        ("dmSpecVersion", WORD),
+        ("dmDriverVersion", WORD),
+        ("dmSize", WORD),
+        ("dmDriverExtra", WORD),
+        ("dmFields", DWORD),
+        ("u1", DevmodeUnion1),
+        ("dmColor", ctypes.c_int16),
+        ("dmDuplex", ctypes.c_int16),
+        ("dmYResolution", ctypes.c_int16),
+        ("dmTTOption", ctypes.c_int16),
+        ("dmCollate", ctypes.c_int16),
+        ("dmFormName", ctypes.c_char * 32),
+        ("dmLogPixels", WORD),
+        ("dmBitsPerPel", DWORD),
+        ("dmPelsWidth", DWORD),
+        ("dmPelsHeight", DWORD),
+        ("u2", DevmodeUnion2),
+        ("dmDisplayFrequency", DWORD),
+        ("dmICMMethod", DWORD),
+        ("dmICMIntent", DWORD),
+        ("dmMediaType", DWORD),
+        ("dmDitherType", DWORD),
+        ("dmReserved1", DWORD),
+        ("dmReserved2", DWORD),
+        ("dmPanningWidth", DWORD),
+        ("dmPanningHeight", DWORD)
+    ]
+
+
+class DevModeW(LittleEndianStructure):
+    _pack_ = 1
+    _fields_ = [
+        ("dmDeviceName", ctypes.c_wchar * 32),
+        ("dmSpecVersion", WORD),
+        ("dmDriverVersion", WORD),
+        ("dmSize", WORD),
+        ("dmDriverExtra", WORD),
+        ("dmFields", DWORD),
+        ("u1", DevmodeUnion1),
+        ("dmColor", ctypes.c_int16),
+        ("dmDuplex", ctypes.c_int16),
+        ("dmYResolution", ctypes.c_int16),
+        ("dmTTOption", ctypes.c_int16),
+        ("dmCollate", ctypes.c_int16),
+        ("dmFormName", ctypes.c_wchar * 32),
+        ("dmLogPixels", WORD),
+        ("dmBitsPerPel", DWORD),
+        ("dmPelsWidth", DWORD),
+        ("dmPelsHeight", DWORD),
+        ("u2", DevmodeUnion2),
+        ("dmDisplayFrequency", DWORD),
+        ("dmICMMethod", DWORD),
+        ("dmICMIntent", DWORD),
+        ("dmMediaType", DWORD),
+        ("dmDitherType", DWORD),
+        ("dmReserved1", DWORD),
+        ("dmReserved2", DWORD),
+        ("dmPanningWidth", DWORD),
+        ("dmPanningHeight", DWORD)
+    ]
+    # These structures should all be 220 bytes long on both 32 and 64 bit architectures
+    # DevModeW may be different from 220 bytes since it uses WChar for the strings instead;
+    # The byte array for DevModeA is 32 bytes long, while DevModeW is 64 bytes long
+
+def get_DisplaySettingsA(uc: Uc, address: int, deviceName, em: EMU):
+
+    devInfo = DevModeA()
+
+    devInfo.dmSpecVersion = 0x0400
+    devInfo.dmSize = sizeof(devInfo)
+    devInfo.dmDriverExtra = 0
+    devInfo.dmFields = 0x80000 | 0x100000 | 0x40000 | 0x400000 | 0x80
+
+    devInfo.dmFormName = b"Letter"
+
+    # Based on the iModeNum, make an instance of one out of three monitor options
+    if deviceName == "DISPLAY2" :
+        devInfo.dmDeviceName = b"DISPLAY2"
+        devInfo.dmPelsWidth = 2560
+        devInfo.dmPelsHeight = 1440
+        devInfo.dmBitsPerPel = 24
+        devInfo.dmDisplayFrequency = 60
+        #devInfo.dmDisplayOrientation = 1
+        devInfo.u1.display.dmDisplayOrientation = 1
+    elif deviceName == "DISPLAY3":
+        devInfo.dmDeviceName = b"DISPLAY3"
+        devInfo.dmPelsWidth = 1280
+        devInfo.dmPelsHeight = 720
+        devInfo.dmBitsPerPel = 16
+        devInfo.dmDisplayFrequency = 75
+        devInfo.u1.display.dmDisplayOrientation = 0
+        #devInfo.dmDisplayOrientation = 0
+    else:
+        devInfo.dmDeviceName = b"DISPLAY1"
+        devInfo.dmPelsWidth = 1920
+        devInfo.dmPelsHeight = 1080
+        devInfo.dmBitsPerPel = 32
+        devInfo.dmDisplayFrequency = 144
+        devInfo.u1.display.dmDisplayOrientation = 0
+            #dmDisplayOrientation = 0
+
+    # OR for mask   #WIDTH      HEIGHT   BITSPER     FREQ      ORIENTATION
+    #fieldsBitmask = 0x80000 | 0x100000 | 0x40000 |0x400000 | 0x80
+    # Should be 0x5C0080
+    #devInfo.dmFields = fieldsBitmask
+
+    devInfo.u1.dmPosition.x = 0
+    devInfo.u1.dmPosition.y = 0
+
+    uc.mem_write(address, bytes(devInfo))
+
+    return
+
+def get_DisplaySettingsW(uc: Uc, address: int, deviceName, em: EMU):
+
+    devInfo = DevModeW()
+
+    devInfo.dmSpecVersion = 0x0400
+    devInfo.dmSize = sizeof(devInfo)
+    devInfo.dmDriverExtra = 0
+    devInfo.dmFields = 0x80000 | 0x100000 | 0x40000 | 0x400000 | 0x80
+
+    devInfo.dmFormName = "Letter"
+
+    # Based on the iModeNum, make an instance of one out of three monitor options
+    if deviceName == "DISPLAY2":
+        devInfo.dmDeviceName = "DISPLAY2"
+        devInfo.dmPelsWidth = 2560
+        devInfo.dmPelsHeight = 1440
+        devInfo.dmBitsPerPel = 24
+        devInfo.dmDisplayFrequency = 60
+        # devInfo.dmDisplayOrientation = 1
+        devInfo.u1.display.dmDisplayOrientation = 1
+    elif deviceName == "DISPLAY3":
+        devInfo.dmDeviceName = "DISPLAY3"
+        devInfo.dmPelsWidth = 1280
+        devInfo.dmPelsHeight = 720
+        devInfo.dmBitsPerPel = 16
+        devInfo.dmDisplayFrequency = 75
+        devInfo.u1.display.dmDisplayOrientation = 0
+        # devInfo.dmDisplayOrientation = 0
+    else:
+        devInfo.dmDeviceName = "DISPLAY1"
+        devInfo.dmPelsWidth = 1920
+        devInfo.dmPelsHeight = 1080
+        devInfo.dmBitsPerPel = 32
+        devInfo.dmDisplayFrequency = 144
+        devInfo.u1.display.dmDisplayOrientation = 0
+        # dmDisplayOrientation = 0
+
+    # OR for mask   #WIDTH      HEIGHT   BITSPER     FREQ      ORIENTATION
+    # fieldsBitmask = 0x80000 | 0x100000 | 0x40000 |0x400000 | 0x80
+    # Should be 0x5C0080
+    # devInfo.dmFields = fieldsBitmask
+
+    devInfo.u1.dmPosition.x = 0
+    devInfo.u1.dmPosition.y = 0
+
+    uc.mem_write(address, bytes(devInfo))
+    return
+
+    # Primary Monitor (User-Modified)
+#     DEVMODE primary = {
+#     .dmDeviceName = "DISPLAY1",  // or your actual display friendly name
+#     .dmSize = sizeof(DEVMODE),
+#     .dmPelsWidth = 1920,
+#     .dmPelsHeight = 1080,
+#     .dmBitsPerPel = 32,
+#     .dmDisplayFrequency = 144,
+#     .dmDisplayOrientation = DMDO_DEFAULT,
+#     .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
+# };
+
+# Secondary Monitor (Rotated)
+# DEVMODE secondary = {
+#     .dmDeviceName = "DISPLAY2",
+#     .dmSize = sizeof(DEVMODE),
+#     .dmPelsWidth = 2560,
+#     .dmPelsHeight = 1440,
+#     .dmBitsPerPel = 24,
+#     .dmDisplayFrequency = 60,
+#     .dmDisplayOrientation = DMDO_90,
+#     .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
+# };
+
+# Tertiary Monitor (Legacy Resolution)
+# DEVMODE tertiary = {
+#     .dmDeviceName = "DISPLAY3",
+#     .dmSize = sizeof(DEVMODE),
+#     .dmPelsWidth = 1280,
+#     .dmPelsHeight = 720,
+#     .dmBitsPerPel = 16,
+#     .dmDisplayFrequency = 75,
+#     .dmDisplayOrientation = DMDO_DEFAULT,
+#     .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
+# };
+
+class WNDCLASSA:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        style: UINT
+        #lpfnWndProc: WNDPROC
+        cbClsExtra: INT
+        cbWndExtra: INT
+        #hInstance: HINSTANCE
+        #hIcon: HICON
+        #hCursor: HCURSOR
+        #hbrBackground: HBRUSH
+        #lpszMenuName: LPCSTR
+        #lpszClassName: LPCSTR
+
+
+
+def getMonitorInfo(uc: Uc, address: int, em: EMU, isWide: bool = False):
+    try:
+        sizeBytes = uc.mem_read(address, 4)
+        appCbSize = int.from_bytes(sizeBytes, byteorder='little')
+    except:
+        appCbSize = 40
+    if em.arch == 32:
+        if isWide and appCbSize == 104:
+            monitorInfo = MONITORINFOEXW.ARCH32().initialize()
+        elif not isWide and appCbSize == 72:
+            monitorInfo = MONITORINFOEXA.ARCH32().initialize()
+        else:
+            monitorInfo = MONITORINFO.ARCH32().initialize()
+    elif em.arch == 64:
+        if isWide and appCbSize == 104:
+            monitorInfo = MONITORINFOEXW.ARCH64().initialize()
+        elif not isWide and appCbSize == 72:
+            monitorInfo = MONITORINFOEXA.ARCH64().initialize()
+        else:
+            monitorInfo = MONITORINFO.ARCH64().initialize()
+    monitorInfo.writeToMemory(uc, address)
+
+
+class RECT(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    left: LONG
+    top: LONG
+    right: LONG
+    bottom: LONG
+
+    def __init__(self, l, t, r, b):
+        super().__init__()
+        self.left = LONG(l)
+        self.top = LONG(t)
+        self.right = LONG(r)
+        self.bottom = LONG(b)
+
+
+class MONITORINFO:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            temp = bytes(self)
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(0, 0, 1920, 1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(0, 0, 1920, 1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+class MONITORINFOEXA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+        szDevice: ctypes.c_char * 32
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 72
+            self.rcMonitor = RECT(0, 0, 1920, 1080)
+            self.rcWork = RECT(0, 0, 1920, 1040)
+            self.dwFlags = 1
+            self.szDevice = b"\\\\.\\Display1"
+            return self
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+        szDevice: ctypes.c_char * 32
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 72
+            self.rcMonitor = RECT(0, 0, 1920, 1080)
+            self.rcWork = RECT(0, 0, 1920, 1040)
+            self.dwFlags = 1
+            self.szDevice = b"\\\\.\\Display1"
+            return self
+
+
+class MONITORINFOEXW:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+        szDevice: ctypes.c_wchar * 32
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 104
+            self.rcMonitor = RECT(0, 0, 1920, 1080)
+            self.rcWork = RECT(0, 0, 1920, 1040)
+            self.dwFlags = 1
+            self.szDevice = "\\\\.\\Display1"
+            return self
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        cbSize: DWORD
+        rcMonitor: RECT
+        rcWork: RECT
+        dwFlags: DWORD
+        szDevice: ctypes.c_wchar * 32
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 104
+            self.rcMonitor = RECT(0, 0, 1920, 1080)
+            self.rcWork = RECT(0, 0, 1920, 1040)
+            self.dwFlags = 1
+            self.szDevice = "\\\\.\\Display1"
+            return self
+
+
+
+
+
+class WNDCLASSA:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        style: UINT
+        #lpfnWndProc: WNDPROC
+        cbClsExtra: INT
+        cbWndExtra: INT
+        #hInstance: HINSTANCE
+        #hIcon: HICON
+        #hCursor: HCURSOR
+        #hbrBackground: HBRUSH
+        #lpszMenuName: LPCSTR
+        #lpszClassName: LPCSTR
+
+
+
+def getMonitorInfo(uc: Uc, address: int, em: EMU):
+    if em.arch == 32:
+        monitorInfo = MONITORINFO.ARCH32.initialize()
+    else:
+        monitorInfo = MONITORINFO.ARCH64.initialize()
+    monitorInfo.writeToMemory(uc, address)
+
+
+class RECT:
+    corner1 : LONG
+    corner2 : LONG
+    corner3 : LONG
+    corner4 : LONG
+
+    def __init__(self, c1, c2, c3, c4):
+        self.corner1 = LONG(c1)
+        self.corner2 = LONG(c2)
+        self.corner3 = LONG(c3)
+        self.corner4 = LONG(c4)
+
+
+class MONITORINFO:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = []
+        lookUps = {}
+        cbSize : DWORD
+        # rcMonitor : RECT
+        # rcWork : RECT
+        dwFlags : DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(0, 0, 1920, 1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = []
+        lookUps = {}
+        cbSize: DWORD
+        # rcMonitor: RECT
+        # rcWork: RECT
+        dwFlags: DWORD
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+        def initialize(self):
+            self.cbSize = 40                                    # The size of this struct
+            self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
+            self.rcWork = RECT(c1=0, c2=0, c3=1920, c4=1040)    # The usable work area rectangle on the monitor
+            self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
+            return self
+
+
+#------------------------------------------------------------------------
 
 # Struct DISPLAY_DEVICEA
 # Alias Names: _DISPLAY_DEVICEA

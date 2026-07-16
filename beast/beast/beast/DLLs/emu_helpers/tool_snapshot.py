@@ -46,7 +46,7 @@ class System_SnapShot:
             9172:  (10, 2688, 'calc.exe',    8),
             8280:  (50, 2688, 'chrome.exe',  8),
             11676: (78, 2688, 'notepad.exe', 8),
-            8768:  (20, 2688, 'firefox.exe', 8),
+            8768:  (20, 2688, 'firefox.exe', 8)
         }
         for pid, (threads, ppid, name, priority) in defaultProcesses.items():
             if pid not in self.processDict:

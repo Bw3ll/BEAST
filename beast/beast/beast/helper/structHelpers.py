@@ -1,9 +1,11 @@
-from ctypes import LittleEndianStructure, c_byte, c_char, c_double, c_float, c_int16, c_int32, c_int64, c_ubyte, c_uint16, c_uint32, c_uint64, c_ushort, c_wchar
+from ctypes import LittleEndianStructure, c_byte, c_char, c_double, c_float, c_int16, c_int32, c_int64, c_ubyte, c_uint16, c_uint32, c_uint64, c_ushort, c_wchar, sizeof, Structure, _SimpleCData
 from struct import unpack
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandlesDict
 import traceback
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
-from ..helper.emuHelpers import Uc
+from unicorn import Uc
+from typing import TypeVar, Generic
+import typing
 
 # Window C Type Mappings
 # Inspired by WinTypes from cTypes
@@ -13,9 +15,12 @@ MAX_PATH = 260
 
 # General Types
 BYTE = c_byte
+UBYTE = c_ubyte
 WORD = c_ushort
 DWORD = c_uint32
 QWORD = c_uint64
+
+DWORD64 = c_uint64
 
 CHAR = c_char
 WCHAR = c_wchar
@@ -113,7 +118,8 @@ class StructFieldsFromTypeHints(type(LittleEndianStructure)):
 
         annotations = get_type_hints(AnnotationDummy)
         namespace["_fields_"] = list(annotations.items())
-        namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
+        if "_pack_" not in namespace:
+            namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianStructure).__new__(cls, name, bases, namespace)
 
 # Union Meta Class
@@ -128,9 +134,36 @@ class UnionFieldsFromTypeHints(type(LittleEndianUnion)):
         namespace["_fields_"] = list(annotations.items())
         namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianUnion).__new__(cls, name, bases, namespace)
+    
+class UcStructure(LittleEndianStructure):
 
+    def write(self, uc: Uc, address: int):
+        uc.mem_write(address, bytes(self))
+        return self
+    
+    @classmethod
+    def read(cls, uc: Uc, address: int):
+        data = uc.mem_read(address, sizeof(cls))
+        return cls.from_buffer_copy(data)
 
+CData = TypeVar("T", bound=typing.Union[_SimpleCData,Structure])
 
+class ptr(Generic[CData]):
+    value: typing.Union[CData, None]
+    def __init__(self, uc: Uc, address: int, type: type[CData]):
+        self.uc = uc
+        self.address = address
+        self.type = type
+        self.value = None
+        pass
+
+    def __enter__(self) -> CData:
+        self.value = None if self.address == 0 else self.type.from_buffer_copy(self.uc.mem_read(self.address, sizeof(self.type)))
+        return self.value
+    
+    def __exit__(self, exc_type, exc, tb):
+        if self.address != 0 and self.value is not None:
+            self.uc.mem_write(self.address, bytes(self.value))
 
 # Helpers
 def read_string(uc: Uc, address: int):
@@ -182,7 +215,10 @@ def makeStructVals(uc: Uc, struct, address: int):
         try:
             pNames = list(struct.__slots__)
         except:
-            pNames = list(struct.__annotations__.keys())
+            try:
+                pNames = list(struct.__annotations__.keys())
+            except:
+                pNames = [field[0] for field in struct._fields_]
     lookUps = struct.lookUps
     pVals = []
     for name in pNames:
@@ -273,7 +309,10 @@ def makeSubStructVals(uc: Uc, struct):
         try:
             pNames = list(struct.__slots__)
         except:
-            pNames = list(struct.__annotations__.keys())
+            try:
+                pNames = list(struct.__annotations__.keys())
+            except:
+                pNames = [field[0] for field in struct._fields_]
     lookUps = struct.lookUps
     pVals = []
     for name in pNames:

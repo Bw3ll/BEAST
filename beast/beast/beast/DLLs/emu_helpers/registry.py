@@ -2,25 +2,28 @@ from enum import Enum
 from struct import pack
 
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType, HandlesDict
-from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
+from .reverseLookUps import ReverseLookUpEnum
 from beast.beast.parseconf import Configuration
 from ...helper.emuHelpers import Uc
 
 RegistryKeys: 'dict[str,RegKey]' = {} # Dictionary of All Reg Keys
 
 
-class RegValueTypes(Enum):
+class RegValueTypes(ReverseLookUpEnum):
+    REG_NONE = 0  # No defined value type.
+    REG_SZ = 1  # A null-terminated string. This will be either a Unicode or an ANSI string, depending on whether you use the Unicode or ANSI functions.
+    REG_EXPAND_SZ = 2  # A null-terminated string that contains unexpanded references to environment variables (for example, "%PATH%"). It will be a Unicode or ANSI string depending on whether you use the Unicode or ANSI functions. To expand the environment variable references, use the ExpandEnvironmentStrings function.
     REG_BINARY = 3  # Binary data in any form.
     REG_DWORD = 4  # A 32-bit number.
     # REG_DWORD_LITTLE_ENDIAN = 4  # A 32-bit number in little-endian format. Windows is designed to run on little-endian computer architectures. Therefore, this value is defined as REG_DWORD in the Windows header files.
     REG_DWORD_BIG_ENDIAN = 5  # A 32-bit number in big-endian format. Some UNIX systems support big-endian architectures.
-    REG_EXPAND_SZ = 2  # A null-terminated string that contains unexpanded references to environment variables (for example, "%PATH%"). It will be a Unicode or ANSI string depending on whether you use the Unicode or ANSI functions. To expand the environment variable references, use the ExpandEnvironmentStrings function.
     REG_LINK = 6  # A null-terminated Unicode string that contains the target path of a symbolic link that was created by calling the RegCreateKeyEx function with REG_OPTION_CREATE_LINK.
     REG_MULTI_SZ = 7  # A sequence of null-terminated strings, terminated by an empty string (\0). The following is an example: String1\0String2\0String3\0LastString\0\0 The first \0 terminates the first string, the second to the last \0 terminates the last string, and the final \0 terminates the sequence. Note that the final terminator must be factored into the length of the string.
-    REG_NONE = 0  # No defined value type.
+    REG_RESOURCE_LIST = 8 # Resource list in the resource map
+    REG_FULL_RESOURCE_DESCRIPTOR = 9
+    REG_RESOURCE_REQUIREMENTS_LIST = 10
     REG_QWORD = 11	# A 64-bit number.
     # REG_QWORD_LITTLE_ENDIAN = 11  # A 64-bit number in little-endian format. Windows is designed to run on little-endian computer architectures. Therefore, this value is defined as REG_QWORD in the Windows header files.
-    REG_SZ = 1  # A null-terminated string. This will be either a Unicode or an ANSI string, depending on whether you use the Unicode or ANSI functions.
 
 class RegKey:
     Frozen = False # Used by NtFreezeRegistry and NtThawRegistry

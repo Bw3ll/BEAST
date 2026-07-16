@@ -19,6 +19,7 @@ from collections import defaultdict
 
 platformType = platform.uname()[0]
 liveExportDict ={3:4}
+TLSSlots = set(range(64))
 
 class winReleases():        
     def __init__(self):
@@ -54,15 +55,15 @@ if platformType == "Windows":
 allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
+               "netutils", "samcli", "secur32", "setupapi", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
 allDllsDict = {}
 
 class Win32Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x11017000
-        self.procheap_addr = 0x11017018
-        self.tib_addr = 0x00000000
+        self.procheap_addr = self.peb_addr + 0x18
+        self.tib_addr = 0x00087000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
         self.ldr_addr = 0x11020000
@@ -72,8 +73,8 @@ class Win64Addresses:
     def __init__(self):
         self.process_base = 0x14000000
         self.peb_addr = 0x1101c000
-        self.procheap_addr = 0x1101c030
-        self.tib_addr = 0x00000000
+        self.procheap_addr = self.peb_addr + 0x30
+        self.tib_addr = 0x00087000
         self.const_addr = 0x22000000
         self.fast_addr = 0x5000
         self.ldr_addr = 0x11028000
@@ -203,14 +204,70 @@ def giveOsMajorMinorVersions():
         # print ("windows 7", osMajor, osMinor, osBuild)
     return osMajor, osMinor, osBuild        
         
-
+def getTIBAddr(arch:int):
+    return wa.tib_addr
+    #return 0x00000000 if arch==32 else 0x00000000
 
 def getPEBAddr(arch:int):
-    return 0x11017000 if arch==32 else 0x1101c000
+    return wa.peb_addr
+    #return 0x11017000 if arch==32 else 0x1101c000
+
+TLS_SLOT_COUNT_32  = 64
+TLS_SLOT_COUNT_64  = 64
+TLS_BASE_OFFSET_32 = 0xE10
+TLS_BASE_OFFSET_64 = 0x1480
+TLS_OUT_OF_INDEXES = 0xFFFFFFFF
+
+TLSSlots = set(range(64))
+
+def TlsAllocHelper():
+    if not TLSSlots:
+        return TLS_OUT_OF_INDEXES
+    slot = min(TLSSlots)
+    TLSSlots.discard(slot)
+    return slot
+
+def TlsFreeHelper(index):
+    if index >= 64:
+        return 0
+    if index in TLSSlots:
+        return 0          # already free
+    TLSSlots.add(index)
+    return 1
+
+def TlsGetValueHelper(uc, arch, index):
+    if index >= 64:
+        return 0
+    if arch == 32:
+        address = TLS_BASE_OFFSET_32 + index * 4
+        ptr_size = 4
+    else:
+        address = TLS_BASE_OFFSET_64 + index * 8
+        ptr_size = 8
+    try:
+        data = bytes(uc.mem_read(address, ptr_size))
+        return int.from_bytes(data, 'little')
+    except Exception:
+        return 0
+
+def TlsSetValueHelper(uc, arch, index, value):
+    if index >= 64:
+        return 0
+    try:
+        if arch == 32:
+            address = TLS_BASE_OFFSET_32 + index * 4
+            ptr_size = 4
+        else:
+            address = TLS_BASE_OFFSET_64 + index * 8
+            ptr_size = 8
+        uc.mem_write(address, int(value).to_bytes(ptr_size, 'little'))
+        return 1
+    except Exception:
+        return 0
 
 def getHeapAddr(uc, arch: int) -> int:
     ptr_size    = 8 if arch == 64 else 4
-    ptr_address = 0x11017018 if arch == 32 else 0x1101c030
+    ptr_address = wa.procheap_addr
     raw         = bytes(uc.mem_read(ptr_address, ptr_size))
     return int.from_bytes(raw, 'little')
 
@@ -218,31 +275,30 @@ def setWinDebugState(mu: Uc, arch:int, debugged: bool):
     #Update if the same offset regardless of arch
     heapAddr = 0x00500000
     setHeapDebugState(mu, 0x00500000, arch, debugged) #HeapFlags
-    #Set up offsets for different archs
-    if arch == 32:
-        ntgf_offset = 0x68
-    else:
-        ntgf_offset = 0xBC
+    #Set up offsets for different archs if any
 
     #Set values based on debug state
     if debugged:
-        mu.mem_write(wa.peb_addr+ntgf_offset, pack("<I", 0x70)) #NTGlobalFlags
         mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x1)) #BeingDebugged
     else:
-        mu.mem_write(wa.peb_addr+ntgf_offset, pack("<I", 0x0))
         mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0)) #BeingDebugged
-            
 
-def allocateWinStructs32(mu, mods):
-    # print ("allocateWinStructs32")
+def allocateWinStructs32(mu: Uc, mods):
+    global wa
+
+    from .DLLs.emu_helpers.sim_values import emuSimVals
+
     wa = Win32Addresses()
-    # Put location of PEB at FS:30 and FS:18
+    # Put location of PEB at FS:30 and TIB at FS:18
     mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
-    mu.mem_write(wa.tib_addr+0x18, pack("<I", wa.peb_addr))
+    mu.mem_write(wa.tib_addr+0x18, pack("<I", wa.tib_addr))
     # Fastcall at FS:c0
     mu.mem_write(wa.tib_addr+0xC0, pack("<I", wa.fast_addr))
     mu.mem_write((wa.peb_addr-10), b'\x4a\x41\x43\x4f\x42\x41\x41\x41\x41\x42')
     mu.mem_write(wa.fast_addr, b'\xC3')
+
+    mu.mem_write(wa.tib_addr + 0x04, pack("<I", 0x19000000))   # StackBase
+    mu.mem_write(wa.tib_addr + 0x08, pack("<I", 0x18FF0000))   # StackLimit
 
     # Create PEB data structure. Put pointer to ldr at offset 0xC
     mu.mem_write(wa.peb_addr + 0xc, pack("<I", wa.ldr_addr))
@@ -263,13 +319,16 @@ def allocateWinStructs32(mu, mods):
     #Add BeingDebugged
     mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0))
 
+    #Add NumberOfProcessors
+    mu.mem_write(wa.peb_addr+0x64, bytes(ULONG(emuSimVals.logicalProcessorCount)))
+
     #Add NtGlobalFlags
     mu.mem_write(wa.peb_addr+0x68, pack("<I", 0x00000000))
 
     #Add heap flags
     heapAddr = 0x00500000
     writeHeap(mu, heapAddr, 32)
-    mu.mem_write(wa.peb_addr + 0x18, pack("<I", heapAddr))
+    mu.mem_write(wa.procheap_addr, pack("<I", heapAddr))
 
     dlls_obj = []
 
@@ -305,18 +364,26 @@ def allocateWinStructs32(mu, mods):
         else:
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
-#Alex note to self this is where you can edit the PEB
-def allocateWinStructs64(mu, mods):
+
+    return wa
+
+def allocateWinStructs64(mu: Uc, mods):
+    global wa
+
+    from .DLLs.emu_helpers.sim_values import emuSimVals
+
     wa = Win64Addresses()
     # Put location of PEB at GS:60
     mu.mem_write(wa.tib_addr+0x60, pack("<Q", wa.peb_addr))
+    mu.mem_write(wa.tib_addr+0x30, pack("<Q", wa.tib_addr))
 
     # Create PEB data structure. Put pointer to ldr at offset 0x18
     mu.mem_write(wa.peb_addr, b'\x00'*0x18 + pack("<Q", wa.ldr_addr))
+    mu.mem_write(wa.tib_addr + 0x08, pack("<Q", 0x19000000))   # StackBase (TIB+0x08)
+    mu.mem_write(wa.tib_addr + 0x10, pack("<Q", 0x18FF0000))   # StackLimit (TIB+0x10)
 
     # Create PEB_LDR_DATA structure
     peb_ldr = PEB_LDR_DATA64(wa.ldr_addr, 0x24, 0x00000000, 0x00000000)
-
 
     # Put location of OSmajorversion (0xa4), OSMinorVersion(0xa8), OSBuild(0xac)
     # print ("special", em.winVersion, em.winSP)
@@ -330,6 +397,9 @@ def allocateWinStructs64(mu, mods):
 
     #Add BeingDebugged
     mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0))
+
+    #Add NumberOfProcessors
+    mu.mem_write(wa.peb_addr+0xB8, bytes(ULONG(emuSimVals.logicalProcessorCount)))
 
     #Add NtGlobalFlags
     mu.mem_write(wa.peb_addr+0xBC, pack("<I", int(1)))
@@ -369,6 +439,7 @@ def allocateWinStructs64(mu, mods):
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
 
+    return wa
 
 class WinDLL:
     def __init__(self, dllName, d32, d64):
@@ -1730,7 +1801,7 @@ def beastLoadDll(name, genPeInfo1, mu ):
             pe = pefile.PE(path, fast_load=True)
             pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
 
-                #Alex you can edit PEB here too
+                
         # ---- fill PEInfo (only existing methods/fields) ----
         info = PEInfo()
         info.setPeName(dllFile)
@@ -1757,8 +1828,9 @@ def beastLoadDll(name, genPeInfo1, mu ):
                 "raw_ptr": int(s.PointerToRawData),
                 "data": s.get_data() or b"",
             }
-            info.add_section(secDict)
+            info.addSection(secDict)
 
+        #info.extract_cookie_from_load_config()
         # ---- choose base (no side effects) then register mapping ----
         # base, size = maps.chooseBase(info)
         # info.emBase = int(base)
@@ -1768,6 +1840,18 @@ def beastLoadDll(name, genPeInfo1, mu ):
         #     # already mapped; keep existing registration
         #     pass
 
+        info.extractSEHCookie()
+        info.extractSafeSEH()
+        info.extractExceptionsDirectory()
+
+    # ---- choose base (no side effects) then register mapping ----
+    # base, size = maps.chooseBase(info)
+    # info.emBase = int(base)
+    # try:
+    #     maps.add(info.modName.lower(), int(base), int(size))
+    # except ValueError:
+    #     # already mapped; keep existing registration
+    #     pass
         # stamp VA for each section
         for sec in getattr(info, "sections", []) or []:
             sec["va"] = int(info.emBase) + int(sec.get("rva", 0) or 0)
@@ -2347,7 +2431,7 @@ def initMods(uc, em, export_dict, source_path, save_path):
     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
+               "netutils", "samcli", "secur32", "setupapi", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
     path32 = 'C:\\Windows\\SysWOW64\\'
     path64 = 'C:\\Windows\\System32\\'
     
