@@ -6914,9 +6914,10 @@ class SystemBasicInformation:
         highestPhysicalPageNumber: ULONG
         allocationGranularity: ULONG
         minimumUserModeAddress: ULONG_PTR_32BIT
-        maximumUserModeAddress : ULONG_PTR_32BIT
-        #activeProcessorsAffinityMask : KAFFINITY = ULONGPTR32BIT + WORD + WORD + WORD + WORD?
-        numberOfProcessors : CHAR
+        maximumUserModeAddress: ULONG_PTR_32BIT
+        activeProcessorsAffinityMask: ULONG_PTR_32BIT
+        numberOfProcessors: UCHAR                      # 1-byte integer (CCHAR)
+
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         reserved: ULONG
         timerResolution: ULONG
@@ -6927,20 +6928,22 @@ class SystemBasicInformation:
         allocationGranularity: ULONG
         minimumUserModeAddress: ULONG_PTR_64BIT
         maximumUserModeAddress: ULONG_PTR_64BIT
-        # activeProcessorsAffinityMask : KAFFINITY
-        numberOfProcessors: CHAR
+        activeProcessorsAffinityMask: ULONG_PTR_64BIT
+        numberOfProcessors: UCHAR
+
 
 class SystemKernelDebuggerInformation:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        KernelDebuggerEnabled : BOOL
-        KernelDebuggerNotPresent : BOOL
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        KernelDebuggerEnabled : BOOL
-        KernelDebuggerNotPresent : BOOL
+        KernelDebuggerEnabled : UCHAR   # 1-byte BOOLEAN
+        KernelDebuggerNotPresent : UCHAR
 
-class SystemCodeIntegrityInformation:
-    length : ULONG
-    codeIntegrityOptions : ULONG
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        KernelDebuggerEnabled : UCHAR
+        KernelDebuggerNotPresent : UCHAR
+
+class SystemCodeIntegrityInformation(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    Length : ctypes.c_uint32
+    CodeIntegrityOptions : ctypes.c_uint32
 
 class SystemProcessInformation:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
@@ -7002,21 +7005,22 @@ class SystemProcessInformation:
 
 class SystemTimeOfDayInformation:
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        bootTime : LARGE_INTEGER
-        currentTime : LARGE_INTEGER
-        timeZoneBias : LARGE_INTEGER
-        timeZoneId : ULONG
-        reserved : ULONG
-        bootTimeBias : ULONGLONG
-        sleepTimeBias : ULONGLONG
+        bootTime : ctypes.c_uint64
+        currentTime : ctypes.c_uint64
+        timeZoneBias : ctypes.c_uint64
+        timeZoneId : ctypes.c_uint32
+        reserved : ctypes.c_uint32
+        bootTimeBias : ctypes.c_uint64
+        sleepTimeBias : ctypes.c_uint64
+
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        bootTime : LARGE_INTEGER
-        currentTime : LARGE_INTEGER
-        timeZoneBias : LARGE_INTEGER
-        timeZoneId : ULONG
-        reserved : ULONG
-        bootTimeBias : ULONGLONG
-        sleepTimeBias : ULONGLONG
+        bootTime : ctypes.c_uint64
+        currentTime : ctypes.c_uint64
+        timeZoneBias : ctypes.c_uint64
+        timeZoneId : ctypes.c_uint32
+        reserved : ctypes.c_uint32
+        bootTimeBias : ctypes.c_uint64
+        sleepTimeBias : ctypes.c_uint64
 
 
 def datetime_to_filetime(dt):
@@ -7057,146 +7061,127 @@ class SystemBigPoolEntry:
 #             self.allocatedInfo = []
 
 
-def get_QUERYSYSTEMINFORMATION(uc: Uc, address: int, systemInfoLength : int, systemClass: int, em: EMU, ):
-    if systemClass == 0: # Querying for SystemBasicInformation
+def get_QUERYSYSTEMINFORMATION(systemClass, systemInfoLength, em):
+    status = 0x00000000  # STATUS_SUCCESS
+    requiredLength = 0
+    payload = b''
+
+    # -------------------------------------------------------------------------
+    # 0x00: SystemBasicInformation
+    # -------------------------------------------------------------------------
+    if systemClass == 0:
         if em.arch == 32:
-            basicInfo = SystemBasicInformation.ARCH32
-            basicInfo.reserved = 0                          # Always 0
-            basicInfo.timerResolution = 156250              # ~15.625ms
-            basicInfo.pageSize = 0x1000                     # 4KB pages
-            basicInfo.numberOfPhysicalPages = 0x3FD000      # Sim ~16GB RAM with 4,194,304 pages, but some should be hardware reserved, so report 4,182,016 pages
-            basicInfo.lowestPhysicalPageNumber = 0x1        # Start at page 1
-            basicInfo.highestPhysicalPageNumber = basicInfo.numberOfPhysicalPages   # Last physical page
-            basicInfo.allocationGranularity = 0x10000       # 64KB allocation granularity
-            basicInfo.minimumUserModeAddress = 0x0000000000010000      # 64KB minimum user address
-            basicInfo.maximumUserModeAddress = 0x00007FFFFFFEFFFF   # ~2GB user-mode ceiling
-            basicInfo.activeProcessorsAffinityMask = 0xFF   # 8 active processors
-            basicInfo.numberOfProcessors = 8                # 8 processors
-            # Entire structure should be 0x2C (44) bytes on 32-bit Windows
-            returnLength = 0x2C
+            info = SystemBasicInformation.ARCH32()
 
-        if em.arch == 64:
-            basicInfo = SystemBasicInformation.ARCH64
-            basicInfo.reserved = 0  # Always 0
-            basicInfo.timerResolution = 156250  # ~15.625ms
-            basicInfo.pageSize = 0x1000  # 4KB pages
-            # Check sim_values.py for defaults for these
-            basicInfo.numberOfPhysicalPages = 0x3FD000      # Sim ~16GB RAM with 4,194,304 pages, but some should be hardware reserved, so report 4,182,016 pages
-            basicInfo.lowestPhysicalPageNumber = 0x1        # Start at page 1
-            basicInfo.highestPhysicalPageNumber = basicInfo.numberOfPhysicalPages   # Last physical page
-            basicInfo.allocationGranularity = 0x10000       # 64KB allocation granularity
-            basicInfo.minimumUserModeAddress = 0x0000000000010000      # 64KB minimum user address
-            basicInfo.maximumUserModeAddress = 0x00007FFFFFFEFFFF   # ~2GB user-mode ceiling
-            basicInfo.activeProcessorsAffinityMask = 0xFF   # 8 active processors
-            basicInfo.numberOfProcessors = 8                # 8 processors
-            # Entire structure should be 0x2C (44) bytes on 64-bit Windows
-            returnLength = 0x2C     # Ensure that 64 bit version is the same length
+            # Populate fields based on a 3.5 GB workstation profile
+            info.reserved = 0
+            info.timerResolution = 156250
+            info.pageSize = 0x1000
+            info.numberOfPhysicalPages = 0xE0000  # 3.5 GB
+            info.lowestPhysicalPageNumber = 0x10
+            info.highestPhysicalPageNumber = 0xDFFFF
+            info.allocationGranularity = 0x10000
+            info.minimumUserModeAddress = 0x10000
+            info.maximumUserModeAddress = 0x7FFEFFFF
+            info.activeProcessorsAffinityMask = 0xFF  # 8 Cores
+            info.numberOfProcessors = 8
 
-        if systemInfoLength <= returnLength:
-            # Provided buffer should be big enough, so write our struct to it
-            uc.mem_write(address, pack('<Q', basicInfo.reserved))
-            uc.mem_write(address, pack('<Q', basicInfo.timerResolution))
-            uc.mem_write(address, pack('<Q', basicInfo.pageSize))
-            uc.mem_write(address, pack('<Q', basicInfo.numberOfPhysicalPages))
-            uc.mem_write(address, pack('<Q', basicInfo.lowestPhysicalPageNumber))
-            uc.mem_write(address, pack('<Q', basicInfo.highestPhysicalPageNumber))
-            uc.mem_write(address, pack('<Q', basicInfo.allocationGranularity))
-            uc.mem_write(address, pack('<Q', basicInfo.minimumUserModeAddress))
-            uc.mem_write(address, pack('<Q', basicInfo.maximumUserModeAddress))
-            uc.mem_write(address, pack('<Q', basicInfo.activeProcessorsAffinityMask))
-            uc.mem_write(address, pack('<Q', basicInfo.numberOfProcessors))
-        return returnLength
+        elif em.arch == 64:
+            info = SystemBasicInformation.ARCH64()
 
-    if systemClass == 0x23:     # Querying for SystemKernelDebuggerInformation
+            # You can safely provide 16 GB+ for the 64-bit profile
+            info.reserved = 0
+            info.timerResolution = 156250
+            info.pageSize = 0x1000
+            info.numberOfPhysicalPages = 0x400000  # 16 GB
+            info.lowestPhysicalPageNumber = 0x10
+            info.highestPhysicalPageNumber = 0x3FFFFF
+            info.allocationGranularity = 0x10000
+            info.minimumUserModeAddress = 0x10000
+            info.maximumUserModeAddress = 0x7FFFFFEFFFFF
+            info.activeProcessorsAffinityMask = 0xFF
+            info.numberOfProcessors = 8
+
+        requiredLength = sizeof(info)
+        payload = bytes(info)
+
+    # -------------------------------------------------------------------------
+    # 0x23: SystemKernelDebuggerInformation
+    # -------------------------------------------------------------------------
+    elif systemClass == 0x23:
         if em.arch == 32:
-            debuggerInfo = SystemKernelDebuggerInformation.ARCH32
-            debuggerInfo.KernelDebuggerEnabled = 0
-            debuggerInfo.KernelDebuggerNotPresent = 1
-        if em.arch == 64:
-            debuggerInfo = SystemKernelDebuggerInformation.ARCH64
-            debuggerInfo.KernelDebuggerEnabled = 0
-            debuggerInfo.KernelDebuggerNotPresent = 1
-        returnLength = 0x02
-        if systemInfoLength <= returnLength:
-            uc.mem_write(address, pack('<Q', debuggerInfo.KernelDebuggerNotPresent))
-            uc.mem_write(address, pack('<Q', debuggerInfo.KernelDebuggerEnabled))
-        return returnLength
+            info = SystemKernelDebuggerInformation.ARCH32()
+        elif em.arch == 64:
+            info = SystemKernelDebuggerInformation.ARCH64()
 
-    if systemClass == 0x67:     # Querying for SystemCodeIntegrityInformation
-        codeIntegrity = SystemCodeIntegrityInformation
-        codeIntegrity.length = 8
-        codeIntegrity.codeIntegrityOptions = 0x02
-        returnLength = 0x08
-        if systemInfoLength <= returnLength:
-            uc.mem_write(address, pack('<L', codeIntegrity.codeIntegrityOptions))
-            uc.mem_write(address, pack('<L', codeIntegrity.length))
-        return returnLength
+        # Highly realistic, stealthy workstation profile
+        info.KernelDebuggerEnabled = 0  # False
+        info.KernelDebuggerNotPresent = 1  # True
 
-    if systemClass == 0x03:     # Querying for SYSTEM_TIMEOFDAY_INFORMATION
+        requiredLength = sizeof(info)
+        payload = bytes(info)
+
+        # -------------------------------------------------------------------------
+        # 0x03: SystemTimeOfDayInformation
+        # -------------------------------------------------------------------------
+        # -------------------------------------------------------------------------
+        # 0x03: SystemTimeOfDayInformation
+        # -------------------------------------------------------------------------
+    elif systemClass == 0x03:
         if em.arch == 32:
-            timeOfDayInfo = SystemTimeOfDayInformation.ARCH32
-            timeOfDayInfo.reserved = 0
-            # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
-            current_filetime = em.currentFileTime()
-            # Set boot time to a random amount of time ago, up to a day ago
-            #boot_utc = current_utc - timedelta(hours=7, minutes=12, seconds=22)
-            # can check emu.py for internal emulated clock info
-            boot_filetime = em.boot_offset_ns // 100
+            info = SystemTimeOfDayInformation.ARCH32()
+        elif em.arch == 64:
+            info = SystemTimeOfDayInformation.ARCH64()
 
+        # Current time as absolute FILETIME
+        current_filetime = em.currentFileTime()
 
-            timeOfDayInfo.bootTime.QuadPart = boot_filetime
-            timeOfDayInfo.currentTime.QuadPart = current_filetime
+        # Calculate absolute boot time by subtracting relative uptime from current time
+        uptime_intervals = em.boot_offset_ns // 100
+        boot_filetime = current_filetime - uptime_intervals
 
-            # TimeZoneBias: 300 minutes for CDT (UTC-5)
-            # 300 * 60 seconds * 10,000,000 intervals
-            timeOfDayInfo.timeZoneBias.QuadPart = 300 * 60 * 10_000_000
-            timeOfDayInfo.timeZoneId = 2 # Daylight savings
-            timeOfDayInfo.sleepTimeBias = 12 * 60 * 10_000_000  # 12 * 60 seconds * 10,000,000 intervals
+        info.bootTime = boot_filetime  # Absolute boot timestamp
+        info.currentTime = current_filetime  # Absolute current timestamp
 
-            returnLength = 0x30
-            if systemInfoLength <= returnLength:
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.sleepTimeBias))
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTimeBias))
-                uc.mem_write(address, pack('<L', timeOfDayInfo.reserved))
-                uc.mem_write(address, pack('<L', timeOfDayInfo.timeZoneId))
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.timeZoneBias))
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.currentTime))
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
-            return returnLength
+        # TimeZoneBias: 300 minutes for CDT (UTC-5)
+        info.timeZoneBias = 300 * 60 * 10_000_000
+        info.timeZoneId = 2  # Daylight savings active
 
-        if em.arch == 64:
-            timeOfDayInfo = SystemTimeOfDayInformation.ARCH64
-            # Windows filetime format is the nanoseconds since Jan. 1, 1601, so we need calculations
-            current_filetime = em.currentFileTime()
-            # Set boot time to a random amount of time ago, up to a day ago
-            boot_filetime = em.boot_offset_ns // 100
+        info.reserved = 0
+        info.bootTimeBias = 0
+        info.sleepTimeBias = 12 * 60 * 10_000_000
 
-            timeOfDayInfo.bootTime.QuadPart = boot_filetime
-            timeOfDayInfo.currentTime.QuadPart = current_filetime
+        requiredLength = sizeof(info)
+        payload = bytes(info)
 
-            # TimeZoneBias: 300 minutes for CDT (UTC-5)
-            # 300 * 60 seconds * 10,000,000 intervals
-            timeOfDayInfo.timeZoneBias.QuadPart = 300 * 60 * 10_000_000
-            timeOfDayInfo.timeZoneId = 2  # Daylight savings
-            timeOfDayInfo.sleepTimeBias = 12 * 60 * 10_000_000  # 12 * 60 seconds * 10,000,000 intervals
+    # -------------------------------------------------------------------------
+    # 0x67: SystemCodeIntegrityInformation
+    # -------------------------------------------------------------------------
+    elif systemClass == 0x67:
+        info = SystemCodeIntegrityInformation()
 
-            returnLength = 0x30
-            if systemInfoLength <= returnLength:
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.sleepTimeBias))
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTimeBias))
-                uc.mem_write(address, pack('<L', timeOfDayInfo.reserved))
-                uc.mem_write(address, pack('<L', timeOfDayInfo.timeZoneId))
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.timeZoneBias))
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.currentTime))
-                uc.mem_write(address, pack('<Q', timeOfDayInfo.bootTime))
-            return returnLength
+        info.Length = sizeof(info)  # Must be 8
 
-        # SystemBigPool needs more work. Commented this section and the struct def out for now
-        # if systemClass == 0x42:     # Querying for SystemBigPool
-        #     if em.arch == 32:
-        #         bigPoolInfo = SystemBigPoolInformation.ARCH32
+        # CODEINTEGRITY_OPTION_ENABLED = 0x01 (Realistic Production Workstation)
+        info.CodeIntegrityOptions = 0x01
 
-    return 0
+        requiredLength = sizeof(info)
+        payload = bytes(info)
+
+    # -------------------------------------------------------------------------
+    # Unhandled / Unsupported Information Classes
+    # -------------------------------------------------------------------------
+    else:
+        status = 0xC0000003  # STATUS_INVALID_INFO_CLASS
+
+    # -------------------------------------------------------------------------
+    # Length Validation (Matches the Windows Kernel exact behavior)
+    # -------------------------------------------------------------------------
+    if systemInfoLength < requiredLength:
+        status = 0xC0000004  # STATUS_INFO_LENGTH_MISMATCH
+        payload = b''  # Don't return partial payloads for these classes
+
+    return status, requiredLength, payload
 
 class PrinterStruct(LittleEndianStructure):
     _pack_ = 1
