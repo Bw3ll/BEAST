@@ -33,7 +33,12 @@ class EMU(metaclass=Singleton):
         self.showCCDebugInfo=False
         self.programCounter=0
         self.simulatedtime=0
+        self.ranSigsLoad=False
+        self.runSigsBefore=True
+        self.ranSigsBefore=False
 
+        self.runSigsAfter=False
+        self.ranSigsAfter=False
 
 class emulationOptions(metaclass=Singleton):
     def __init__(self):

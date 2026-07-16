@@ -1,2 +1,8 @@
 *.pyc
 beast/beast/beast/emulationLog.txt
+*.i64
+*.id0
+*.id1
+*.id2
+/beast.egg-info
+/beast/beast/beast/logs

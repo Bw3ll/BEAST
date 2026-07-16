@@ -15,6 +15,7 @@ from .DLLs.dict2_signatures import *
 from .DLLs.dict4_ALL import *
 from .DLLs.dict5_signatures import *
 from .DLLs.dict6 import *
+from .DLLs.dict7 import *
 from .DLLs.hookAPIs import *
 from .DLLs.syscall_signatures import *
 from .helper.emuHelpers import *
@@ -23,10 +24,12 @@ from .sharem_debugger import *
 from .DLLs.emu_helpers.sharem_artifacts import Artifacts_regex
 #from .sharem_artifacts import *
 from .peInfo import *
+from .crtFuncs import *
 from . import state as st
 from dataclasses import dataclass
 from typing import Iterable, Iterator
 
+from . import beastSigPats4 as bsp
 
 import json
 import re
@@ -736,6 +739,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         # print ("we are trying addr", hex(addr))
 
         funcInfo, cleanBytes = getattr(WinAPI, funcName)(uc, eip, esp, st.liveExportDict, addr, em)
+        cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
         logCall(funcName, funcInfo)
         # print ("funcName", funcName)
         # print ("funcName", funcName)
@@ -748,11 +752,13 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 funcName2="Nt" + funcName[2:]
             # print ("we are trying", funcName2)
             funcInfo, cleanBytes = getattr(WinAPI, funcName2)(uc, eip, esp, st.liveExportDict, addr, em)
+            cleanBytes = adjustStackCleanBytes(funcName2, cleanBytes, dllName)
             logCall(funcName2, funcInfo)
         except:
             try:
                 print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
-                hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
+                funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
+                cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
             except Exception as e:
                 print(e)
                 print(traceback.format_exc())
@@ -978,6 +984,19 @@ def hook_code(uc, address, size, user_data):
     t = 0
     bad_instruct = False
 
+
+    #myhere
+    if em.runSigsBefore:
+        m = bsp.getLibraryMatchByRvaStart(peDict["main"], address)
+        if m != None:
+            name= bsp.matchDisplayName(m)
+            print(blu,"library code", whi,hex(address), mag,name,res)
+            try:
+                outFile.write("\n\t^*^*^*^*  library code:\t" +name)
+            except Exception as e:
+                print ("outfile.write failed for ", name)
+                print (e, traceback.format_exc())
+    
 
     # if 1==1: # temp comment out:
     #     # print ("address here", hex(address),address)
@@ -1454,6 +1473,7 @@ def findDict(funcAddress, funcName, dll=None,debug=False):
         dict6 = tryDictLocate('dict6', dll)
         dict3 = tryDictLocate('dict3', dll)
         dict1 = tryDictLocate('dict', dll)
+        dict7 = tryDictLocate('dict7', dll)
 
         # Log usage of DLL
         dllL=dll.lower()
@@ -1497,6 +1517,12 @@ def findDict(funcAddress, funcName, dll=None,debug=False):
             if debug:
                 print (gre,"FOUND in dict3_w32",res)
             return dict3_w32[funcName], 'dict3_w32', dll
+
+        # debug=True
+        if funcName in dict7:
+            if debug:
+                print (gre,"FOUND in dict7",res)
+            return dict6[funcName], 'dict7', dll
 
         # If all else fails, use dict 1
         if funcName in dict1:
@@ -1625,6 +1651,8 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
             paramTypes = ['DWORD'] * len(paramVals)
             paramNames = ['arg'] * len(paramVals)
 
+        cleanBytes = len(paramVals) * 4
+
         try:
             dictR1 = globals()['dictRS_' + dll]
         except:
@@ -1640,6 +1668,7 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
             funcInfo = (funcName, hex(callLoc), (retValStr), '', paramVals, paramTypes, paramNames, False)
 
         logCall(funcName, funcInfo)
+        return funcInfo, cleanBytes
     except Exception as e:
         print("Error!", e)
         print(traceback.format_exc())
@@ -1821,11 +1850,12 @@ def test_i386(mode, code):
         # Push entry point addr to top of stack. Represents calling of entry point.
         push(mu, em.arch, ENTRY_ADDR)
         mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90')
-
+        print (red,"Before",res)
         if mode == UC_MODE_32:
             print(cya + "\n\t[*]" + res2 + " Emulating x86 shellcode")
             cs = Cs(CS_ARCH_X86, CS_MODE_32)
             allocateWinStructs32(mu, mods)
+
         elif mode == UC_MODE_64:
             print(cya + "\n\t[*]" + res2 + " Emulating x86_64 shellcode")
             cs = Cs(CS_ARCH_X86, CS_MODE_64)
@@ -2055,7 +2085,6 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
     elif mode == UC_MODE_64:
         disasmInteractive(mu, ourEntryPoint, True,30,100)
 
-    # exit()
     try:
         # Start the emulation
         # mu.emu_start(startLoc, (CODE_ADDR + em.entryOffset) + len(code))
@@ -3065,12 +3094,43 @@ def printBytesWithOffsets(buf: bytes, baseAddress: int = 0, maxBytes: int = 100)
         print(f"{relOffset:08X}  0x{absAddr:08X}  {byteVal:02X}")
         i += 1
 
+def loadSigs():
+
+    patRoot = r"C:\sigdb\sigdb-source-main\pe\x86\32\VisualStudio2022"
+    # patRoot = r"C:\sigdb\sigdb-source-main\pe\x86\32"
+    patSigs = bsp.timedCall("PAT load/cache", bsp.loadPatDb, patRoot)
+    return patSigs
+   
+def runSigs(patSigs, peDict):
+    # patSigs = bsp.loadPatDb(patRoot)
+    # bsp.scanPeInfo(peDict["main"], patSigs)
+    bsp.timedCall("PAT scan main", bsp.scanPeInfo, peDict["main"], patSigs)
+    # bsp.dumpCollapsedPatLibraryMatches(peDict["main"], 200)
+    # exit()
+    bsp.dumpPatLibraryMatches(peDict["main"], 20)
+
+    m = bsp.getLibraryMatchByEmuVaStart(peDict["main"], 0x411c66)
+    print(bsp.matchDisplayName(m))
+
+
+    m = bsp.getLibraryMatchByEmuVaStart(peDict["main"], 0x411c67)
+    print(bsp.matchDisplayName(m))
+
+    m = bsp.getLibraryMatchByEmuVa(peDict["main"], 0x411c70)
+    print(bsp.matchDisplayName(m))
+
+
+    m = bsp.getLibraryMatchByRvaStart(peDict["main"], 0x11c66)
+    m = bsp.getLibraryMatchByRva(peDict["main"], 0x11c70)
+    if bsp.isLibraryEmuVa(peDict["main"], 0x411c70):
+        print("library code")
+    # exit()
 def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     global traversedAdds
     global traversedAddsTotalSizepu
     global traversedAddsDict
 
-    print ("startEmuPE")
+    # print ("startEmuPE")
    
     fRaw.giveSize(data)
 
@@ -3083,6 +3143,14 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     programCounter=0
     verbose = vb
     calculateAddressesSkipCCC()
+
+    # our new signature loading content:
+    # if em.runSigsBefore:
+    #     if not em.ranSigsLoad:
+    #         patSigs=loadSigs()
+    #         em.ranSigsLoad=True
+    #     runSigs(patSigs, peDict)
+    #     em.ranSigsBefore  =True  
 
     if peDict["main"].magic == 0x10B:
         em.arch=32

@@ -102,6 +102,41 @@ class PEInfo:
 			"fields": {},
 			"codeIntegrity": {},
 		}
+		self.crtDataGlobalSpecs = {
+			# command-line globals: variable contains pointer to command-line string
+			"__acmdln": {"kind": "ptr", "field": "acmdlnVa", "desc": "ANSI command line pointer"},
+			"_acmdln": {"kind": "ptr", "field": "acmdlnVa", "desc": "ANSI command line pointer"},
+			"__wcmdln": {"kind": "ptr", "field": "wcmdlnVa", "desc": "wide command line pointer"},
+			"_wcmdln": {"kind": "ptr", "field": "wcmdlnVa", "desc": "wide command line pointer"},
+
+			# argv / argc globals
+			"__argc": {"kind": "int", "field": "argc", "desc": "argument count"},
+			"__argv": {"kind": "ptr", "field": "argvVa", "desc": "ANSI argv pointer array"},
+			"__wargv": {"kind": "ptr", "field": "wargvVa", "desc": "wide argv pointer array"},
+
+			# environment globals
+			"_environ": {"kind": "ptr", "field": "envVa", "desc": "ANSI environment pointer array"},
+			"__initenv": {"kind": "ptr", "field": "envVa", "desc": "initial ANSI environment pointer array"},
+			"_wenviron": {"kind": "ptr", "field": "wenvVa", "desc": "wide environment pointer array"},
+			"__winitenv": {"kind": "ptr", "field": "wenvVa", "desc": "initial wide environment pointer array"},
+
+			# program path globals
+			"_pgmptr": {"kind": "ptr", "field": "pgmptrVa", "desc": "ANSI program path pointer"},
+			"_wpgmptr": {"kind": "ptr", "field": "wpgmptrVa", "desc": "wide program path pointer"},
+
+			# scalar CRT globals
+			"_fmode": {"kind": "int", "field": "fmode", "desc": "default file translation mode"},
+			"_commode": {"kind": "int", "field": "commode", "desc": "default commit mode"},
+
+			# older MSVCRT version globals, useful for compatibility
+			"_osplatform": {"kind": "int", "field": "osplatform", "desc": "Win32 platform id"},
+			"_osver": {"kind": "int", "field": "osver", "desc": "OS version"},
+			"_winmajor": {"kind": "int", "field": "winmajor", "desc": "Windows major version"},
+			"_winminor": {"kind": "int", "field": "winminor", "desc": "Windows minor version"},
+			"_winver": {"kind": "int", "field": "winver", "desc": "Windows version"},
+		}
+
+		self.importedDataGlobals = {} 		# Filled during resolveIAT when imported data exports are detected/patched.
 
 
 
@@ -420,13 +455,17 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
 					hdrSize = round_up(sizeOfHeaders)
 					try:
 						mu.mem_map(info.emBase, hdrSize)
-					except Exception:
+					except Exception as e1:
+						print (111,e1, traceback.format_exc())
 						try:
 							_ = mu.mem_read(info.emBase, 1)
-						except Exception:
+						except Exception as e2:
+							print (222,e2, traceback.format_exc())
+
 							try:
 								mu.mem_unmap(info.emBase, hdrSize)
-							except Exception:
+							except Exception as e3:
+								print (333,e3, traceback.format_exc())
 								pass
 							mu.mem_map(info.emBase, hdrSize)
 					hdrData = info.pe.__data__[:sizeOfHeaders] if getattr(info, "pe", None) else b""
@@ -741,6 +780,7 @@ def findApi(apiName):
 
 
 def addImgsToEmulation(peDict, mu, zero_fill=True):
+	print (red,"addImgsToEmulation", res)
 	global forwardedExports
 	"""
 	Map & write ALL sections for each PEInfo in peDict into Unicorn memory.
@@ -2873,7 +2913,339 @@ def resolveForwardsOld(info, mu, reverseExports, forwardedExports, peDict, show_
 	return (written, missing)
 
 
+def alignUp(x, a):
+	return (int(x) + int(a) - 1) & ~(int(a) - 1)
 
+
+def packPtr(val, ptrSize):
+	import struct
+	if int(ptrSize) == 8:
+		return struct.pack("<Q", int(val) & 0xFFFFFFFFFFFFFFFF)
+	return struct.pack("<I", int(val) & 0xFFFFFFFF)
+
+
+def packDword(val):
+	import struct
+	return struct.pack("<I", int(val) & 0xFFFFFFFF)
+
+
+def memoryIsMapped(mu, va, size=1):
+	try:
+		mu.mem_read(int(va), int(size))
+		return True
+	except Exception:
+		return False
+
+
+def mapRuntimeRegion(mu, base, size):
+	base = int(base)
+	size = alignUp(int(size), 0x1000)
+
+	try:
+		mu.mem_read(base, 1)
+		return True
+	except Exception:
+		pass
+
+	try:
+		mu.mem_map(base, size)
+		return True
+	except Exception:
+		try:
+			mu.mem_read(base, 1)
+			return True
+		except Exception:
+			raise
+
+
+def writePtr(mu, va, val, ptrSize):
+	mu.mem_write(int(va), packPtr(int(val), int(ptrSize)))
+
+
+def writeDword(mu, va, val):
+	mu.mem_write(int(va), packDword(int(val)))
+
+
+def storeRuntimeBlob(mu, state, data, align=1):
+	data = bytes(data)
+	va = alignUp(state["next"], int(align))
+	end = va + len(data)
+
+	if end > state["end"]:
+		raise RuntimeError("__crt_runtime_data exhausted")
+
+	mu.mem_write(va, data)
+	state["next"] = end
+	return va
+
+
+def storeRuntimeString(mu, state, text, wide=False):
+	if wide:
+		return storeRuntimeBlob(mu, state, str(text).encode("utf-16le", errors="ignore") + b"\x00\x00", 2)
+	return storeRuntimeBlob(mu, state, str(text).encode("ascii", errors="ignore") + b"\x00", 1)
+
+
+def storeRuntimePtrArray(mu, state, values, ptrSize):
+	buf = b"".join(packPtr(v, ptrSize) for v in values)
+	return storeRuntimeBlob(mu, state, buf, ptrSize)
+
+
+def exportRvaIsData(targetInfo, exportRva):
+	if not targetInfo or not getattr(targetInfo, "pe", None):
+		return False
+
+	pe = targetInfo.pe
+	rva = int(exportRva)
+
+	try:
+		exportDir = pe.OPTIONAL_HEADER.DATA_DIRECTORY[0]
+		exportStart = int(exportDir.VirtualAddress or 0)
+		exportSize = int(exportDir.Size or 0)
+
+		if exportStart and exportSize and exportStart <= rva < exportStart + exportSize:
+			return False
+	except Exception:
+		pass
+
+	try:
+		for s in pe.sections:
+			start = int(s.VirtualAddress or 0)
+			size = max(int(getattr(s, "Misc_VirtualSize", 0) or 0), int(getattr(s, "SizeOfRawData", 0) or 0))
+			end = start + size
+
+			if start <= rva < end:
+				return not bool(int(s.Characteristics or 0) & 0x20000000)
+	except Exception:
+		pass
+
+	return False
+
+
+def getOrCreateCrtRuntimeData(info, mu, ptrSize):
+	global maps
+
+	ptrSize = int(ptrSize)
+
+	if hasattr(maps, "crtRuntimeData"):
+		crtData = maps.crtRuntimeData
+		if int(crtData.get("ptrSize", ptrSize)) == ptrSize:
+			return crtData
+
+	size = 0x4000
+	base = maps.allocateRegion("__crt_runtime_data", size)
+	mapRuntimeRegion(mu, base, size)
+
+	try:
+		mu.mem_write(int(base), b"\x00" * int(size))
+	except Exception:
+		pass
+
+	mainInfo = None
+	try:
+		mainInfo = peDict.get("main")
+	except Exception:
+		mainInfo = None
+
+	progName = None
+
+	for obj in (mainInfo, info):
+		if not obj:
+			continue
+
+		try:
+			progName = getattr(obj, "peName", None) or getattr(obj, "modName", None)
+			if progName:
+				break
+		except Exception:
+			pass
+
+	if not progName:
+		progName = "beast.exe"
+
+	state = {
+		"base": int(base),
+		"next": int(base),
+		"end": int(base) + int(size),
+	}
+
+	acmdlnVa = storeRuntimeString(mu, state, progName, wide=False)
+	wcmdlnVa = storeRuntimeString(mu, state, progName, wide=True)
+
+	pgmptrVa = storeRuntimeString(mu, state, progName, wide=False)
+	wpgmptrVa = storeRuntimeString(mu, state, progName, wide=True)
+
+	arg0Va = storeRuntimeString(mu, state, progName, wide=False)
+	warg0Va = storeRuntimeString(mu, state, progName, wide=True)
+
+	argvVa = storeRuntimePtrArray(mu, state, [arg0Va, 0], ptrSize)
+	wargvVa = storeRuntimePtrArray(mu, state, [warg0Va, 0], ptrSize)
+
+	envVa = storeRuntimePtrArray(mu, state, [0], ptrSize)
+	wenvVa = storeRuntimePtrArray(mu, state, [0], ptrSize)
+
+	maps.crtRuntimeData = {
+		"ptrSize": ptrSize,
+		"base": int(base),
+		"size": int(size),
+
+		"acmdlnVa": int(acmdlnVa),
+		"wcmdlnVa": int(wcmdlnVa),
+
+		"pgmptrVa": int(pgmptrVa),
+		"wpgmptrVa": int(wpgmptrVa),
+
+		"argvVa": int(argvVa),
+		"wargvVa": int(wargvVa),
+
+		"envVa": int(envVa),
+		"wenvVa": int(wenvVa),
+
+		"argc": 1,
+		"fmode": 0,
+		"commode": 0,
+
+		"osplatform": 2,
+		"osver": 0x0A000000,
+		"winmajor": 10,
+		"winminor": 0,
+		"winver": 0x0A00,
+	}
+
+	return maps.crtRuntimeData
+
+
+def allocateImportedDataStorage(mu, ptrSize, slotSize=0x100):
+	global maps
+
+	ptrSize = int(ptrSize)
+	slotSize = alignUp(int(slotSize), ptrSize)
+
+	state = getattr(maps, "importedDataStorage", None)
+
+	if not state or alignUp(state["next"], ptrSize) + slotSize > state["end"]:
+		index = int(getattr(maps, "importedDataStorageIndex", 0)) + 1
+		maps.importedDataStorageIndex = index
+
+		name = "__imported_data_storage" if index == 1 else "__imported_data_storage_%d" % index
+		size = 0x10000
+		base = maps.allocateRegion(name, size)
+		mapRuntimeRegion(mu, base, size)
+
+		try:
+			mu.mem_write(int(base), b"\x00" * int(size))
+		except Exception:
+			pass
+
+		state = {
+			"base": int(base),
+			"next": int(base),
+			"end": int(base) + int(size),
+		}
+
+		maps.importedDataStorage = state
+
+	va = alignUp(state["next"], ptrSize)
+	state["next"] = va + slotSize
+
+	try:
+		mu.mem_write(int(va), b"\x00" * int(slotSize))
+	except Exception:
+		pass
+
+	return int(va)
+
+
+def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa, ptrSize):
+	if not funcName:
+		return int(targetVa)
+
+	ownerDll = str(ownerDll).lower()
+	funcName = str(funcName)
+	ptrSize = int(ptrSize)
+
+	spec = None
+	try:
+		spec = (getattr(info, "crtDataGlobalSpecs", {}) or {}).get(funcName)
+	except Exception:
+		spec = None
+
+	targetInfo = None
+	try:
+		targetInfo = peDict.get(ownerDll)
+	except Exception:
+		targetInfo = None
+
+	isDataExport = exportRvaIsData(targetInfo, exportRva)
+
+	if spec is None and not isDataExport:
+		return int(targetVa)
+
+	backingVa = int(targetVa)
+	initialized = False
+
+	if spec is not None:
+		crtData = getOrCreateCrtRuntimeData(info, mu, ptrSize)
+		kind = str(spec.get("kind", "ptr"))
+		field = str(spec.get("field", ""))
+		value = int(crtData.get(field, 0) or 0)
+
+		try:
+			if kind == "int":
+				writeDword(mu, backingVa, value)
+			else:
+				writePtr(mu, backingVa, value, ptrSize)
+
+			initialized = True
+
+		except Exception:
+			backingVa = allocateImportedDataStorage(mu, ptrSize)
+
+			if kind == "int":
+				writeDword(mu, backingVa, value)
+			else:
+				writePtr(mu, backingVa, value, ptrSize)
+
+			initialized = True
+
+	else:
+		if not memoryIsMapped(mu, backingVa, max(ptrSize, 4)):
+			backingVa = allocateImportedDataStorage(mu, ptrSize)
+
+	try:
+		info.importedDataGlobals[(ownerDll, funcName)] = {
+			"iatTarget": int(backingVa),
+			"exportRva": int(exportRva),
+			"known": bool(spec is not None),
+			"initialized": bool(initialized),
+		}
+	except Exception:
+		pass
+
+	return int(backingVa)
+
+
+def dumpImportedDataGlobals(info, limit=None):
+	rows = getattr(info, "importedDataGlobals", {}) or {}
+
+	print("\n[IMPORTED DATA GLOBALS]", getattr(info, "peName", "<?>"))
+	print("count:", len(rows))
+
+	i = 0
+
+	for key in sorted(rows.keys()):
+		x = rows[key]
+		print("%s!%s target=0x%X exportRva=0x%X known=%s initialized=%s" % (
+			key[0],
+			key[1],
+			int(x.get("iatTarget", 0) or 0),
+			int(x.get("exportRva", 0) or 0),
+			bool(x.get("known", False)),
+			bool(x.get("initialized", False)),
+		))
+
+		i += 1
+		if limit and i >= int(limit):
+			break
 
 
 def resolveIAT(info, mu, reverseExports):
@@ -2957,7 +3329,23 @@ def resolveIAT(info, mu, reverseExports):
 				baseHi = 0x70000000 if not is64 else 0x0000000070000000
 				targetEmBase = (baseHi + ((h & 0x7FFF) << 12)) & ptrMask
 
+			### OLD
+			# targetVa = (int(targetEmBase) + int(exportRva)) & ptrMask
+
+			# # --- write absolute VA into IAT slot ---
+			# try:
+			# 	mu.mem_write(iatVa, struct.pack(pack, targetVa))
+			# 	count += 1
+			# except Exception as ex:
+			# 	print(f"[{getattr(info,'modName',info.peName)}] IAT write failed @ 0x{iatVa:0{16 if is64 else 8}X}: {ex}")
+
 			targetVa = (int(targetEmBase) + int(exportRva)) & ptrMask
+
+			importName = funcKey
+			if importName is None and ordNum is not None:
+				importName = f"ord_{int(ordNum)}"
+
+			targetVa = resolveImportedDataTarget(info, mu, ownerDll, importName, exportRva, targetVa, ptr_sz) & ptrMask
 
 			# --- write absolute VA into IAT slot ---
 			try:
@@ -2971,6 +3359,16 @@ def resolveIAT(info, mu, reverseExports):
 	else:
 		print(f"[{getattr(info,'modName',info.peName)}] IAT resolved {count} (all)")
 	# print("end resolveIAT()")
+
+	dumpImportedDataGlobals(peDict["main"])
+
+	raw = mu.mem_read(0x410290, 4)
+	iatVal = struct.unpack("<I", raw)[0]
+	print("wcmdln IAT slot:", hex(iatVal))
+
+	raw = mu.mem_read(iatVal, 4)
+	dataVal = struct.unpack("<I", raw)[0]
+	print("wcmdln value:", hex(dataVal))
 	return count
 
 

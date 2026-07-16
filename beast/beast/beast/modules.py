@@ -54,7 +54,7 @@ if platformType == "Windows":
 allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
+               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
 allDllsDict = {}
 
 class Win32Addresses:
@@ -99,6 +99,7 @@ class PEB_LDR_DATA32():
 
 class LDR_Module32():
     def __init__(self, mu, wa, addr, dll_base, entry_point, reserved, full_dll_name, base_dll_name):
+        # print (base_dll_name, hex(dll_base))
         self.Addr = addr
         self.ILO_entry = addr
         self.IMO_entry = addr + 0x8
@@ -121,6 +122,9 @@ class LDR_Module32():
         mu.mem_write(self.Addr, pack("<I", ilo_flink) + pack("<I", ilo_blink))
         mu.mem_write(self.Addr+0x8, pack("<I", imo_flink) + pack("<I", imo_blink))
         mu.mem_write(self.Addr+0x10, pack("<I", iio_flink) + pack("<I", iio_blink))
+        # print (self.DLL_Base)
+        # print (hex(self.DLL_Base))
+
         mu.mem_write(self.Addr+0x18, pack("<I", self.DLL_Base))
         mu.mem_write(self.Addr+0x1c, pack("<I", self.Entry_Point))
 
@@ -230,6 +234,7 @@ def setWinDebugState(mu: Uc, arch:int, debugged: bool):
             
 
 def allocateWinStructs32(mu, mods):
+    # print ("allocateWinStructs32")
     wa = Win32Addresses()
     # Put location of PEB at FS:30 and FS:18
     mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
@@ -269,7 +274,7 @@ def allocateWinStructs32(mu, mods):
     dlls_obj = []
 
     # Create ldr module for the running process
-    dlls_obj.append(LDR_Module32(mu, wa, wa.ldr_prog_addr, wa.process_base, wa.process_base, 0x00000000, "C:\\shellcode.exe", "shellcode.exe"))
+    dlls_obj.append(LDR_Module32(mu, wa, wa.ldr_prog_addr, wa.process_base, wa.process_base, 0x00000000, "image.exe", "image.exe"))
 
     ldr_track = 0x11021300
     # Create ldr module for the rest
@@ -279,6 +284,7 @@ def allocateWinStructs32(mu, mods):
         ldr_track += 0x300
 
     peb_ldr.allocate(mu, dlls_obj[0].ILO_entry, dlls_obj[-1].ILO_entry, dlls_obj[0].IMO_entry, dlls_obj[-1].IMO_entry, dlls_obj[1].IIO_entry, dlls_obj[-1].IIO_entry)
+
 
     # Allocate first 5 LDR records (ntdll, kernel32, kernelbase)
     dlls_obj[0].allocate(mu, dlls_obj[1].ILO_entry, dlls_obj[-1].ILO_entry, dlls_obj[1].IMO_entry, dlls_obj[-1].IMO_entry, 0x0, 0x0)
@@ -299,7 +305,6 @@ def allocateWinStructs32(mu, mods):
         else:
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
-
 #Alex note to self this is where you can edit the PEB
 def allocateWinStructs64(mu, mods):
     wa = Win64Addresses()
@@ -363,6 +368,7 @@ def allocateWinStructs64(mu, mods):
         else:
             nextDLL = dlls_obj[i+1]
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
+
 
 class WinDLL:
     def __init__(self, dllName, d32, d64):
@@ -991,10 +997,13 @@ def materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExp
         with peDictLock:
             peDict[helperKey] = info
 
+        # testingInfo(mu)
+        # print ("base", hex(base), "totalSize", hex(totalSize))
         if mu is not None:
             try:
                 mu.mem_map(base, totalSize)
-            except Exception:
+            except Exception as ex:
+                print (ex)
                 try:
                     _ = mu.mem_read(base, 1)
                 except Exception:
@@ -2020,7 +2029,7 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
 
     # print ("we is done")
 
-    print ("peInfo", len(peDict))
+    # print ("peInfo", len(peDict))
     # print(mag,"forwardedExport.dumpAll")
     # forwardedExport.dumpAll(limit=80)  # or omit limit for full dump
     # print(gre)
@@ -2310,6 +2319,27 @@ def buildModsExportDict2(reverseExports):
 
     return modsExportDict
 
+def findDllInWinSxS(dllName):
+    root = r"C:\Windows\WinSxS"
+    dllName = os.path.basename(str(dllName))
+
+    if not dllName.lower().endswith(".dll"):
+        dllName = dllName + ".dll"
+
+    dllNameLower = dllName.lower()
+
+    if not os.path.isdir(root):
+        return None
+
+    try:
+        for curRoot, dirs, files in os.walk(root):
+            for f in files:
+                if f.lower() == dllNameLower:
+                    return os.path.join(curRoot, f)
+    except Exception as e:
+        print("WinSxS search failed for", dllName, e)
+
+    return None
 def initMods(uc, em, export_dict, source_path, save_path):
     # print ("export_dict size2", len(export_dict))
 
@@ -2317,7 +2347,7 @@ def initMods(uc, em, export_dict, source_path, save_path):
     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
+               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
     path32 = 'C:\\Windows\\SysWOW64\\'
     path64 = 'C:\\Windows\\System32\\'
     
@@ -2342,7 +2372,7 @@ def initMods(uc, em, export_dict, source_path, save_path):
     return mods, export_dict, mod_high_val
 
 
-def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPath, PE_path):
+def initMods2Backup(uc, em, reverseExports, forwarders, source_path, save_path,fullPath, PE_path): # Backup
     # print ("export_dict size2", len(export_dict))
     print ("initMods2")
 
@@ -2350,7 +2380,7 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform','SSPICLI']
+               "netutils", "samcli", "secur32", "setupapi", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform','SSPICLI']
 
 
     # "SSPICLI"
@@ -2402,6 +2432,135 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
     buildModsExportDict(reverseExports)
     print (len(liveExportDict))
 
+    return mods, reverseExports, forwarders, mod_high_val
+def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPath, PE_path):  #new
+    # print ("export_dict size2", len(export_dict))
+    print ("initMods2")
+
+    global allDlls, peDict,peName, liveExportDict
+    allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
+               "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
+               "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
+               "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform','SSPICLI']
+
+
+    try:
+        ourImports=[]
+        for d in peDict["main"].IAT:
+            dT=d.replace(".dll","")
+            ourImports.append(dT)
+        new = list(set(ourImports)-(set(allDlls)))
+        newL=[]
+        newOrg=[]
+        for d in new:
+            if d.lower() not in allDlls:
+                newL.append(d.lower())
+                newOrg.append(d)
+        # print (new)
+        # print("\n", newL)
+
+        # t=0
+        # print ("\n\n")
+        # for d in newL:
+        #     print ("should be the same:", d, newOrg[t])
+        #     t=t+1
+
+        path32 = 'C:\\Windows\\SysWOW64\\'
+        path64 = 'C:\\Windows\\System32\\'
+
+        source32Downlevel = 'C:\\Windows\\SysWOW64\\downlevel\\'
+        source64Downlevel = 'C:\\Windows\\System32\\downlevel\\'
+        # allDlls=["kernel32"]
+
+        source_dirs32=[path32, source32Downlevel]
+        source_dirs64=[path64,source64Downlevel]
+
+        if em.arch==32:
+            source_dirs=source_dirs32
+        else:
+            source_dirs=source_dirs64
+        missing=peDict["main"].IAT-set(allDlls)
+        # print ("missing",missing)
+        subMissing=set()
+        for each in missing:
+            eachL=each.lower()
+            if eachL in allDlls or eachL[:4]:
+                subMissing.add(each)
+        missing=missing-subMissing
+        # print ("missing2",missing)
+        # allDlls = ["ntdll", "kernel32"]
+        
+        mods = {}
+        not_found = []
+        not_foundImports = []
+
+        #these are our default ones we always load
+        for dll_name in allDlls:
+                with disable_file_system_redirection():
+                    foundS=False
+                    for source in source_dirs:
+                        if os.path.exists(source + dll_name + ".dll"):
+                            mods[dll_name] = WinDLL(dll_name, path32+dll_name, path64+dll_name)
+                            foundS=True
+                            # print ("breaking", dll_name)
+                            break
+                    if not foundS:                    
+                        not_found.append(dll_name)
+
+        for n in not_found:
+            allDlls.remove(n)
+
+        t=0
+        #these are ones from the DLL imports not in our default loads - we need to laod these too.
+        # print ("newL", newL)
+
+        for dll_name in newL:
+                with disable_file_system_redirection(): 
+                    foundS=False
+                    for source in source_dirs:
+                        if os.path.exists(source + dll_name + ".dll"):
+                            mods[dll_name] = WinDLL(dll_name, path32+dll_name, path64+dll_name)
+                            foundS=True
+                            # print ("breaking", dll_name)
+                            break
+                        else:
+                            if os.path.exists(source_path + newOrg[t] + ".dll"):
+                                mods[dll_name] = WinDLL(dll_name, path32+dll_name, path64+dll_name)
+                    if not foundS:
+                        winSxSPath = findDllInWinSxS(dll_name)
+                        if winSxSPath is not None:
+                            winSxSPathNoExt = winSxSPath[:-4] if winSxSPath.lower().endswith(".dll") else winSxSPath
+                            mods[dll_name] = WinDLL(dll_name, winSxSPathNoExt, winSxSPathNoExt)
+                            foundS = True
+                    if not foundS:                    
+                        not_foundImports.append(dll_name)
+
+        for n in not_foundImports:
+            newL.remove(n)        
+
+
+        # print ("not_found", not_found)
+        # print ("not_foundImports", not_foundImports)
+
+        t0 = time.perf_counter()
+
+        # NEW: resolve non-system DLLs from the primary image's IAT into 'mods'
+        
+        for dllName in missing:
+            absPath2=findDllNearPrimaryNoCorpus(dllName, fullPath, PE_path, mods, maxDepth=2)
+            if absPath2 !=None:
+                # print ("got it", dllName,absPath)
+                mods[dllName] = WinDLL(dllName, absPath2, absPath2)
+                mods[dllName].absPath=absPath2
+
+        reverseExports, forwarders, mods, mod_high_val = iter_and_dump_dlls2_threaded(uc, em, reverseExports, forwarders, source_path, save_path, mods)
+        t1 = time.perf_counter()
+        print("threaded time:", t1 - t0, "s")
+
+        buildModsExportDict(reverseExports)
+        print (len(liveExportDict))
+    except Exception as e:
+        print (e, traceback.format_exc())
     return mods, reverseExports, forwarders, mod_high_val
 
 

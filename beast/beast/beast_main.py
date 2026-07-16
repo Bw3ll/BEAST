@@ -1418,6 +1418,8 @@ def collectIatDlls(peObj, dstSet):
 		for entry in entries:
 			try:
 				name = entry.dll.decode(errors="ignore")
+				# print (name)
+
 			except Exception:
 				name = str(entry.dll)
 			# keep your special-case mapping

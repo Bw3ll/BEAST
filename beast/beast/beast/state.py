@@ -10,13 +10,7 @@ fullDir="c:\\temp"
 fullPath="c:\\temp\\pe.exe"
 unhandledExceptionFilter=0
 def registerDict(kind, dllName, d, dictName):
-	"""
-	Register an API signature dict under a given kind and DLL name.
 
-	kind:     'dict', 'dict2', 'dict3', 'dict4', 'dict5', 'dict6'
-	dllName:  e.g. 'kernel32', 'advapi32', 'api-ms-win-core-synch-l1-2-0'
-	d:        actual Python dict mapping functionName -> signature info
-	"""
 	global prototypeDict, prototypeDictByAPI
 
 	if not isinstance(d, dict):
