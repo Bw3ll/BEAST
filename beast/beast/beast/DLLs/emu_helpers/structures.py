@@ -9,10 +9,9 @@ from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from unicorn.x86_const import *
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from beast.beast.helper.emu import EMU
-from beast.beast.helper.structHelpers import BOOL, BYTE, UBYTE, DWORD, DWORD64, DWORD_PTR_32BIT, DWORD_PTR_64BIT, HANDLE_32BIT, HANDLE_64BIT, HBITMAP_32BIT, HBITMAP_64BIT, HBRUSH_32BIT, HBRUSH_64BIT, HINSTANCE_32BIT, HINSTANCE_64BIT, HKEY_32BIT, HKEY_64BIT, HMENU_32BIT, HMENU_64BIT, HWND_32BIT, HWND_64BIT, INT, LMSTR, LONG, LONGLONG, LPARAM_32BIT, LPARAM_64BIT, LPBYTE_32BIT, LPBYTE_64BIT, LPCSTR_32BIT, LPCSTR_64BIT, LPCWSTR_32BIT, LPCWSTR_64BIT, LPPROC_THREAD_ATTRIBUTE_LIST_32BIT, LPPROC_THREAD_ATTRIBUTE_LIST_64BIT, LPSTR_32BIT, LPSTR_64BIT, LPVOID_32BIT, LPVOID_64BIT, LPWSTR_32BIT, LPWSTR_64BIT, MAX_PATH, PCHAR_32BIT, PCHAR_64BIT, POINTER_32BIT, POINTER_64BIT, PVOID_32BIT, PVOID_64BIT, PWSTR_32BIT, PWSTR_64BIT, QWORD, SECURITY_DESCRIPTOR_CONTROL, SIZE_T_32BIT, SIZE_T_64BIT, UCHAR, UINT, ULONG, ULONG64, ULONG_PTR_32BIT, ULONG_PTR_64BIT, ULONGLONG, USHORT, WCHAR, WORD, CHAR, WPARAM_32BIT, WPARAM_64BIT, StructFieldsFromTypeHints, UnionFieldsFromTypeHints
+from beast.beast.helper.structHelpers import *
 # from beast.beast.peInfo import maps
 from unicorn import Uc
-#from ...helper.emuHelpers import Uc
 import ctypes as C
 from typing import Optional, Type
 import traceback
@@ -5100,6 +5099,17 @@ class POINT(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
+
+# Struct LASTINPUTINFO
+# Alias Pointer Names: PLASTINPUTINFO, LPLASTINPUTINFO
+
+class LASTINPUTINFO(UcStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['UINT', 'DWORD']
+    lookUps = {}
+
+    # Struct Members
+    cbSize: UINT
+    dwTime: DWORD
 
 # critsec_structs.py
 
