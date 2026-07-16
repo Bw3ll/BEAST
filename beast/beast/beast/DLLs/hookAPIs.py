@@ -20866,52 +20866,47 @@ class CustomWinAPIs():
 
 
     def ZwQuerySystemInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        logged_calls = self.NtQuerySystemInformation(uc, eip, esp, export_dict, callAddr, em)
-        pTypes = ["SYSTEM_INFORMATION_CLASS", "PVOID", "ULONG", "PULONG"]
-        pNames = ["SystemInformationClass", "SystemInformation", "SystemInformationLength", "ReturnLength"]
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        # Lightweight delegation: let NtQuerySystemInformation do the work safely
+        logged_calls, cleanup = self.NtQuerySystemInformation(uc, eip, esp, export_dict, callAddr, em)
+
+        # Rename the log entry so the trace output and hook engine see "Zw" instead of "Nt"
+        if logged_calls and isinstance(logged_calls, tuple) and len(logged_calls) > 0:
+            logged_list = list(logged_calls)
+            logged_list[0] = "ZwQuerySystemInformation"
+            logged_calls = tuple(logged_list)
+
+        return logged_calls, cleanup
 
     def NtQuerySystemInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["SYSTEM_INFORMATION_CLASS", "PVOID", "ULONG", "PULONG"]
         pNames = ["SystemInformationClass", "SystemInformation", "SystemInformationLength", "ReturnLength"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        # Get the buffer and the pointer to the length value
-        buffer = getPointerVal(uc, pVals[1])
-        returnedLength = getPointerVal(uc, pVals[3])
+        arg_count = len(pTypes)
 
-        # Get the type, an enum, of information requested
-        # There are many available enum values this could be; we only support some
         infoClass = pVals[0]
+        systemInformation = pVals[1]  # Destination buffer pointer
+        systemInfoLength = pVals[2]  # Size of destination buffer
+        returnLengthPtr = pVals[3]  # Out-pointer for required size
 
-        systemInfoLength = pVals[2]
-        lengthCheck = True
-        if systemInfoLength == 0:
-            # This must be the first call of the two-call pattern
-            lengthCheck = False
-        #if systemInfoLength == 0x2C:   # Must be SystemBasicInformation
+        status, requiredLength, payload = get_QUERYSYSTEMINFORMATION(infoClass, systemInfoLength, em)
 
+        # Write the required size back to the guest if they provided a valid tracking pointer
+        if returnLengthPtr != 0:
+            uc.mem_write(returnLengthPtr, pack('<L', requiredLength))
 
-        # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
-        # get this buffer error and the length needed to make a buffer and call the API again
-        if lengthCheck == False:
-            retVal = 0xC0000004
-            retValStr = "STATUS_INFO_LENGTH_MISMATCH"
-            emuSimVals.lastErrorCode = 0xC0000004
-        else:
-            # Get the requested info and write it into the provided buffer, but only if the buffer is big enough
-            retLength = get_QUERYSYSTEMINFORMATION(uc, buffer, systemInfoLength, infoClass, em)
-            uc.mem_write(returnedLength, pack('<Q', retLength))
-            retVal = 0x0
-            retValStr = 'STATUS_SUCCESS'
+        # If the buffer passed inspection and we have a destination address, commit the bytes
+        if status == 0x00000000 and systemInformation != 0:
+            uc.mem_write(systemInformation, payload)
 
-        uc.reg_write(UC_X86_REG_EAX, retVal)
+        # Set the NTSTATUS return code in EAX
+        uc.reg_write(UC_X86_REG_EAX, status)
+        retValStr = "STATUS_SUCCESS" if status == 0 else "STATUS_INFO_LENGTH_MISMATCH"
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
         logged_calls = ("NtQuerySystemInformation", hex(callAddr), (retValStr), 'NTSTATUS', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        return logged_calls, stackCleanup(uc, em, esp, arg_count)
 
     def EnumDisplaySettingsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["LPCSTR", "DWORD", "DEVMODEA"]
