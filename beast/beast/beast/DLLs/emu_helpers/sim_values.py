@@ -3,6 +3,7 @@ from enum import IntEnum, IntFlag
 #import beast.beast.DLLs.emu_helpers.handles as handles
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
 from ... import state as st
+# from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
 
 #2688 is id of explorer.exe
 class Process_Info:
@@ -28,10 +29,10 @@ class Process_Info:
         self.threadID = threadID
 
     def getProcessID(self):
-        return self.processID 
+        return self.processID
 
     def getThreadID(self):
-        return self.threadID 
+        return self.threadID
 
     def setDebugState(self, uc, arch, debugState: bool, debuggerID: int):
         try:
@@ -67,7 +68,7 @@ class Process_Info:
 
     def setSeDebugPrivilege(self, enabled: bool):
         self.seDebugPrivilege = enabled
-        
+
     def hasSeDebugPrivilege(self):
         return self.seDebugPrivilege
 
@@ -153,7 +154,7 @@ class Service_Info:
                  controlsAccepted: ServiceAcceptedControls = 0x6FFF, win32ExitCode: int = 0, specificExitCode: int = 0, checkpoint: int = 0, waitHint: int = 0, flags: ServiceFlags = 0, group: str = "",
                  processName: str = 'svchost.exe', pid: int = None, tid: int = None, parentPID: int = None, path='C:\\Windows\\System32\\svchost.exe', permissions = None,
                  debugged = False, debugger = -1):
-        
+
         self.type = type
         self.state = state
         self.controlsAccepted = controlsAccepted
@@ -191,7 +192,7 @@ class emulationSimulationValues:
         self.lastErrorCode = 0x0
         self.nextProcessID = 421
         self.nextThreadID = 200
-        self.processIDs = [] 
+        self.processIDs = []
         self.threadIDs = []
         self.pIDProcessDict = {}
         self.nameProcessDict = {}
@@ -201,6 +202,8 @@ class emulationSimulationValues:
 
         # Values From Config
         self.user_name = "administrator"
+        self.netBiosName = "CORP"
+        self.domainDnsName = "corp.local"
         self.computer_name = "Desktop-SHAREM"
         self.temp_file_prefix = "SHAREM"
         self.default_registry_value = "(SHAREM Default Value)"
@@ -253,6 +256,14 @@ class emulationSimulationValues:
             b'WSMT': "57534d54280000000165414c41534b4141204d204920000009200701414d49201300010007000000",
             b'BGRT': "424752543800000001b4414c41534b4141204d204920000009200701414d492013000100010000001840036f00000000f302000003010000"
         }
+    def getUserName(self):
+        return self.user_name
+
+    def getNetBiosName(self):
+        return self.netBiosName
+
+    def getDomainDnsName(self):
+        return self.domainDnsName
 
     def setLastErrorCode(self, code):
         self.lastErrorCode = code
@@ -316,9 +327,9 @@ class emulationSimulationValues:
             processID = self.getNextPID()
         if threadID is None:
             threadID = self.getNextTID()
-        
+
         newProcess = Process_Info(name, processID, threadID, parentProcessID, path, permissions, debugged, debugger)
-        
+
         self.registerProcess(newProcess)
 
     def registerProcess(self, process: Process_Info):
@@ -330,7 +341,7 @@ class emulationSimulationValues:
             process.setProcessID(self.getNextPID())
         if process.getThreadID() is None:
             process.setThreadID(self.getNextTID())
-        
+
         #print(f"registering process:\n - name = {process.getName()}\n - pid = {hex(process.getProcessID())}\n - tid = {hex(process.getThreadID())}\n - parent pid = {hex(process.getPPID())}\n - path = {process.getPath()}\n - debugged = {process.getDebugState()[0]}\n - debugger = {process.getDebugState()[1]}")
 
         self.pIDProcessDict[process.processID] = process
@@ -380,7 +391,7 @@ class emulationSimulationValues:
                 regkey.setValue(type, value, name)
             elif name in regkey.values:
                 regkey.deleteValue(name)
-        
+
         setValueIfNot(RegValueTypes.REG_MULTI_SZ, "DependOnGroup", service.groupDependencies, [])
         setValueIfNot(RegValueTypes.REG_MULTI_SZ, "DependOnService", service.serviceDependencies, [])
         setValueIfNot(RegValueTypes.REG_SZ, "Description", service.description, '')
@@ -394,7 +405,7 @@ class emulationSimulationValues:
         # TODO: Tag
         setValueIfNot(RegValueTypes.REG_DWORD, "Type", service.type, None)
         ...
-    
+
     def registerService(self, service: Service_Info, logging=True) -> Handle:
         'Registers a service in the simulation values and assigns it a unique handle. This is used to keep track of services and their associated information, such as their process, state, and accepted controls.'
 
@@ -422,13 +433,148 @@ class emulationSimulationValues:
                 newProcess = heir
             else:
                 raise Exception("Invalid type in process hierarchy: {}".format(type(heir)))
-                   
+
             if newProcess.getPPID() is None:
                 newProcess.parentProcessID = parentPID
             self.registerProcess(newProcess)
 
             if isinstance(heir, ProcessAncestry):
                 self.registerProcessesAndServices(heir.children, newProcess.getProcessID(), logging)
+
+    def setSeDebugPrivilege(self, enabled: bool):
+        self.seDebugPrivilege = enabled
+
+    def hasSeDebugPrivilege(self):
+        return self.seDebugPrivilege
+
+    def getProcessInfo(self):
+        info = {}
+        info['name'] = self.name
+        info['processID'] = self.processID
+        info['threadID'] = self.threadID
+        info['parentProcessID'] = self.parentProcessID
+        info['path'] = self.path
+        info['permissions'] = self.permissions
+        info['debugged'] = self.debugged
+        return info
+
+class WindowSimulation:
+    openWindows = None
+    instance = None
+    foregroundWindow = None
+
+    def __new__(cls):
+        if cls.instance is None:
+            cls.instance = super().__new__(cls)
+            cls.instance._initialized = False
+        return cls.instance
+
+    def setForegroundWindow(self, hwndVal):
+        if hasattr(hwndVal, "value"):
+            hwndVal = hwndVal.value
+        self.foregroundWindow = hwndVal
+        return
+
+    def getForegroundWindow(self):
+        return self.foregroundWindow
+
+    def getCurrentOpenWindows(self):
+        return self.openWindows
+
+    def addOpenTopLevelWindow(self, hWnd, className, windowTitle):
+        self.openWindows[hWnd.value] = { "hWnd": hWnd, "className": className, "windowTitle": windowTitle, "children": [] }
+        return
+
+    def addOpenChildWindow(self, parentWindowClassName, hWnd, className, windowTitle):
+        # Currently supports adding child windows to top level windows
+        parenthWnd = self.searchOpenWindows(className=parentWindowClassName)
+        if parenthWnd and parenthWnd.value in self.openWindows:
+            childStructure = { "hWnd": hWnd, "className": className, "windowTitle": windowTitle}
+            self.openWindows[parenthWnd.value]["children"].append(childStructure)
+            return True
+        else:
+            return False
+
+    def searchOpenWindows(self, hWnd=None, className=None, windowTitle=None):
+        # Make the inputs lowercase for case-insensitive searching
+        for hwndVal, winData in self.openWindows.items():
+            match = True
+            if className and winData["className"].casefold() != className.casefold():
+                match = False
+            if windowTitle and winData["windowTitle"].casefold() != windowTitle.casefold():
+                match = False
+
+            if match:
+                return winData["hWnd"]
+        return None
+
+    def searchOpenWindowsOfParent(self, parentWindow, hWnd=None, className=None, windowTitle=None):
+
+
+        # Make the inputs lowercase for case-insensitive searching
+        #className = className.casefold()
+
+        parentVal = parentWindow.value if hasattr(parentWindow, 'value') else parentWindow
+
+        # Safety check: if parent window doesn't exist, exit quietly
+        if parentVal not in self.openWindows:
+            return None
+
+        # Access the children list safely from the parent configuration dictionary
+        childrenList = self.openWindows[parentVal]["children"]
+
+        for child in childrenList:
+            match = True
+            if hWnd:
+                childhWndVal = child["hWnd"].value if hasattr(child["hWnd"], 'value') else child["hWnd"]
+                target_hwnd_val = hWnd.value if hasattr(hWnd, 'value') else hWnd
+                if childhWndVal != target_hwnd_val:
+                    match = False
+            if className and child["className"].casefold() != className.casefold():
+                match = False
+            if windowTitle and child["windowTitle"].casefold() != windowTitle.casefold():
+                match = False
+
+            if match:
+                return child["hWnd"]  # Returns the Handle object instance
+        return None
+
+
+    def removeOpenWindow(self, hwndVal):
+        if hasattr(hwndVal, "value"):
+            hwndVal = hwndVal.value
+        self.openWindows.pop(hwndVal)
+        return
+
+
+    def __init__(self):
+        # Ensure that the initialization only happens once
+        if self._initialized:
+            return
+        from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
+
+        self.openWindows = {}
+        self.foregroundWindow = None
+        notepadHandle = Handle(HandleType.HWND, name="Notepad")
+        self.addOpenTopLevelWindow(notepadHandle, "Notepad", "Untitled - Notepad")
+        self.setForegroundWindow(notepadHandle.value)
+
+        notepadChildHandle = Handle(HandleType.HWND, name="NotepadChild")
+        self.addOpenChildWindow(parentWindowClassName="Notepad", hWnd=notepadChildHandle,
+                                className="NotepadChild", windowTitle="Child - Notepad")
+
+        self.avoidWindows = {"OllyDbg": ("OLLYDBG", None), "x64dbg": ( None, "x64dbg"), "x32dbg": (None, "x32dbg")}
+        self._initialized = True
+
+
+def makeWindowSimulation():
+    return WindowSimulation()
+
+class Window:
+    def __init__(self, handle, className, windowTitle):
+        self.hWnd = handle
+        self.className = className
+        self.windowTitle = windowTitle
 
 emuSimVals = emulationSimulationValues()
 

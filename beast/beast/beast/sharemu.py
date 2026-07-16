@@ -26,7 +26,7 @@ from .DLLs.emu_helpers.sharem_artifacts import Artifacts_regex
 from .peInfo import *
 from . import state as st
 from dataclasses import dataclass
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Sequence
 from . import exceptions as exp
 
 
@@ -284,6 +284,7 @@ STACK_ADDR = 0x19000000
 EXTRA_ADDR = 0x20000000
 MOD_LOW = 0x14100000
 MOD_HIGH = 0x14100000
+SYSRET_ADDR = 0x24000000
 codeLen = 0
 with open(os.path.join(os.path.dirname(__file__), 'WinSysCalls.json'), 'r') as syscall_file:
     syscall_dict = json.load(syscall_file)
@@ -1432,26 +1433,8 @@ def hook_code(uc, address, size, user_data):
     bad_instruct = False
 
     shell_hex = shells.hex()
-    if shell_hex.startswith('0f31'):        # RDTSC - 2 bytes
-        tsc = em.currentTimeRDTSC()
-        uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_EIP, address + 2)
-        eax_check = uc.reg_read(UC_X86_REG_EAX)
-        edx_check = uc.reg_read(UC_X86_REG_EDX)
-        print(f"\t[RDTSC] TSC={tsc} wrote EAX=0x{tsc & 0xFFFFFFFF:x} EDX=0x{(tsc>>32) & 0xFFFFFFFF:x}")
-        print(f"\t[RDTSC] verify EAX=0x{eax_check:x} EDX=0x{edx_check:x}")
-        print(f"\t[RDTSC] TSC={tsc}")
 
-    elif shell_hex.startswith('0f01f9'):    # RDTSCP - 3 bytes
-        tsc = em.currentTimeRDTSC()
-        uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_ECX, 0)
-        uc.reg_write(UC_X86_REG_EIP, address + 3)
-        print(f"\t[RDTSCP] TSC={tsc} ECX=0x0")
-
-    elif shell_hex.startswith('0f33'):      # RDPMC - 2 bytes
+    if shell_hex.startswith('0f33'):      # RDPMC - 2 bytes
         tsc = em.currentTimeRDTSC()
         uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
         uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
@@ -1810,6 +1793,41 @@ def hook_cpuid(uc: UcIntel, userdata):
         return True
 
     return False
+
+def hook_timing(uc: UcIntel, callback: Callable, user_data = None, begin: int = 1, end: int = 0, insn: int = 0) -> int:
+    """Adds Unicorn instruction hook to timing based instructions.
+    Had to make this because the person who added support for RDTSC and RDTSCP hooks forgot to update the python bindings"""
+    from unicorn.unicorn_py3.unicorn import uccallback
+    from unicorn.unicorn_py3.arch.intel import HOOK_INSN_CPUID_CFUNC
+    _insn = ctypes.c_int(insn)
+
+    if _insn.value not in [UC_X86_INS_RDTSC, UC_X86_INS_RDTSCP]:
+        raise RuntimeError("hook_timing can only hook the RDTSC and RDTSCP instructions")
+
+    @uccallback(uc, HOOK_INSN_CPUID_CFUNC)
+    def __hook_insn_timing_cb(uc: Uc, key: int) -> int:
+        return callback(uc, user_data)
+    
+    return getattr(uc, '_Uc__do_hook_add')(UC_HOOK_INSN, __hook_insn_timing_cb, begin, end, _insn)
+
+def hook_rdtscp(uc: UcIntel, em: EMU):
+    tsc = em.currentTimeRDTSC()
+    uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
+    uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
+    uc.reg_write(UC_X86_REG_ECX, 0)
+    print(f"\t[RDTSCP] TSC={tsc} ECX=0x0")
+    return True
+
+def hook_rdtsc(uc: UcIntel, em: EMU):
+    tsc = em.currentTimeRDTSC()
+    uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
+    uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
+    eax_check = uc.reg_read(UC_X86_REG_EAX)
+    edx_check = uc.reg_read(UC_X86_REG_EDX)
+    print(f"\t[RDTSC] TSC={tsc} wrote EAX=0x{tsc & 0xFFFFFFFF:x} EDX=0x{(tsc>>32) & 0xFFFFFFFF:x}")
+    print(f"\t[RDTSC] verify EAX=0x{eax_check:x} EDX=0x{edx_check:x}")
+    print(f"\t[RDTSC] TSC={tsc}")
+    return True
 
 def hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, syscallID):
     try:
@@ -2523,6 +2541,83 @@ def hook_trace_range(uc, address, size, user_data):
         at_rsp = 0
     print(f"[TRACE] RIP=0x{rip:016X}  RSP=0x{rsp:016X}  [RSP]=0x{at_rsp:016X}  RAX=0x{rax:016X}  RCX=0x{rcx:016X}")
 
+def buildSegmentDescriptor(base: int, privilege_level: int, size_flag: bool, long_mode: bool, executable: bool = False,
+                           direction_and_conforming: bool = False, readable_writable: bool = True, is_code_or_data: bool = True,
+                           granularity: bool = True, limit: int = 0xFFFFF, present: bool = True, accessed: bool = True) -> bytes:
+    base_low = base & 0xFFFF
+    base_mid = (base >> 16) & 0xFF
+    base_hi  = (base >> 24) & 0xFF
+    limit_low = limit & 0xFFFF
+    limit_hi  = (limit >> 16) & 0xF
+
+    access_byte = (int(present) << 7) | (privilege_level << 5) | (int(is_code_or_data) << 4) | (int(executable) << 3) | (int(direction_and_conforming) << 2) | (int(readable_writable) << 1) | (int(accessed))
+    flags = (int(granularity) << 3) | (int(size_flag) << 2) | (int(long_mode) << 1)
+
+    flags_plus_limit_hi = (flags << 4) | limit_hi
+
+    return struct.pack("<HHBBBB", limit_low, base_low, base_mid, access_byte, flags_plus_limit_hi, base_hi)
+
+def buildCodeSegment(is64: bool, base: int = 0x0, privilege_level: int = 3, readable: bool = True, conforming: bool = False, granularity: bool = True, limit: int = 0xFFFFF):
+    return buildSegmentDescriptor(
+        base                     = base,
+        privilege_level          = privilege_level,
+        size_flag                = not is64, # Cleared if 64 bit mode
+        long_mode                = is64,
+        executable               = True,
+        direction_and_conforming = conforming,
+        readable_writable        = readable,
+        is_code_or_data          = True,
+        granularity              = granularity,
+        limit                    = limit,
+        present                  = True,
+        accessed                 = True
+    )
+
+def buildDataSegment(base: int = 0x0, privilege_level: int = 3, writable: bool = True, grows_down: bool = False, granularity: bool = True, limit: int = 0xFFFFF):
+    return buildSegmentDescriptor(
+        base                     = base,
+        privilege_level          = privilege_level,
+        size_flag                = True, # 32-bit protected mode segment
+        long_mode                = False,
+        executable               = False,
+        direction_and_conforming = grows_down,
+        readable_writable        = writable,
+        is_code_or_data          = True,
+        granularity              = granularity,
+        limit                    = limit,
+        present                  = True,
+        accessed                 = True
+    )
+
+def writeSegmentDescriptor(uc: Uc, base: int, offset: int, data: bytes):
+    assert (len(data) in [8,16]), "Invalid segment descriptor length"
+
+    address = base + offset * 8
+    uc.mem_write(address, data)
+
+def enterUsermode(uc: UcIntel, em: EMU):
+    # NOTE: Does not restore the original SS or CS register values
+    MSR_EFER = 0xC0000080
+    
+    ip_reg = UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP
+    original_ecx  = uc.reg_read(UC_X86_REG_ECX)
+    original_efer = uc.msr_read(MSR_EFER)
+    original_eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+    original_ip = uc.reg_read(ip_reg)
+
+    uc.reg_write(UC_X86_REG_ECX, SYSRET_ADDR+2)
+    uc.msr_write(MSR_EFER, original_efer | 1) # Enable syscall
+
+    uc.emu_start(SYSRET_ADDR, SYSRET_ADDR+2) # Run only sysret
+
+    uc.msr_write(MSR_EFER, original_efer)
+    uc.reg_write(UC_X86_REG_EFLAGS, original_eflags)
+    uc.reg_write(ip_reg, original_ip)
+    uc.reg_write(UC_X86_REG_ECX, original_ecx)
+
+def segmentSelector(index: int, priv_level: int, use_ldt: bool = False) -> int:
+    return (index << 3) | (int(use_ldt) << 2) | priv_level
+
 def buildIdtGateDescriptor(offset: int, selector: int = 0x33, ist: int = 0,
                             gate_type: int = 0xE, dpl: int = 3) -> bytes:
     offset_low  = offset & 0xFFFF
@@ -2532,8 +2627,10 @@ def buildIdtGateDescriptor(offset: int, selector: int = 0x33, ist: int = 0,
     return struct.pack('<HHBBHI4x', offset_low, selector, ist & 0x7,
                         type_attr, offset_mid, offset_high)
 
-def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
+def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
+
+    assert (em.arch in [32,64]), "Invalid system architecture size"
 
     global artifacts2
     global outFile
@@ -2550,9 +2647,10 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
 
     # Bypass GDT location checks
     # NOTE: The GDT is currently uninitialized
+    GDT_ADDR = 0x4b590000
     mu.reg_write(UC_X86_REG_GDTR, UcRegMMR(
         limit = 0x007f,
-        base = 0x4b590000
+        base = GDT_ADDR
     ).value)
 
     # Bypass IDT location checks
@@ -2562,7 +2660,32 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         limit = 0x0fff,
         base = IDT_ADDR  # this is an impossible address on real windows, but we dont map high enough to get into the kernel space
     ).value)
-    
+
+    mu.mem_map(GDT_ADDR, 0x1000) # Allocate a full page for the GDT
+
+    # Popualte the GDT with data-segments
+    writeSegmentDescriptor(mu, GDT_ADDR, 1, buildDataSegment())
+
+    # Populate the GDT with 32-bit and 64-bit code segments
+    writeSegmentDescriptor(mu, GDT_ADDR, 4, buildCodeSegment(is64=False))
+    writeSegmentDescriptor(mu, GDT_ADDR, 6, buildCodeSegment(is64=True))
+
+    mu.mem_map(SYSRET_ADDR, 0x1000)
+    if mode == UC_MODE_32:
+        mu.mem_write(SYSRET_ADDR, b'\x0F\x07\x90') # sysret + nop
+    elif mode == UC_MODE_64:
+        mu.mem_write(SYSRET_ADDR, b'\x48\x0F\x07\x90') # sysretq + nop
+
+    enterUsermode(mu, em) # Set the code protection level to 3 (usermode)
+
+    if em.arch == 32:
+        mu.reg_write(UC_X86_REG_CS, segmentSelector(index=4, priv_level=3)) # 0x23
+    else:
+        mu.reg_write(UC_X86_REG_CS, segmentSelector(index=6, priv_level=3)) # 0x33
+
+    mu.reg_write(UC_X86_REG_SS, segmentSelector(index=1, priv_level=3)) # 0xB
+    mu.reg_write(UC_X86_REG_DS, segmentSelector(index=1, priv_level=3)) # 0xB
+
     try:
         codeLen = len(code)
         try:
@@ -2667,6 +2790,9 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
         # mu.hook_add(UC_HOOK_CODE, hook_trace_range, begin=0x140014E1, end=0x14001500) # remove later
 
         mu.hook_add(UC_HOOK_INSN, hook_cpuid, None, aux1 = UC_X86_INS_CPUID)
+        hook_timing(mu, hook_rdtsc,  em, insn=UC_X86_INS_RDTSC)
+        hook_timing(mu, hook_rdtscp, em, insn=UC_X86_INS_RDTSCP)
+
         mu.hook_add(UC_HOOK_INTR, exp.hook_interrupt, user_data=em)
         if len(coverage_objects) > 0:
             startLoc = coverage_objects[0].address
@@ -2754,9 +2880,6 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                         exc_info       = getattr(e, 'exception_information', None)
                     elif instr == b'\xcc':        # INT3
                         except_code = exp.STATUS_BREAKPOINT
-                    elif instr == b'\xf4':      # HLT
-                        print(f"[SEH] HLT at 0x{eip:x} - stopping")
-                        break
                     else:
                         except_code = exp.STATUS_ILLEGAL_INSTRUCTION
 
@@ -2789,9 +2912,6 @@ def test_i386PE(mode, code,fullPath, PE_path,ourEntryPoint,em):
                         exc_info       = getattr(e, 'exception_information', None)
                     elif instr == b'\xcc':        # INT3
                         except_code = exp.STATUS_BREAKPOINT
-                    elif instr == b'\xf4':      # HLT
-                        print(f"[SEH64] HLT at 0x{rip:x} - stopping")
-                        break
                     else:
                         except_code = exp.STATUS_ILLEGAL_INSTRUCTION
 

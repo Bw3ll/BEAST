@@ -85,7 +85,7 @@ class EMU(metaclass=Singleton):
     def currentTimeMs(self) -> int:
         """Milliseconds since Windows epoch - for SYSTEMTIME conversions."""
         return self.currentTimeNs() // 1_000_000
-    
+
     def currentTimeSinceBootNs(self) -> int:
         """Returns the number of nanoseconds since system boot"""
         return self.boot_offset_ns + self.sleep_time + ((self.programCounter * 1_000_000_000) // self.clock_speed)

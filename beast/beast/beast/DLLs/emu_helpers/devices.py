@@ -329,6 +329,45 @@ GUID_USB_WMI_STD_DATA                                      =       GUID.define(0
 GUID_USB_WMI_STD_NOTIFICATION                              =       GUID.define(0x4E623B20, 0xCB14, 0x11D1, 0xB3, 0x31, 0x00, 0xA0, 0xC9, 0x59, 0xBB, 0xD2) 
 GUID_USB_WMI_SURPRISE_REMOVAL_NOTIFICATION                 =       GUID.define(0x9BBBF831, 0xA2F2, 0x43B4, 0x96, 0xD1, 0x86, 0x94, 0x4B, 0x59, 0x14, 0xB3) 
 
+class DeviceRegistryProperty(ReverseLookUpEnum):
+    SPDRP_DEVICEDESC                  = 0x00000000  # DeviceDesc (R/W)
+    SPDRP_HARDWAREID                  = 0x00000001  # HardwareID (R/W)
+    SPDRP_COMPATIBLEIDS               = 0x00000002  # CompatibleIDs (R/W)
+    SPDRP_UNUSED0                     = 0x00000003  # unused
+    SPDRP_SERVICE                     = 0x00000004  # Service (R/W)
+    SPDRP_UNUSED1                     = 0x00000005  # unused
+    SPDRP_UNUSED2                     = 0x00000006  # unused
+    SPDRP_CLASS                       = 0x00000007  # Class (R--tied to ClassGUID)
+    SPDRP_CLASSGUID                   = 0x00000008  # ClassGUID (R/W)
+    SPDRP_DRIVER                      = 0x00000009  # Driver (R/W)
+    SPDRP_CONFIGFLAGS                 = 0x0000000A  # ConfigFlags (R/W)
+    SPDRP_MFG                         = 0x0000000B  # Mfg (R/W)
+    SPDRP_FRIENDLYNAME                = 0x0000000C  # FriendlyName (R/W)
+    SPDRP_LOCATION_INFORMATION        = 0x0000000D  # LocationInformation (R/W)
+    SPDRP_PHYSICAL_DEVICE_OBJECT_NAME = 0x0000000E  # PhysicalDeviceObjectName (R)
+    SPDRP_CAPABILITIES                = 0x0000000F  # Capabilities (R)
+    SPDRP_UI_NUMBER                   = 0x00000010  # UiNumber (R)
+    SPDRP_UPPERFILTERS                = 0x00000011  # UpperFilters (R/W)
+    SPDRP_LOWERFILTERS                = 0x00000012  # LowerFilters (R/W)
+    SPDRP_BUSTYPEGUID                 = 0x00000013  # BusTypeGUID (R)
+    SPDRP_LEGACYBUSTYPE               = 0x00000014  # LegacyBusType (R)
+    SPDRP_BUSNUMBER                   = 0x00000015  # BusNumber (R)
+    SPDRP_ENUMERATOR_NAME             = 0x00000016  # Enumerator Name (R)
+    SPDRP_SECURITY                    = 0x00000017  # Security (R/W, binary form)
+    SPDRP_SECURITY_SDS                = 0x00000018  # Security (W, SDS form)
+    SPDRP_DEVTYPE                     = 0x00000019  # Device Type (R/W)
+    SPDRP_EXCLUSIVE                   = 0x0000001A  # Device is exclusive-access (R/W)
+    SPDRP_CHARACTERISTICS             = 0x0000001B  # Device Characteristics (R/W)
+    SPDRP_ADDRESS                     = 0x0000001C  # Device Address (R)
+    SPDRP_UI_NUMBER_DESC_FORMAT       = 0X0000001D  # UiNumberDescFormat (R/W)
+    SPDRP_DEVICE_POWER_DATA           = 0x0000001E  # Device Power Data (R)
+    SPDRP_REMOVAL_POLICY              = 0x0000001F  # Removal Policy (R)
+    SPDRP_REMOVAL_POLICY_HW_DEFAULT   = 0x00000020  # Hardware Removal Policy (R)
+    SPDRP_REMOVAL_POLICY_OVERRIDE     = 0x00000021  # Removal Policy Override (RW)
+    SPDRP_INSTALL_STATE               = 0x00000022  # Device Install State (R)
+    SPDRP_LOCATION_PATHS              = 0x00000023  # Device Location Paths (R)
+    SPDRP_BASE_CONTAINERID            = 0x00000024  # Base ContainerID (R)
+
 class DEV_INTERFACE_FLAGS(Bitfield):
     SPINT_ACTIVE  = 0x00000001
     SPINT_DEFAULT = 0x00000002
@@ -391,6 +430,69 @@ class DEVICE:
     def setChildren(self, children: list[DEVICE]):
         self.children = children
         self.properties[DEVPKEY_Device_Children] = self.device_ids(children)
+
+    def getRegistryProperty(self, reg_property: DeviceRegistryProperty):
+        from .registry import RegValueTypes as RVT
+        DRP = DeviceRegistryProperty
+        
+        regPropToDevProp = {
+            DRP.SPDRP_DEVICEDESC:                  (DEVPKEY_Device_DeviceDesc,            RVT.REG_SZ),
+            DRP.SPDRP_HARDWAREID:                  (DEVPKEY_Device_HardwareIds,           RVT.REG_MULTI_SZ),
+            DRP.SPDRP_COMPATIBLEIDS:               (DEVPKEY_Device_CompatibleIds,         RVT.REG_MULTI_SZ),
+            DRP.SPDRP_SERVICE:                     (DEVPKEY_Device_Service,               RVT.REG_SZ),
+            DRP.SPDRP_CLASS:                       (DEVPKEY_Device_Class,                 RVT.REG_SZ),
+            DRP.SPDRP_CLASSGUID:                   (DEVPKEY_Device_ClassGuid,             RVT.REG_SZ),
+            DRP.SPDRP_DRIVER:                      (DEVPKEY_Device_Driver,                RVT.REG_SZ),
+            DRP.SPDRP_CONFIGFLAGS:                 (DEVPKEY_Device_ConfigFlags,           RVT.REG_DWORD),
+            DRP.SPDRP_MFG:                         (DEVPKEY_Device_Manufacturer,          RVT.REG_SZ),
+            DRP.SPDRP_FRIENDLYNAME:                (DEVPKEY_Device_FriendlyName,          RVT.REG_SZ),
+            DRP.SPDRP_LOCATION_INFORMATION:        (DEVPKEY_Device_LocationInfo,          RVT.REG_SZ),
+            DRP.SPDRP_PHYSICAL_DEVICE_OBJECT_NAME: (DEVPKEY_Device_PDOName,               RVT.REG_SZ),
+            DRP.SPDRP_CAPABILITIES:                (DEVPKEY_Device_Capabilities,          RVT.REG_DWORD),
+            DRP.SPDRP_UI_NUMBER:                   (DEVPKEY_Device_UINumber,              RVT.REG_DWORD),
+            DRP.SPDRP_UPPERFILTERS:                (DEVPKEY_Device_UpperFilters,          RVT.REG_MULTI_SZ),
+            DRP.SPDRP_LOWERFILTERS:                (DEVPKEY_Device_LowerFilters,          RVT.REG_MULTI_SZ),
+            DRP.SPDRP_BUSTYPEGUID:                 (DEVPKEY_Device_BusTypeGuid,           RVT.REG_SZ),
+            DRP.SPDRP_LEGACYBUSTYPE:               (DEVPKEY_Device_LegacyBusType,         RVT.REG_DWORD),
+            DRP.SPDRP_BUSNUMBER:                   (DEVPKEY_Device_BusNumber,             RVT.REG_DWORD),
+            DRP.SPDRP_ENUMERATOR_NAME:             (DEVPKEY_Device_EnumeratorName,        RVT.REG_SZ),
+            DRP.SPDRP_SECURITY:                    (DEVPKEY_Device_Security,              RVT.REG_BINARY),
+            DRP.SPDRP_SECURITY_SDS:                (DEVPKEY_Device_SecuritySDS,           RVT.REG_SZ),
+            DRP.SPDRP_DEVTYPE:                     (DEVPKEY_Device_DevType,               RVT.REG_DWORD),
+            DRP.SPDRP_EXCLUSIVE:                   (DEVPKEY_Device_Exclusive,             RVT.REG_DWORD),
+            DRP.SPDRP_CHARACTERISTICS:             (DEVPKEY_Device_Characteristics,       RVT.REG_DWORD),
+            DRP.SPDRP_ADDRESS:                     (DEVPKEY_Device_Address,               RVT.REG_DWORD),
+            DRP.SPDRP_UI_NUMBER_DESC_FORMAT:       (DEVPKEY_Device_UINumberDescFormat,    RVT.REG_SZ),
+            DRP.SPDRP_DEVICE_POWER_DATA:           (DEVPKEY_Device_PowerData,             RVT.REG_BINARY),
+            DRP.SPDRP_REMOVAL_POLICY:              (DEVPKEY_Device_RemovalPolicy,         RVT.REG_DWORD),
+            DRP.SPDRP_REMOVAL_POLICY_HW_DEFAULT:   (DEVPKEY_Device_RemovalPolicyDefault,  RVT.REG_DWORD),
+            DRP.SPDRP_REMOVAL_POLICY_OVERRIDE:     (DEVPKEY_Device_RemovalPolicyOverride, RVT.REG_DWORD),
+            DRP.SPDRP_INSTALL_STATE:               (DEVPKEY_Device_InstallState,          RVT.REG_DWORD),
+            DRP.SPDRP_LOCATION_PATHS:              (DEVPKEY_Device_LocationPaths,         RVT.REG_MULTI_SZ),
+            DRP.SPDRP_BASE_CONTAINERID:            (DEVPKEY_Device_BaseContainerId,       RVT.REG_SZ),
+        }
+
+        prop_key, reg_type = regPropToDevProp.get(reg_property, (None, None))
+
+        if prop_key is None or reg_type is None:
+            return (None, None)
+        
+        prop_val = self.properties.get(prop_key, None)
+        if prop_val is None: # If the property is not defined, return just the type
+            return (None, reg_type)
+        
+        if reg_type == RVT.REG_DWORD:
+            output_value = int(prop_val)
+        elif reg_type == RVT.REG_BINARY:
+            output_value = bytes(prop_val)
+        elif reg_type == RVT.REG_SZ:
+            output_value = str(prop_val)
+        elif reg_type == RVT.REG_MULTI_SZ:
+            output_value = [str(val) for val in prop_val]
+        else:
+            raise RuntimeError(f"Cannot get property of unsupported registry data type: {reg_type._name_}")
+        
+        return (output_value, reg_type)
 
 
 class DeviceManager:
@@ -458,6 +560,14 @@ DeviceManager.registerDeviceList([
                 declaration = "DISPLAY\\ACI24A4\\5&3B924512&0&UID4353",
                 interfaces = [GUID_DEVINTERFACE_MONITOR]
             ),
+            DEVICE(
+                classguid = GUID_DEVCLASS_DISKDRIVE,
+                declaration = "SCSI\\DISK&VEN_NVME&PROD_MSI_M371_1TB\\5&2DAF7349&0&000000",
+                interfaces = [GUID_DEVINTERFACE_DISK],
+                properties = {
+                    DEVPKEY_Device_HardwareIds: ['SCSI\\DiskNVMe________________________________MSI_M371_1TBEDFMF0.0', 'SCSI\\DiskNVMe________________________________MSI_M371_1TB', 'SCSI\\DiskNVMe____MSI_M371_1TB____F0.0', 'SCSI\\DiskNVMe____MSI_M371_1TB____', 'SCSI\\DiskNVMe____', 'SCSI\\NVMe____MSI_M371_1TB____F', 'NVMe____MSI_M371_1TB____F', 'GenDisk']
+                }
+            )
         ]
     ),
 ])
