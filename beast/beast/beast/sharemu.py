@@ -2165,7 +2165,8 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
             paramTypes = ['DWORD'] * len(paramVals)
             paramNames = ['arg'] * len(paramVals)
 
-        cleanBytes = len(paramVals) * 4
+        if em.arch == 32:
+            cleanBytes = len(paramVals) * 4
 
         try:
             dictR1 = globals()['dictRS_' + dll]
