@@ -19,6 +19,8 @@ BEAST is designed around questions like:
 - What code did this binary actually execute? What code could it potentially excecute in a real-world setting (with highly significant anti-analysis efforts that would block most analyst dynamic explorations)? 
 - Did the emulator miss code because of anti-analysis? What is this code? 
 
+BEAST can generate very rich JSON output as well as text files. Not only can BEAST be ran as a standalone tool, but it can also be ran headless, so that its results in JSON format could be consumed by other projects, such as a malware analysis web site. 
+
 ## Screenshots
 A picture is worth a thousand words, as they say, so let's look at BEAST in action.
 
