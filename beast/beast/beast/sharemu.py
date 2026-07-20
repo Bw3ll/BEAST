@@ -2621,6 +2621,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
 
     # Popualte the GDT with data-segments
     writeSegmentDescriptor(mu, GDT_ADDR, 1, buildDataSegment())
+    writeSegmentDescriptor(mu, GDT_ADDR, 8, buildDataSegment(privilege_level=0)) # Kernel mode segment
 
     # Populate the GDT with 32-bit and 64-bit code segments
     writeSegmentDescriptor(mu, GDT_ADDR, 4, buildCodeSegment(is64=False))
@@ -2641,6 +2642,10 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
 
     mu.reg_write(UC_X86_REG_SS, segmentSelector(index=1, priv_level=3)) # 0xB
     mu.reg_write(UC_X86_REG_DS, segmentSelector(index=1, priv_level=3)) # 0xB
+
+    mu.reg_write(UC_X86_REG_TR, UcRegMMR(
+        selector = segmentSelector(index=8, priv_level=0)
+    ).value)
 
     try:
         codeLen = len(code)
