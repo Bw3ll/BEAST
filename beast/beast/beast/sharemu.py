@@ -1105,17 +1105,6 @@ def _ucReg(uc_arch_prefix, name):
         __import__('unicorn.x86_const', fromlist=['x86_const']), f"UC_X86_REG_{name}")
 
 def checkDivideByZero(uc, em, address, size):
-    """
-    Manually detect DIV/IDIV (opcode group F6/F7, ModRM.reg == 6 or 7) with
-    a zero divisor and synthesize the #DE dispatch ourselves, instead of
-    letting the real idiv execute and fault. This sidesteps a Unicorn/QEMU
-    quirk (unicorn-engine/unicorn#578) where a second CPU-classified fault
-    shortly after a prior one can get misclassified as #DF instead of
-    delivered as the correct #DE.
- 
-    Returns True if it handled a divide-by-zero (caller should return
-    immediately without letting the instruction execute), False otherwise.
-    """
     try:
         raw = bytes(uc.mem_read(address, size))
     except Exception:
@@ -2714,7 +2703,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     try:
         codeLen = len(code)
         try:
-            mu.mem_map(0x00001000, 0x23050000)
+            mu.mem_map(0x00000000, 0x23050000)
             # if mode == UC_MODE_64:
             #     mu.mem_map(0xFFFF000000000000, 0xFFFF00000000FFFF)
             # else:
@@ -3034,10 +3023,10 @@ def restartEmu(mu, mode, code):
                 elif startLoc in traversedAdds:
                     why = "traversed"
                 print(cya + "\t[*] RestartEmu: Pruning stale coverage object " + hex(startLoc) + " reason: " + why + " queue: " + str(len(coverage_objects)) + res)
-                print(cya + "\t[*] Restarting from coverage object " + str(curCoverageObject.coverage_num) + " addr " + hex(startLoc) +
-                  " from " + hex(getattr(curCoverageObject, "createdFrom", 0)) +
-                  " why " + str(getattr(curCoverageObject, "createdWhy", "")) +
-                  " mnemonic " + str(getattr(curCoverageObject, "createdMnemonic", "")) + res)
+                print(cya + "\t[*] Pruned coverage object " + str(coverage_objects[0].coverage_num) + " addr " + hex(startLoc) +
+                  " from " + hex(getattr(coverage_objects[0], "createdFrom", 0)) +
+                  " why " + str(getattr(coverage_objects[0], "createdWhy", "")) +
+                  " mnemonic " + str(getattr(coverage_objects[0], "createdMnemonic", "")) + res)
             coverage_objects[0].delete(0)
             # print ("done pruned")
             pruned += 1
@@ -4222,7 +4211,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         # printBytesWithOffsets(data, imageBase+VirtualAdd)
         # disasmInteractive(mu, imageBase, False,30,100)
 
-    # exit()
+    #exit()
+
 def startEmu(data, vb):
     global verbose
     global programCounter

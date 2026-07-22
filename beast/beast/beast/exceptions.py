@@ -1740,6 +1740,7 @@ def dispatchUnhandled(uc, em) -> bool:
     if em.unhandled_exception_filter == 0:
         log("[SEH] no UnhandledExceptionFilter registered - stopping")
         exceptionStack.pop()
+        recordPostExceptionCoverage(uc, em, rip, False)
         em.unhandled_terminate = True
         uc.emu_stop()
         return False
@@ -2308,6 +2309,20 @@ def validateSEHChain(uc, em):
                 log(f"[SEH] frame 0x{frame:x} out of stack range "
                     f"[0x{stack_bottom:x}, 0x{stack_top:x}) and not a recognized "
                     f"sentinel — chain corrupted, terminating")
+                from . import sharemu
+                from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
+                cs_local = Cs(CS_ARCH_X86, CS_MODE_64 if em.arch == 64 else CS_MODE_32)
+                try:
+                    insn = next(cs_local.disasm(bytes(uc.mem_read(except_address, 15)), except_address), None)
+                except Exception:
+                    insn = None
+                if insn is not None:
+                    post_exception_addr = except_address + insn.size
+                    cvg1 = sharemu.Coverage(uc, post_exception_addr)
+                    cvg1.createdFrom = except_address
+                    cvg1.createdWhy = "post-exception"
+                    sharemu.coverage_num += 1
+                    sharemu.coverage_objects.append(cvg1)
                 em.unhandled_terminate = True
                 uc.emu_stop()
                 return False, f"frame 0x{frame:x} corrupted (out of range, non-sentinel)"
@@ -2372,8 +2387,8 @@ def hook_interrupt(uc, intnum, user_data):
         dispatchVEH(uc, em, except_code=STATUS_ILLEGAL_INSTRUCTION,
                     except_address=eip)
     elif intnum == 8:   # #DF double fault
-        log(f"[#DF] double fault at RIP=0x{rip:016X}  RSP=0x{rsp:016X}  "
-              f"exstack depth={len(exceptionStack)}. Aborting . . .")
+        log(f"[#DF] double fault at address=0x{eip:016X}. Aborting . . .")
+        recordPostExceptionCoverage(uc, em, eip)
         em.unhandled_terminate = True
         uc.emu_stop()
     elif intnum == 13:    # #GP general protection — privileged instruction
@@ -2412,6 +2427,7 @@ def hook_interrupt(uc, intnum, user_data):
     elif intnum == 0x29:  # __fastfail
         ecx = uc.reg_read(UC_X86_REG_ECX)
         log(f"[FASTFAIL] code=0x{ecx:x} at {'RIP' if is64 else 'EIP'}=0x{eip:x} — terminating")
+        recordPostExceptionCoverage(uc, em, eip)
         em.unhandled_terminate = True
         uc.emu_stop()
 
@@ -2426,3 +2442,28 @@ def hook_invalid_mem(uc, access, address, size, value, user_data):
         'size': size,
     }
     return False
+
+
+def recordPostExceptionCoverage(uc, em, faulting_addr, progress_ip = True):
+    from . import sharemu
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
+    if em.codeCoverage == True:
+        cs_local = Cs(CS_ARCH_X86, CS_MODE_64 if em.arch == 64 else CS_MODE_32)
+        try:
+            insn = next(cs_local.disasm(bytes(uc.mem_read(faulting_addr, 15)), faulting_addr))
+        except Exception as e:
+            log("Code Coverage: Instruction Disassembly failed")
+            log(traceback.format_exc())
+            insn = None
+        if insn is not None:
+            try:
+                log(("Code Coverage:" + str(insn)))
+                post_exception_addr = faulting_addr + insn.size if progress_ip else faulting_addr 
+                cvg1 = sharemu.Coverage(uc, post_exception_addr)
+                cvg1.createdFrom = faulting_addr
+                cvg1.createdWhy = "post-exception"
+                sharemu.coverage_num += 1
+                log("Code Coverage - Post-Exception Address: " + hex(post_exception_addr))
+                sharemu.coverage_objects.append(cvg1)
+            except Exception as e:
+                log(traceback.format_exc())
