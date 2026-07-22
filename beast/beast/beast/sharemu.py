@@ -688,6 +688,7 @@ def regWriteIP(uc, em,val):
     else:
         uc.reg_write(UC_X86_REG_EIP, val)
 
+#sys.stdout.reconfigure(line_buffering=False)
 
 def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPushReturn=True):
     global outFile
@@ -695,6 +696,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     global stopProcess
     global cleanBytes
     global extraAddrDoCleanup
+
+    #sys.stdout.reconfigure(line_buffering=False) # Disable flushing on newline. Instead flush everything at once at the end
     # print ("catch_windows_api")
 
     # print ("catch_windows_api funcAddress", funcAddress, "Ret", hex(ret), "size", size)
@@ -791,6 +794,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         extraAddrDoCleanup = False
     else:
         extraAddrDoCleanup = (cleanBytes > 0)
+
+    #sys.stdout.reconfigure(line_buffering=True) # NOTE: reconfiguring forces a buffer flush
 
     # uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
     regWriteIP(uc,em, EXTRA_ADDR)
@@ -1109,7 +1114,7 @@ def checkDivideByZero(uc, em, address, size):
     immediately without letting the instruction execute), False otherwise.
     """
     try:
-        raw = bytes(uc.mem_read(address, size))
+        raw = bytes(mem_read_fast(uc, address, size))
     except Exception:
         return False
 
@@ -1277,7 +1282,7 @@ def hook_code(uc, address, size, user_data):
         if exp.eh4cookieaddr != 0:
             try:
                 if em.arch == 32:
-                    data = uc.mem_read(exp.eh4cookieaddr, 4)
+                    data = mem_read_fast(uc, exp.eh4cookieaddr, 4)
                     exp.cached_security_cookie = struct.unpack("<I", data)[0]
             except Exception as e:
                 print("[SEH] Failed to read security cookie:", e)
@@ -1316,7 +1321,7 @@ def hook_code(uc, address, size, user_data):
         exp.continueSEH64(uc, em)
         return
     try:
-        opcode_bytes = bytes(uc.mem_read(address, min(size, 3)))
+        opcode_bytes = bytes(mem_read_fast(uc, address, min(size, 3)))
     except Exception:
         opcode_bytes = b''
 
@@ -1380,7 +1385,7 @@ def hook_code(uc, address, size, user_data):
 
     shells = b''
     try:
-        shells = uc.mem_read(address, size)
+        shells = mem_read_fast(uc, address, size)
     except Exception as e:
         # print ("Error: ", e)
         # print(traceback.format_exc())
@@ -1389,7 +1394,7 @@ def hook_code(uc, address, size, user_data):
         outFile.write("abrupt end:  " + instructLine)
         print("abrupt end: error reading line of shellcode")
         try:
-            surrounding = bytes(uc.mem_read(address - 8, 24))
+            surrounding = bytes(mem_read_fast(uc, address - 8, 24))
             print(f"  bytes around 0x{address:x}: {surrounding.hex()}")
         except Exception as e2:
             print(f"  cannot read surrounding memory: {e2}")
@@ -1436,7 +1441,7 @@ def hook_code(uc, address, size, user_data):
 
         # Always snapshot from the fixed main code start, not from the current instruction
         try:
-            finalOut = uc.mem_read(mainStart, codeLen)
+            finalOut = mem_read_fast(uc, mainStart, codeLen)
             fRaw.giveEnd(finalOut)
         except Exception:
             pass
@@ -1475,7 +1480,7 @@ def hook_code(uc, address, size, user_data):
         print(f"[hook_code] WARNING: failed to disassemble at 0x{address:x} "
               f"size={size} shells={shells.hex()}")
         try:
-            surrounding = bytes(uc.mem_read(address - 8, 24))
+            surrounding = bytes(mem_read_fast(uc, address - 8, 24))
             print(f"  bytes around 0x{address:x}: {surrounding.hex()}")
         except Exception:
             pass
@@ -1496,7 +1501,9 @@ def hook_code(uc, address, size, user_data):
                 return
 
     # If jmp instruction, increment jmp counter to track for infinite loop and track in code coverage
-    jmpFlag = getJmpFlag(mnemonic)
+    jmpFlag = ""
+    if jumpAddr != -1:
+        jmpFlag = getJmpFlag(mnemonic)
     # if jmpFlag != "":
         # if address not in jmpInstructs:            #old way
         #     jmpInstructs[address] = 1

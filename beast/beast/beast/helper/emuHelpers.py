@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 import json
+import functools
 
 from unicorn.x86_const import *
 from unicorn.x86_const import *
 from struct import pack, unpack
 from unicorn import *
+from unicorn.unicorn_py3.unicorn import uclib as _uclib
 from ..DLLs.dict_signatures import *
 from ..DLLs.dict3_w32 import *
 from ..DLLs.dict2_signatures import *
@@ -20,6 +24,8 @@ import binascii
 from pathlib import Path
 import sys
 
+
+_re_M_I = re.M|re.I
 
 class timelessD:
     def __init__(self, pc):
@@ -302,25 +308,107 @@ def read_unicode(uc, address):
 
 
 
-def giveRegs(uc, arch):
-    instructLine = "\n\t>>> "
+_simple_reg = (Uc._DEFAULT_REGTYPE)()
+_simple_reg_ref = C.byref(_simple_reg)
+
+def reg_read_simple(uc: Uc, reg_id: int) -> int:
+    """Reads simple registers (i.e. RAX, EBX) quickly. Don't try with more complicated registers (i.e. XMM0)"""
+
+    status = uc._do_reg_read(reg_id, _simple_reg_ref)
+
+    if status != UC_ERR_OK:
+        raise UcError(status)
+    
+    return _simple_reg.value
+
+# Keeps track of the number of times that memory accesses of each size have been requested
+_mem_access_size_counts: dict[int, int] = {}
+
+# Cached buffers for mem_read_fast
+_mem_read_buffers: dict[int, C.Array[C.c_char]] = {}
+
+# The number of times that a specific size needs to be seen before the buffer is cached
+MEM_READ_FAST_WARMUP = 15
+
+def mem_read_fast(uc: Uc, address: int, size: int) -> bytes | bytearray:
+    """Fast memory read with size-based buffer reuse."""
+
+    count = _mem_access_size_counts.get(size, 0) + 1
+    _mem_access_size_counts[size] = count
+
+    if count <= MEM_READ_FAST_WARMUP:
+        return uc.mem_read(address, size)
+
+    data = _mem_read_buffers.get(size)
+    if data is None:
+        data = C.create_string_buffer(size)
+        _mem_read_buffers[size] = data
+
+    status = _uclib.uc_mem_read(uc._uch, address, data, size)
+    if status != UC_ERR_OK:
+        raise UcError(status, address, size)
+
+    return data.raw
+
+
+_regs32 = {"EAX": UC_X86_REG_EAX, "EBX": UC_X86_REG_EBX, "ECX": UC_X86_REG_ECX, "EDX": UC_X86_REG_EDX, "ESI": UC_X86_REG_ESI, "EDI": UC_X86_REG_EDI, "EBP": UC_X86_REG_EBP, "ESP": UC_X86_REG_ESP}
+_regs64 = {"RAX": UC_X86_REG_RAX, "RBX": UC_X86_REG_RBX, "RCX": UC_X86_REG_RCX, "RDX": UC_X86_REG_RDX, "RSI": UC_X86_REG_RSI, "RDI": UC_X86_REG_RDI, "R8": UC_X86_REG_R8, "R9": UC_X86_REG_R9, "R10": UC_X86_REG_R10, "R11": UC_X86_REG_R11, "R12": UC_X86_REG_R12, "R13": UC_X86_REG_R13, "R14": UC_X86_REG_R14, "R15": UC_X86_REG_R15, "RBP": UC_X86_REG_RBP, "RSP": UC_X86_REG_RSP}
+
+_count32 = C.c_int(len(_regs32))
+_reg_list32 = (C.c_int * _count32.value)(*_regs32.values())
+_val_dict32 = dict((key, Uc._DEFAULT_REGTYPE()) for key in _regs32)
+_ptr_list32 = (C.c_void_p * _count32.value)(*(C.c_void_p(C.addressof(value)) for value in _val_dict32.values()))
+
+
+_count64 = C.c_int(len(_regs64))
+_reg_list64 = (C.c_int * _count64.value)(*_regs64.values())
+_val_dict64 = dict((key, Uc._DEFAULT_REGTYPE()) for key in _regs64)
+_ptr_list64 = (C.c_void_p * _count64.value)(*(C.c_void_p(C.addressof(value)) for value in _val_dict64.values()))
+
+
+def giveRegs(uc: Uc, arch: int):
     if arch == 32:
-        esp= uc.reg_read(UC_X86_REG_ESP)
-        espVal=uc.mem_read(esp,4)
+        esp= reg_read_simple(uc, UC_X86_REG_ESP)
+        espVal=mem_read_fast(uc,esp,4)
         val = int.from_bytes(espVal, 'little', signed=False)  
-        regs32 = {"EAX": UC_X86_REG_EAX, "EBX": UC_X86_REG_EBX, "ECX": UC_X86_REG_ECX, "EDX": UC_X86_REG_EDX, "ESI": UC_X86_REG_ESI, "EDI": UC_X86_REG_EDI, "EBP": UC_X86_REG_EBP, "ESP": UC_X86_REG_ESP}
-        for regName, regConst in regs32.items():
-            regVal = uc.reg_read(regConst)
-            instructLine += f"{regName}: {hex(regVal)} "
-        instructLine += " -> ["+hex(val)+"]"+"\n"
-        return instructLine
+
+        status = uc._do_reg_read_batch(_reg_list32, _ptr_list32, _count32)
+
+        if status != UC_ERR_OK:
+            raise UcError(status)
+        
+        return "\n\t>>> " \
+                f"EAX: {hex(_val_dict32['EAX'].value)} "\
+                f"EBX: {hex(_val_dict32['EBX'].value)} "\
+                f"ECX: {hex(_val_dict32['ECX'].value)} "\
+                f"EDX: {hex(_val_dict32['EDX'].value)} "\
+                f"ESI: {hex(_val_dict32['ESI'].value)} "\
+                f"EDI: {hex(_val_dict32['EDI'].value)} "\
+                f"EBP: {hex(_val_dict32['EBP'].value)} "\
+                f"ESP: {hex(_val_dict32['ESP'].value)} -> [{hex(val)}]\n"
     elif arch == 64:
-        regs64 = {"RAX": UC_X86_REG_RAX, "RBX": UC_X86_REG_RBX, "RCX": UC_X86_REG_RCX, "RDX": UC_X86_REG_RDX, "RSI": UC_X86_REG_RSI, "RDI": UC_X86_REG_RDI, "R8": UC_X86_REG_R8, "R9": UC_X86_REG_R9, "R10": UC_X86_REG_R10, "R11": UC_X86_REG_R11, "R12": UC_X86_REG_R12, "R13": UC_X86_REG_R13, "R14": UC_X86_REG_R14, "R15": UC_X86_REG_R15, "RBP": UC_X86_REG_RBP, "RSP": UC_X86_REG_RSP}
-        for regName, regConst in regs64.items():
-            regVal = uc.reg_read(regConst)
-            instructLine += f"{regName}: {hex(regVal)} "
-        instructLine += "\n"
-        return instructLine
+        status = uc._do_reg_read_batch(_reg_list64, _ptr_list64, _count64)
+
+        if status != UC_ERR_OK:
+            raise UcError(status)
+
+        return "\n\t>>> " \
+                f"RAX: {hex(_val_dict64['RAX'].value)} "\
+                f"RBX: {hex(_val_dict64['RBX'].value)} "\
+                f"RCX: {hex(_val_dict64['RCX'].value)} "\
+                f"RDX: {hex(_val_dict64['RDX'].value)} "\
+                f"RSI: {hex(_val_dict64['RSI'].value)} "\
+                f"RDI: {hex(_val_dict64['RDI'].value)} "\
+                f"R8: {hex(_val_dict64['R8'].value)} "\
+                f"R9: {hex(_val_dict64['R9'].value)} "\
+                f"R10: {hex(_val_dict64['R10'].value)} "\
+                f"R11: {hex(_val_dict64['R11'].value)} "\
+                f"R12: {hex(_val_dict64['R12'].value)} "\
+                f"R13: {hex(_val_dict64['R13'].value)} "\
+                f"R14: {hex(_val_dict64['R14'].value)} "\
+                f"R15: {hex(_val_dict64['R15'].value)} "\
+                f"RBP: {hex(_val_dict64['RBP'].value)} "\
+                f"RSP: {hex(_val_dict64['RSP'].value)}\n"
 
 def giveStackClass(uc, arch, pc, asssemblyInst):
     global tdsList
@@ -695,41 +783,44 @@ def callback(match):
     return next(callback.v)
 
 def getJmpFlag(mnemonic):
-    if re.match("^(je)|(jz)|(jne)|(jnz)", mnemonic, re.M|re.I):
+    if re.match("^(je)|(jz)|(jne)|(jnz)", mnemonic, _re_M_I):
         return "zf"
-    elif re.match("^(jg)|(jnle)|(jle)|(jng)", mnemonic, re.M|re.I):
+    elif re.match("^(jg)|(jnle)|(jle)|(jng)", mnemonic, _re_M_I):
         return "osz"
-    elif re.match("^(jge)|(jnl)|(jl)|(jnge)", mnemonic, re.M|re.I):
+    elif re.match("^(jge)|(jnl)|(jl)|(jnge)", mnemonic, _re_M_I):
         return "os"
-    elif re.match("^(jae)|(jnb)|(jb)|(jnae)|(jc)|(jnc)", mnemonic, re.M|re.I):
+    elif re.match("^(jae)|(jnb)|(jb)|(jnae)|(jc)|(jnc)", mnemonic, _re_M_I):
         return "cf"
-    elif re.match("^(jo)|(jno)", mnemonic, re.M|re.I):
+    elif re.match("^(jo)|(jno)", mnemonic, _re_M_I):
         return "of"
-    elif re.match("^(jp)|(jpe)|(jnp)|(jpo)", mnemonic, re.M|re.I):
+    elif re.match("^(jp)|(jpe)|(jnp)|(jpo)", mnemonic, _re_M_I):
         return "pf"
-    elif re.match("^(js)|(jns)", mnemonic, re.M|re.I):
+    elif re.match("^(js)|(jns)", mnemonic, _re_M_I):
         return "sf"
-    elif re.match("^(ja)|(jnbe)", mnemonic, re.M|re.I):
+    elif re.match("^(ja)|(jnbe)", mnemonic, _re_M_I):
         return "cz"
-    elif re.match("^(jecxz)|(jcxz)", mnemonic, re.M|re.I):
+    elif re.match("^(jecxz)|(jcxz)", mnemonic, _re_M_I):
         return "cxz"
-    elif re.match("^(loop)$", mnemonic, re.M|re.I):
+    elif re.match("^(loop)$", mnemonic, _re_M_I):
         return "loop"
-    elif re.match("^(loope)|(loopz)", mnemonic, re.M|re.I):
+    elif re.match("^(loope)|(loopz)", mnemonic, _re_M_I):
         return "loopz"
-    elif re.match("^(loopne)|(loopnz)", mnemonic, re.M|re.I):
+    elif re.match("^(loopne)|(loopnz)", mnemonic, _re_M_I):
         return "loopnz"
     else:
         return ""
 
+_control_flow_pattern = re.compile("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", _re_M_I)
+_ptr_pattern = re.compile(r"(byte|word|dword|qword) ptr \[.*\]", re.I)
+
 def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
-    controlFlow = re.match("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", mnemonic, re.M|re.I)
+    controlFlow = _control_flow_pattern.match(mnemonic)
 
     which = 0
     address = -1
 
     if controlFlow:
-        ptr = re.match(r"(byte|word|dword|qword) ptr \[.*\]", op_str, re.I)
+        ptr = _ptr_pattern.match(op_str)
 
         if ptr:
             ptrType = ptr.group(1).lower()
@@ -786,7 +877,7 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
 
 def controlFlowOld(uc, mnemonic, op_str):
     # print ("cf", mnemonic, op_str)
-    controlFlow = re.match("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", mnemonic, re.M|re.I)
+    controlFlow = re.match("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", mnemonic, _re_M_I)
 
     which=0
     address = -1
@@ -843,8 +934,8 @@ def exitAPI(funcName):
         return False
 
 def retEnding(uc, mnemonic):
-    esp = uc.reg_read(UC_X86_REG_ESP)
-    retLoc = uc.mem_read(esp, 4)
+    esp = reg_read_simple(uc, UC_X86_REG_ESP)
+    retLoc = mem_read_fast(uc, esp, 4)
     retLoc = unpack('<I', retLoc)[0]
     if mnemonic == 'ret' and retLoc == 0x1000:
         return True
