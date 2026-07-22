@@ -1573,11 +1573,16 @@ def writeDynamicTable(uc, em, address, function_table_field, entry_count,
 def insertDynamicTable(uc, em, table, address):
     listentry = LIST_ENTRY64()
     if len(em.dynamicTableAddresses) != 0:
-        previousTable = readDynamicTable(uc, em.dynamicTableAddresses[-1])
-        listentry.Blink = em.dynamicTableAddresses[-1]
+        prev_addr = em.dynamicTableAddresses[-1]
+        previousTable = readDynamicTable(uc, prev_addr)
+        listentry.Blink = prev_addr
+        listentry.Flink = 0   
+
         previousTable.ListEntry.Flink = address
+        uc.mem_write(prev_addr, bytes(previousTable))   
     else:
         listentry.Blink = em.functionTableListTail
+        listentry.Flink = 0
     return listentry
 
 

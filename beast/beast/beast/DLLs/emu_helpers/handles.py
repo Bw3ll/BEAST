@@ -526,31 +526,70 @@ def applySetStdHandle(nStdHandle, hHandle):
         return 0, None
 
 
-
 def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 0):
     from .sim_values import emuSimVals
-    from ...helper.emu import EMU # Singleton class
+    from ...helper.emu import EMU  # Singleton class
     em = EMU()
     try:
         hv = int(hValue) & 0xFFFFFFFF
         h = HandlesDict.get(hv)
         if h is None:
-            # invalid handle → fail like Windows does, but do NOT block
-            emuSimVals.setLastError(6)  # ERROR_INVALID_HANDLE
+            # invalid handle -> fail like Windows does, but do NOT block
+            emuSimVals.setLastErrorCode(6)  # ERROR_INVALID_HANDLE
             return WAIT_FAILED
-        
-        # If there is an infinite wait, just simulate some small delay
-        if dwMilliseconds == 0xffff_ffff: # INFINITE WAIT
-            em.emuSleep(1000) # 1000 ns
+
+        signaled = isHandleSignaled(h, em)
+
+        if signaled is None:
+            # No signaled-state tracking for this handle type - original behavior, unchanged
+            if dwMilliseconds == 0xffff_ffff:  # INFINITE WAIT
+                em.emuSleep(1000)  # 1000 ns
+                return WAIT_OBJECT_0
+            else:
+                em.emuSleep(dwMilliseconds * 1000000)  # 1 ms = 1000000 ns
+                return WAIT_TIMEOUT
+
+        if signaled:
             return WAIT_OBJECT_0
-        else:
-            em.emuSleep(dwMilliseconds * 1000000) # 1 ms = 1000000 ns
+
+        if dwMilliseconds == 0:
+            return WAIT_TIMEOUT  # immediate poll, don't block at all
+
+        due_ms = h.data.get("due_time_ms") if h.type == HandleType.Timer else None
+
+        if dwMilliseconds == 0xffff_ffff:  # INFINITE WAIT
+            if due_ms is not None:
+                wait_ms = max(0, due_ms - em.currentTimeMs())
+                em.emuSleep(wait_ms * 1_000_000)
+                isHandleSignaled(h, em)
+                return WAIT_OBJECT_0
+            em.emuSleep(1000)
+            return WAIT_OBJECT_0
+
+        if due_ms is not None:
+            wait_needed_ms = max(0, due_ms - em.currentTimeMs())
+            if wait_needed_ms <= dwMilliseconds:
+                em.emuSleep(wait_needed_ms * 1_000_000)
+                isHandleSignaled(h, em)
+                return WAIT_OBJECT_0
+            em.emuSleep(dwMilliseconds * 1_000_000)
             return WAIT_TIMEOUT
+
+        em.emuSleep(dwMilliseconds * 1000000)
+        return WAIT_TIMEOUT
 
     except Exception as e:
         print("WaitForSingleObjectEx error:", e)
         try:
-            emuSimVals.setLastError(6)
+            emuSimVals.setLastErrorCode(6)
+        except Exception:
+            pass
+        return WAIT_FAILED
+
+    except Exception as e:
+        print("WaitForSingleObjectEx error:", e)
+        try:
+            emuSimVals.setLastErrorCode(6)
         except Exception:
             pass
         return WAIT_FAILED
@@ -564,7 +603,7 @@ def waitForMultipleObjectsCore(hHandles: list[int], dwMilliseconds: int, bWaitAl
             h = HandlesDict.get(hv)
             if h is None:
                 # invalid handle → fail like Windows does, but do NOT block
-                emuSimVals.setLastError(6)  # ERROR_INVALID_HANDLE
+                emuSimVals.setLastErrorCode(6)  # ERROR_INVALID_HANDLE
                 return WAIT_FAILED
         
         # If there is an infinite wait, just simulate some small delay
@@ -577,8 +616,71 @@ def waitForMultipleObjectsCore(hHandles: list[int], dwMilliseconds: int, bWaitAl
 
     except Exception as e:
         print("WaitForMultipleObjectsEx error:", e)
-        emuSimVals.setLastError(6)
+        emuSimVals.setLastErrorCode(6)
         return WAIT_FAILED
+
+
+def createWaitableTimerCore(name: str, manual_reset: bool) -> 'Handle':
+    return Handle(HandleType.Timer, data={
+        "due_time_ms": None,
+        "period_ms": 0,
+        "manual_reset": bool(manual_reset),
+        "signaled": False,
+    }, name=name or "")
+
+def isHandleSignaled(h, em):
+    if h.type == HandleType.Timer:
+        if h.data is None:
+            h.data = {}
+        data = h.data
+        if data.get("signaled"):
+            print(f"[isHandleSignaled] already signaled=True, returning True")
+            return True
+        due_ms = data.get("due_time_ms")
+        now_ms = em.currentTimeMs()
+        print(f"[isHandleSignaled] due_ms={due_ms} now_ms={now_ms} manual_reset={data.get('manual_reset')} period_ms={data.get('period_ms')}")
+        if due_ms is None:
+            return False
+        if now_ms >= due_ms:
+            if data.get("manual_reset"):
+                data["signaled"] = True
+                print(f"[isHandleSignaled] DUE — manual_reset, setting signaled=True")
+            else:
+                period = data.get("period_ms", 0)
+                new_due = (due_ms + period) if period else None
+                data["due_time_ms"] = new_due
+                print(f"[isHandleSignaled] DUE — auto_reset, rescheduling due_time_ms {due_ms} -> {new_due}")
+            return True
+        print(f"[isHandleSignaled] not yet due")
+        return False
+    return None
+
+def setWaitableTimerCore(hValue: int, due_time_100ns: int, period_ms: int, em) -> bool:
+    h = HandlesDict.get(hValue)
+    if h is None or h.type != HandleType.Timer:
+        return False
+    now_ms = em.currentTimeMs()
+    if due_time_100ns < 0:
+        # negative = relative interval, in 100ns units
+        due_ms = now_ms + ((-due_time_100ns) // 10000)
+    else:
+        # positive = absolute FILETIME (100ns since 1601) — same epoch as em.currentTimeMs()
+        due_ms = due_time_100ns // 10000
+    h.data["due_time_ms"] = due_ms
+    h.data["period_ms"]   = period_ms
+    h.data["signaled"]    = False
+    return True
+
+
+def cancelWaitableTimerCore(hValue: int) -> bool:
+    h = HandlesDict.get(hValue)
+    if h is None or h.type != HandleType.Timer:
+        return False
+    h.data["due_time_ms"] = None
+    h.data["signaled"]    = False
+    return True
+
+
 
 def rtlWaitOnAddress(uc: Uc, em: EMU, address: int, compareAddress: int, addressSize: Literal[1,2,4,8], timeout: Union[int, None]):
     """Waits for the value at the specified address to change.
@@ -640,7 +742,7 @@ class Handle:
             Handle.nextValue += 8
         self.value = handleValue
         self.type = type
-        self.name = name
+        self.name = str(name) if name else ''
         if self.name=="":
             self.name="pe.exe"
         self.data = data 

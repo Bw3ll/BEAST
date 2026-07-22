@@ -816,12 +816,26 @@ bWriteListTuple=[]
 
 def check_guard_pages(uc, address, size, user_data) -> bool:
     em = user_data
+    PAGE_SIZE    = 0x1000
+    guard_addr   = getattr(em, 'guard_page_addr', None)
     stack_bottom = getattr(em, 'stack_bottom', None)
-    guard_size = 0x4000
-    if (stack_bottom is not None
-            and stack_bottom <= address < stack_bottom + guard_size and not getattr(em, 'stack_overflow', False)):
-        em.stack_overflow = True
-        raise exp.WindowsException(exp.STATUS_STACK_OVERFLOW)
+
+    if guard_addr is not None and guard_addr <= address < guard_addr + PAGE_SIZE:
+        page_info = maps.perms.getInfo(guard_addr)
+        if page_info:
+            page_info["perm_bits"] = page_info["perm_bits"] & ~PERM_G
+
+        next_guard = guard_addr - PAGE_SIZE
+        if stack_bottom is not None and next_guard < stack_bottom:
+            # no room left below — this is the true stack limit
+            em.guard_page_addr = None
+            em.stack_overflow  = True
+            raise exp.WindowsException(exp.STATUS_STACK_OVERFLOW)
+        next_info = maps.perms.getInfo(next_guard)
+        if next_info:
+            next_info["perm_bits"] |= PERM_G
+        em.guard_page_addr = next_guard
+        return True
 
     page_info = maps.perms.getInfo(address)
     if not page_info:
@@ -1288,6 +1302,13 @@ def hook_code(uc, address, size, user_data):
             except Exception as e:
                 print("[SEH] Failed to read security cookie:", e)
     
+
+    if address == em.timer.TIMER_RETURN_ADDR or address == em.timer.TIMER_RETURN_ADDR_64:
+        resetStackCleanup()
+        em.msgTrace = False
+        em.continueTimerCallback(uc)
+        return
+        
     if em.arch == 32:
         if address == exp.SEH_RETURN_ADDR:
             resetStackCleanup()
@@ -1338,6 +1359,10 @@ def hook_code(uc, address, size, user_data):
         opcode_bytes = bytes(uc.mem_read(address, min(size, 3)))
     except Exception:
         opcode_bytes = b''
+
+
+    if getattr(em, "msgTrace", False):
+        print(hex(address),": ",opcode_bytes)
 
     if isPrivilegedInstruction(opcode_bytes):
         exp.log(f"[PRIV] privileged instruction detected at 0x{address:016X} bytes={opcode_bytes.hex()} — synthesizing #GP")
@@ -2715,16 +2740,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 0x600)
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
         em.stack_bottom   = STACK_ADDR - 0x10000 
-        PAGE_SIZE = 0x1000
-        guard_size = 0x4000
-        num_pages = guard_size // PAGE_SIZE
-        for i in range(num_pages):
-            page_addr = em.stack_bottom + i * PAGE_SIZE
-            page_info = maps.perms.getInfo(page_addr)
-            if page_info:
-                page_info["perm_bits"] |= PERM_G
-            else:
-                print(f"[STACK] WARNING: no page_info at 0x{page_addr:x} — guard page not armed")
+        
         em.sehop_enforce  = True                  
         addImgsToEmulation(peDict, mu)
 
@@ -2769,7 +2785,14 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             mu.reg_write(UC_X86_REG_RSP, rsp)
             mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
         
-
+        PAGE_SIZE = 0x1000
+        initial_guard = (stackTop - PAGE_SIZE) & ~(PAGE_SIZE - 1)
+        page_info = maps.perms.getInfo(initial_guard)
+        if page_info:
+            page_info["perm_bits"] |= PERM_G
+        else:
+            print(f"[STACK] WARNING: no page_info at 0x{initial_guard:x} — guard page not armed")
+        em.guard_page_addr = initial_guard
         exp.installSEHTerminator(mu, em, STACK_ADDR)
         exp.log(f"[DEBUG] right after installSEHTerminator: em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)}")
         term_addr = (em.stack_top - 8) & 0xFFFFFFFF

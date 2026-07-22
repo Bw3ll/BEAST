@@ -793,6 +793,7 @@ def unwindProcessFrame(uc, em, pexc_record:int, pctx_record:int, dc:DISPATCHER_C
 def findDynamicTable(uc, em, rip):
     for addr in em.dynamicTableAddresses:
         t = readDynamicTable(uc, addr)
+        log(f"[DYNTAB] checking table@0x{addr:016X}: Min=0x{t.MinimumAddress:016X} Max=0x{t.MaximumAddress:016X} Type={t.Type} EntryCount={t.EntryCount} FunctionTable=0x{t.FunctionTable:016X} rip=0x{rip:016X} in_range={t.MinimumAddress <= rip < t.MaximumAddress}")
         if t.MinimumAddress <= rip < t.MaximumAddress:
             return t
     return None
@@ -882,6 +883,7 @@ def rtlLookupFunctionEntryInternal(uc, em, rip:int):
 
     # Phase 2 — rip isn't in any known image, try dynamic function tables
     table = findDynamicTable(uc, em, rip)
+    log(f"[DYNTAB] Phase 2 reached for rip=0x{rip:016X}  dynamicTableAddresses={[hex(a) for a in em.dynamicTableAddresses]}  table_found={table is not None}")
     if table is None:
         return None, 0
     if table.Type == 2:  # RF_CALLBACK

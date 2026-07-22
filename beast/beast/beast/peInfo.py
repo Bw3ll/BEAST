@@ -291,7 +291,6 @@ class PEInfo:
 
 	    except Exception as e:
 	        print(f"[PDATA] {self.modName}: parse error: {e}")
-	        import traceback
 	        print(traceback.format_exc())
 
 	def findRuntimeFunction(self, rva):

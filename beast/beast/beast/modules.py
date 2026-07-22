@@ -2093,10 +2093,11 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
 
     # print ("we is done")
 
+    print("Before")
     print ("peInfo", len(peDict))
-    # print(mag,"forwardedExport.dumpAll")
-    # forwardedExport.dumpAll(limit=80)  # or omit limit for full dump
-    # print(gre)
+    print(mag,"forwardedExport.dumpAll")
+    forwardedExport.dumpAll(limit=800)  # or omit limit for full dump
+    print(gre)
 
     # dumpForwardedInReverse(reverseExports, forwardedExports, limit=50)
     # print(yel, "finalizeForwarders")
@@ -2105,9 +2106,10 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
 
     # print(mag, "forwardedExport.dumpAll")
     # optional debugging
-    # forwardedExport.dumpAll(limit=80)
-    # print(res,yel, "dumpForwarderResolution")
-    # dumpForwarderResolution(forwardedExports, limit=80)
+    print("After")
+    forwardedExport.dumpAll(limit=800)
+    print(res,yel, "dumpForwarderResolution")
+    dumpForwarderResolution(forwardedExports, limit=800)
 
 
 
