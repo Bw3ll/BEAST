@@ -36,6 +36,7 @@ SEH_RETURN_ADDR_64    = 0x00000000DEAD0000
 UNWIND_RETURN_ADDR_64 = 0x00000000DEAD0010
 VEH_RETURN_ADDR_64    = 0x00000000DEAD0020
 VCH_RETURN_ADDR_64    = 0x00000000DEAD0030
+PENDING_DYNAMIC_LOOKUP = object()  # sentinel: RF_CALLBACK entry requires suspending to guest code
 
 # ── Status codes ──────────────────────────────────────────────────────────────
 STATUS_GUARD_PAGE_VIOLATION     = 0x80000001
@@ -150,6 +151,8 @@ class ExceptionDispatch:
     unwind_target_ip:   int    = 0
     unwind_handler_type:int    = 0
     unwind_history:     int    = 0
+    unwind_frame_count: int = 0
+
     pending_establisher_frame: int  = 0
     pending_is_target_frame:   bool = False
     pending_handler_type:      int  = 0
@@ -663,123 +666,188 @@ def rtlpUnwindInternal(uc, em, handler_type:int, target_frame:int, pexc_record:i
     unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
 
-def unwindWalk(uc, em, pexc_record:int, pctx_record:int,dc:DISPATCHER_CONTEXT, terminator:bool):
+def unwindWalk(uc, em, pexc_record:int, pctx_record:int, dc:DISPATCHER_CONTEXT, terminator:bool):
+    info          = exceptionStack[-1]
+    info.unwind_frame_count += 1
+    if info.unwind_frame_count > 256:
+        log(f"[SEH64] unwindWalk exceeded 256 frames — aborting as corrupted unwind")
+        dispatchUnhandled(uc, em)
+        return
+    unwindContext = info.unwind_context
+
+    log(f"[SEH64] unwindWalk: RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
+
+    functionEntry, imageBase = rtlLookupFunctionEntryInternal(uc, em, unwindContext.Rip)
+
+    # Outcome 1: RF_CALLBACK table hit — must suspend to guest code, can't resolve synchronously
+    if functionEntry is PENDING_DYNAMIC_LOOKUP:
+        table = imageBase  # rtlLookupFunctionEntryInternal returns the table object in this slot
+        info.pending_dynamic_lookup = True
+        info.pending_lookup_rip     = unwindContext.Rip
+        info.pending_lookup_table   = table.BaseAddress
+        info.pending_pexc_record    = pexc_record
+        info.pending_pctx_record    = pctx_record
+        info.pending_dc             = dc
+        info.pending_terminator     = terminator
+        dispatchDynamicCallback(uc, em, table, unwindContext.Rip)
+        return
+
+    # Outcome 2: no entry anywhere — leaf frame, pop return address and keep walking
+    if not functionEntry:
+        if unwindContext.Rip == 0:
+            log(f"[SEH64]   RIP=0 with no function entry — no handler found, dispatching unhandled")
+            dispatchUnhandled(uc, em)
+            return
+        log(f"[SEH64]   no RUNTIME_FUNCTION — treating as leaf, popping return address")
+        unwindContext.Rip  = struct.unpack_from('<Q', bytes(uc.mem_read(unwindContext.Rsp, 8)))[0]
+        unwindContext.Rsp += 8
+        if terminator:
+            writeContext(uc, pctx_record, em.arch, unwindContext)
+        return unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
+
+    # Outcome 3: got an entry (static, sorted/unsorted dynamic, or resumed callback) — process it
+    unwindProcessFrame(uc, em, pexc_record, pctx_record, dc, terminator, functionEntry, imageBase)
+
+def unwindProcessFrame(uc, em, pexc_record:int, pctx_record:int, dc:DISPATCHER_CONTEXT,
+                        terminator:bool, functionEntry, imageBase:int):
     info          = exceptionStack[-1]
     unwindContext = info.unwind_context
     target_frame  = info.unwind_target_frame
     return_value  = info.unwind_return_value
     handler_type  = info.unwind_handler_type
-    frame_num     = 0
-    while True:
-        log(f"[SEH64] unwindWalk frame {frame_num}: "
-              f"RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
-        frame_num += 1
 
-        functionEntry, imageBase = rtlLookupFunctionEntryInternal(uc, em, unwindContext.Rip)
-        if not functionEntry:
-            if unwindContext.Rip == 0:
-                log(f"[SEH64]   RIP=0 with no function entry — no handler found, dispatching unhandled")
-                dispatchUnhandled(uc, em)
-                return
-            log(f"[SEH64]   no RUNTIME_FUNCTION — treating as leaf, popping return address")
-            unwindContext.Rip  = struct.unpack_from('<Q', bytes(uc.mem_read(unwindContext.Rsp, 8)))[0]
-            unwindContext.Rsp += 8
-            if terminator:
-                writeContext(uc, pctx_record, em.arch, unwindContext)
-            continue
+    log(f"[SEH64]   RUNTIME_FUNCTION: begin=0x{functionEntry.BeginAddress:08X}  "
+          f"end=0x{functionEntry.EndAddress:08X}  "
+          f"unwind=0x{functionEntry.UnwindData:08X}  "
+          f"imageBase=0x{imageBase:016X}")
 
-        log(f"[SEH64]   RUNTIME_FUNCTION: begin=0x{functionEntry.BeginAddress:08X}  "
-              f"end=0x{functionEntry.EndAddress:08X}  "
-              f"unwind=0x{functionEntry.UnwindData:08X}  "
-              f"imageBase=0x{imageBase:016X}")
+    dc.ControlPc = unwindContext.Rip
+    writeRuntimeFunction(uc, info.prf, functionEntry)
+    exceptionRoutine, establisherFrame = virtualUnwindInternal(
+        uc, em, handler_type, imageBase, unwindContext.Rip,
+        functionEntry, unwindContext, dc, None)
+    if unwindContext.Rsp == 0 or unwindContext.Rip == 0:
+      dispatchUnhandled(uc, em)
+      return
+    log(f"[SEH64]   virtualUnwind → routine=0x{exceptionRoutine:016X}  "
+          f"establisherFrame=0x{establisherFrame:016X}"
+          if exceptionRoutine else
+          f"[SEH64]   virtualUnwind → no handler  "
+          f"establisherFrame=0x{establisherFrame:016X}")
+    log(f"[SEH64]   context after unwind: "
+          f"RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
 
-        dc.ControlPc = unwindContext.Rip
-        writeRuntimeFunction(uc, info.prf, functionEntry)
-        exceptionRoutine, establisherFrame = virtualUnwindInternal(
-            uc, em, handler_type, imageBase, unwindContext.Rip,
-            functionEntry, unwindContext, dc, None)
+    if exceptionRoutine:
+        if info.unwind_nested_frame and establisherFrame == info.unwind_nested_frame:
+            exc_flags  = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
+            exc_flags &= ~EXCEPTION_NESTED_CALL
+            uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
+            info.unwind_nested_frame = 0
 
-        log(f"[SEH64]   virtualUnwind → routine=0x{exceptionRoutine:016X}  "
-              f"establisherFrame=0x{establisherFrame:016X}"
-              if exceptionRoutine else
-              f"[SEH64]   virtualUnwind → no handler  "
-              f"establisherFrame=0x{establisherFrame:016X}")
-        log(f"[SEH64]   context after unwind: "
-              f"RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
-
-        if exceptionRoutine:
-            if info.unwind_nested_frame and establisherFrame == info.unwind_nested_frame:
-                exc_flags  = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
-                exc_flags &= ~EXCEPTION_NESTED_CALL
-                uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
-                info.unwind_nested_frame = 0
-
-            exc_flags = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
-            if establisherFrame == target_frame:
-                exc_flags |= EXCEPTION_TARGET_UNWIND
-                uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
-            dc.ImageBase        = imageBase
-            dc.FunctionEntry    = info.prf
-            dc.LanguageHandler  = exceptionRoutine
-            dc.EstablisherFrame = establisherFrame
-            dc.ScopeIndex       = 0
-            unwindContext.Rax   = return_value
-            dc.ContextRecord    = info.puw_context
-            writeContext(uc, info.puw_context, em.arch, unwindContext)
-            writeDispatcherContext(uc, info.pdc, dc)
-            info.unwind_image_base = imageBase
-            info.establisher_frame = establisherFrame
-            ctx_arg = info.puw_context if handler_type == UNW_FLAG_UHANDLER else pctx_record
-            log(f"[SEH64]   → calling language handler 0x{exceptionRoutine:016X}  "
-                  f"establisher=0x{establisherFrame:016X}  "
-                  f"ctx_arg={'puw' if handler_type == UNW_FLAG_UHANDLER else 'orig'}")
-            info.pending_establisher_frame = establisherFrame
-            info.pending_is_target_frame   = (establisherFrame == target_frame)
-            info.pending_handler_type      = handler_type
-            info.pending_pexc_record       = pexc_record
-            info.pending_pctx_record       = pctx_record
-            info.pending_terminator        = terminator
-            log(f"[SEH64]   pending: establisher=0x{establisherFrame:016X}  "
-                  f"is_target={establisherFrame == target_frame}  "
-                  f"handler_type={handler_type}")
-            runHandler64(uc, em, pexc_record, establisherFrame, ctx_arg, info.pdc)
-            return
-
+        exc_flags = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record + 4, 4)))[0]
         if establisherFrame == target_frame:
-            log(f"[SEH64]   reached target_frame 0x{target_frame:016X} — finalizing")
-            break
-        if handler_type == UNW_FLAG_UHANDLER:
+            exc_flags |= EXCEPTION_TARGET_UNWIND
+            uc.mem_write(pexc_record + 4, struct.pack('<I', exc_flags))
+        dc.ImageBase        = imageBase
+        dc.FunctionEntry    = info.prf
+        dc.LanguageHandler  = exceptionRoutine
+        dc.EstablisherFrame = establisherFrame
+        dc.ScopeIndex       = 0
+        unwindContext.Rax   = return_value
+        dc.ContextRecord    = info.puw_context
+        writeContext(uc, info.puw_context, em.arch, unwindContext)
+        writeDispatcherContext(uc, info.pdc, dc)
+        info.unwind_image_base = imageBase
+        info.establisher_frame = establisherFrame
+        ctx_arg = info.puw_context if handler_type == UNW_FLAG_UHANDLER else pctx_record
+        log(f"[SEH64]   → calling language handler 0x{exceptionRoutine:016X}  "
+              f"establisher=0x{establisherFrame:016X}  "
+              f"ctx_arg={'puw' if handler_type == UNW_FLAG_UHANDLER else 'orig'}")
+        info.pending_establisher_frame = establisherFrame
+        info.pending_is_target_frame   = (establisherFrame == target_frame)
+        info.pending_handler_type      = handler_type
+        info.pending_pexc_record       = pexc_record
+        info.pending_pctx_record       = pctx_record
+        info.pending_terminator        = terminator
+        log(f"[SEH64]   pending: establisher=0x{establisherFrame:016X}  "
+              f"is_target={establisherFrame == target_frame}  "
+              f"handler_type={handler_type}")
+        runHandler64(uc, em, pexc_record, establisherFrame, ctx_arg, info.pdc)
+        return
+
+    if establisherFrame == target_frame:
+        log(f"[SEH64]   reached target_frame 0x{target_frame:016X} — finalizing")
+        unwindFinalize(uc, em, pexc_record, pctx_record)
+        return
+
+    if handler_type == UNW_FLAG_UHANDLER:
+        writeContext(uc, pctx_record, em.arch, unwindContext)
+
+    if unwindContext.Rsp == 0 or unwindContext.Rip == 0:
+        log(f"[SEH64]   RSP/RIP went to zero — no handler found, dispatching unhandled")
+        dispatchUnhandled(uc, em)
+        return
+
+    unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
+
+def findDynamicTable(uc, em, rip):
+    for addr in em.dynamicTableAddresses:
+        t = readDynamicTable(uc, addr)
+        log(f"[DYNTAB] checking table@0x{addr:016X}: Min=0x{t.MinimumAddress:016X} Max=0x{t.MaximumAddress:016X} Type={t.Type} EntryCount={t.EntryCount} FunctionTable=0x{t.FunctionTable:016X} rip=0x{rip:016X} in_range={t.MinimumAddress <= rip < t.MaximumAddress}")
+        if t.MinimumAddress <= rip < t.MaximumAddress:
+            return t
+    return None
+
+
+def lookupStaticRuntimeFunctionArray(uc, table, rip):
+    # RF_SORTED / RF_UNSORTED only — table.FunctionTable is a real RUNTIME_FUNCTION[]
+    rva = rip - table.BaseAddress
+    for i in range(table.EntryCount):
+        entry = readRuntimeFunction(uc, table.FunctionTable + i * 12)
+        if entry.BeginAddress <= rva < entry.EndAddress:
+            return entry
+    return None
+
+
+def dispatchDynamicCallback(uc, em, table, rip):
+    rsp = uc.reg_read(UC_X86_REG_RSP)
+    rsp -= 32  # shadow space
+    rsp -= 8
+    uc.mem_write(rsp, UNWIND_RETURN_ADDR_64.to_bytes(8, 'little'))
+    uc.reg_write(UC_X86_REG_RSP, rsp)
+    uc.reg_write(UC_X86_REG_RCX, rip)            # ControlPc
+    uc.reg_write(UC_X86_REG_RDX, table.Context)  # Context
+    uc.reg_write(UC_X86_REG_RIP, table.Callback)
+    log(f"[DYNTAB] dispatching to callback 0x{table.Callback:016X}  "
+          f"rip=0x{rip:016X}  context=0x{table.Context:016X}")
+
+
+def continueDynamicLookup(uc, em):
+    info = exceptionStack[-1]
+    info.pending_dynamic_lookup = False
+
+    p_runtime_fn = uc.reg_read(UC_X86_REG_RAX)
+    pexc_record  = info.pending_pexc_record
+    pctx_record  = info.pending_pctx_record
+    dc           = info.pending_dc
+    terminator   = info.pending_terminator
+
+    log(f"[DYNTAB] callback returned RAX=0x{p_runtime_fn:016X}")
+
+    if p_runtime_fn == 0:
+        # callback found nothing for this PC — treat exactly like unwindWalk's leaf case
+        unwindContext = info.unwind_context
+        unwindContext.Rip  = struct.unpack_from('<Q', bytes(uc.mem_read(unwindContext.Rsp, 8)))[0]
+        unwindContext.Rsp += 8
+        if terminator:
             writeContext(uc, pctx_record, em.arch, unwindContext)
+        unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
+        return
 
-        if unwindContext.Rsp == 0 or unwindContext.Rip == 0:
-            log(f"[SEH64]   RSP/RIP went to zero — no handler found, dispatching unhandled")
-            dispatchUnhandled(uc, em)
-            return
+    functionEntry = readRuntimeFunction(uc, p_runtime_fn)
+    imageBase     = info.pending_lookup_table
+    unwindProcessFrame(uc, em, pexc_record, pctx_record, dc, terminator, functionEntry, imageBase)
 
-    unwindFinalize(uc, em, pexc_record, pctx_record)
-
-
-# def unwindFinalize(uc, em, pexc_record, pctx_record):
-#     info     = exceptionStack[-1]
-#     exc_code = struct.unpack_from('<I', bytes(uc.mem_read(pexc_record, 4)))[0]
-#     log(f"[SEH64] unwindFinalize: exc_code=0x{exc_code:08X}  "
-#           f"target_ip=0x{info.unwind_target_ip:016X}  "
-#           f"return_value=0x{info.unwind_return_value:016X}")
-
-#     unwind_ctx = info.unwind_context
-#     orig_ctx   = readContext(uc, pctx_record, em.arch)
-#     log(f"[SEH64]   orig_ctx   RIP=0x{orig_ctx.Rip:016X}  RSP=0x{orig_ctx.Rsp:016X}")
-#     log(f"[SEH64]   unwind_ctx RIP=0x{unwind_ctx.Rip:016X}  RSP=0x{unwind_ctx.Rsp:016X}")
-
-#     if exc_code != STATUS_UNWIND_CONSOLIDATE:
-#         unwind_ctx.Rip = info.unwind_target_ip
-#     unwind_ctx.Rax = info.unwind_return_value
-#     unwind_ctx.Rsp = orig_ctx.Rsp
-
-#     restoreContext(uc, unwind_ctx, em.arch)
-#     log(f"[SEH64]   live RIP after restore=0x{uc.reg_read(UC_X86_REG_RIP):016X}  "
-#           f"RSP=0x{uc.reg_read(UC_X86_REG_RSP):016X}")
-#     info.finalized = True
 
 def unwindFinalize(uc, em, pexc_record, pctx_record):
     info     = exceptionStack[-1]
@@ -801,15 +869,26 @@ def unwindFinalize(uc, em, pexc_record, pctx_record):
     exceptionStack.pop()
     # info.finalized = True
 
-
 def rtlLookupFunctionEntryInternal(uc, em, rip:int):
     from .peInfo import maps, peDict
+
+    # Phase 1 — static PE tables take precedence for the entire image size.
+    # (per MS docs: dynamic tables are only searched after static search fails)
     mod = maps.containsAddr(rip)
-    if not mod:
+    if mod:
+        pe_info = peDict[mod["name"]]
+        entry = pe_info.findRuntimeFunction(rip - pe_info.emBase)
+        return entry, pe_info.emBase   # entry may be None; real Windows does NOT
+                                        # fall through to dynamic tables inside an image
+
+    # Phase 2 — rip isn't in any known image, try dynamic function tables
+    table = findDynamicTable(uc, em, rip)
+    log(f"[DYNTAB] Phase 2 reached for rip=0x{rip:016X}  dynamicTableAddresses={[hex(a) for a in em.dynamicTableAddresses]}  table_found={table is not None}")
+    if table is None:
         return None, 0
-    pe_info = peDict[mod["name"]]
-    entry = pe_info.findRuntimeFunction(rip - pe_info.emBase)
-    return entry, pe_info.emBase
+    if table.Type == 2:  # RF_CALLBACK
+        return PENDING_DYNAMIC_LOOKUP, table
+    return lookupStaticRuntimeFunctionArray(uc, table, rip), table.BaseAddress
 
 def runHandler64(uc, em, pexc_record:int, establisherFrame:int, pctx_record:int, pdc:int):
     dc      = readDispatcherContext(uc, pdc)
@@ -843,6 +922,9 @@ def getEstablisherFrame(ctx, uwInfo, codeOffset):
 
 def virtualUnwindInternal(uc, em, handler_type:int, imageBase:int, rip:int, function:RUNTIME_FUNCTION, ctx:CONTEXT.CONTEXT64, dc:DISPATCHER_CONTEXT, ctx_ptrs:int):
     unwindInfoAddr = imageBase + function.UnwindData
+    if not readableMemory(uc, unwindInfoAddr, 4):
+        log(f"[SEH64]   unwindInfoAddr 0x{unwindInfoAddr:016X} unreadable — treating lookup as failed")
+        return None, ctx.Rsp
     uwInfo = readUnwindInfo(uc, unwindInfoAddr)
     controlRVA = rip - imageBase
     codeOffset = controlRVA - function.BeginAddress
@@ -890,11 +972,6 @@ def readUnwindInfo(uc, addr):
     codes_raw = bytes(uc.mem_read(codes_addr, count_of_codes * 2))
     codes = [UnwindCode(codes_raw[j], codes_raw[j+1]) for j in range(0, count_of_codes * 2, 2)]
     return UnwindInfo(version, flags, size_of_prolog, count_of_codes, frame_register, frame_offset, codes)
-
-def readRuntimeFunction(uc, addr):
-    raw = bytes(uc.mem_read(addr, 12))
-    begin, end, unwind = struct.unpack_from('<III', raw)
-    return RuntimeFunction(begin, end, unwind)
 
 def UWOPSlots(code):
     extraSlots = [0, 1, 0, 0, 1, 2, 1, 2, 1, 2, 0, 2]
@@ -989,6 +1066,7 @@ def runUWOPS(index, uwInfo, uc, ctx, ctx_ptrs):
         else:
             i += 1
     return i
+
 
 def dispatchSEH64(uc, em):
     info = exceptionStack[-1]
@@ -1662,6 +1740,7 @@ def dispatchUnhandled(uc, em) -> bool:
     if em.unhandled_exception_filter == 0:
         log("[SEH] no UnhandledExceptionFilter registered - stopping")
         exceptionStack.pop()
+        recordPostExceptionCoverage(uc, em, rip, False)
         em.unhandled_terminate = True
         uc.emu_stop()
         return False
@@ -2209,7 +2288,8 @@ def validateSEHChain(uc, em):
     head = getSEHChainHead(uc, em.arch)
     if head in (SEH_CHAIN_END_32, 0):
         return True, "empty chain (no SEH installed)"
-    sentinel     = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+    sentinel          = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+    terminator_frame  = getattr(em, "sehop_terminator", None)
     stack_top    = getattr(em, "stack_top", None)
     stack_bottom = getattr(em, "stack_bottom", None)
     visited = set()
@@ -2224,11 +2304,28 @@ def validateSEHChain(uc, em):
         if frame in visited:
             return False, f"chain cycle detected at frame 0x{frame:x}"
         visited.add(frame)
-        if frame != SEH_DISPATCHER_MARKER_FRAME:
-            if stack_top is not None and stack_bottom is not None:
-                if not (stack_bottom <= frame < stack_top):
-                    return False, (f"frame 0x{frame:x} not on stack "
-                                   f"[0x{stack_bottom:x}, 0x{stack_top:x})")
+        if not (stack_bottom <= frame < stack_top):
+            if frame != SEH_DISPATCHER_MARKER_FRAME and frame != terminator_frame:
+                log(f"[SEH] frame 0x{frame:x} out of stack range "
+                    f"[0x{stack_bottom:x}, 0x{stack_top:x}) and not a recognized "
+                    f"sentinel — chain corrupted, terminating")
+                from . import sharemu
+                from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
+                cs_local = Cs(CS_ARCH_X86, CS_MODE_64 if em.arch == 64 else CS_MODE_32)
+                try:
+                    insn = next(cs_local.disasm(bytes(uc.mem_read(except_address, 15)), except_address), None)
+                except Exception:
+                    insn = None
+                if insn is not None:
+                    post_exception_addr = except_address + insn.size
+                    cvg1 = sharemu.Coverage(uc, post_exception_addr)
+                    cvg1.createdFrom = except_address
+                    cvg1.createdWhy = "post-exception"
+                    sharemu.coverage_num += 1
+                    sharemu.coverage_objects.append(cvg1)
+                em.unhandled_terminate = True
+                uc.emu_stop()
+                return False, f"frame 0x{frame:x} corrupted (out of range, non-sentinel)"
         try:
             reg = readExceptionRegistration(uc, frame, em.arch)
         except Exception as e:
@@ -2290,8 +2387,8 @@ def hook_interrupt(uc, intnum, user_data):
         dispatchVEH(uc, em, except_code=STATUS_ILLEGAL_INSTRUCTION,
                     except_address=eip)
     elif intnum == 8:   # #DF double fault
-        log(f"[#DF] double fault at RIP=0x{rip:016X}  RSP=0x{rsp:016X}  "
-              f"exstack depth={len(exceptionStack)}. Aborting . . .")
+        log(f"[#DF] double fault at address=0x{eip:016X}. Aborting . . .")
+        recordPostExceptionCoverage(uc, em, eip)
         em.unhandled_terminate = True
         uc.emu_stop()
     elif intnum == 13:    # #GP general protection — privileged instruction
@@ -2330,6 +2427,7 @@ def hook_interrupt(uc, intnum, user_data):
     elif intnum == 0x29:  # __fastfail
         ecx = uc.reg_read(UC_X86_REG_ECX)
         log(f"[FASTFAIL] code=0x{ecx:x} at {'RIP' if is64 else 'EIP'}=0x{eip:x} — terminating")
+        recordPostExceptionCoverage(uc, em, eip)
         em.unhandled_terminate = True
         uc.emu_stop()
 
@@ -2344,3 +2442,28 @@ def hook_invalid_mem(uc, access, address, size, value, user_data):
         'size': size,
     }
     return False
+
+
+def recordPostExceptionCoverage(uc, em, faulting_addr, progress_ip = True):
+    from . import sharemu
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
+    if em.codeCoverage == True:
+        cs_local = Cs(CS_ARCH_X86, CS_MODE_64 if em.arch == 64 else CS_MODE_32)
+        try:
+            insn = next(cs_local.disasm(bytes(uc.mem_read(faulting_addr, 15)), faulting_addr))
+        except Exception as e:
+            log("Code Coverage: Instruction Disassembly failed")
+            log(traceback.format_exc())
+            insn = None
+        if insn is not None:
+            try:
+                log(("Code Coverage:" + str(insn)))
+                post_exception_addr = faulting_addr + insn.size if progress_ip else faulting_addr 
+                cvg1 = sharemu.Coverage(uc, post_exception_addr)
+                cvg1.createdFrom = faulting_addr
+                cvg1.createdWhy = "post-exception"
+                sharemu.coverage_num += 1
+                log("Code Coverage - Post-Exception Address: " + hex(post_exception_addr))
+                sharemu.coverage_objects.append(cvg1)
+            except Exception as e:
+                log(traceback.format_exc())

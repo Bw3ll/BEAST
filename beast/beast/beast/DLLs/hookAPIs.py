@@ -2541,14 +2541,12 @@ class CustomWinAPIs():
     # #KiUserExceptionDispatcher (entry point from kernel)
     # KiUserApcDispatcher, KiUserCallbackDispatcher (related dispatch entry points the kernel also uses)
     # RtlDispatchException
-    # RtlUnwindEx (x64/ARM64)
     # RtlVirtualUnwind, RtlLookupFunctionEntry, RtlpLookupDynamicFunctionEntry
-    # RtlAddFunctionTable, RtlDeleteFunctionTable, RtlInstallFunctionTableCallback, RtlGrowFunctionTable — needed for JIT support
+    # RtlAddFunctionTable, RtlDeleteFunctionTable, RtlGrowFunctionTable — needed for JIT support
     # RtlpCallVectoredHandlers (or RtlCallVectoredExceptionHandlers / RtlCallVectoredContinueHandlers)
     # RtlpExecuteHandlerForException, RtlpExecuteHandlerForUnwind
     # RtlEncodePointer, RtlDecodePointer (and the process cookie at PEB->ProcessCookie)
     # RtlGuardCheckLongJumpTarget and the CFG bitmap for modeling Windows 10+ binaries that use guarded longjmp inside __except
-
 
 
     def RtlUnwindEx(self, uc, eip, esp, export_dict, callAddr, em):
@@ -2939,6 +2937,115 @@ class CustomWinAPIs():
         if handled:
             em.api_control_transferred = True
         return logged_calls, 0
+
+
+    def RtlInstallFunctionTableCallback(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['DWORD64', 'DWORD64', 'DWORD', 'PGET_RUNTIME_FUNCTION_CALLBACK', 'PVOID', 'PCWSTR']
+        pNames = ['TableIdentifier', 'BaseAddress', 'Length', 'Callback', 'Context', 'OutOfProcessCallbackDll']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        from beast.beast.exceptions import exceptionAlloc
+        tableID = pVals[0]
+        baseAddr = pVals[1]
+        length = pVals[2]
+        callback = pVals[3]
+        context = pVals[4]
+        oopcDll = pVals[5]
+
+        retVal = 1
+        try:
+            if tableID & 3 != 3:
+                retVal = 0 #bottom two bits must be set
+            else:
+                if oopcDll:
+                    name = read_unicode(uc, pVals[5])
+                else:
+                    name = ""
+                allocSize = C.sizeof(DYNAMIC_FUNCTION_TABLE) + len(name)*C.sizeof(WCHAR)
+                dynamicTable = exceptionAlloc(uc, allocSize)
+                success = writeDynamicTable(uc, em, dynamicTable,
+                             function_table_field=tableID,
+                             entry_count=0,
+                             base_addr=baseAddr,
+                             min_addr=baseAddr,
+                             max_addr=baseAddr + length,
+                             callback=callback,
+                             context=context,
+                             oopc_dll=oopcDll,
+                             table_type=2)
+                if success:
+                    em.dynamicTableAddresses.append(dynamicTable)
+                else:
+                    retVal = 0
+        except Exception as e:
+            print(e, traceback.format_exc())
+            retVal = 0
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlInstallFunctionTableCallback", hex(callAddr), retValStr,
+            "BOOLEAN", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    #UNFINISHED BECAUSE CURRENTLY NOT HOOKED OR CALLED EVER
+    def RtlAddFunctionTable(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PRUNTIME_FUNCTION', 'DWORD', 'DWORD64']
+        pNames = ['FunctionTable', 'EntryCount', 'BaseAddress']
+        from beast.beast.exceptions import log
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        log(f"[RtlAddFunctionTable] pVals={pVals}  FunctionTable=0x{pVals[0]:X}  EntryCount={pVals[1]}  BaseAddress=0x{pVals[2]:X}")
+        print("ENTERED RTLADDFUNCTIONTABLE")
+        from beast.beast.exceptions import exceptionAlloc
+        functionTable = pVals[0]
+        entries = pVals[1]
+        address = pVals[2]
+
+        retVal = 1
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readRuntimeFunction, SIZEOF_RUNTIME_FUNCTION
+
+            minAddress = 0xFFFFFFFFFFFFFFFF
+            maxAddress = 0
+            for i in range(entries):
+                entry = readRuntimeFunction(uc, functionTable + i * SIZEOF_RUNTIME_FUNCTION)
+                minAddress = min(minAddress, entry.BeginAddress)
+                maxAddress = max(maxAddress, entry.EndAddress)
+            minAddress += address
+            maxAddress += address
+
+            allocSize = C.sizeof(DYNAMIC_FUNCTION_TABLE)
+            dynamicTable = exceptionAlloc(uc, allocSize)
+            success = writeDynamicTable(uc, em, dynamicTable,
+                                         function_table_field=functionTable,
+                                         entry_count=entries,
+                                         base_addr=address,
+                                         min_addr=minAddress,
+                                         max_addr=maxAddress,
+                                         callback=0,
+                                         context=0,
+                                         oopc_dll=0,
+                                         table_type=1)  # RF_UNSORTED, matching ReactOS
+            if success:
+                em.dynamicTableAddresses.append(dynamicTable)
+                log(f"[RtlAddFunctionTable] appended, dynamicTableAddresses now: {[hex(a) for a in em.dynamicTableAddresses]}")
+                t = readDynamicTable(uc, dynamicTable)
+                log(f"[RtlAddFunctionTable] readback: Type={t.Type} Min=0x{t.MinimumAddress:X} Max=0x{t.MaximumAddress:X}")
+            else:
+                retVal = 0
+        except Exception as e:
+            print(e, traceback.format_exc())
+            retVal = 0
+
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = (
+            "RtlAddFunctionTable", hex(callAddr), retValStr,
+            "BOOLEAN", pVals, pTypes, pNames, False
+        )
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     def RtlAddVectoredExceptionHandler(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['ULONG', 'PVECTORED_EXCEPTION_HANDLER']
@@ -5895,23 +6002,186 @@ class CustomWinAPIs():
 
         logged_calls= ("GetDriveTypeA", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
+    def DispatchMessageA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPMSG']
+            pNames = ['lpmsg']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpMsg = pVals[0]
+            print(f"[DispatchMessageA] lpMsg=0x{lpMsg:x}")
+            from beast.beast.helper.systemevents import WM_TIMER, TimerCallFrame
+
+            msg = get_MSG(uc, lpMsg, em)
+            if msg.message == WM_TIMER and msg.lParam != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                real_ret_addr = int.from_bytes(uc.mem_read(esp, ptr_size), 'little')
+                frame = TimerCallFrame(
+                    timer_id=msg.wParam,
+                    saved_eip=real_ret_addr,
+                    saved_esp=esp + ptr_size,
+                )
+                em.timer.timer_call_stack.append(frame)
+                if em.arch == 64:
+                    rsp = uc.reg_read(UC_X86_REG_RSP)
+                    rsp -= 32
+                    rsp -= 8
+                    uc.mem_write(rsp, em.timer.TIMER_RETURN_ADDR_64.to_bytes(8, 'little'))
+                    uc.reg_write(UC_X86_REG_RSP, rsp)
+                    uc.reg_write(UC_X86_REG_RCX, msg.hwnd)
+                    uc.reg_write(UC_X86_REG_RDX, WM_TIMER)
+                    uc.reg_write(UC_X86_REG_R8,  msg.wParam)
+                    uc.reg_write(UC_X86_REG_R9,  em.timer.currentTimeTicks() & 0xFFFFFFFF)
+                    uc.reg_write(UC_X86_REG_RIP, msg.lParam)
+                else:
+                    newEsp = uc.reg_read(UC_X86_REG_ESP)
+                    def push(val):
+                        nonlocal newEsp
+                        newEsp -= 4
+                        uc.mem_write(newEsp, val.to_bytes(4, 'little'))
+                    push(em.timer.currentTimeTicks() & 0xFFFFFFFF)
+                    push(msg.wParam)
+                    push(WM_TIMER)
+                    push(msg.hwnd)
+                    push(TIMER_RETURN_ADDR)
+                    uc.reg_write(UC_X86_REG_ESP, newEsp)
+                    uc.reg_write(UC_X86_REG_EIP, msg.lParam)
+
+                print(f"[DispatchMessageA]   TimerProc 0x{msg.lParam:x} invoked for timer id={msg.wParam}")
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                retValStr = f'TimerProc 0x{msg.lParam:x} invoked (id={msg.wParam})'
+                logged_calls = ("DispatchMessageA", hex(callAddr), retValStr, 'LRESULT', pVals, pTypes, pNames, False)
+                em.api_control_transferred = True   # tell catch_windows_api we already redirected RIP/RSP ourselves — don't overwrite via the ret-stub
+                return logged_calls, 0
+
+            # No WndProc/window-class system yet — known gap; harmless no-op.
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 0
+            retValStr = '0x0'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("DispatchMessageA", hex(callAddr), retValStr, 'LRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, (stackCleanup(uc, em, esp, len(pTypes)) if em.arch == 32 else 0)
+        except Exception as e:
+            print(f"DispatchMessageA EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+    
+    def SetTimer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HWND', 'UINT_PTR', 'UINT', 'TIMERPROC']
+            pNames = ['hWnd', 'nIDEvent', 'uElapse', 'lpTimerFunc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            hwnd, idEvent, elapse, timerProc = pVals
+            print(f"[SetTimer hook] pVals={pVals}  hwnd={hwnd} idEvent={idEvent} elapse={elapse} timerProc={timerProc}")
+
+            real_id = em.timer.registerTimer(hwnd, elapse, timerProc, idEvent)
+            print(f"[SetTimer hook] registerTimer returned real_id={real_id}")
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = real_id
+            retValStr = hex(retVal)
+            print(f"[SetTimer hook] writing retVal={retVal} to eax")
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("SetTimer", hex(callAddr), retValStr, 'UINT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SetTimer EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def KillTimer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HWND', 'UINT_PTR']
+            pNames = ['hWnd', 'uIDEvent']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            hwnd, timerId = pVals
+            killed = em.timer.killTimer(timerId)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            print(pVals)
+            retVal = 1 if killed else 0
+            retValStr = 'TRUE' if killed else 'FALSE'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("KillTimer", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"KillTimer EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def GetMessageA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['LPMSG', 'HWND', 'UINT', 'UINT']
-        pNames= ['lpMsg', 'hWnd', 'wMsgFilterMin', 'wMsgFilterMax']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPMSG', 'HWND', 'UINT', 'UINT']
+            pNames = ['lpMsg', 'hWnd', 'wMsgFilterMin', 'wMsgFilterMax']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpMsg = pVals[0]
 
-        # Might Need to Expand
+            m = em.msgQueue.retrieve(em.timer, remove=True)
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x1
+            if lpMsg != 0 and m is not None:
+                msg = get_MSG(uc, lpMsg, em)
+                msg.hwnd    = m.hwnd
+                msg.message = m.message
+                msg.wParam  = m.wparam
+                msg.lParam  = m.lparam
+                msg.time    = m.time_ms
+                msg.writeToMemory(uc, lpMsg)
+                pVals[0] = makeStructVals(uc, msg, lpMsg)
+            else:
+                pVals[0] = hex(lpMsg)
 
-        retValStr='True'
-        regWriteEax(uc,em,retVal)     
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            # NOTE: real GetMessage returns 0 specifically for WM_QUIT and -1 on
+            # error; we don't yet track a quit-posted flag, so this simplifies
+            # to "1 if any message was retrieved" — WM_QUIT handling is a known
+            # gap until PostQuitMessage exists.
+            retVal = 1 if m is not None else 0
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetMessageA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GetMessageA EXCEPTION: {e}")
+            print(traceback.format_exc())
 
-        logged_calls= ("GetMessageA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    def PeekMessageA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPMSG', 'HWND', 'UINT', 'UINT', 'UINT']
+            pNames = ['lpMsg', 'hWnd', 'wMsgFilterMin', 'wMsgFilterMax', 'wRemoveMsg']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpMsg = pVals[0]
+            from beast.beast.helper.systemevents import PM_REMOVE
+            dwFlagsReverseLookUp1 = {0x0100: 'WM_KEYFIRST', 0x0200: 'WM_MOUSEFIRST'}
+            pVals[2] = getLookUpVal(pVals[2], dwFlagsReverseLookUp1)
+            dwFlagsReverseLookUp2 = {0: 'PM_NOREMOVE', 1: 'PM_REMOVE', 2: 'PM_NOYIELD'}
+            removeFlag = pVals[4]
+            pVals[4] = getLookUpVal(removeFlag, dwFlagsReverseLookUp2)
 
+            remove = bool(removeFlag & PM_REMOVE)
+            m = em.msgQueue.retrieve(em.timer, remove=remove)
+
+            if lpMsg != 0 and m is not None:
+                msg = get_MSG(uc, lpMsg, em)
+                msg.hwnd    = m.hwnd
+                msg.message = m.message
+                msg.wParam  = m.wparam
+                msg.lParam  = m.lparam
+                msg.time    = m.time_ms
+                msg.writeToMemory(uc, lpMsg)
+                pVals[0] = makeStructVals(uc, msg, lpMsg)
+            else:
+                pVals[0] = hex(lpMsg)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 2, 4])
+            retVal = 1 if m is not None else 0
+            retValStr = 'MESSAGE_AVAILABLE' if m is not None else 'NO_MESSAGE'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("PeekMessageA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"PeekMessageA EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def MessageBoxA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # int MessageBoxA(
@@ -5973,7 +6243,7 @@ class CustomWinAPIs():
         except Exception as e:
             print ("MessageBoxA",e,traceback.format_exc())
 
-    def xxExpandEnvironemtnStringsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def xxExpandEnvironmentStringsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['LPCSTR', 'LPSTR', 'DWORD']
         pNames= ['lpSrc', 'lpDst', 'nSize']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -15045,6 +15315,54 @@ class CustomWinAPIs():
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForSingleObject)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
+
+    def SetWaitableTimer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'PLARGE_INTEGER', 'LONG', 'PVOID', 'PVOID', 'BOOL']
+            pNames = ['hTimer', 'lpDueTime', 'lPeriod', 'pfnCompletionRoutine', 'lpArgToCompletionRoutine', 'fResume']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hTimer, lpDueTime, lPeriod, pfnCompletion, lpArg, fResume = pVals
+
+            due_time_100ns = int.from_bytes(uc.mem_read(lpDueTime, 8), 'little', signed=True)
+
+            from beast.beast.DLLs.emu_helpers.handles import setWaitableTimerCore
+            ok = setWaitableTimerCore(hTimer, due_time_100ns, lPeriod, em)
+
+            if pfnCompletion:
+                print(f"[SetWaitableTimer] WARNING: completion-routine APC callback "
+                      f"(0x{pfnCompletion:x}) requested — not yet implemented, timer armed without it")
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 1 if ok else 0
+            retValStr = 'TRUE' if ok else 'FALSE'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("SetWaitableTimer", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SetWaitableTimer EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def CancelWaitableTimer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE']
+            pNames = ['hTimer']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hTimer = pVals[0]
+
+            from beast.beast.DLLs.emu_helpers.handles import cancelWaitableTimerCore
+            ok = cancelWaitableTimerCore(hTimer)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 1 if ok else 0
+            retValStr = 'TRUE' if ok else 'FALSE'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CancelWaitableTimer", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"CancelWaitableTimer EXCEPTION: {e}")
+            print(traceback.format_exc())
+
     def WaitOnAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['volatile VOID', 'PVOID', 'SIZE_T', 'DWORD']
@@ -17596,70 +17914,50 @@ class CustomWinAPIs():
         logged_calls= ("WNetAddConnectionA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def PeekMessageA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['LPMSG', 'HWND', 'UINT', 'UINT', 'UINT']
-        pNames= ['lpMsg', 'hWnd', 'wMsgFilterMin', 'wMsgFilterMax', 'wRemoveMsg']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwFlagsReverseLookUp1 = {0x0100: 'WM_KEYFIRST', 0x0200: 'WM_MOUSEFIRST'}
-        pVals[2] = getLookUpVal(pVals[2],dwFlagsReverseLookUp1)
-
-        dwFlagsReverseLookUp2 = {0: 'PM_NOREMOVE', 1: 'PM_REMOVE', 2: 'PM_NOYIELD'}
-        pVals[4] = getLookUpVal(pVals[4],dwFlagsReverseLookUp2)
-
-        handle = Handle(HandleType.PeekMessageA)
-
-        if pVals[0] != 0x0:
-            msg = get_MSG(uc,pVals[0],em)
-            #msg.setAnyValues = ForStruct
-            msg.hwnd = 0x55555555
-            msg.message = 77
-            msg.wparam = 1
-            msg.lparam = 2
-            msg.time = "00:08:51"
-            msg.pt = "50:50"
-            msg.lprivate = 1
-            msg.writeToMemory(uc,pVals[0])
-            pVals[0] = makeStructVals(uc, msg, pVals[0])
-        else:
-            pVals[0] = hex(pVals[0])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,2,4])
-
-        retVal = 0x1
-        retValStr= 'MESSAGE_AVAILABLE'
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("PeekMessageA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
     def PostMessageA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['HWND', 'UINT', 'WPARAM', 'LPARAM']
-        pNames= ['hWnd', 'Msg', 'wParam', 'lParam']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HWND', 'UINT', 'WPARAM', 'LPARAM']
+            pNames = ['hWnd', 'Msg', 'wParam', 'lParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            hwnd, msg, wparam, lparam = pVals
+            em.msgQueue.post(hwnd, msg, wparam, lparam, em.timer.currentTimeMs())
 
-        retVal = 0x1
-        retValStr= 'SUCCESS'
-        regWriteEax(uc,em,retVal)     
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 1
+            retValStr = 'SUCCESS'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("PostMessageA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"PostMessageA EXCEPTION: {e}")
+            print(traceback.format_exc())
 
-        logged_calls= ("PeekMessageA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def PostThreadMessageA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['DWORD', 'UINT', 'WPARAM', 'LPARAM']
-        pNames= ['idThread', 'Msg', 'wParam', 'lParam']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['DWORD', 'UINT', 'WPARAM', 'LPARAM']
+            pNames = ['idThread', 'Msg', 'wParam', 'lParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            idThread, msg, wparam, lparam = pVals
+            # NOTE: real PostThreadMessage targets a specific thread's message
+            # queue (hwnd == 0, since thread messages aren't tied to a window).
+            # BEAST doesn't yet track per-thread queues, so this posts to the
+            # single shared em.msgQueue with hwnd=0 — correct for a
+            # single-threaded emulation target, but would need a real
+            # thread-id -> queue mapping if multi-thread support is ever added.
+            em.msgQueue.post(0, msg, wparam, lparam, em.timer.currentTimeMs())
 
-        retVal = 0x1
-        retValStr= 'SUCCESS'
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("PostThreadMessageA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 1
+            retValStr = 'SUCCESS'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("PostThreadMessageA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"PostThreadMessageA EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def AttachThreadInput(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['DWORD', 'DWORD', 'BOOL']
@@ -18021,20 +18319,6 @@ class CustomWinAPIs():
         logged_calls= ("GetModuleBaseNameA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-
-    def SetTimer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['HWND', 'UINT_PTR', 'UINT', 'TIMERPROC'] 
-        pNames = ['hWnd', 'nIDEvent', 'uElapse', 'lpTimerFunc'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = "SUCCESS - New integer identified as timer"
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("SetTimer", hex(callAddr), (retValStr), 'UINT_PTR', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def MoveFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['LPCTSTR', 'LPCTSTR'] 
@@ -18892,8 +19176,7 @@ class CustomWinAPIs():
             pNames= ['lpSystemTimeAsFileTime']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            time=doGetSystemTimeAsFileTime(uc,pVals[0])
-
+            time = doGetSystemTimeAsFileTime(uc, em, pVals[0])
             pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
 
             pVals[0]=hex(pVals[0]) +": " + time.hex()
@@ -20205,11 +20488,10 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateWaitableTimerW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'CreateWaitableTimerW': (3, ['LPSECURITY_ATTRIBUTES', 'BOOL', 'LPCWSTR'], ['lpTimerAttributes', 'bManualReset', 'lpTimerName'], 'HANDLE')
         pTypes= ['LPSECURITY_ATTRIBUTES', 'BOOL', 'LPCWSTR']
         pNames= ['lpTimerAttributes', 'bManualReset', 'lpTimerName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
+        raw_manual_reset = pVals[1]
         if pVals[0] != 0x0:
             sa = get_SECURITY_ATTRIBUTES(uc, pVals[0], em)
             pVals[0] = makeStructVals(uc, sa, pVals[0])
@@ -20217,7 +20499,12 @@ class CustomWinAPIs():
             hex(pVals[0])
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-        handle = Handle(HandleType.Timer,name=pVals[2])
+        handle = Handle(HandleType.Timer,name=pVals[2],data={
+            "due_time_ms": None,
+            "period_ms": 0,
+            "manual_reset": bool(raw_manual_reset),   # was raw_flags & 0x1 — no dwFlags in this signature
+            "signaled": False,
+        })
         retVal = handle.value
         retValStr= hex(retVal)
         regWriteEax(uc,em,retVal)     
@@ -20226,14 +20513,13 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateWaitableTimerExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'CreateWaitableTimerExW': (4, ['LPSECURITY_ATTRIBUTES', 'LPWSTR', 'DWORD', 'DWORD'], ['lpTimerAttributes', 'lpTimerName', 'dwFlags', 'dwDesiredAccess'], 'HANDLE')
-        pTypes= ['LPSECURITY_ATTRIBUTES', 'LPWSTR', 'DWORD', 'DWORD']
-        pNames= ['lpTimerAttributes', 'lpTimerName', 'dwFlags', 'dwDesiredAccess']
+        pTypes = ['LPSECURITY_ATTRIBUTES', 'LPWSTR', 'DWORD', 'DWORD']
+        pNames = ['lpTimerAttributes', 'lpTimerName', 'dwFlags', 'dwDesiredAccess']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        raw_flags = pVals[2]
         dwFlags_ReverseLookUp = {1: 'CREATE_WAITABLE_TIMER_MANUAL_RESET', 2: 'CREATE_WAITABLE_TIMER_HIGH_RESOLUTION'}
         timerAccessRights_ReverseLookUp = {2031619: 'TIMER_ALL_ACCESS', 2: 'TIMER_MODIFY_STATE', 1: 'TIMER_QUERY_STATE'}
-
-        pVals[2] = getLookUpVal(pVals[2],dwFlags_ReverseLookUp)
+        pVals[2] = getLookUpVal(pVals[2], dwFlags_ReverseLookUp)
         pVals[3] = getLookUpVal(pVals[3], timerAccessRights_ReverseLookUp)
 
         if pVals[0] != 0x0:
@@ -20242,66 +20528,83 @@ class CustomWinAPIs():
         else:
             hex(pVals[0])
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0,2,3])
-        
-        handle = Handle(HandleType.Timer,name=pVals[1])
-
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,2,3])
+        handle = Handle(HandleType.Timer, name=pVals[1], data={
+            "due_time_ms": None,
+            "period_ms": 0,
+            "manual_reset": bool(raw_flags & 0x1),
+            "signaled": False,
+        })
         retVal = handle.value
-        retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
 
-        logged_calls= ("CreateWaitableTimerExW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+        logged_calls = ("CreateWaitableTimerExW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateWaitableTimerA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #CreateWaitableTimerA': (3, ['LPSECURITY_ATTRIBUTES', 'BOOL', 'LPCSTR'], ['lpTimerAttributes', 'bManualReset', 'lpTimerName'], 'HANDLE')
-        pTypes= ['LPSECURITY_ATTRIBUTES', 'BOOL', 'LPCSTR']
-        pNames= ['lpTimerAttributes', 'bManualReset', 'lpTimerName']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        if pVals[0] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[0], em)
-            pVals[0] = makeStructVals(uc, sa, pVals[0])
-        else:
-            hex(pVals[0])
+        try:
+            pTypes = ['LPSECURITY_ATTRIBUTES', 'BOOL', 'LPCSTR']
+            pNames = ['lpTimerAttributes', 'bManualReset', 'lpTimerName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            raw_manual_reset = pVals[1]
+            if pVals[0] != 0x0:
+                sa = get_SECURITY_ATTRIBUTES(uc, pVals[0], em)
+                pVals[0] = makeStructVals(uc, sa, pVals[0])
+            else:
+                hex(pVals[0])
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-        handle = Handle(HandleType.Timer,name=pVals[2])
-        retVal = handle.value
-        retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            handle = Handle(HandleType.Timer, name=pVals[2], data={
+                "due_time_ms": None,
+                "period_ms": 0,
+                "manual_reset": bool(raw_manual_reset),
+                "signaled": False,
+            })
+            retVal = handle.value
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
 
-        logged_calls= ("CreateWaitableTimerA", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls = ("CreateWaitableTimerA", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def CreateWaitableTimerExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'CreateWaitableTimerExA': (4, ['LPSECURITY_ATTRIBUTES', 'LPCSTR', 'DWORD', 'DWORD'], ['lpTimerAttributes', 'lpTimerName', 'dwFlags', 'dwDesiredAccess'], 'HANDLE')
-        pTypes= ['LPSECURITY_ATTRIBUTES', 'LPCSTR', 'DWORD', 'DWORD']
-        pNames= ['lpTimerAttributes', 'lpTimerName', 'dwFlags', 'dwDesiredAccess']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwFlags_ReverseLookUp = {1: 'CREATE_WAITABLE_TIMER_MANUAL_RESET', 2: 'CREATE_WAITABLE_TIMER_HIGH_RESOLUTION'}
-        timerAccessRights_ReverseLookUp = {2031619: 'TIMER_ALL_ACCESS', 2: 'TIMER_MODIFY_STATE', 1: 'TIMER_QUERY_STATE'}
+        try:
+            pTypes= ['LPSECURITY_ATTRIBUTES', 'LPCSTR', 'DWORD', 'DWORD']
+            pNames= ['lpTimerAttributes', 'lpTimerName', 'dwFlags', 'dwDesiredAccess']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            raw_flags = pVals[2]   # <-- added: capture before getLookUpVal overwrites pVals[2]
+            dwFlags_ReverseLookUp = {1: 'CREATE_WAITABLE_TIMER_MANUAL_RESET', 2: 'CREATE_WAITABLE_TIMER_HIGH_RESOLUTION'}
+            timerAccessRights_ReverseLookUp = {2031619: 'TIMER_ALL_ACCESS', 2: 'TIMER_MODIFY_STATE', 1: 'TIMER_QUERY_STATE'}
 
-        pVals[2] = getLookUpVal(pVals[2],dwFlags_ReverseLookUp)
-        pVals[3] = getLookUpVal(pVals[3], timerAccessRights_ReverseLookUp)
+            pVals[2] = getLookUpVal(pVals[2],dwFlags_ReverseLookUp)
+            pVals[3] = getLookUpVal(pVals[3], timerAccessRights_ReverseLookUp)
 
+            if pVals[0] != 0x0:
+                sa = get_SECURITY_ATTRIBUTES(uc, pVals[0], em)
+                pVals[0] = makeStructVals(uc, sa, pVals[0])
+            else:
+                hex(pVals[0])
 
-        if pVals[0] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[0], em)
-            pVals[0] = makeStructVals(uc, sa, pVals[0])
-        else:
-            hex(pVals[0])
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0,2,3])
+            
+            handle = Handle(HandleType.Timer,name=pVals[1], data={
+                "due_time_ms": None,
+                "period_ms": 0,
+                "manual_reset": bool(raw_flags & 0x1),
+                "signaled": False,
+            })
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0,2,3])
-        
-        handle = Handle(HandleType.Timer,name=pVals[1])
+            retVal = handle.value
+            retValStr= hex(retVal)
+            regWriteEax(uc,em,retVal)     
 
-        retVal = handle.value
-        retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("CreateWaitableTimerExA", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls= ("CreateWaitableTimerExA", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def CreateTimerQueueTimer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'CreateTimerQueueTimer': (7, ['PHANDLE', 'HANDLE', 'WAITORTIMERCALLBACK', 'PVOID', 'DWORD', 'DWORD', 'ULONG'], ['phNewTimer', 'TimerQueue', 'Callback', 'Parameter', 'DueTime', 'Period', 'Flags'], 'BOOL')
@@ -23781,19 +24084,10 @@ def getRuntimeAddressFunc(name, hmodule, uc, em): #test
         print (e, traceback.format_exc())
         input()
 
-def doGetSystemTimeAsFileTime(uc, lpFileTime):
-    # Compute FILETIME value for current UTC
-    now = datetime.datetime.utcnow()
-    epoch = datetime.datetime(1601, 1, 1)
-    delta = now - epoch
-    # total microseconds → 100-ns ticks
-    filetime = int(delta.total_seconds() * 10_000_000)
-
-    # split into low/high DWORDs
-    low = filetime & 0xFFFFFFFF
+def doGetSystemTimeAsFileTime(uc, em, lpFileTime):
+    filetime = em.currentFileTime()
+    low  = filetime & 0xFFFFFFFF
     high = (filetime >> 32) & 0xFFFFFFFF
-
-    # write into guest memory at lpFileTime
     data = low.to_bytes(4, "little") + high.to_bytes(4, "little")
     uc.mem_write(lpFileTime, data)
     return data
