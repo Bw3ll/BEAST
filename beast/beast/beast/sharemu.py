@@ -754,7 +754,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         # print ("we are trying addr", hex(addr))
 
         funcInfo, cleanBytes = getattr(WinAPI, funcName)(uc, eip, esp, st.liveExportDict, addr, em)
-        cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
+        if cleanBytes is not None:
+            cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
         if getattr(em, "api_control_transferred", False):
             em.api_control_transferred = False
             return ret
@@ -1305,7 +1306,10 @@ def hook_code(uc, address, size, user_data):
         em.msgTrace = False
         em.continueTimerCallback(uc)
         return
-        
+    if address == em.events.DIALOG_RETURN_ADDR or address == em.events.DIALOG_RETURN_ADDR_64:
+        resetStackCleanup()
+        em.continueDialog(uc)
+        return
     if em.arch == 32:
         if address == exp.SEH_RETURN_ADDR:
             resetStackCleanup()
@@ -2219,6 +2223,8 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
 
         if em.arch == 32:
             cleanBytes = len(paramVals) * 4
+        else:
+            cleanBytes = 0
 
         try:
             dictR1 = globals()['dictRS_' + dll]

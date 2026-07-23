@@ -27,6 +27,7 @@ from beast.beast.helper.structHelpers import *
 # from beast.beast.DLLs.emu_helpers.structures import *
 from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
+import random
 
 from unicorn import Uc
 from unicorn.unicorn_const import *
@@ -6235,6 +6236,7 @@ class CustomWinAPIs():
                 # All OK-style boxes -> “User clicked OK”
                 retVal = IDOK
 
+            em.timer.emuSleep(random.randint(800, 4000) * 1_000_000)
             regWriteEax(uc, em, retVal)
             retValStr = hex(retVal)
             # print("MessageBoxA",retValStr)
@@ -6242,6 +6244,142 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print ("MessageBoxA",e,traceback.format_exc())
+
+    def MessageBoxW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # int MessageBoxW(
+        #   HWND   hWnd,
+        #   LPCWSTR lpText,
+        #   LPCWSTR lpCaption,
+        #   UINT   uType
+        # );
+        try:
+            pTypes = ['HWND', 'LPCWSTR', 'LPCWSTR', 'UINT']
+            pNames = ['hWnd', 'lpText', 'lpCaption', 'uType']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            uType = int(pVals[3]) & 0xFFFFFFFF
+
+            # Decode lpText/lpCaption for logging, but keep hWnd/uType numeric
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            # --- Decide what button we "clicked" ---
+            # Basic type mask for MessageBox
+            MB_TYPE_MASK       = 0x0000000F
+            MB_OK              = 0x0
+            MB_OKCANCEL        = 0x1
+            MB_ABORTRETRYIGNORE = 0x2
+            MB_YESNOCANCEL     = 0x3
+            MB_YESNO           = 0x4
+            MB_RETRYCANCEL     = 0x5
+            MB_CANCELTRYCONTINUE = 0x6
+
+            # Return codes
+            IDOK       = 1
+            IDCANCEL   = 2
+            IDABORT    = 3
+            IDRETRY    = 4
+            IDIGNORE   = 5
+            IDYES      = 6
+            IDNO       = 7
+            IDTRYAGAIN=10
+            IDCONTINUE=11 
+
+            baseType = (uType & MB_TYPE_MASK)
+
+            # For realism, pick something consistent but “user-friendly”:
+            if baseType in (MB_YESNO, MB_YESNOCANCEL):
+                # “User clicked YES”
+                retVal = IDYES
+            elif baseType == MB_ABORTRETRYIGNORE:
+                # Pick "Ignore" to keep execution flowing
+                retVal = IDIGNORE
+            else:
+                # All OK-style boxes -> “User clicked OK”
+                retVal = IDOK
+
+            em.timer.emuSleep(random.randint(800, 4000) * 1_000_000)
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+            logged_calls = ("MessageBoxW",hex(callAddr),retValStr,'INT',pVals,pTypes,pNames,False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("MessageBoxW",e,traceback.format_exc())
+
+    def EndDialog(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HWND', 'INT_PTR']
+            pNames = ['hDlg', 'nResult']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hDlg, nResult = pVals
+
+            if em.dialogStack:
+                frame = em.dialogStack[-1]   # LIFO — matches the outermost currently-executing dialog
+                frame.nResult = nResult
+                frame.ended = True
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, 1)
+            logged_calls = ("EndDialog", hex(callAddr), 'TRUE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"EndDialog EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def dialogBoxCore(self, uc, esp, em, callAddr, argCount, lpDialogFunc, dwInitParam):
+        from beast.beast.helper.systemevents import DialogFrame, _invoke
+        ptr_size = 8 if em.arch == 64 else 4
+
+        real_ret_addr = int.from_bytes(uc.mem_read(esp, ptr_size), 'little')
+        if em.arch == 64:
+            saved_esp = esp + ptr_size
+        else:
+            saved_esp = esp + ptr_size + (argCount * 4)
+
+        handle = Handle(HandleType.Dialog, data={})
+        frame = DialogFrame(
+            proc_addr=lpDialogFunc, saved_eip=real_ret_addr,
+            saved_esp=saved_esp, hDlg=handle.value,
+        )
+        em.dialogStack.append(frame)
+        _invoke(uc, em, lpDialogFunc, handle.value, em.events.WM_INITDIALOG, 0, dwInitParam)
+        em.api_control_transferred = True
+        return handle.value
+
+
+    def DialogBoxParamA(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HINSTANCE', 'LPCSTR', 'HWND', 'DLGPROC', 'LPARAM']
+            pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc', 'dwInitParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplateName, hWndParent, lpDialogFunc, dwInitParam = pVals
+
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, dwInitParam)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("DialogBoxParamA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxParamA EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxA(self, uc, eip, esp, export_dict, callAddr, em):
+        # int DialogBoxA(HINSTANCE hInstance, LPCSTR lpTemplateName, HWND hWndParent, DLGPROC lpDialogFunc)
+        try:
+            pTypes = ['HINSTANCE', 'LPCSTR', 'HWND', 'DLGPROC']
+            pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplateName, hWndParent, lpDialogFunc = pVals
+
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, 0)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("DialogBoxA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxA EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def xxExpandEnvironmentStringsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['LPCSTR', 'LPSTR', 'DWORD']

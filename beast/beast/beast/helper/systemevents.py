@@ -6,15 +6,41 @@ SystemEvents — virtual clock + Windows message/timer plumbing.
 import time as time
 from dataclasses import dataclass
 from collections import deque
+from unicorn.x86_const import *
 
 WINDOWS_EPOCH_OFFSET_NS = 11_644_473_600_000_000_000  # nanoseconds between 1601 and 1970
-
-WM_TIMER  = 0x0113
+DIALOG_RETURN_ADDR_64 =  0x00DEAD0050
+DIALOG_RETURN_ADDR = 0x00DEAD80
+WM_INITDIALOG = 0x0110
+WM_COMMAND = 0x0111
+IDOK = 1
+WM_TIMER = 0x0113
 PM_REMOVE = 0x0001
 
 # ════════════════════════════════════════════════════════════════════════════
 # Data types
 # ════════════════════════════════════════════════════════════════════════════
+@dataclass 
+class SystemEvents: #used to make constants visible through emu
+    DIALOG_RETURN_ADDR_64: int =  DIALOG_RETURN_ADDR_64
+    DIALOG_RETURN_ADDR: int = DIALOG_RETURN_ADDR
+    WM_INITDIALOG: int = WM_INITDIALOG
+    WM_COMMAND: int = WM_COMMAND
+    IDOK: int = IDOK
+    WM_TIMER: int = WM_TIMER
+    PM_REMOVE: int = PM_REMOVE
+
+sysEvents = SystemEvents()
+
+@dataclass
+class DialogFrame:
+    proc_addr: int
+    saved_eip: int
+    saved_esp: int
+    hDlg:      int
+    nResult:   int  = 0
+    ended:     bool = False
+    stage:     int  = 0   # 0 = awaiting response to WM_INITDIALOG, 1 = awaiting response to WM_COMMAND nudge
 
 @dataclass
 class PendingTimer:
@@ -196,3 +222,60 @@ class MessageQueue:
             hwnd=t.hwnd, message=WM_TIMER, wparam=t.timer_id, lparam=t.proc_addr,
             time_ms=timer.currentTimeTicks(), is_timer=True, timer_id=t.timer_id,
         )
+
+# ════════════════════════════════════════════════════════════════════════════
+# DialogBox — control redirection
+# ════════════════════════════════════════════════════════════════════════════
+
+def continueDialog(uc, em):
+    if not em.dialogStack:
+        print("[DIALOG] continueDialog called with empty dialogStack — ignoring")
+        return
+    frame = em.dialogStack[-1]
+
+    if frame.ended:
+        em.dialogStack.pop()
+        _resume(uc, em, frame.saved_eip, frame.saved_esp, frame.nResult)
+        print(f"[DIALOG] ended via EndDialog — nResult={frame.nResult}")
+        return
+
+    if frame.stage == 0:
+        frame.stage = 1
+        print("[DIALOG] no EndDialog after WM_INITDIALOG — sending WM_COMMAND/IDOK nudge")
+        _invoke(uc, em, frame.proc_addr, frame.hDlg, WM_COMMAND, IDOK, 0)
+        return
+
+    em.dialogStack.pop()
+    print("[DIALOG] no EndDialog after nudge — defaulting nResult=IDOK")
+    _resume(uc, em, frame.saved_eip, frame.saved_esp, IDOK)
+
+
+def _invoke(uc, em, proc_addr, hDlg, msg, wparam, lparam):
+    ret_addr = sysEvents.DIALOG_RETURN_ADDR_64 if em.arch == 64 else sysEvents.DIALOG_RETURN_ADDR
+    if em.arch == 64:
+        rsp = uc.reg_read(UC_X86_REG_RSP) - 40
+        uc.mem_write(rsp, ret_addr.to_bytes(8, 'little'))
+        uc.reg_write(UC_X86_REG_RSP, rsp)
+        uc.reg_write(UC_X86_REG_RCX, hDlg)
+        uc.reg_write(UC_X86_REG_RDX, msg)
+        uc.reg_write(UC_X86_REG_R8,  wparam)
+        uc.reg_write(UC_X86_REG_R9,  lparam)
+        uc.reg_write(UC_X86_REG_RIP, proc_addr)
+    else:
+        esp = uc.reg_read(UC_X86_REG_ESP)
+        for val in (lparam, wparam, msg, hDlg, ret_addr):
+            esp -= 4
+            uc.mem_write(esp, val.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_ESP, esp)
+        uc.reg_write(UC_X86_REG_EIP, proc_addr)
+
+
+def _resume(uc, em, eip, esp, retval):
+    if em.arch == 64:
+        uc.reg_write(UC_X86_REG_RIP, eip)
+        uc.reg_write(UC_X86_REG_RSP, esp)
+        uc.reg_write(UC_X86_REG_RAX, retval)
+    else:
+        uc.reg_write(UC_X86_REG_EIP, eip)
+        uc.reg_write(UC_X86_REG_ESP, esp)
+        uc.reg_write(UC_X86_REG_EAX, retval)

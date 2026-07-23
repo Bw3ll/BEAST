@@ -82,6 +82,7 @@ class HandleType(Enum):
     # Other
     HGLOBAL = auto()
     Timer = auto()
+    Dialog = auto()
     DuplicateToken = auto()
     # Module
     HMODULE = auto()
