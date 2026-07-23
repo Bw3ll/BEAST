@@ -1201,8 +1201,59 @@ SIZEOF_SCOPETABLE_ENTRY        = C.sizeof(SCOPETABLE_ENTRY)
 
 ###########################################################################################
 
+class DLGTEMPLATE(C.Structure):
+    types = ['DWORD', 'DWORD', 'WORD', 'short', 'short', 'short', 'short']
+    lookUps = {}
+    _fields_ = [
+        ("style",           C.c_uint32),
+        ("dwExtendedStyle", C.c_uint32),
+        ("cdit",            C.c_uint16),
+        ("x",               C.c_int16),
+        ("y",               C.c_int16),
+        ("cx",              C.c_int16),
+        ("cy",              C.c_int16),
+    ] 
 
 
+def readDlgTemplate(uc, address):
+    """
+    Reads a classic DLGTEMPLATE at `address`, including its variable-length
+    menu/class/title tail. Returns None if this is actually a DLGTEMPLATEEX
+    (detected via the signature WORD at offset 2 == 0xFFFF — the standard
+    documented way to distinguish the two, since they're incompatible
+    layouts) or if the read/parse fails outright.
+    """
+    try:
+        sig = int.from_bytes(uc.mem_read(address + 2, 2), 'little')
+        if sig == 0xFFFF:
+            return None  # DLGTEMPLATEEX — different layout, not handled here
+
+        buf = bytes(uc.mem_read(address, C.sizeof(DLGTEMPLATE)))
+        tmpl = DLGTEMPLATE.from_buffer_copy(buf)
+        offset = address + C.sizeof(DLGTEMPLATE)
+
+        def read_sz_or_ord(off):
+            first = int.from_bytes(uc.mem_read(off, 2), 'little')
+            if first == 0x0000:
+                return None, off + 2
+            if first == 0xFFFF:
+                ordinal = int.from_bytes(uc.mem_read(off + 2, 2), 'little')
+                return f"#{ordinal}", off + 4
+            chars, p = [], off
+            while True:
+                ch = int.from_bytes(uc.mem_read(p, 2), 'little')
+                p += 2
+                if ch == 0:
+                    break
+                chars.append(chr(ch))
+            return ''.join(chars), p
+
+        tmpl.menu,  offset = read_sz_or_ord(offset)
+        tmpl.cls,   offset = read_sz_or_ord(offset)
+        tmpl.title, offset = read_sz_or_ord(offset)
+        return tmpl
+    except Exception:
+        return None
 
 
 

@@ -6311,12 +6311,10 @@ class CustomWinAPIs():
             pNames = ['hDlg', 'nResult']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             hDlg, nResult = pVals
-
             if em.dialogStack:
                 frame = em.dialogStack[-1]   # LIFO — matches the outermost currently-executing dialog
                 frame.nResult = nResult
                 frame.ended = True
-
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             regWriteEax(uc, em, 1)
             logged_calls = ("EndDialog", hex(callAddr), 'TRUE', 'BOOL', pVals, pTypes, pNames, False)
@@ -6329,13 +6327,11 @@ class CustomWinAPIs():
     def dialogBoxCore(self, uc, esp, em, callAddr, argCount, lpDialogFunc, dwInitParam):
         from beast.beast.helper.systemevents import DialogFrame, _invoke
         ptr_size = 8 if em.arch == 64 else 4
-
         real_ret_addr = int.from_bytes(uc.mem_read(esp, ptr_size), 'little')
         if em.arch == 64:
             saved_esp = esp + ptr_size
         else:
             saved_esp = esp + ptr_size + (argCount * 4)
-
         handle = Handle(HandleType.Dialog, data={})
         frame = DialogFrame(
             proc_addr=lpDialogFunc, saved_eip=real_ret_addr,
@@ -6353,9 +6349,7 @@ class CustomWinAPIs():
             pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc', 'dwInitParam']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             hInstance, lpTemplateName, hWndParent, lpDialogFunc, dwInitParam = pVals
-
             self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, dwInitParam)
-
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             logged_calls = ("DialogBoxParamA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
             return logged_calls, 0
@@ -6371,14 +6365,126 @@ class CustomWinAPIs():
             pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             hInstance, lpTemplateName, hWndParent, lpDialogFunc = pVals
-
             self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, 0)
-
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             logged_calls = ("DialogBoxA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
             return logged_calls, 0
         except Exception as e:
             print(f"DialogBoxA EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxParamW(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HINSTANCE', 'LPCWSTR', 'HWND', 'DLGPROC', 'LPARAM']
+            pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc', 'dwInitParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplateName, hWndParent, lpDialogFunc, dwInitParam = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, dwInitParam)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("DialogBoxParamW", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxParamW EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxW(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HINSTANCE', 'LPCWSTR', 'HWND', 'DLGPROC']
+            pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplateName, hWndParent, lpDialogFunc = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, 0)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("DialogBoxW", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxW EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxIndirectParamA(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readDlgTemplate
+            pTypes = ['HINSTANCE', 'LPCDLGTEMPLATEA', 'HWND', 'DLGPROC', 'LPARAM']
+            pNames = ['hInstance', 'lpTemplate', 'hWndParent', 'lpDialogFunc', 'dwInitParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplate, hWndParent, lpDialogFunc, dwInitParam = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, dwInitParam)
+            tmpl = readDlgTemplate(uc, lpTemplate) if lpTemplate else None
+            if tmpl is not None:
+                pVals[1] = (f"0x{lpTemplate:x} style=0x{tmpl.style:x} exStyle=0x{tmpl.dwExtendedStyle:x} "
+                            f"cdit={tmpl.cdit} title={tmpl.title!r}")
+            else:
+                pVals[1] = hex(lpTemplate)
+            logged_calls = ("DialogBoxIndirectParamA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxIndirectParamA EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxIndirectParamW(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readDlgTemplate
+            pTypes = ['HINSTANCE', 'LPCDLGTEMPLATEW', 'HWND', 'DLGPROC', 'LPARAM']
+            pNames = ['hInstance', 'lpTemplate', 'hWndParent', 'lpDialogFunc', 'dwInitParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplate, hWndParent, lpDialogFunc, dwInitParam = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, dwInitParam)
+            tmpl = readDlgTemplate(uc, lpTemplate) if lpTemplate else None
+            if tmpl is not None:
+                pVals[1] = (f"0x{lpTemplate:x} style=0x{tmpl.style:x} exStyle=0x{tmpl.dwExtendedStyle:x} "
+                            f"cdit={tmpl.cdit} title={tmpl.title!r}")
+            else:
+                pVals[1] = hex(lpTemplate)
+            logged_calls = ("DialogBoxIndirectParamW", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxIndirectParamW EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxIndirectA(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readDlgTemplate
+            pTypes = ['HINSTANCE', 'LPCDLGTEMPLATEA', 'HWND', 'DLGPROC']
+            pNames = ['hInstance', 'lpTemplate', 'hWndParent', 'lpDialogFunc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplate, hWndParent, lpDialogFunc = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, 0)
+            tmpl = readDlgTemplate(uc, lpTemplate) if lpTemplate else None
+            if tmpl is not None:
+                pVals[1] = (f"0x{lpTemplate:x} style=0x{tmpl.style:x} exStyle=0x{tmpl.dwExtendedStyle:x} "
+                            f"cdit={tmpl.cdit} title={tmpl.title!r}")
+            else:
+                pVals[1] = hex(lpTemplate)
+            logged_calls = ("DialogBoxIndirectA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxIndirectA EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxIndirectW(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readDlgTemplate
+            pTypes = ['HINSTANCE', 'LPCDLGTEMPLATEW', 'HWND', 'DLGPROC']
+            pNames = ['hInstance', 'lpTemplate', 'hWndParent', 'lpDialogFunc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplate, hWndParent, lpDialogFunc = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, 0)
+            tmpl = readDlgTemplate(uc, lpTemplate) if lpTemplate else None
+            if tmpl is not None:
+                pVals[1] = (f"0x{lpTemplate:x} style=0x{tmpl.style:x} exStyle=0x{tmpl.dwExtendedStyle:x} "
+                            f"cdit={tmpl.cdit} title={tmpl.title!r}")
+            else:
+                pVals[1] = hex(lpTemplate)
+            logged_calls = ("DialogBoxIndirectW", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxIndirectW EXCEPTION: {e}")
             print(traceback.format_exc())
 
     def xxExpandEnvironmentStringsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
