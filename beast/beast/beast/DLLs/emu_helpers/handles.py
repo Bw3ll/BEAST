@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from enum import Enum, auto
 import traceback
 import os
@@ -104,16 +106,7 @@ class HandleType(Enum):
 
 
 # Process-wide standard handle table (created on first use)
-_StdHandles = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
-
-# Accept *both* signed and unsigned selector forms
-# -10/-11/-12 are the API selectors; 0xFFFFFFF6/..F5/..F4 are the same in unsigned 32-bit form.
-_STD_CODE_MAP = {
-    -10: 'stdin', -11: 'stdout', -12: 'stderr',
-    0xFFFFFFF6: 'stdin', 0xFFFFFFF5: 'stdout', 0xFFFFFFF4: 'stderr',
-}
-# Process-wide standard handle table (created on first use)
-_StdHandles = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
+_StdHandles: dict[Literal['stdin', 'stdout', 'stderr'], Handle] = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
 
 # Accept *both* signed and unsigned selector forms for GetStdHandle
 # -10/-11/-12  → STD_INPUT/OUTPUT/ERROR_HANDLE

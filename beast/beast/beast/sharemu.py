@@ -742,6 +742,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         for each in logged_dlls:
             if dll == each or dllL == each.lower():
                 foundAlready=True
+                break
         if not foundAlready:
             logged_dlls.append(dll)
 
@@ -2219,6 +2220,8 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
 
         if em.arch == 32:
             cleanBytes = len(paramVals) * 4
+        else:
+            cleanBytes = 0
 
         try:
             dictR1 = globals()['dictRS_' + dll]

@@ -2,10 +2,12 @@ from struct import pack, unpack
 import ctypes
 import os
 import pefile
+import functools
 from .DLLs.emu_helpers.structures import *
 from pathlib import Path
 import json
 from .helper.moduleHelpers import *
+from .DLLs.emu_helpers.handles import lookupHandle, build_process_cmdline
 import platform
 from beast.beast.helper.variable import Variables
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -14,6 +16,8 @@ from .peInfo import *
 import threading
 from . import state
 from collections import defaultdict
+
+from typing import overload, Literal, Union
 
 
 
@@ -79,6 +83,65 @@ class Win64Addresses:
         self.fast_addr = 0x5000
         self.ldr_addr = 0x11028000
         self.ldr_prog_addr = 0x11031000
+
+
+@overload
+def create_const_string(uc: Uc, arch: Literal[32], string: str) -> STRING.ARCH32: ...
+
+@overload
+def create_const_string(uc: Uc, arch: Literal[64], string: str) -> STRING.ARCH64: ...
+
+@overload
+def create_const_string(uc: Uc, arch: int, string: str) -> Union[STRING.ARCH32, STRING.ARCH64]: ...
+
+def create_const_string(uc: Uc, arch: int, string: str) -> Union[STRING.ARCH32, STRING.ARCH64]:
+    data = bytes(string, encoding="utf-8")
+    length = len(data)
+    
+    data += bytes("\0", encoding="utf-8")
+    maxlength = len(data)
+
+    str_address = wa.const_addr
+    uc.mem_write(wa.const_addr, data)
+    wa.const_addr += maxlength
+
+    STR_TYPE = STRING.ARCH32 if arch == 32 else STRING.ARCH64
+
+    return STR_TYPE(
+        Length = length,
+        MaxLength = maxlength,
+        Buffer = str_address
+    )
+
+@overload
+def create_const_wstring(uc: Uc, arch: Literal[32], string: str) -> UNICODE_STRING.ARCH32: ...
+
+@overload
+def create_const_wstring(uc: Uc, arch: Literal[64], string: str) -> UNICODE_STRING.ARCH64: ...
+
+@overload
+def create_const_wstring(uc: Uc, arch: int, string: str) -> Union[UNICODE_STRING.ARCH32, UNICODE_STRING.ARCH64]: ...
+
+def create_const_wstring(uc: Uc, arch: int, string: str) -> Union[UNICODE_STRING.ARCH32, UNICODE_STRING.ARCH64]:
+    data = bytes(string, encoding="utf-16-le")
+    length = len(data)
+    
+    data += bytes("\0", encoding="utf-16-le")
+    maxlength = len(data)
+
+    str_address = wa.const_addr
+    uc.mem_write(wa.const_addr, data)
+    wa.const_addr += maxlength
+
+    STR_TYPE = UNICODE_STRING.ARCH32 if arch == 32 else UNICODE_STRING.ARCH64
+
+    return STR_TYPE(
+        Length = length,
+        MaxLength = maxlength,
+        Buffer = str_address
+    )
+
+
 
 # This struct can have up to 0x58 total bytes depending on Windows version
 class PEB_LDR_DATA32():
@@ -306,6 +369,45 @@ def allocateWinStructs32(mu: Uc, mods):
     # Create PEB_LDR_DATA structure
     peb_ldr = PEB_LDR_DATA32(wa.ldr_addr, 0x24, 0x00000000, 0x00000000)
 
+    create_wstring = functools.partial(create_const_wstring, mu, 32)
+
+    cmd_text, cmdA, cmdW = build_process_cmdline(mu)
+
+    CommandLine = create_wstring(cmd_text)
+    CommandLine.Buffer = cmdW
+
+    envBlock, *_ = envManager.ensureEnvBlockW(mu, maps=maps)
+
+    process_parameters = RTL_USER_PROCESS_PARAMETERS.ARCH32(
+        MaximumLength = sizeof(RTL_USER_PROCESS_PARAMETERS.ARCH32),
+        Length = sizeof(RTL_USER_PROCESS_PARAMETERS.ARCH32),
+        Flags = 1,
+        DebugFlags = 0,
+        ConsoleHandle = -3, # RTL_USER_PROC_CREATE_NO_WINDOW
+        ConsoleFlags   = 0,
+        StandardInput  = lookupHandle(-10).value,
+        StandardOutput = lookupHandle(-11).value,
+        StandardError  = lookupHandle(-12).value,
+        CurrentDirectory = CURDIR.ARCH32(), # Init to zero for now
+        DllPath = create_wstring(""),
+        ImagePathName = create_wstring(st.fullPath),
+        CommandLine = CommandLine,
+        Environment = envBlock,
+        WindowTitle = create_wstring(st.fullPath),
+        DesktopInfo = create_wstring("WinSta0\\Default"),
+        ShellInfo = create_wstring(""),
+        RuntimeData = create_wstring(""),
+        EnvironmentSize = ENV_BLOCK_SIZE,
+        EnvironmentVersion = 4,
+        ProcessGroupId = 0x700,
+        RedirectionDllName = create_wstring(""),
+        HeapPartitionName = create_wstring(""),
+    )
+
+    mu.mem_write(wa.peb_addr + 0x10, bytes(PVOID_32BIT(wa.const_addr))) # ProcessParameters
+    process_parameters.write(mu, wa.const_addr)
+    wa.const_addr += process_parameters.MaximumLength
+
     # Put location of OSmajorversion (0xa4), OSMinorVersion(0xa8), OSBuild(0xac)
     # print ("special", em.winVersion, em.winSP)
     osMajor, osMinor, osBuild =giveOsMajorMinorVersions()
@@ -384,6 +486,45 @@ def allocateWinStructs64(mu: Uc, mods):
 
     # Create PEB_LDR_DATA structure
     peb_ldr = PEB_LDR_DATA64(wa.ldr_addr, 0x24, 0x00000000, 0x00000000)
+
+    create_wstring = functools.partial(create_const_wstring, mu, 64)
+
+    cmd_text, cmdA, cmdW = build_process_cmdline(mu)
+
+    CommandLine = create_wstring(cmd_text)
+    CommandLine.Buffer = cmdW
+
+    envBlock, *_ = envManager.ensureEnvBlockW(mu, maps=maps)
+
+    process_parameters = RTL_USER_PROCESS_PARAMETERS.ARCH64(
+        MaximumLength = sizeof(RTL_USER_PROCESS_PARAMETERS.ARCH64),
+        Length = sizeof(RTL_USER_PROCESS_PARAMETERS.ARCH64),
+        Flags = 1,
+        DebugFlags = 0,
+        ConsoleHandle = -3, # RTL_USER_PROC_CREATE_NO_WINDOW
+        ConsoleFlags   = 0,
+        StandardInput  = lookupHandle(-10).value,
+        StandardOutput = lookupHandle(-11).value,
+        StandardError  = lookupHandle(-12).value,
+        CurrentDirectory = CURDIR.ARCH64(), # Init to zero for now
+        DllPath = create_wstring(""),
+        ImagePathName = create_wstring(st.fullPath),
+        CommandLine = CommandLine,
+        Environment = envBlock,
+        WindowTitle = create_wstring(st.fullPath),
+        DesktopInfo = create_wstring("WinSta0\\Default"),
+        ShellInfo = create_wstring(""),
+        RuntimeData = create_wstring(""),
+        EnvironmentSize = ENV_BLOCK_SIZE,
+        EnvironmentVersion = 4,
+        ProcessGroupId = 0x700,
+        RedirectionDllName = create_wstring(""),
+        HeapPartitionName = create_wstring(""),
+    )
+
+    mu.mem_write(wa.peb_addr + 0x20, bytes(PVOID_64BIT(wa.const_addr))) # ProcessParameters
+    process_parameters.write(mu, wa.const_addr)
+    wa.const_addr += process_parameters.MaximumLength
 
     # Put location of OSmajorversion (0xa4), OSMinorVersion(0xa8), OSBuild(0xac)
     # print ("special", em.winVersion, em.winSP)
