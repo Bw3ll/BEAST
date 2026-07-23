@@ -49,6 +49,88 @@ from unicorn.x86_const import (
     UC_X86_REG_MXCSR,
 )
 
+# Struct UNICODE_STRING
+# Alias Names: _UNICODE_STRING
+# Alias Pointer Names: PUNICODE_STRING
+
+def get_UNICODE_STRING(uc: Uc, address: int, em: EMU):
+    if em.arch == 32:
+        return UNICODE_STRING.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(UNICODE_STRING.ARCH32)))
+    else:
+        return UNICODE_STRING.ARCH64.from_buffer_copy(uc.mem_read(address, sizeof(UNICODE_STRING.ARCH64)))
+
+# Struct Aliases:
+# get__UNICODE_STRING = get_UNICODE_STRING
+
+# Struct Pointers:
+PUNICODE_STRING_32BIT = POINTER_32BIT
+PUNICODE_STRING_64BIT = POINTER_64BIT
+
+class UNICODE_STRING:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'PWSTR']
+        lookUps = {}
+
+        # Struct Members
+        Length: USHORT
+        MaximumLength: USHORT
+        Buffer: PWSTR_32BIT
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'PWSTR']
+        lookUps = {}
+
+        # Struct Members
+        Length: USHORT
+        MaximumLength: USHORT
+        Buffer: PWSTR_64BIT
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+# Struct STRING
+# Alias Names: _STRING
+# Alias Pointer Names:
+
+def get_STRING(uc: Uc, address: int, em: EMU):
+    if em.arch == 32:
+        return STRING.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(STRING.ARCH32)))
+    else:
+        return STRING.ARCH64.from_buffer_copy(uc.mem_read(address, sizeof(STRING.ARCH64)))
+
+# Struct Aliases:
+# get__STRING = get_STRING
+
+class STRING:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'PCHAR']
+        lookUps = {}
+
+        # Struct Members
+        Length: USHORT
+        MaximumLength: USHORT
+        Buffer: PCHAR_32BIT
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'PCHAR']
+        lookUps = {}
+
+        # Struct Members
+        Length: USHORT
+        MaximumLength: USHORT
+        Buffer: PCHAR_64BIT
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
 
 # ============================================================
 # BITMAPs
@@ -3108,6 +3190,144 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
     TimeZoneBiasEffectiveEnd : LARGE_INTEGER
 
 
+# ============================================================
+# RTL_USER_PROCESS_PARAMETERS Structure
+# ============================================================
+
+class CURDIR:
+    class ARCH32(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['UNICODE_STRING', 'HANDLE']
+        lookUps = {}
+
+        DosPath: UNICODE_STRING.ARCH32
+        Handle: HANDLE_32BIT
+
+    class ARCH64(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['UNICODE_STRING', 'HANDLE']
+        lookUps = {}
+
+        DosPath: UNICODE_STRING.ARCH64
+        Handle: HANDLE_64BIT
+
+RTL_MAX_DRIVE_LETTERS = 32
+
+class RTL_DRIVE_LETTER_CURDIR:
+    class ARCH32(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'ULONG', 'STRING']
+        lookUps = {}
+
+        Flags:     USHORT
+        Length:    USHORT
+        TimeStamp: ULONG
+        DosPath:   STRING.ARCH32
+
+    class ARCH64(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'ULONG', 'STRING']
+        lookUps = {}
+
+        Flags:     USHORT
+        Length:    USHORT
+        TimeStamp: ULONG
+        DosPath:   STRING.ARCH64
+
+class RTL_USER_PROCESS_PARAMETERS:
+
+    class ARCH32(UcStructure, metaclass=StructFieldsFromTypeHints):
+            MaximumLength: ULONG
+            Length: ULONG
+
+            Flags: ULONG
+            DebugFlags: ULONG
+
+            ConsoleHandle: HANDLE_32BIT
+            ConsoleFlags: ULONG
+            StandardInput: HANDLE_32BIT
+            StandardOutput: HANDLE_32BIT
+            StandardError: HANDLE_32BIT
+
+            CurrentDirectory: CURDIR.ARCH32
+            DllPath: UNICODE_STRING.ARCH32
+            ImagePathName: UNICODE_STRING.ARCH32
+            CommandLine: UNICODE_STRING.ARCH32
+            Environment: PVOID_32BIT
+
+            StartingX: ULONG
+            StartingY: ULONG
+            CountX: ULONG
+            CountY: ULONG
+            CountCharsX: ULONG
+            CountCharsY: ULONG
+            FillAttribute: ULONG
+
+            WindowFlags: ULONG
+            ShowWindowFlags: ULONG
+            WindowTitle: UNICODE_STRING.ARCH32
+            DesktopInfo: UNICODE_STRING.ARCH32
+            ShellInfo: UNICODE_STRING.ARCH32
+            RuntimeData: UNICODE_STRING.ARCH32
+            CurrentDirectories: RTL_DRIVE_LETTER_CURDIR.ARCH32*RTL_MAX_DRIVE_LETTERS
+
+            EnvironmentSize: ULONG_PTR_32BIT
+            EnvironmentVersion: ULONG_PTR_32BIT
+
+            PackageDependencyData: PVOID_32BIT
+            ProcessGroupId: ULONG
+            LoaderThreads: ULONG
+            RedirectionDllName: UNICODE_STRING.ARCH32
+            HeapPartitionName: UNICODE_STRING.ARCH32
+            DefaultThreadpoolCpuSetMasks: PULONGLONG_32BIT
+            DefaultThreadpoolCpuSetMaskCount: ULONG
+            DefaultThreadpoolThreadMaximum: ULONG
+            HeapMemoryTypeMask: ULONG
+
+    class ARCH64(UcStructure, metaclass=StructFieldsFromTypeHints):
+            MaximumLength: ULONG
+            Length: ULONG
+
+            Flags: ULONG
+            DebugFlags: ULONG
+
+            ConsoleHandle: HANDLE_64BIT
+            ConsoleFlags: ULONG
+            StandardInput: HANDLE_64BIT
+            StandardOutput: HANDLE_64BIT
+            StandardError: HANDLE_64BIT
+
+            CurrentDirectory: CURDIR.ARCH64
+            DllPath: UNICODE_STRING.ARCH64
+            ImagePathName: UNICODE_STRING.ARCH64
+            CommandLine: UNICODE_STRING.ARCH64
+            Environment: PVOID_64BIT
+
+            StartingX: ULONG
+            StartingY: ULONG
+            CountX: ULONG
+            CountY: ULONG
+            CountCharsX: ULONG
+            CountCharsY: ULONG
+            FillAttribute: ULONG
+
+            WindowFlags: ULONG
+            ShowWindowFlags: ULONG
+            WindowTitle: UNICODE_STRING.ARCH64
+            DesktopInfo: UNICODE_STRING.ARCH64
+            ShellInfo: UNICODE_STRING.ARCH64
+            RuntimeData: UNICODE_STRING.ARCH64
+            CurrentDirectories: RTL_DRIVE_LETTER_CURDIR.ARCH32*RTL_MAX_DRIVE_LETTERS
+
+            EnvironmentSize: ULONG_PTR_64BIT
+            EnvironmentVersion: ULONG_PTR_64BIT
+
+            PackageDependencyData: PVOID_64BIT
+            ProcessGroupId: ULONG
+            LoaderThreads: ULONG
+            RedirectionDllName: UNICODE_STRING.ARCH64
+            HeapPartitionName: UNICODE_STRING.ARCH64
+            DefaultThreadpoolCpuSetMasks: PULONGLONG_64BIT
+            DefaultThreadpoolCpuSetMaskCount: ULONG
+            DefaultThreadpoolThreadMaximum: ULONG
+            HeapMemoryTypeMask: ULONG
+
 def hexdump(buf: bytes, width: int = 16) -> str:
     lines = []
     for off in range(0, len(buf), width):
@@ -4404,88 +4624,6 @@ class FILETIME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         self.dwLowDateTime = lowEndData
         self.dwHighDateTime = highEndData
 
-# Struct UNICODE_STRING
-# Alias Names: _UNICODE_STRING
-# Alias Pointer Names: PUNICODE_STRING
-
-def get_UNICODE_STRING(uc: Uc, address: int, em: EMU):
-    if em.arch == 32:
-        return UNICODE_STRING.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(UNICODE_STRING.ARCH32)))
-    else:
-        return UNICODE_STRING.ARCH64.from_buffer_copy(uc.mem_read(address, sizeof(UNICODE_STRING.ARCH64)))
-
-# Struct Aliases:
-# get__UNICODE_STRING = get_UNICODE_STRING
-
-# Struct Pointers:
-PUNICODE_STRING_32BIT = POINTER_32BIT
-PUNICODE_STRING_64BIT = POINTER_64BIT
-
-class UNICODE_STRING:
-
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['USHORT', 'USHORT', 'PWSTR']
-        lookUps = {}
-
-        # Struct Members
-        Length: USHORT
-        MaximumLength: USHORT
-        Buffer: PWSTR_32BIT
-
-        def writeToMemory(self, uc: Uc, address: int):
-            uc.mem_write(address, bytes(self))
-
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['USHORT', 'USHORT', 'PWSTR']
-        lookUps = {}
-
-        # Struct Members
-        Length: USHORT
-        MaximumLength: USHORT
-        Buffer: PWSTR_64BIT
-
-        def writeToMemory(self, uc: Uc, address: int):
-            uc.mem_write(address, bytes(self))
-
-# Struct STRING
-# Alias Names: _STRING
-# Alias Pointer Names:
-
-def get_STRING(uc: Uc, address: int, em: EMU):
-    if em.arch == 32:
-        return STRING.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(STRING.ARCH32)))
-    else:
-        return STRING.ARCH64.from_buffer_copy(uc.mem_read(address, sizeof(STRING.ARCH64)))
-
-# Struct Aliases:
-# get__STRING = get_STRING
-
-class STRING:
-
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['USHORT', 'USHORT', 'PCHAR']
-        lookUps = {}
-
-        # Struct Members
-        Length: USHORT
-        MaximumLength: USHORT
-        Buffer: PCHAR_32BIT
-
-        def writeToMemory(self, uc: Uc, address: int):
-            uc.mem_write(address, bytes(self))
-
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['USHORT', 'USHORT', 'PCHAR']
-        lookUps = {}
-
-        # Struct Members
-        Length: USHORT
-        MaximumLength: USHORT
-        Buffer: PCHAR_64BIT
-
-        def writeToMemory(self, uc: Uc, address: int):
-            uc.mem_write(address, bytes(self))
-
 # Struct TIME_ZONE_INFORMATION
 # Alias Names: _TIME_ZONE_INFORMATION
 # Alias Pointer Names: *PTIME_ZONE_INFORMATION, *LPTIME_ZONE_INFORMATION
@@ -5550,7 +5688,7 @@ class EmuEnvManager:
         # print ("ensureEnvBlockW")
         try:
             if self.envBlockBaseW:
-                return self.envBlockBaseW
+                return self.envBlockBaseW, maps
             print (1)
             raw = self._buildEnvBlockW()
             size = ENV_BLOCK_SIZE
@@ -5571,7 +5709,7 @@ class EmuEnvManager:
 
     def ensureEnvBlockA(self, uc, maps):
         if self.envBlockBaseA:
-            return self.envBlockBaseA
+            return self.envBlockBaseA, maps
 
         raw = self._buildEnvBlockA()
         size = ENV_BLOCK_SIZE
