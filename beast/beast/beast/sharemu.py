@@ -2174,6 +2174,7 @@ def getParams(uc, esp, apiDict, dictName):
 # This function will simply find parameters, then log the call in our dictionary
 def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
     # print (mag,"hook_default",blu,funcName,res)
+
     try:
         dictName = apiDict = ""
         # print ("funcName1",funcName)
@@ -2876,7 +2877,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     # print(text)
     # text = disasmToText(mu, 0x401662, end_va=0x4016ca,  em=em)
     # print(text)
-  
+    
+
 
     # testingInfo(mu)
 

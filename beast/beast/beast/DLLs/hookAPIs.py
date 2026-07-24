@@ -3468,6 +3468,147 @@ class CustomWinAPIs():
             print(f"NtQueryObject EXCEPTION: {e}")
             print(traceback.format_exc())
 
+    def GetScrollInfo(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HWND', 'int', 'LPSCROLLINFO']
+            pNames = ['hwnd', 'nBar', 'lpsi']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hwnd, nBar, lpsi = pVals
+            from beast.beast.DLLs.emu_helpers.structures import get_SCROLLINFO, SCROLLINFO
+            si = get_SCROLLINFO(uc, lpsi, em)
+            bar = em.scroll.get(hwnd, nBar)
+            if si.fMask & em.events.SIF_RANGE:
+                si.nMin, si.nMax = bar.nMin, bar.nMax
+            if si.fMask & em.events.SIF_PAGE:
+                si.nPage = bar.nPage
+            if si.fMask & em.events.SIF_POS:
+                si.nPos = bar.nPos
+            if si.fMask & em.events.SIF_TRACKPOS:
+                si.nTrackPos = bar.nTrackPos
+            uc.mem_write(lpsi, bytes(si))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            regWriteEax(uc, em, 1)
+            logged_calls = ("GetScrollInfo", hex(callAddr), 'TRUE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GetScrollInfo EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def SetScrollInfo(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HWND', 'int', 'LPCSCROLLINFO', 'BOOL']
+            pNames = ['hwnd', 'nBar', 'lpsi', 'redraw']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hwnd, nBar, lpsi, redraw = pVals
+            from beast.beast.DLLs.emu_helpers.structures import get_SCROLLINFO, SCROLLINFO
+            si = get_SCROLLINFO(uc, lpsi, em)
+            bar = em.scroll.get(hwnd, nBar)
+            if si.fMask & em.events.SIF_RANGE:
+                bar.nMin, bar.nMax = si.nMin, si.nMax
+            if si.fMask & em.events.SIF_PAGE:
+                bar.nPage = si.nPage
+            if si.fMask & em.events.SIF_POS:
+                bar.nPos = max(bar.nMin, min(si.nPos, bar.nMax))
+            if si.fMask & em.events.SIF_TRACKPOS:
+                bar.nTrackPos = si.nTrackPos
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            regWriteEax(uc, em, bar.nPos)
+            logged_calls = ("SetScrollInfo", hex(callAddr), str(bar.nPos), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SetScrollInfo EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def GetScrollPos(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HWND', 'int']
+            pNames = ['hwnd', 'nBar']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hwnd, nBar = pVals
+
+            bar = em.scroll.get(hwnd, nBar)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, bar.nPos)
+            logged_calls = ("GetScrollPos", hex(callAddr), str(bar.nPos), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GetScrollPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def SetScrollPos(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HWND', 'int', 'int', 'BOOL']
+            pNames = ['hwnd', 'nBar', 'nPos', 'redraw']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hwnd, nBar, nPos, redraw = pVals
+
+            nPos = nPos if nPos < 0x80000000 else nPos - 0x100000000  # sign-correct, same as mouse_event's dwData
+
+            bar = em.scroll.get(hwnd, nBar)
+            prevPos = bar.nPos
+            bar.nPos = max(bar.nMin, min(nPos, bar.nMax))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, prevPos)
+            logged_calls = ("SetScrollPos", hex(callAddr), str(prevPos), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SetScrollPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def SendInput(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['UINT', 'LPINPUT', 'int']
+            pNames = ['cInputs', 'pInputs', 'cbSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            cInputs, pInputs, cbSize = pVals
+        
+            mi_offset = 8 if em.arch == 64 else 4
+
+            injected = 0
+            for i in range(cInputs):
+                base = pInputs + i * cbSize
+                inputType = int.from_bytes(uc.mem_read(base, 4), 'little')
+                if inputType == em.events.INPUT_MOUSE:
+                    mouseData = int.from_bytes(uc.mem_read(base + mi_offset + 8, 4), 'little', signed=True)
+                    dwFlags   = int.from_bytes(uc.mem_read(base + mi_offset + 12, 4), 'little')
+                    if dwFlags & em.events.MOUSEEVENTF_WHEEL:
+                        wparam = (mouseData & 0xFFFF) << 16
+                        em.msgQueue.post(0, em.events.WM_MOUSEWHEEL, wparam, 0, em.timer.currentTimeMs())
+                        injected += 1
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc, em, injected)
+            logged_calls = ("SendInput", hex(callAddr), str(injected), 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SendInput EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def mouse_event(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'ULONG_PTR']
+            pNames = ['dwFlags', 'dx', 'dy', 'dwData', 'dwExtraInfo']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            dwFlags, dx, dy, dwData, dwExtraInfo = pVals
+
+            if dwFlags & em.events.MOUSEEVENTF_WHEEL:
+                signed_data = dwData if dwData < 0x80000000 else dwData - 0x100000000
+                wparam = (signed_data & 0xFFFF) << 16
+                em.msgQueue.post(0, em.events.WM_MOUSEWHEEL, wparam, 0, em.timer.currentTimeMs())
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("mouse_event", hex(callAddr), 'N/A', 'VOID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"mouse_event EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def RtlCreateQueryDebugBuffer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
         """

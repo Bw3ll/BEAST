@@ -1255,7 +1255,21 @@ def readDlgTemplate(uc, address):
     except Exception:
         return None
 
+class SCROLLINFO(C.Structure):
+    types = ['UINT', 'UINT', 'int', 'int', 'UINT', 'int', 'int']
+    lookUps = {}
+    _fields_ = [
+        ("cbSize",    C.c_uint32),
+        ("fMask",     C.c_uint32),
+        ("nMin",      C.c_int32),
+        ("nMax",      C.c_int32),
+        ("nPage",     C.c_uint32),
+        ("nPos",      C.c_int32),
+        ("nTrackPos", C.c_int32),
+    ]
 
+def get_SCROLLINFO(uc, address, em):
+    return SCROLLINFO.from_buffer_copy(uc.mem_read(address, C.sizeof(SCROLLINFO)))
 
 
 
