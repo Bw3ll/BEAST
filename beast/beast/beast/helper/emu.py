@@ -49,6 +49,7 @@ class EMU(metaclass=Singleton):
         self.scroll = ScrollManager()
         self.dialogStack = []
         self.events = sysEvents
+        self.seedScrollActivity()
 
         # Exception Trackers
         self.unhandled_exception_filter = 0
@@ -71,7 +72,8 @@ class EMU(metaclass=Singleton):
         self.conout = bytes()
 
         self.kernelStack = KERNELSTACK(KERNEL_STACK_ADDR)
-        self.seedScrollActivity()
+        self.errorMode = 0
+        self.werFlags  = 0
 
     # timer compatibility shims: em.X still works, em.timer.X is the real storage, can migrate later fully
 

@@ -15712,18 +15712,36 @@ class CustomWinAPIs():
         pTypes = ['UINT']
         pNames = ['uMode']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawMode = pVals[0]   # capture before getLookUpVal overwrites it with a display string
+
+        prevMode = getattr(em, 'errorMode', 0)
+        em.errorMode = rawMode
+
         SetErrorModeFormatReverseLookup = {0: '', 1: 'SEM_FAILCRITICALERRORS', 4: 'SEM_NOALIGNMENTFAULTEXCEPT',
                                            2: 'SEM_NOGPFAULTERRORBOX', 32768: 'SEM_NOOPENFILEERRORBOX'}
         pVals[0] = getLookUpVal(pVals[0], SetErrorModeFormatReverseLookup)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])        
-
-        retVal = 0x0  # returns a the previous state of the error-mode bit flags
-        retValStr = ''
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("SetErrorMode", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+        retVal = prevMode   # real SetErrorMode returns the PREVIOUS mode, not 0
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("SetErrorMode", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetErrorMode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # UINT GetErrorMode(void) - no arguments
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            retVal = getattr(em, 'errorMode', 0)
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetErrorMode", hex(callAddr), retValStr, 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
 
     def SetEndOfFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HANDLE']
@@ -15738,6 +15756,92 @@ class CustomWinAPIs():
 
         logged_calls = ("SetEndOfFile", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def WerSetFlags(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # HRESULT WerSetFlags(DWORD dwFlags)
+        try:
+            pTypes = ['DWORD']
+            pNames = ['dwFlags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            dwFlags = pVals[0]
+
+            em.werFlags = dwFlags
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 0  # S_OK
+            retValStr = "S_OK"
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("WerSetFlags", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def WerGetFlags(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # HRESULT WerGetFlags(HANDLE hProcess, PDWORD pdwFlags)
+        try:
+            pTypes = ['HANDLE', 'PDWORD']
+            pNames = ['hProcess', 'pdwFlags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess, pdwFlags = pVals
+
+            flags = getattr(em, 'werFlags', 0)
+            if pdwFlags != 0:
+                uc.mem_write(pdwFlags, flags.to_bytes(4, 'little'))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 0  # S_OK
+            retValStr = "S_OK"
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("WerGetFlags", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def WerGetFlagsWorker(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            return self.WerGetFlags(uc, eip, esp, export_dict, callAddr, em)
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def WerSetFlagsWorker(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            return self.WerSetFlags(uc, eip, esp, export_dict, callAddr, em)
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def GetProcessAffinityMask(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'PULONG_PTR', 'PULONG_PTR']
+            pNames = ['hProcess', 'lpProcessAffinityMask', 'lpSystemAffinityMask']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess, pProcMask, pSysMask = pVals
+
+            mask = 0xFFFFFFFF
+            ptr_size = 8 if em.arch == 64 else 4
+
+            if pProcMask != 0:
+                uc.mem_write(pProcMask, mask.to_bytes(ptr_size, 'little'))
+            if pSysMask != 0:
+                uc.mem_write(pSysMask, mask.to_bytes(ptr_size, 'little'))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 1
+            retValStr = 'TRUE'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetProcessAffinityMask", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
 
     def ResetEvent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pVals = makeArgVals(uc, em, esp, len(pTypes))
