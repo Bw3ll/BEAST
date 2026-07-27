@@ -722,9 +722,10 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
 
         entry = st.liveExportDict.get(funcAddress)
         # print ("we are trying entry", entry)
-
         if entry is None:
             print(f"unknown export VA 0x{funcAddress:016X}")
+            funcName = None
+            dllName = None
         else:
             funcName = entry["apiName"]
             dllName = entry["dllName"]
@@ -741,6 +742,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         for each in logged_dlls:
             if dll == each or dllL == each.lower():
                 foundAlready=True
+                break
         if not foundAlready:
             logged_dlls.append(dll)
 
@@ -753,7 +755,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         # print ("we are trying addr", hex(addr))
 
         funcInfo, cleanBytes = getattr(WinAPI, funcName)(uc, eip, esp, st.liveExportDict, addr, em)
-        cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
+        if cleanBytes is not None:
+            cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
         if getattr(em, "api_control_transferred", False):
             em.api_control_transferred = False
             return ret
@@ -767,7 +770,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 funcName2="Zw" + funcName[2:]
             elif funcName.startswith("Zw"):
                 funcName2="Nt" + funcName[2:]
-            # print ("we are trying", funcName2)
+            print ("we are trying funcName2", funcName2)
+            
             funcInfo, cleanBytes = getattr(WinAPI, funcName2)(uc, eip, esp, st.liveExportDict, addr, em)
             cleanBytes = adjustStackCleanBytes(funcName2, cleanBytes, dllName)
             logCall(funcName2, funcInfo)
@@ -822,12 +826,26 @@ bWriteListTuple=[]
 
 def check_guard_pages(uc, address, size, user_data) -> bool:
     em = user_data
+    PAGE_SIZE    = 0x1000
+    guard_addr   = getattr(em, 'guard_page_addr', None)
     stack_bottom = getattr(em, 'stack_bottom', None)
-    guard_size = 0x4000
-    if (stack_bottom is not None
-            and stack_bottom <= address < stack_bottom + guard_size and not getattr(em, 'stack_overflow', False)):
-        em.stack_overflow = True
-        raise exp.WindowsException(exp.STATUS_STACK_OVERFLOW)
+
+    if guard_addr is not None and guard_addr <= address < guard_addr + PAGE_SIZE:
+        page_info = maps.perms.getInfo(guard_addr)
+        if page_info:
+            page_info["perm_bits"] = page_info["perm_bits"] & ~PERM_G
+
+        next_guard = guard_addr - PAGE_SIZE
+        if stack_bottom is not None and next_guard < stack_bottom:
+            # no room left below — this is the true stack limit
+            em.guard_page_addr = None
+            em.stack_overflow  = True
+            raise exp.WindowsException(exp.STATUS_STACK_OVERFLOW)
+        next_info = maps.perms.getInfo(next_guard)
+        if next_info:
+            next_info["perm_bits"] |= PERM_G
+        em.guard_page_addr = next_guard
+        return True
 
     page_info = maps.perms.getInfo(address)
     if not page_info:
@@ -911,12 +929,7 @@ def diagSnapshot(uc, trigger_addr, n_prev=32, n_next=32, n_stack=16):
 
 def hook_mem_access(uc, access, address, size, value, user_data):
     # print ("hook mem access!!!!!!!!!!!!!")
-    if access == UC_MEM_WRITE:
-        # print(">>> Memory is being WRITE at 0x%x, data size = %u, data value = 0x%x" \
-        #         %(address, size, value))
-        # if address > 0x12000000 and address <0x12990070:
-        # if address == 0x00000000:
-        #     diagSnapshot(uc, address)            
+    if access == UC_MEM_WRITE:    
 
         if 1==1:
             if 0x1000 <= address < 0x2000:
@@ -1112,59 +1125,52 @@ def single_disasm(code, address) -> (int, int, str, str):
     return (address, *_single_disasm_fast(code))
 
 def checkDivideByZero(uc, em, raw, address, size):
-    """
-    Manually detect DIV/IDIV (opcode group F6/F7, ModRM.reg == 6 or 7) with
-    a zero divisor and synthesize the #DE dispatch ourselves, instead of
-    letting the real idiv execute and fault. This sidesteps a Unicorn/QEMU
-    quirk (unicorn-engine/unicorn#578) where a second CPU-classified fault
-    shortly after a prior one can get misclassified as #DF instead of
-    delivered as the correct #DE.
-
-    Returns True if it handled a divide-by-zero (caller should return
-    immediately without letting the instruction execute), False otherwise.
-    """
-
     idx = 0
     is64 = (em.arch == 64)
     rex = 0
     op_size_override = False
-
+ 
     # skip legacy prefixes (segment overrides, operand/address size, lock/rep)
-    while idx < len(raw) and raw[idx] in (0x66,0x67,0xF0,0xF2,0xF3,
-                                           0x2E,0x36,0x3E,0x26,0x64,0x65):
+    while idx < len(raw) and raw[idx] in (0x66, 0x67, 0xF0, 0xF2, 0xF3,
+                                           0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65):
         if raw[idx] == 0x66:
             op_size_override = True
         idx += 1
-
+ 
     if is64 and idx < len(raw) and 0x40 <= raw[idx] <= 0x4F:
         rex = raw[idx]
         idx += 1
-
+ 
     if idx >= len(raw) or raw[idx] not in (0xF6, 0xF7):
         return False
     opcode = raw[idx]; idx += 1
-
+ 
     if idx >= len(raw):
         return False
     modrm = raw[idx]; idx += 1
     mod = (modrm >> 6) & 3
     reg = (modrm >> 3) & 7
     rm  = modrm & 7
-
+ 
     if reg not in (6, 7):   # not DIV/IDIV
         return False
     mnemonic = "idiv" if reg == 7 else "div"
-
+ 
     rex_w = bool(rex & 0x8); rex_r = bool(rex & 0x4)
     rex_x = bool(rex & 0x2); rex_b = bool(rex & 0x1)
-
+ 
     if opcode == 0xF6:
         op_bytes = 1
     else:
         op_bytes = 8 if rex_w else (2 if op_size_override else 4)
-
+ 
+    # Register-field name table: 8 entries on x86 (no REX to extend past
+    # 0-7), REG64_NAMES on x64 (already handles R8-R15 via the extended
+    # index passed in below).
+    reg_names = REG64_NAMES if is64 else REG32_NAMES
+ 
     divisor = None
-
+ 
     if mod == 3:
         # register operand
         rm_ext = rm | (8 if rex_b else 0)
@@ -1185,7 +1191,7 @@ def checkDivideByZero(uc, em, raw, address, size):
         index_val = 0
         disp = 0
         rip_relative = False
-
+ 
         if rm == 4:  # SIB present
             if idx >= len(raw):
                 return False
@@ -1196,43 +1202,50 @@ def checkDivideByZero(uc, em, raw, address, size):
             if index != 4:  # index=4 (RSP-slot) means "no index"
                 index_val = uc.reg_read(getattr(
                     __import__('unicorn.x86_const', fromlist=['x86_const']),
-                    f"UC_X86_REG_{REG64_NAMES[index]}")) * scale
+                    f"UC_X86_REG_{reg_names[index]}")) * scale
             if mod == 0 and (base & 7) == 5:
                 pass  # no base, disp32 follows
             else:
                 base_val = uc.reg_read(getattr(
                     __import__('unicorn.x86_const', fromlist=['x86_const']),
-                    f"UC_X86_REG_{REG64_NAMES[base]}"))
+                    f"UC_X86_REG_{reg_names[base]}"))
         else:
             rm_ext = rm | (8 if rex_b else 0)
-            if mod == 0 and rm == 5:
+            # mod==0,rm==5 means RIP-relative *only* on x64. On x86 the
+            # identical encoding means "no base register, disp32 follows
+            # as an absolute address" -- there's no instruction pointer
+            # involved at all, so this must be architecture-gated.
+            if is64 and mod == 0 and rm == 5:
                 rip_relative = True
             else:
                 base_val = uc.reg_read(getattr(
                     __import__('unicorn.x86_const', fromlist=['x86_const']),
-                    f"UC_X86_REG_{REG64_NAMES[rm_ext]}"))
-
+                    f"UC_X86_REG_{reg_names[rm_ext]}"))
+ 
         if mod == 1:
             if idx >= len(raw): return False
             disp = C.c_int8(raw[idx]).value; idx += 1
         elif mod == 2 or (mod == 0 and (rm == 5 or (rm == 4 and (raw[idx-1] & 7) == 5))):
             if idx + 4 > len(raw): return False
             disp = struct.unpack_from('<i', raw, idx)[0]; idx += 4
-
+ 
         if rip_relative:
             effective = address + size + disp
         else:
+            # On x86 with mod==0,rm==5, base_val is correctly 0 here
+            # (never assigned in that branch), so this reduces to the
+            # disp32 absolute address, matching real x86 semantics.
             effective = (base_val + index_val + disp) & 0xFFFFFFFFFFFFFFFF
-
+ 
         try:
             mem_val = bytes(uc.mem_read(effective, op_bytes))
             divisor = int.from_bytes(mem_val, 'little')
         except Exception:
             return False
-
+ 
     if divisor is None or divisor != 0:
         return False
-
+ 
     print(f"[DIV0] {mnemonic} at 0x{address:016X} — divisor is zero, "
           f"synthesizing #DE (op_bytes={op_bytes})")
     next_rip = address + size
@@ -1294,42 +1307,68 @@ def hook_code(uc, address, size, user_data):
                 print("[SEH] Failed to read security cookie:", e)
     
 
-    if address == exp.SEH_RETURN_ADDR:
+    if address == em.timer.TIMER_RETURN_ADDR or address == em.timer.TIMER_RETURN_ADDR_64:
         resetStackCleanup()
-        exp.continueSEH(uc, em)
+        em.msgTrace = False
+        em.continueTimerCallback(uc)
         return
-    elif address == exp.SEH_RETURN_ADDR_64:
+    if address == em.events.DIALOG_RETURN_ADDR or address == em.events.DIALOG_RETURN_ADDR_64:
         resetStackCleanup()
-        info = exp.exceptionStack[-1] if exp.exceptionStack else None
-        if info and getattr(info, 'in_unhandled_filter', False):
-            exp.continueUnhandledFilter64(uc, em)
-        else:
-            exp.continueSEH64(uc, em)
+        em.continueDialog(uc)
         return
-    elif address == exp.UNWIND_RETURN_ADDR:
-        resetStackCleanup()
-        exp.continueUnwind(uc, em)
-        return
-    elif address in (exp.VEH_RETURN_ADDR, exp.VEH_RETURN_ADDR_64):
-        resetStackCleanup()
-        exp.continueVEH(uc, em)
-        return
-    elif address in (exp.VCH_RETURN_ADDR,exp.VCH_RETURN_ADDR_64):
-        resetStackCleanup()
-        exp.continueVCH(uc, em)
-        return
-    elif address == exp.SEHOP_SENTINEL_DEFAULT:
-        resetStackCleanup()
-        exp.continueVCH(uc, em)
-        return
-    elif address == exp.UNWIND_RETURN_ADDR_64:
-        resetStackCleanup()
-        exp.continueSEH64(uc, em)
-        return
-    # try:
-    #     opcode_bytes = bytes(mem_read_fast(uc, address, min(size, 3)))
-    # except Exception:
-    #     opcode_bytes = b''
+    if em.arch == 32:
+        if address == exp.SEH_RETURN_ADDR:
+            resetStackCleanup()
+            exp.continueSEH(uc, em)
+            return
+        elif address == exp.UNWIND_RETURN_ADDR:
+            resetStackCleanup()
+            exp.continueUnwind(uc, em)
+            return
+        elif address == exp.VEH_RETURN_ADDR:
+            resetStackCleanup()
+            exp.continueVEH(uc, em)
+            return
+        elif address == exp.VCH_RETURN_ADDR:
+            resetStackCleanup()
+            exp.continueVCH(uc, em)
+            return
+        elif address == exp.SEHOP_SENTINEL_DEFAULT:
+            resetStackCleanup()
+            exp.continueVCH(uc, em)
+            return
+    else:
+        if address == exp.SEH_RETURN_ADDR_64:
+            resetStackCleanup()
+            info = exp.exceptionStack[-1] if exp.exceptionStack else None
+            if info and getattr(info, 'in_unhandled_filter', False):
+                exp.continueUnhandledFilter64(uc, em)
+            else:
+                exp.continueSEH64(uc, em)
+            return
+        elif address == exp.VEH_RETURN_ADDR_64:
+            resetStackCleanup()
+            exp.continueVEH(uc, em)
+            return
+        elif address == exp.VCH_RETURN_ADDR_64:
+            resetStackCleanup()
+            exp.continueVCH(uc, em)
+            return
+        elif address == exp.UNWIND_RETURN_ADDR_64:
+            resetStackCleanup()
+            info = exp.exceptionStack[-1] if exp.exceptionStack else None
+            if info and getattr(info, 'pending_dynamic_lookup', False):
+                exp.continueDynamicLookup(uc, em)
+            else:
+                exp.continueSEH64(uc, em)
+            return
+
+    if getattr(em, "msgTrace", False):
+        try:
+            opcode_bytes = bytes(mem_read_fast(uc, address, min(size, 3)))
+        except Exception:
+            opcode_bytes = b''
+        print(hex(address),": ",opcode_bytes)
     
     lastAddress=address
     showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
@@ -2123,6 +2162,7 @@ def getParams(uc, esp, apiDict, dictName):
 # This function will simply find parameters, then log the call in our dictionary
 def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
     # print (mag,"hook_default",blu,funcName,res)
+
     try:
         dictName = apiDict = ""
         # print ("funcName1",funcName)
@@ -2172,6 +2212,8 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
 
         if em.arch == 32:
             cleanBytes = len(paramVals) * 4
+        else:
+            cleanBytes = 0
 
         try:
             dictR1 = globals()['dictRS_' + dll]
@@ -2697,7 +2739,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     try:
         codeLen = len(code)
         try:
-            mu.mem_map(0x00001000, 0x23050000)
+            mu.mem_map(0x00000000, 0x23050000)
             # if mode == UC_MODE_64:
             #     mu.mem_map(0xFFFF000000000000, 0xFFFF00000000FFFF)
             # else:
@@ -2723,16 +2765,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 0x600)
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
         em.stack_bottom   = STACK_ADDR - 0x10000 
-        PAGE_SIZE = 0x1000
-        guard_size = 0x4000
-        num_pages = guard_size // PAGE_SIZE
-        for i in range(num_pages):
-            page_addr = em.stack_bottom + i * PAGE_SIZE
-            page_info = maps.perms.getInfo(page_addr)
-            if page_info:
-                page_info["perm_bits"] |= PERM_G
-            else:
-                print(f"[STACK] WARNING: no page_info at 0x{page_addr:x} — guard page not armed")
+        
         em.sehop_enforce  = True                  
         addImgsToEmulation(peDict, mu)
 
@@ -2751,7 +2784,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
 
         # initialize stack
         stackTop = STACK_ADDR - 0x600
-        em.stack_top      = stackTop
+        em.stack_top = stackTop
         # stackTopEBP = STACK_ADDR
 
         if mode == UC_MODE_32:
@@ -2777,8 +2810,15 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             mu.reg_write(UC_X86_REG_RSP, rsp)
             mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
         
-
-        exp.installSEHTerminator(mu, em, em.stack_top)
+        PAGE_SIZE = 0x1000
+        initial_guard = (stackTop - PAGE_SIZE) & ~(PAGE_SIZE - 1)
+        page_info = maps.perms.getInfo(initial_guard)
+        if page_info:
+            page_info["perm_bits"] |= PERM_G
+        else:
+            print(f"[STACK] WARNING: no page_info at 0x{initial_guard:x} — guard page not armed")
+        em.guard_page_addr = initial_guard
+        exp.installSEHTerminator(mu, em, STACK_ADDR)
         exp.log(f"[DEBUG] right after installSEHTerminator: em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)}")
         term_addr = (em.stack_top - 8) & 0xFFFFFFFF
         raw = bytes(mu.mem_read(term_addr, 8))
@@ -2825,7 +2865,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     # print(text)
     # text = disasmToText(mu, 0x401662, end_va=0x4016ca,  em=em)
     # print(text)
-  
+    
+
 
     # testingInfo(mu)
 
@@ -3028,10 +3069,10 @@ def restartEmu(mu, mode, code):
                 elif startLoc in traversedAdds:
                     why = "traversed"
                 print(cya + "\t[*] RestartEmu: Pruning stale coverage object " + hex(startLoc) + " reason: " + why + " queue: " + str(len(coverage_objects)) + res)
-                print(cya + "\t[*] Restarting from coverage object " + str(curCoverageObject.coverage_num) + " addr " + hex(startLoc) +
-                  " from " + hex(getattr(curCoverageObject, "createdFrom", 0)) +
-                  " why " + str(getattr(curCoverageObject, "createdWhy", "")) +
-                  " mnemonic " + str(getattr(curCoverageObject, "createdMnemonic", "")) + res)
+                print(cya + "\t[*] Pruned coverage object " + str(coverage_objects[0].coverage_num) + " addr " + hex(startLoc) +
+                  " from " + hex(getattr(coverage_objects[0], "createdFrom", 0)) +
+                  " why " + str(getattr(coverage_objects[0], "createdWhy", "")) +
+                  " mnemonic " + str(getattr(coverage_objects[0], "createdMnemonic", "")) + res)
             coverage_objects[0].delete(0)
             # print ("done pruned")
             pruned += 1
@@ -4255,7 +4296,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         # printBytesWithOffsets(data, imageBase+VirtualAdd)
         # disasmInteractive(mu, imageBase, False,30,100)
 
-    # exit()
+    #exit()
+
 def startEmu(data, vb):
     global verbose
     global programCounter

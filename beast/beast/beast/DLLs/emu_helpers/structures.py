@@ -4,7 +4,7 @@ from struct import pack, unpack
 from datetime import datetime, timedelta, timezone
 from random import randint
 from time import gmtime, localtime, time_ns
-from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
+from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps, ReverseLookUpEnum
 from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from unicorn.x86_const import *
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
@@ -48,6 +48,89 @@ from unicorn.x86_const import (
     UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15,
     UC_X86_REG_MXCSR,
 )
+
+# Struct UNICODE_STRING
+# Alias Names: _UNICODE_STRING
+# Alias Pointer Names: PUNICODE_STRING
+
+def get_UNICODE_STRING(uc: Uc, address: int, em: EMU):
+    if em.arch == 32:
+        return UNICODE_STRING.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(UNICODE_STRING.ARCH32)))
+    else:
+        return UNICODE_STRING.ARCH64.from_buffer_copy(uc.mem_read(address, sizeof(UNICODE_STRING.ARCH64)))
+
+# Struct Aliases:
+# get__UNICODE_STRING = get_UNICODE_STRING
+
+# Struct Pointers:
+PUNICODE_STRING_32BIT = POINTER_32BIT
+PUNICODE_STRING_64BIT = POINTER_64BIT
+
+class UNICODE_STRING:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'PWSTR']
+        lookUps = {}
+
+        # Struct Members
+        Length: USHORT
+        MaximumLength: USHORT
+        Buffer: PWSTR_32BIT
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'PWSTR']
+        lookUps = {}
+
+        # Struct Members
+        Length: USHORT
+        MaximumLength: USHORT
+        Buffer: PWSTR_64BIT
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+# Struct STRING
+# Alias Names: _STRING
+# Alias Pointer Names:
+
+def get_STRING(uc: Uc, address: int, em: EMU):
+    if em.arch == 32:
+        return STRING.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(STRING.ARCH32)))
+    else:
+        return STRING.ARCH64.from_buffer_copy(uc.mem_read(address, sizeof(STRING.ARCH64)))
+
+# Struct Aliases:
+# get__STRING = get_STRING
+
+class STRING:
+
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'PCHAR']
+        lookUps = {}
+
+        # Struct Members
+        Length: USHORT
+        MaximumLength: USHORT
+        Buffer: PCHAR_32BIT
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'PCHAR']
+        lookUps = {}
+
+        # Struct Members
+        Length: USHORT
+        MaximumLength: USHORT
+        Buffer: PCHAR_64BIT
+
+        def writeToMemory(self, uc: Uc, address: int):
+            uc.mem_write(address, bytes(self))
+
 
 
 # ============================================================
@@ -1089,7 +1172,17 @@ class RUNTIME_FUNCTION(C.Structure):
 
 SIZEOF_RUNTIME_FUNCTION = C.sizeof(RUNTIME_FUNCTION)
 
+# ============================================================
+# RUNTIME_FUNCTION helpers
+# ============================================================
 
+def writeRuntimeFunction(uc, address: int, rf: RUNTIME_FUNCTION) -> int:
+    uc.mem_write(address, bytes(rf))
+    return address
+
+def readRuntimeFunction(uc, address: int) -> RUNTIME_FUNCTION:
+    buf = bytes(uc.mem_read(address, SIZEOF_RUNTIME_FUNCTION))
+    return RUNTIME_FUNCTION.from_buffer_copy(buf)
 # ============================================================
 # DISPATCHER_CONTEXT (x64 only)
 # ============================================================
@@ -1150,17 +1243,7 @@ class UNWIND_HISTORY_TABLE(C.Structure):
     ]                                                                   # 0xF8 total
 
 SIZEOF_UNWIND_HISTORY_TABLE = C.sizeof(UNWIND_HISTORY_TABLE)
-# ============================================================
-# RUNTIME_FUNCTION helpers
-# ============================================================
 
-def writeRuntimeFunction(uc, address: int, rf: RUNTIME_FUNCTION) -> int:
-    uc.mem_write(address, bytes(rf))
-    return address
-
-def readRuntimeFunction(uc, address: int) -> RUNTIME_FUNCTION:
-    buf = bytes(uc.mem_read(address, SIZEOF_RUNTIME_FUNCTION))
-    return RUNTIME_FUNCTION.from_buffer_copy(buf)
 
 
 
@@ -1200,10 +1283,91 @@ SIZEOF_SCOPETABLE_ENTRY        = C.sizeof(SCOPETABLE_ENTRY)
 
 ###########################################################################################
 
+class DLGTEMPLATE(C.Structure):
+    types = ['DWORD', 'DWORD', 'WORD', 'short', 'short', 'short', 'short']
+    lookUps = {}
+    _fields_ = [
+        ("style",           C.c_uint32),
+        ("dwExtendedStyle", C.c_uint32),
+        ("cdit",            C.c_uint16),
+        ("x",               C.c_int16),
+        ("y",               C.c_int16),
+        ("cx",              C.c_int16),
+        ("cy",              C.c_int16),
+    ] 
 
 
+def readDlgTemplate(uc, address):
+    """
+    Reads a classic DLGTEMPLATE at `address`, including its variable-length
+    menu/class/title tail. Returns None if this is actually a DLGTEMPLATEEX
+    (detected via the signature WORD at offset 2 == 0xFFFF — the standard
+    documented way to distinguish the two, since they're incompatible
+    layouts) or if the read/parse fails outright.
+    """
+    try:
+        sig = int.from_bytes(uc.mem_read(address + 2, 2), 'little')
+        if sig == 0xFFFF:
+            return None  # DLGTEMPLATEEX — different layout, not handled here
+
+        buf = bytes(uc.mem_read(address, C.sizeof(DLGTEMPLATE)))
+        tmpl = DLGTEMPLATE.from_buffer_copy(buf)
+        offset = address + C.sizeof(DLGTEMPLATE)
+
+        def read_sz_or_ord(off):
+            first = int.from_bytes(uc.mem_read(off, 2), 'little')
+            if first == 0x0000:
+                return None, off + 2
+            if first == 0xFFFF:
+                ordinal = int.from_bytes(uc.mem_read(off + 2, 2), 'little')
+                return f"#{ordinal}", off + 4
+            chars, p = [], off
+            while True:
+                ch = int.from_bytes(uc.mem_read(p, 2), 'little')
+                p += 2
+                if ch == 0:
+                    break
+                chars.append(chr(ch))
+            return ''.join(chars), p
+
+        tmpl.menu,  offset = read_sz_or_ord(offset)
+        tmpl.cls,   offset = read_sz_or_ord(offset)
+        tmpl.title, offset = read_sz_or_ord(offset)
+        return tmpl
+    except Exception:
+        return None
+
+class SCROLLINFO(C.Structure):
+    types = ['UINT', 'UINT', 'int', 'int', 'UINT', 'int', 'int']
+    lookUps = {}
+    _fields_ = [
+        ("cbSize",    C.c_uint32),
+        ("fMask",     C.c_uint32),
+        ("nMin",      C.c_int32),
+        ("nMax",      C.c_int32),
+        ("nPage",     C.c_uint32),
+        ("nPos",      C.c_int32),
+        ("nTrackPos", C.c_int32),
+    ]
+
+def get_SCROLLINFO(uc, address, em):
+    return SCROLLINFO.from_buffer_copy(uc.mem_read(address, C.sizeof(SCROLLINFO)))
 
 
+class OBJECT_ATTRIBUTES(C.Structure):
+    types = ['ULONG', 'HANDLE', 'PUNICODE_STRING', 'ULONG', 'PVOID', 'PVOID']
+    lookUps = {}
+    _fields_ = [
+        ("Length",                   C.c_uint32),
+        ("RootDirectory",            POINTER_64BIT),
+        ("ObjectName",               POINTER_64BIT),
+        ("Attributes",               C.c_uint32),
+        ("SecurityDescriptor",       POINTER_64BIT),
+        ("SecurityQualityOfService", POINTER_64BIT),
+    ]
+
+def get_OBJECT_ATTRIBUTES(uc, address, em):
+    return OBJECT_ATTRIBUTES.from_buffer_copy(uc.mem_read(address, C.sizeof(OBJECT_ATTRIBUTES)))
 
 
 
@@ -1512,6 +1676,99 @@ class RTLP_HEAP_COMMIT_LIMIT_DATA64(C.Structure):
         ("CommitLimitBytes",       SIZE_T_64BIT),
         ("CommitLimitFailureCode", SIZE_T_64BIT),
     ]
+
+
+# ============================================================
+# DYNAMIC_FUNCTION_TABLE
+# ============================================================
+class LARGE_INTEGER(C.Union):
+    class _S(C.Structure):
+        _fields_ = [("LowPart", C.c_uint32), ("HighPart", C.c_int32)]
+    _fields_ = [("u", _S), ("QuadPart", C.c_int64)]
+
+class DYNAMIC_FUNCTION_TABLE(C.Structure):
+    types = ['LIST_ENTRY', 'PRUNTIME_FUNCTION', 'LARGE_INTEGER', 'ULONG64', 'ULONG64', 'ULONG64', 'PGET_RUNTIME_FUNCTION_CALLBACK',
+    'PVOID', 'PWCHAR', 'FUNCTION_TABLE_TYPE', 'ULONG']
+    class FUNCTION_TABLE_TYPE(ReverseLookUpEnum):
+        RF_SORTED = 0
+        RF_UNSORTED = 1
+        RF_CALLBACK = 2
+        RF_KERNEL_DYNAMIC = 3
+    lookUps = {9: FUNCTION_TABLE_TYPE} 
+    _fields_ = [
+        ("ListEntry", LIST_ENTRY64),
+        ("FunctionTable", POINTER_64BIT),
+        ("TimeStamp", LARGE_INTEGER),
+        ("MinimumAddress", ULONG64),
+        ("MaximumAddress", ULONG64),
+        ("BaseAddress", ULONG64),
+        ("Callback", POINTER_64BIT),
+        ("Context", POINTER_64BIT),
+        ("OutOfProcessCallbackDll", POINTER_64BIT),
+        ("Type", DWORD),
+        ("EntryCount", ULONG)
+        #TreeNode, TreeNodeMin, and TreeNodeMax might need to be included for Windows 10 
+    ]
+
+def writeDynamicTable(uc, em, address, function_table_field, entry_count,
+                       base_addr, min_addr, max_addr, callback, context,
+                       oopc_dll, table_type):
+    try:
+        table = DYNAMIC_FUNCTION_TABLE()
+        listentry = LIST_ENTRY64()
+        table.ListEntry = insertDynamicTable(uc, em, table, address)
+        table.FunctionTable = function_table_field
+        table.EntryCount    = entry_count
+        table.BaseAddress   = base_addr
+        table.Callback      = callback
+        table.Context       = context
+        table.Type          = table_type
+        table.MinimumAddress = min_addr
+        table.MaximumAddress = max_addr
+        table.OutOfProcessCallbackDll = oopc_dll
+        uc.mem_write(address, bytes(table))
+        return True
+    except Exception as e:
+        print(e, traceback.format_exc())
+        return False
+    
+def insertDynamicTable(uc, em, table, address):
+    listentry = LIST_ENTRY64()
+    if len(em.dynamicTableAddresses) != 0:
+        prev_addr = em.dynamicTableAddresses[-1]
+        previousTable = readDynamicTable(uc, prev_addr)
+        listentry.Blink = prev_addr
+        listentry.Flink = 0   
+
+        previousTable.ListEntry.Flink = address
+        uc.mem_write(prev_addr, bytes(previousTable))   
+    else:
+        listentry.Blink = em.functionTableListTail
+        listentry.Flink = 0
+    return listentry
+
+
+def readDynamicTable(uc, address):
+    try:
+        buf = bytes(uc.mem_read(address, C.sizeof(DYNAMIC_FUNCTION_TABLE)))
+        return DYNAMIC_FUNCTION_TABLE.from_buffer_copy(buf)
+    except Exception as e:
+        print(e, traceback.format_exc()) 
+
+# class MEMORYSTATUSEX(C.Structure):
+#     types = ['DWORD', 'DWORD', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG', 'DWORDLONG']
+#     lookUps = {}
+#     _fields_ = [
+#         ("dwLength",                C.c_int32), # DWORD
+#         ("dwMemoryLoad",            C.c_int32), # DWORD
+#         ("ullTotalPhys",            C.c_int64), # DWORDLONG
+#         ("ullAvailPhys",            C.c_int64), # DWORDLONG
+#         ("ullTotalPageFile",        C.c_int64), # DWORDLONG
+#         ("ullAvailPageFile",        C.c_int64), # DWORDLONG
+#         ("ullTotalVirtual",         C.c_int64), # DWORDLONG
+#         ("ullAvailVirtual",         C.c_int64), # DWORDLONG
+#         ("ullAvailExtendedVirtual", C.c_int64)  # DWORDLONG
+#     ]
 
 class HEAP32(C.Structure):
     _fields_ = [
@@ -3108,6 +3365,144 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
     TimeZoneBiasEffectiveEnd : LARGE_INTEGER
 
 
+# ============================================================
+# RTL_USER_PROCESS_PARAMETERS Structure
+# ============================================================
+
+class CURDIR:
+    class ARCH32(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['UNICODE_STRING', 'HANDLE']
+        lookUps = {}
+
+        DosPath: UNICODE_STRING.ARCH32
+        Handle: HANDLE_32BIT
+
+    class ARCH64(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['UNICODE_STRING', 'HANDLE']
+        lookUps = {}
+
+        DosPath: UNICODE_STRING.ARCH64
+        Handle: HANDLE_64BIT
+
+RTL_MAX_DRIVE_LETTERS = 32
+
+class RTL_DRIVE_LETTER_CURDIR:
+    class ARCH32(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'ULONG', 'STRING']
+        lookUps = {}
+
+        Flags:     USHORT
+        Length:    USHORT
+        TimeStamp: ULONG
+        DosPath:   STRING.ARCH32
+
+    class ARCH64(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['USHORT', 'USHORT', 'ULONG', 'STRING']
+        lookUps = {}
+
+        Flags:     USHORT
+        Length:    USHORT
+        TimeStamp: ULONG
+        DosPath:   STRING.ARCH64
+
+class RTL_USER_PROCESS_PARAMETERS:
+
+    class ARCH32(UcStructure, metaclass=StructFieldsFromTypeHints):
+            MaximumLength: ULONG
+            Length: ULONG
+
+            Flags: ULONG
+            DebugFlags: ULONG
+
+            ConsoleHandle: HANDLE_32BIT
+            ConsoleFlags: ULONG
+            StandardInput: HANDLE_32BIT
+            StandardOutput: HANDLE_32BIT
+            StandardError: HANDLE_32BIT
+
+            CurrentDirectory: CURDIR.ARCH32
+            DllPath: UNICODE_STRING.ARCH32
+            ImagePathName: UNICODE_STRING.ARCH32
+            CommandLine: UNICODE_STRING.ARCH32
+            Environment: PVOID_32BIT
+
+            StartingX: ULONG
+            StartingY: ULONG
+            CountX: ULONG
+            CountY: ULONG
+            CountCharsX: ULONG
+            CountCharsY: ULONG
+            FillAttribute: ULONG
+
+            WindowFlags: ULONG
+            ShowWindowFlags: ULONG
+            WindowTitle: UNICODE_STRING.ARCH32
+            DesktopInfo: UNICODE_STRING.ARCH32
+            ShellInfo: UNICODE_STRING.ARCH32
+            RuntimeData: UNICODE_STRING.ARCH32
+            CurrentDirectories: RTL_DRIVE_LETTER_CURDIR.ARCH32*RTL_MAX_DRIVE_LETTERS
+
+            EnvironmentSize: ULONG_PTR_32BIT
+            EnvironmentVersion: ULONG_PTR_32BIT
+
+            PackageDependencyData: PVOID_32BIT
+            ProcessGroupId: ULONG
+            LoaderThreads: ULONG
+            RedirectionDllName: UNICODE_STRING.ARCH32
+            HeapPartitionName: UNICODE_STRING.ARCH32
+            DefaultThreadpoolCpuSetMasks: PULONGLONG_32BIT
+            DefaultThreadpoolCpuSetMaskCount: ULONG
+            DefaultThreadpoolThreadMaximum: ULONG
+            HeapMemoryTypeMask: ULONG
+
+    class ARCH64(UcStructure, metaclass=StructFieldsFromTypeHints):
+            MaximumLength: ULONG
+            Length: ULONG
+
+            Flags: ULONG
+            DebugFlags: ULONG
+
+            ConsoleHandle: HANDLE_64BIT
+            ConsoleFlags: ULONG
+            StandardInput: HANDLE_64BIT
+            StandardOutput: HANDLE_64BIT
+            StandardError: HANDLE_64BIT
+
+            CurrentDirectory: CURDIR.ARCH64
+            DllPath: UNICODE_STRING.ARCH64
+            ImagePathName: UNICODE_STRING.ARCH64
+            CommandLine: UNICODE_STRING.ARCH64
+            Environment: PVOID_64BIT
+
+            StartingX: ULONG
+            StartingY: ULONG
+            CountX: ULONG
+            CountY: ULONG
+            CountCharsX: ULONG
+            CountCharsY: ULONG
+            FillAttribute: ULONG
+
+            WindowFlags: ULONG
+            ShowWindowFlags: ULONG
+            WindowTitle: UNICODE_STRING.ARCH64
+            DesktopInfo: UNICODE_STRING.ARCH64
+            ShellInfo: UNICODE_STRING.ARCH64
+            RuntimeData: UNICODE_STRING.ARCH64
+            CurrentDirectories: RTL_DRIVE_LETTER_CURDIR.ARCH32*RTL_MAX_DRIVE_LETTERS
+
+            EnvironmentSize: ULONG_PTR_64BIT
+            EnvironmentVersion: ULONG_PTR_64BIT
+
+            PackageDependencyData: PVOID_64BIT
+            ProcessGroupId: ULONG
+            LoaderThreads: ULONG
+            RedirectionDllName: UNICODE_STRING.ARCH64
+            HeapPartitionName: UNICODE_STRING.ARCH64
+            DefaultThreadpoolCpuSetMasks: PULONGLONG_64BIT
+            DefaultThreadpoolCpuSetMaskCount: ULONG
+            DefaultThreadpoolThreadMaximum: ULONG
+            HeapMemoryTypeMask: ULONG
+
 def hexdump(buf: bytes, width: int = 16) -> str:
     lines = []
     for off in range(0, len(buf), width):
@@ -4404,88 +4799,6 @@ class FILETIME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         self.dwLowDateTime = lowEndData
         self.dwHighDateTime = highEndData
 
-# Struct UNICODE_STRING
-# Alias Names: _UNICODE_STRING
-# Alias Pointer Names: PUNICODE_STRING
-
-def get_UNICODE_STRING(uc: Uc, address: int, em: EMU):
-    if em.arch == 32:
-        return UNICODE_STRING.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(UNICODE_STRING.ARCH32)))
-    else:
-        return UNICODE_STRING.ARCH64.from_buffer_copy(uc.mem_read(address, sizeof(UNICODE_STRING.ARCH64)))
-
-# Struct Aliases:
-# get__UNICODE_STRING = get_UNICODE_STRING
-
-# Struct Pointers:
-PUNICODE_STRING_32BIT = POINTER_32BIT
-PUNICODE_STRING_64BIT = POINTER_64BIT
-
-class UNICODE_STRING:
-
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['USHORT', 'USHORT', 'PWSTR']
-        lookUps = {}
-
-        # Struct Members
-        Length: USHORT
-        MaximumLength: USHORT
-        Buffer: PWSTR_32BIT
-
-        def writeToMemory(self, uc: Uc, address: int):
-            uc.mem_write(address, bytes(self))
-
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['USHORT', 'USHORT', 'PWSTR']
-        lookUps = {}
-
-        # Struct Members
-        Length: USHORT
-        MaximumLength: USHORT
-        Buffer: PWSTR_64BIT
-
-        def writeToMemory(self, uc: Uc, address: int):
-            uc.mem_write(address, bytes(self))
-
-# Struct STRING
-# Alias Names: _STRING
-# Alias Pointer Names:
-
-def get_STRING(uc: Uc, address: int, em: EMU):
-    if em.arch == 32:
-        return STRING.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(STRING.ARCH32)))
-    else:
-        return STRING.ARCH64.from_buffer_copy(uc.mem_read(address, sizeof(STRING.ARCH64)))
-
-# Struct Aliases:
-# get__STRING = get_STRING
-
-class STRING:
-
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['USHORT', 'USHORT', 'PCHAR']
-        lookUps = {}
-
-        # Struct Members
-        Length: USHORT
-        MaximumLength: USHORT
-        Buffer: PCHAR_32BIT
-
-        def writeToMemory(self, uc: Uc, address: int):
-            uc.mem_write(address, bytes(self))
-
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['USHORT', 'USHORT', 'PCHAR']
-        lookUps = {}
-
-        # Struct Members
-        Length: USHORT
-        MaximumLength: USHORT
-        Buffer: PCHAR_64BIT
-
-        def writeToMemory(self, uc: Uc, address: int):
-            uc.mem_write(address, bytes(self))
-
 # Struct TIME_ZONE_INFORMATION
 # Alias Names: _TIME_ZONE_INFORMATION
 # Alias Pointer Names: *PTIME_ZONE_INFORMATION, *LPTIME_ZONE_INFORMATION
@@ -5550,7 +5863,7 @@ class EmuEnvManager:
         # print ("ensureEnvBlockW")
         try:
             if self.envBlockBaseW:
-                return self.envBlockBaseW
+                return self.envBlockBaseW, maps
             print (1)
             raw = self._buildEnvBlockW()
             size = ENV_BLOCK_SIZE
@@ -5571,7 +5884,7 @@ class EmuEnvManager:
 
     def ensureEnvBlockA(self, uc, maps):
         if self.envBlockBaseA:
-            return self.envBlockBaseA
+            return self.envBlockBaseA, maps
 
         raw = self._buildEnvBlockA()
         size = ENV_BLOCK_SIZE
