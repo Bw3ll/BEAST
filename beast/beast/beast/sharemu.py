@@ -32,7 +32,6 @@ from typing import Iterable, Iterator, Sequence
 from . import exceptions as exp
 
 from . import beastSigPats4 as bsp
-
 import json
 import re
 import os
@@ -2809,6 +2808,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             mu.mem_write(rsp, ENTRY_ADDR.to_bytes(8, "little"))
             mu.reg_write(UC_X86_REG_RSP, rsp)
             mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
+            emuSimVals.availMem = 0x444444444000
+
         
         PAGE_SIZE = 0x1000
         initial_guard = (stackTop - PAGE_SIZE) & ~(PAGE_SIZE - 1)

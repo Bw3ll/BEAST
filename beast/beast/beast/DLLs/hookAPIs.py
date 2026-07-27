@@ -4435,25 +4435,57 @@ class CustomWinAPIs():
             allocSizeInt=pVals[1]
             protectInt=pVals[3]
 
-            # Round up to next page (4096)
-            pVals[1] = ((pVals[1] // 4096) + 1) * 4096
+            # Round up to next page (4096) 
+            pVals[1] = (-(pVals[1] // -4096)) * 4096
+            #Get Allocation Type
+            allocType = pVals[2]
+            
+            if allocBaseInt == 0:
+                allocLoc = emuSimVals.availMem
+                emuSimVals.availMem += pVals[1]
+            else:
+                allocLoc = pVals[0]
 
-            try:
-                uc.mem_map(pVals[0], pVals[1])
-                retVal = pVals[0]
-            except:
-                try:
-                    allocLoc = emuSimVals.availMem
-                    uc.mem_map(allocLoc, pVals[1])
-                    emuSimVals.availMem += pVals[1]
+            retVal = 0 # Default to erroring
+
+            reserved = maps.perms.getInfo(allocLoc) is not None
+
+            failed = False 
+            if allocType & 8192 or allocBaseInt == 0:
+                if not reserved:
+                    maps.perms.addRegion("kernel32", allocLoc, pVals[1], protectInt, label="VirtualAlloc", kind="alloc", source="VirtualAlloc")
+                    reserved = True
                     retVal = allocLoc
-                except:
-                    retVal = 0xbadd0000
-                    pass
+                else:
+                    retVal = 0
+                    print("VirtualAlloc: Already reserved")
+                    breakpoint()
+                    failed = True
+
+
+            if (allocType & 4096) and not failed:
+                if reserved:
+                    try: 
+                        uc.mem_map(allocLoc, pVals[1])
+                        retVal = allocLoc
+                    except UcError as e:
+                        if e.errno == UC_ERR_MAP:
+                            retVal = allocLoc
+                        else:
+                            retVal = 0x0
+                            print("VirtualAlloc: commit failure")
+                            breakpoint()
+                            failed = True 
+                else:
+                    retVal = 0x0 
+                    print("VirtualAlloc: Committing without reserve")
+                    breakpoint()
+                    failed = True  
+
+            
 
             pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Memmory)
             pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.flProtect)
-
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
             regWriteEax(uc,em,retVal)
 
@@ -15673,6 +15705,7 @@ class CustomWinAPIs():
         except Exception as e:
             print(f"EXCEPTION: {e}")
             print(traceback.format_exc())
+            breakpoint()
 
     ### Has a structure of OSVERSIONINFOA, need help with.
     def GetVersionExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
