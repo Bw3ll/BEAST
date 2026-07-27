@@ -1101,7 +1101,17 @@ def _ucReg(uc_arch_prefix, name):
     return globals().get(f"UC_X86_REG_{name}") or getattr(
         __import__('unicorn.x86_const', fromlist=['x86_const']), f"UC_X86_REG_{name}")
 
-def checkDivideByZero(uc, em, address, size):
+@functools.lru_cache(maxsize=512)
+def _single_disasm_fast(code) -> (int, str, str):
+    _, size, mnemonic, op_str = next(cs.disasm_lite(code, 0, count=1), (None, 0, "", ""))
+    return (size, mnemonic, op_str)
+
+def single_disasm(code, address) -> (int, int, str, str):
+    # cached call returning (address, size, mnemonic, op_str)
+
+    return (address, *_single_disasm_fast(code))
+
+def checkDivideByZero(uc, em, raw, address, size):
     """
     Manually detect DIV/IDIV (opcode group F6/F7, ModRM.reg == 6 or 7) with
     a zero divisor and synthesize the #DE dispatch ourselves, instead of
@@ -1113,10 +1123,6 @@ def checkDivideByZero(uc, em, address, size):
     Returns True if it handled a divide-by-zero (caller should return
     immediately without letting the instruction execute), False otherwise.
     """
-    try:
-        raw = bytes(mem_read_fast(uc, address, size))
-    except Exception:
-        return False
 
     idx = 0
     is64 = (em.arch == 64)
@@ -1320,13 +1326,10 @@ def hook_code(uc, address, size, user_data):
         resetStackCleanup()
         exp.continueSEH64(uc, em)
         return
-    try:
-        opcode_bytes = bytes(mem_read_fast(uc, address, min(size, 3)))
-    except Exception:
-        opcode_bytes = b''
-
-    if checkDivideByZero(uc, em, address, size):
-        return
+    # try:
+    #     opcode_bytes = bytes(mem_read_fast(uc, address, min(size, 3)))
+    # except Exception:
+    #     opcode_bytes = b''
     
     lastAddress=address
     showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
@@ -1401,6 +1404,9 @@ def hook_code(uc, address, size, user_data):
         stopProcess = True
         # return # terminate func early   --don't comment - we want to see the earlyrror
         
+    if checkDivideByZero(uc, em, shells, address, size):
+        return
+
     ret = address
     base = 0
     # Print out the instruction
@@ -1431,7 +1437,8 @@ def hook_code(uc, address, size, user_data):
         uc.reg_write(UC_X86_REG_EIP, address + 2)
         print(f"\t[RDPMC] TSC={tsc}")
 
-    if 1==1: # temp comment out:
+    # disabled for performance
+    if 1==2: # temp comment out:
         mainStart = int(peDict[n2].emBase) + int(peDict[n2].VirtualAdd)
         mainEnd = mainStart + int(codeLen)
 
@@ -1452,12 +1459,11 @@ def hook_code(uc, address, size, user_data):
             bad_instruct = True
 
     valInstruction=""
-    insn=None
-    for i in cs.disasm(shells, address):
-        valInstruction = i.mnemonic + " " + i.op_str  # + " " + shells.hex()
-        instructLine += valInstruction + '\n'
-        # shells = uc.mem_read(base, size)
-        # Debugger Test
+
+    i_addr, i_size, mnemonic, op_str = single_disasm(shells, address)
+    if i_size > 0:
+        valInstruction = mnemonic + " " + op_str
+        instructLine += valInstruction + "\n"
         if em.debug:
             em = debugger(uc, em)
         if verbose:
@@ -1465,20 +1471,12 @@ def hook_code(uc, address, size, user_data):
         if em.timeless_debugging_stack:
             stackFile.write("  "+valInstruction)
             # giveStackClass(uc, em.arch,programCounter,val)
-        if t == 0:
-            mnemonic = i.mnemonic
-            op_str = i.op_str
-            insn=i
-            # print ("mnemonic op_str", mnemonic, op_str)
-            break
-        t += 1
-
-    # Jump to code coverage branch if shellcode is already done
-    # if em.beginCoverage == True and em.codeCoverage == True:
-    #     coverage_branch(uc, address, mnemonic, bad_instruct)
-    if insn is None:
+    else:
+        # Jump to code coverage branch if shellcode is already done
+        # if em.beginCoverage == True and em.codeCoverage == True:
+        #     coverage_branch(uc, address, mnemonic, bad_instruct)
         print(f"[hook_code] WARNING: failed to disassemble at 0x{address:x} "
-              f"size={size} shells={shells.hex()}")
+                f"size={size} shells={shells.hex()}")
         try:
             surrounding = bytes(mem_read_fast(uc, address - 8, 24))
             print(f"  bytes around 0x{address:x}: {surrounding.hex()}")
@@ -1486,7 +1484,7 @@ def hook_code(uc, address, size, user_data):
             pass
         raise exp.WindowsException(exp.STATUS_ILLEGAL_INSTRUCTION)
 
-    jumpAddr = controlFlow(uc, em,mnemonic, op_str, insn.address, insn.size)
+    jumpAddr = controlFlow(uc, em,mnemonic, op_str, i_addr, i_size)
 
     #THIS WILL NEED TO BE CHANGED LATER FOR PE FILES
     if (jumpAddr < CODE_ADDR or jumpAddr > MOD_HIGH) and jumpAddr != -1:

@@ -4,7 +4,6 @@ import json
 import functools
 
 from unicorn.x86_const import *
-from unicorn.x86_const import *
 from struct import pack, unpack
 from unicorn import *
 from unicorn.unicorn_py3.unicorn import uclib as _uclib
@@ -330,14 +329,14 @@ _mem_read_buffers: dict[int, C.Array[C.c_char]] = {}
 # The number of times that a specific size needs to be seen before the buffer is cached
 MEM_READ_FAST_WARMUP = 15
 
-def mem_read_fast(uc: Uc, address: int, size: int) -> bytes | bytearray:
+def mem_read_fast(uc: Uc, address: int, size: int) -> bytes:
     """Fast memory read with size-based buffer reuse."""
 
     count = _mem_access_size_counts.get(size, 0) + 1
     _mem_access_size_counts[size] = count
 
     if count <= MEM_READ_FAST_WARMUP:
-        return uc.mem_read(address, size)
+        return bytes(uc.mem_read(address, size))
 
     data = _mem_read_buffers.get(size)
     if data is None:
@@ -813,8 +812,16 @@ def getJmpFlag(mnemonic):
 _control_flow_pattern = re.compile("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", _re_M_I)
 _ptr_pattern = re.compile(r"(byte|word|dword|qword) ptr \[.*\]", re.I)
 
+@functools.cache
+def get_control_flow_mnemonic(mnemonic) -> str | None:
+    cf = _control_flow_pattern.match(mnemonic)
+    if cf:
+        return cf.group(0).lower()
+    return None
+    ...
+
 def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
-    controlFlow = _control_flow_pattern.match(mnemonic)
+    controlFlow = get_control_flow_mnemonic(mnemonic)
 
     which = 0
     address = -1
@@ -853,7 +860,7 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
 
             which = 1
 
-        elif re.match("syscall", mnemonic):
+        elif controlFlow == "syscall":
             address = 0x5000
 
         elif re.match(r"dword ptr fs:\[0xc0\]", op_str):
@@ -934,11 +941,11 @@ def exitAPI(funcName):
         return False
 
 def retEnding(uc, mnemonic):
-    esp = reg_read_simple(uc, UC_X86_REG_ESP)
-    retLoc = mem_read_fast(uc, esp, 4)
-    retLoc = unpack('<I', retLoc)[0]
-    if mnemonic == 'ret' and retLoc == 0x1000:
-        return True
+    if mnemonic == 'ret':
+        esp = reg_read_simple(uc, UC_X86_REG_ESP)
+        retLoc = mem_read_fast(uc, esp, 4)
+        retLoc = unpack('<I', retLoc)[0]
+        return retLoc == 0x1000
     else:
         return False
 
