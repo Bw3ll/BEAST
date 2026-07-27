@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from ctypes import LittleEndianStructure, c_byte, c_char, c_double, c_float, c_int16, c_int32, c_int64, c_ubyte, c_uint16, c_uint32, c_uint64, c_ushort, c_wchar, sizeof, Structure, _SimpleCData
 from struct import unpack
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandlesDict
@@ -6,6 +8,7 @@ from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from unicorn import Uc
 from typing import TypeVar, Generic
 import typing
+from typing_extensions import Unpack, TypedDict, NamedTuple, dataclass_transform
 
 # Window C Type Mappings
 # Inspired by WinTypes from cTypes
@@ -135,7 +138,10 @@ class UnionFieldsFromTypeHints(type(LittleEndianUnion)):
         namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianUnion).__new__(cls, name, bases, namespace)
     
-class UcStructure(LittleEndianStructure):
+@dataclass_transform(eq_default=False)
+class AnnotateInit: ...
+
+class UcStructure(AnnotateInit, LittleEndianStructure):
 
     def write(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
