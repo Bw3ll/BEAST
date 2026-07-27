@@ -4489,49 +4489,78 @@ class CustomWinAPIs():
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
             regWriteEax(uc,em,retVal)
 
-            maps.perms.addRegion("kernel32", retVal, allocSizeInt, protectInt, label="VirtualAlloc", kind="alloc", source="VirtualAlloc")
-
             logged_calls = ("VirtualAlloc", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print(e,traceback.format_exc())
 
     def VirtualAllocEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'LPVOID', 'SIZE_T', 'DWORD', 'DWORD']
-        pNames = ['hProcess', 'lpAddress', 'dwSize', 'flAllocationType', 'flProtect']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        allocBaseInt=pVals[1]
-        allocSizeInt=pVals[2]
-        protectInt=pVals[4]
+        try: 
+            pTypes = ['HANDLE', 'LPVOID', 'SIZE_T', 'DWORD', 'DWORD']
+            pNames = ['hProcess', 'lpAddress', 'dwSize', 'flAllocationType', 'flProtect']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            allocBaseInt=pVals[1]
+            allocSizeInt=pVals[2]
+            protectInt=pVals[4]
 
-        # Round up to next page (4096)
-        pVals[2] = ((pVals[2] // 4096) + 1) * 4096
-
-        retVal = 0
-        try:
-            uc.mem_map(pVals[1], pVals[2])
-            retVal = pVals[1]
-        except:
-            try:
+            # Round up to next page (4096) 
+            pVals[2] = (-(pVals[2] // -4096)) * 4096
+            #Get Allocation Type
+            allocType = pVals[3]
+            
+            if allocBaseInt == 0:
                 allocLoc = emuSimVals.availMem
-                uc.mem_map(allocLoc, pVals[2])
                 emuSimVals.availMem += pVals[2]
-                retVal = allocLoc
-            except:
-                retVal = 0xbaddd000
+            else:
+                allocLoc = pVals[1]
 
-        pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.Memmory)
-        pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.flProtect)
+            retVal = 0 # Default to erroring
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3,4])
+            reserved = maps.perms.getInfo(allocLoc) is not None
 
-        regWriteEax(uc,em,retVal)
-        
-        logged_calls = ("VirtualAllocEx", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+            failed = False 
+            if allocType & 8192 or allocBaseInt == 0:
+                if not reserved:
+                    maps.perms.addRegion("kernel32", allocLoc, pVals[2], protectInt, label="VirtualAllocEx", kind="alloc", source="VirtualAllocEx")
+                    reserved = True
+                    retVal = allocLoc
+                else:
+                    retVal = 0
+                    print("VirtualAllocEx: Already reserved")
+                    breakpoint()
+                    failed = True
 
-        maps.perms.addRegion("kernel32", allocBaseInt, allocSizeInt, protectInt, label="VirtualAllocEx", kind="alloc", source="VirtualAllocEx")
 
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            if (allocType & 4096) and not failed:
+                if reserved:
+                    try: 
+                        uc.mem_map(allocLoc, pVals[2])
+                        retVal = allocLoc
+                    except UcError as e:
+                        if e.errno == UC_ERR_MAP:
+                            retVal = allocLoc
+                        else:
+                            retVal = 0x0
+                            print("VirtualAllocEx: commit failure")
+                            breakpoint()
+                            failed = True 
+                else:
+                    retVal = 0x0 
+                    print("VirtualAllocEx: Committing without reserve")
+                    breakpoint()
+                    failed = True  
+
+            
+
+            pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.Memmory)
+            pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.flProtect)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3,4])
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("VirtualAllocEx", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
 
     def ExitProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['UINT']
