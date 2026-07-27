@@ -755,7 +755,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         # print ("we are trying addr", hex(addr))
 
         funcInfo, cleanBytes = getattr(WinAPI, funcName)(uc, eip, esp, st.liveExportDict, addr, em)
-        cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
+        if cleanBytes is not None:
+            cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
         if getattr(em, "api_control_transferred", False):
             em.api_control_transferred = False
             return ret
@@ -769,7 +770,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 funcName2="Zw" + funcName[2:]
             elif funcName.startswith("Zw"):
                 funcName2="Nt" + funcName[2:]
-            # print ("we are trying", funcName2)
+            print ("we are trying funcName2", funcName2)
             
             funcInfo, cleanBytes = getattr(WinAPI, funcName2)(uc, eip, esp, st.liveExportDict, addr, em)
             cleanBytes = adjustStackCleanBytes(funcName2, cleanBytes, dllName)
@@ -1306,7 +1307,10 @@ def hook_code(uc, address, size, user_data):
         em.msgTrace = False
         em.continueTimerCallback(uc)
         return
-        
+    if address == em.events.DIALOG_RETURN_ADDR or address == em.events.DIALOG_RETURN_ADDR_64:
+        resetStackCleanup()
+        em.continueDialog(uc)
+        return
     if em.arch == 32:
         if address == exp.SEH_RETURN_ADDR:
             resetStackCleanup()
@@ -2171,6 +2175,7 @@ def getParams(uc, esp, apiDict, dictName):
 # This function will simply find parameters, then log the call in our dictionary
 def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
     # print (mag,"hook_default",blu,funcName,res)
+
     try:
         dictName = apiDict = ""
         # print ("funcName1",funcName)
@@ -2873,7 +2878,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     # print(text)
     # text = disasmToText(mu, 0x401662, end_va=0x4016ca,  em=em)
     # print(text)
-  
+    
+
 
     # testingInfo(mu)
 

@@ -1,7 +1,7 @@
 # emu.py  (EMU class — shim additions)
 from beast.beast.singleton.helpers import Singleton
 from .kernelstack import KERNELSTACK
-from .systemevents import SystemTimer, MessageQueue
+from .systemevents import SystemTimer, MessageQueue, sysEvents, ScrollManager
 
 KERNEL_STACK_ADDR = 0x89000000
 
@@ -43,9 +43,12 @@ class EMU(metaclass=Singleton):
         self.excludeJmpCallCoverage = False
         self.showCCDebugInfo = False
 
-        # Time and Messages
+        # Events
         self.timer     = SystemTimer()
         self.msgQueue  = MessageQueue()
+        self.scroll = ScrollManager()
+        self.dialogStack = []
+        self.events = sysEvents
 
         # Exception Trackers
         self.unhandled_exception_filter = 0
@@ -68,6 +71,7 @@ class EMU(metaclass=Singleton):
         self.conout = bytes()
 
         self.kernelStack = KERNELSTACK(KERNEL_STACK_ADDR)
+        self.seedScrollActivity()
 
     # timer compatibility shims: em.X still works, em.timer.X is the real storage, can migrate later fully
 
@@ -140,6 +144,13 @@ class EMU(metaclass=Singleton):
 
     def emuSleep(self, sleepNs: int):
         self.timer.emuSleep(sleepNs)
+
+    def continueDialog(self, uc):
+        from .systemevents import continueDialog
+        return continueDialog(uc, self)
+
+    def seedScrollActivity(self):
+        self.scroll.seedScrollActivity(self)
 
 
 class emulationOptions(metaclass=Singleton):

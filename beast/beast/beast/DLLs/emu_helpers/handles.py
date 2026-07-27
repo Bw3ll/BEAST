@@ -68,6 +68,7 @@ class HandleType(Enum):
     CreateFileMappingW = auto()
     CreateFileMappingNumaA = auto()
     CreateFileMappingNumaW = auto()
+    Section = auto()
 
     SendMessageA = auto()
     # Mutex
@@ -84,6 +85,7 @@ class HandleType(Enum):
     # Other
     HGLOBAL = auto()
     Timer = auto()
+    Dialog = auto()
     DuplicateToken = auto()
     # Module
     HMODULE = auto()

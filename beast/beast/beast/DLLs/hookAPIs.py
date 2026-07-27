@@ -27,6 +27,7 @@ from beast.beast.helper.structHelpers import *
 # from beast.beast.DLLs.emu_helpers.structures import *
 from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
+import random
 
 from unicorn import Uc
 from unicorn.unicorn_const import *
@@ -3467,6 +3468,147 @@ class CustomWinAPIs():
             print(f"NtQueryObject EXCEPTION: {e}")
             print(traceback.format_exc())
 
+    def GetScrollInfo(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HWND', 'int', 'LPSCROLLINFO']
+            pNames = ['hwnd', 'nBar', 'lpsi']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hwnd, nBar, lpsi = pVals
+            from beast.beast.DLLs.emu_helpers.structures import get_SCROLLINFO, SCROLLINFO
+            si = get_SCROLLINFO(uc, lpsi, em)
+            bar = em.scroll.get(hwnd, nBar)
+            if si.fMask & em.events.SIF_RANGE:
+                si.nMin, si.nMax = bar.nMin, bar.nMax
+            if si.fMask & em.events.SIF_PAGE:
+                si.nPage = bar.nPage
+            if si.fMask & em.events.SIF_POS:
+                si.nPos = bar.nPos
+            if si.fMask & em.events.SIF_TRACKPOS:
+                si.nTrackPos = bar.nTrackPos
+            uc.mem_write(lpsi, bytes(si))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            regWriteEax(uc, em, 1)
+            logged_calls = ("GetScrollInfo", hex(callAddr), 'TRUE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GetScrollInfo EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def SetScrollInfo(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HWND', 'int', 'LPCSCROLLINFO', 'BOOL']
+            pNames = ['hwnd', 'nBar', 'lpsi', 'redraw']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hwnd, nBar, lpsi, redraw = pVals
+            from beast.beast.DLLs.emu_helpers.structures import get_SCROLLINFO, SCROLLINFO
+            si = get_SCROLLINFO(uc, lpsi, em)
+            bar = em.scroll.get(hwnd, nBar)
+            if si.fMask & em.events.SIF_RANGE:
+                bar.nMin, bar.nMax = si.nMin, si.nMax
+            if si.fMask & em.events.SIF_PAGE:
+                bar.nPage = si.nPage
+            if si.fMask & em.events.SIF_POS:
+                bar.nPos = max(bar.nMin, min(si.nPos, bar.nMax))
+            if si.fMask & em.events.SIF_TRACKPOS:
+                bar.nTrackPos = si.nTrackPos
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            regWriteEax(uc, em, bar.nPos)
+            logged_calls = ("SetScrollInfo", hex(callAddr), str(bar.nPos), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SetScrollInfo EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def GetScrollPos(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HWND', 'int']
+            pNames = ['hwnd', 'nBar']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hwnd, nBar = pVals
+
+            bar = em.scroll.get(hwnd, nBar)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, bar.nPos)
+            logged_calls = ("GetScrollPos", hex(callAddr), str(bar.nPos), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"GetScrollPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def SetScrollPos(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HWND', 'int', 'int', 'BOOL']
+            pNames = ['hwnd', 'nBar', 'nPos', 'redraw']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hwnd, nBar, nPos, redraw = pVals
+
+            nPos = nPos if nPos < 0x80000000 else nPos - 0x100000000  # sign-correct, same as mouse_event's dwData
+
+            bar = em.scroll.get(hwnd, nBar)
+            prevPos = bar.nPos
+            bar.nPos = max(bar.nMin, min(nPos, bar.nMax))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, prevPos)
+            logged_calls = ("SetScrollPos", hex(callAddr), str(prevPos), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SetScrollPos EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def SendInput(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['UINT', 'LPINPUT', 'int']
+            pNames = ['cInputs', 'pInputs', 'cbSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            cInputs, pInputs, cbSize = pVals
+
+            mi_offset = 8 if em.arch == 64 else 4
+
+            injected = 0
+            for i in range(cInputs):
+                base = pInputs + i * cbSize
+                inputType = int.from_bytes(uc.mem_read(base, 4), 'little')
+                if inputType == em.events.INPUT_MOUSE:
+                    mouseData = int.from_bytes(uc.mem_read(base + mi_offset + 8, 4), 'little', signed=True)
+                    dwFlags   = int.from_bytes(uc.mem_read(base + mi_offset + 12, 4), 'little')
+                    if dwFlags & em.events.MOUSEEVENTF_WHEEL:
+                        wparam = (mouseData & 0xFFFF) << 16
+                        em.msgQueue.post(0, em.events.WM_MOUSEWHEEL, wparam, 0, em.timer.currentTimeMs())
+                        injected += 1
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc, em, injected)
+            logged_calls = ("SendInput", hex(callAddr), str(injected), 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"SendInput EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def mouse_event(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'ULONG_PTR']
+            pNames = ['dwFlags', 'dx', 'dy', 'dwData', 'dwExtraInfo']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            dwFlags, dx, dy, dwData, dwExtraInfo = pVals
+
+            if dwFlags & em.events.MOUSEEVENTF_WHEEL:
+                signed_data = dwData if dwData < 0x80000000 else dwData - 0x100000000
+                wparam = (signed_data & 0xFFFF) << 16
+                em.msgQueue.post(0, em.events.WM_MOUSEWHEEL, wparam, 0, em.timer.currentTimeMs())
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("mouse_event", hex(callAddr), 'N/A', 'VOID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"mouse_event EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def RtlCreateQueryDebugBuffer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em):
         """
@@ -4649,12 +4791,123 @@ class CustomWinAPIs():
 
         
         retVal = 0x1
-        retValStr = 'FALSE'
+        retValStr = 'True'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("VirtualFree", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
+    def NtCreateSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'PLARGE_INTEGER', 'ULONG', 'ULONG', 'HANDLE']
+            pNames = ['SectionHandle', 'DesiredAccess', 'ObjectAttributes', 'MaximumSize', 'SectionPageProtection', 'AllocationAttributes', 'FileHandle']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pSectionHandle, desiredAccess, pObjAttr, pMaxSize, pageProtect, allocAttr, fileHandle = pVals
+
+            max_size = 0
+            if pMaxSize != 0:
+                li = get_LARGE_INTEGER(uc, pMaxSize, em)
+                max_size = li.QuadPart
+
+            handle = Handle(HandleType.Section, data={
+                "max_size": max_size,
+                "page_protect": pageProtect,
+                "alloc_attr": allocAttr,
+                "file_handle": fileHandle,
+                "backing_addr": None,
+            })
+
+            if pSectionHandle != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pSectionHandle, handle.value.to_bytes(ptr_size, 'little'))
+
+            retVal = 0  # STATUS_SUCCESS
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("NtCreateSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+
+    def NtMapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'HANDLE', 'PPVOID', 'ULONG_PTR', 'SIZE_T', 'PLARGE_INTEGER', 'PSIZE_T', 'DWORD', 'ULONG', 'ULONG']
+            pNames = ['SectionHandle', 'ProcessHandle', 'BaseAddress', 'ZeroBits', 'CommitSize', 'SectionOffset', 'ViewSize', 'InheritDisposition', 'AllocationType', 'Win32Protect']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            sectionHandle, processHandle, pBaseAddr, zeroBits, commitSize, pSecOffset, pViewSize, inheritDisp, allocType, protect = pVals
+
+            sec = HandlesDict.get(sectionHandle)
+            if sec is None or sec.type != HandleType.Section:
+                retVal = 0xC0000008  # STATUS_INVALID_HANDLE
+                regWriteEax(uc, em, retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                logged_calls = ("NtMapViewOfSection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            CURRENT_PROCESS_PSEUDO_HANDLE = 0xFFFFFFFFFFFFFFFF if em.arch == 64 else 0xFFFFFFFF
+            if processHandle not in (CURRENT_PROCESS_PSEUDO_HANDLE, 0):
+                print(f"[NtMapViewOfSection] WARNING: ProcessHandle=0x{processHandle:x} is not "
+                      f"the current process pseudo-handle — BEAST only models one process; "
+                      f"mapping into the current address space regardless.")
+
+            requested_size = 0
+            if pViewSize != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                requested_size = int.from_bytes(uc.mem_read(pViewSize, ptr_size), 'little')
+            view_size = requested_size if requested_size != 0 else sec.data["max_size"]
+            if view_size == 0:
+                view_size = 0x1000
+
+            PAGE_SIZE = 0x1000
+            mapped_size = (view_size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
+
+            if sec.data["backing_addr"] is None:
+                from beast.beast.exceptions import exceptionAlloc
+                sec.data["backing_addr"] = exceptionAlloc(uc, mapped_size)
+            base_addr = sec.data["backing_addr"]
+
+            if pBaseAddr != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pBaseAddr, base_addr.to_bytes(ptr_size, 'little'))
+            if pViewSize != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pViewSize, mapped_size.to_bytes(ptr_size, 'little'))
+
+            retVal = 0
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("NtMapViewOfSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+
+    def NtUnmapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'PVOID']
+            pNames = ['ProcessHandle', 'BaseAddress']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            processHandle, baseAddress = pVals
+
+            # Matches VirtualFree's existing behavior - no actual unmapping.
+            retVal = 0
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("NtUnmapViewOfSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
 
     def WSAStartup(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -6235,6 +6488,7 @@ class CustomWinAPIs():
                 # All OK-style boxes -> “User clicked OK”
                 retVal = IDOK
 
+            em.timer.emuSleep(random.randint(800, 4000) * 1_000_000)
             regWriteEax(uc, em, retVal)
             retValStr = hex(retVal)
             # print("MessageBoxA",retValStr)
@@ -6242,6 +6496,248 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print ("MessageBoxA",e,traceback.format_exc())
+
+    def MessageBoxW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # int MessageBoxW(
+        #   HWND   hWnd,
+        #   LPCWSTR lpText,
+        #   LPCWSTR lpCaption,
+        #   UINT   uType
+        # );
+        try:
+            pTypes = ['HWND', 'LPCWSTR', 'LPCWSTR', 'UINT']
+            pNames = ['hWnd', 'lpText', 'lpCaption', 'uType']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            uType = int(pVals[3]) & 0xFFFFFFFF
+
+            # Decode lpText/lpCaption for logging, but keep hWnd/uType numeric
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            # --- Decide what button we "clicked" ---
+            # Basic type mask for MessageBox
+            MB_TYPE_MASK       = 0x0000000F
+            MB_OK              = 0x0
+            MB_OKCANCEL        = 0x1
+            MB_ABORTRETRYIGNORE = 0x2
+            MB_YESNOCANCEL     = 0x3
+            MB_YESNO           = 0x4
+            MB_RETRYCANCEL     = 0x5
+            MB_CANCELTRYCONTINUE = 0x6
+
+            # Return codes
+            IDOK       = 1
+            IDCANCEL   = 2
+            IDABORT    = 3
+            IDRETRY    = 4
+            IDIGNORE   = 5
+            IDYES      = 6
+            IDNO       = 7
+            IDTRYAGAIN=10
+            IDCONTINUE=11 
+
+            baseType = (uType & MB_TYPE_MASK)
+
+            # For realism, pick something consistent but “user-friendly”:
+            if baseType in (MB_YESNO, MB_YESNOCANCEL):
+                # “User clicked YES”
+                retVal = IDYES
+            elif baseType == MB_ABORTRETRYIGNORE:
+                # Pick "Ignore" to keep execution flowing
+                retVal = IDIGNORE
+            else:
+                # All OK-style boxes -> “User clicked OK”
+                retVal = IDOK
+
+            em.timer.emuSleep(random.randint(800, 4000) * 1_000_000)
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+            logged_calls = ("MessageBoxW",hex(callAddr),retValStr,'INT',pVals,pTypes,pNames,False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("MessageBoxW",e,traceback.format_exc())
+
+    def EndDialog(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HWND', 'INT_PTR']
+            pNames = ['hDlg', 'nResult']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hDlg, nResult = pVals
+            if em.dialogStack:
+                frame = em.dialogStack[-1]   # LIFO — matches the outermost currently-executing dialog
+                frame.nResult = nResult
+                frame.ended = True
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, 1)
+            logged_calls = ("EndDialog", hex(callAddr), 'TRUE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"EndDialog EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def dialogBoxCore(self, uc, esp, em, callAddr, argCount, lpDialogFunc, dwInitParam):
+        from beast.beast.helper.systemevents import DialogFrame, _invoke
+        ptr_size = 8 if em.arch == 64 else 4
+        real_ret_addr = int.from_bytes(uc.mem_read(esp, ptr_size), 'little')
+        if em.arch == 64:
+            saved_esp = esp + ptr_size
+        else:
+            saved_esp = esp + ptr_size + (argCount * 4)
+        handle = Handle(HandleType.Dialog, data={})
+        frame = DialogFrame(
+            proc_addr=lpDialogFunc, saved_eip=real_ret_addr,
+            saved_esp=saved_esp, hDlg=handle.value,
+        )
+        em.dialogStack.append(frame)
+        _invoke(uc, em, lpDialogFunc, handle.value, em.events.WM_INITDIALOG, 0, dwInitParam)
+        em.api_control_transferred = True
+        return handle.value
+
+
+    def DialogBoxParamA(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HINSTANCE', 'LPCSTR', 'HWND', 'DLGPROC', 'LPARAM']
+            pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc', 'dwInitParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplateName, hWndParent, lpDialogFunc, dwInitParam = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, dwInitParam)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("DialogBoxParamA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxParamA EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxA(self, uc, eip, esp, export_dict, callAddr, em):
+        # int DialogBoxA(HINSTANCE hInstance, LPCSTR lpTemplateName, HWND hWndParent, DLGPROC lpDialogFunc)
+        try:
+            pTypes = ['HINSTANCE', 'LPCSTR', 'HWND', 'DLGPROC']
+            pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplateName, hWndParent, lpDialogFunc = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, 0)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("DialogBoxA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxA EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxParamW(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HINSTANCE', 'LPCWSTR', 'HWND', 'DLGPROC', 'LPARAM']
+            pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc', 'dwInitParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplateName, hWndParent, lpDialogFunc, dwInitParam = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, dwInitParam)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("DialogBoxParamW", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxParamW EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxW(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            pTypes = ['HINSTANCE', 'LPCWSTR', 'HWND', 'DLGPROC']
+            pNames = ['hInstance', 'lpTemplateName', 'hWndParent', 'lpDialogFunc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplateName, hWndParent, lpDialogFunc = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, 0)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("DialogBoxW", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxW EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxIndirectParamA(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readDlgTemplate
+            pTypes = ['HINSTANCE', 'LPCDLGTEMPLATEA', 'HWND', 'DLGPROC', 'LPARAM']
+            pNames = ['hInstance', 'lpTemplate', 'hWndParent', 'lpDialogFunc', 'dwInitParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplate, hWndParent, lpDialogFunc, dwInitParam = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, dwInitParam)
+            tmpl = readDlgTemplate(uc, lpTemplate) if lpTemplate else None
+            if tmpl is not None:
+                pVals[1] = (f"0x{lpTemplate:x} style=0x{tmpl.style:x} exStyle=0x{tmpl.dwExtendedStyle:x} "
+                            f"cdit={tmpl.cdit} title={tmpl.title!r}")
+            else:
+                pVals[1] = hex(lpTemplate)
+            logged_calls = ("DialogBoxIndirectParamA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxIndirectParamA EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxIndirectParamW(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readDlgTemplate
+            pTypes = ['HINSTANCE', 'LPCDLGTEMPLATEW', 'HWND', 'DLGPROC', 'LPARAM']
+            pNames = ['hInstance', 'lpTemplate', 'hWndParent', 'lpDialogFunc', 'dwInitParam']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplate, hWndParent, lpDialogFunc, dwInitParam = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, dwInitParam)
+            tmpl = readDlgTemplate(uc, lpTemplate) if lpTemplate else None
+            if tmpl is not None:
+                pVals[1] = (f"0x{lpTemplate:x} style=0x{tmpl.style:x} exStyle=0x{tmpl.dwExtendedStyle:x} "
+                            f"cdit={tmpl.cdit} title={tmpl.title!r}")
+            else:
+                pVals[1] = hex(lpTemplate)
+            logged_calls = ("DialogBoxIndirectParamW", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxIndirectParamW EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxIndirectA(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readDlgTemplate
+            pTypes = ['HINSTANCE', 'LPCDLGTEMPLATEA', 'HWND', 'DLGPROC']
+            pNames = ['hInstance', 'lpTemplate', 'hWndParent', 'lpDialogFunc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplate, hWndParent, lpDialogFunc = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, 0)
+            tmpl = readDlgTemplate(uc, lpTemplate) if lpTemplate else None
+            if tmpl is not None:
+                pVals[1] = (f"0x{lpTemplate:x} style=0x{tmpl.style:x} exStyle=0x{tmpl.dwExtendedStyle:x} "
+                            f"cdit={tmpl.cdit} title={tmpl.title!r}")
+            else:
+                pVals[1] = hex(lpTemplate)
+            logged_calls = ("DialogBoxIndirectA", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxIndirectA EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
+    def DialogBoxIndirectW(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            from beast.beast.DLLs.emu_helpers.structures import readDlgTemplate
+            pTypes = ['HINSTANCE', 'LPCDLGTEMPLATEW', 'HWND', 'DLGPROC']
+            pNames = ['hInstance', 'lpTemplate', 'hWndParent', 'lpDialogFunc']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hInstance, lpTemplate, hWndParent, lpDialogFunc = pVals
+            self.dialogBoxCore(uc, esp, em, callAddr, len(pTypes), lpDialogFunc, 0)
+            tmpl = readDlgTemplate(uc, lpTemplate) if lpTemplate else None
+            if tmpl is not None:
+                pVals[1] = (f"0x{lpTemplate:x} style=0x{tmpl.style:x} exStyle=0x{tmpl.dwExtendedStyle:x} "
+                            f"cdit={tmpl.cdit} title={tmpl.title!r}")
+            else:
+                pVals[1] = hex(lpTemplate)
+            logged_calls = ("DialogBoxIndirectW", hex(callAddr), f'DialogProc 0x{lpDialogFunc:x} invoked', 'INT_PTR', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(f"DialogBoxIndirectW EXCEPTION: {e}")
+            print(traceback.format_exc())
 
     def xxExpandEnvironmentStringsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['LPCSTR', 'LPSTR', 'DWORD']

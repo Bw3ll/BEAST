@@ -6,15 +6,79 @@ SystemEvents — virtual clock + Windows message/timer plumbing.
 import time as time
 from dataclasses import dataclass
 from collections import deque
+from unicorn.x86_const import *
+import random
 
 WINDOWS_EPOCH_OFFSET_NS = 11_644_473_600_000_000_000  # nanoseconds between 1601 and 1970
+DIALOG_RETURN_ADDR_64 =  0x00DEAD0050
+DIALOG_RETURN_ADDR = 0x00DEAD80
+IDOK = 1
 
-WM_TIMER  = 0x0113
+SB_HORZ, SB_VERT, SB_CTL = 0, 1, 2
+SIF_RANGE, SIF_PAGE, SIF_POS, SIF_DISABLENOSCROLL, SIF_TRACKPOS = 0x1, 0x2, 0x4, 0x8, 0x10
+SIF_ALL = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS
+
+WM_MOUSEWHEEL     = 0x020A
+WM_VSCROLL        = 0x0115
+WM_HSCROLL        = 0x0114
+WHEEL_DELTA       = 120
+MOUSEEVENTF_WHEEL = 0x0800
+INPUT_MOUSE       = 0
+WM_INITDIALOG = 0x0110
+WM_COMMAND = 0x0111
+WM_TIMER = 0x0113
 PM_REMOVE = 0x0001
 
 # ════════════════════════════════════════════════════════════════════════════
 # Data types
 # ════════════════════════════════════════════════════════════════════════════
+@dataclass
+class SystemEvents:  # used to make constants visible through em.events
+    DIALOG_RETURN_ADDR_64: int = DIALOG_RETURN_ADDR_64
+    DIALOG_RETURN_ADDR:    int = DIALOG_RETURN_ADDR
+    WM_INITDIALOG:         int = WM_INITDIALOG
+    WM_COMMAND:            int = WM_COMMAND
+    IDOK:                  int = IDOK
+    WM_TIMER:              int = WM_TIMER
+    PM_REMOVE:             int = PM_REMOVE
+    SB_HORZ:               int = SB_HORZ
+    SB_VERT:               int = SB_VERT
+    SB_CTL:                int = SB_CTL
+    SIF_RANGE:             int = SIF_RANGE
+    SIF_PAGE:               int = SIF_PAGE
+    SIF_POS:                int = SIF_POS
+    SIF_DISABLENOSCROLL:    int = SIF_DISABLENOSCROLL
+    SIF_TRACKPOS:           int = SIF_TRACKPOS
+    SIF_ALL:                int = SIF_ALL
+    WM_MOUSEWHEEL:          int = WM_MOUSEWHEEL
+    WM_VSCROLL:             int = WM_VSCROLL
+    WM_HSCROLL:             int = WM_HSCROLL
+    WHEEL_DELTA:            int = WHEEL_DELTA
+    MOUSEEVENTF_WHEEL:      int = MOUSEEVENTF_WHEEL
+    INPUT_MOUSE:            int = INPUT_MOUSE
+
+sysEvents = SystemEvents()
+
+
+@dataclass
+class ScrollBar:
+    nMin:      int = 0
+    nMax:      int = 100
+    nPage:     int = 10
+    nPos:      int = 0
+    nTrackPos: int = 0
+
+
+
+@dataclass
+class DialogFrame:
+    proc_addr: int
+    saved_eip: int
+    saved_esp: int
+    hDlg:      int
+    nResult:   int  = 0
+    ended:     bool = False
+    stage:     int  = 0   # 0 = awaiting response to WM_INITDIALOG, 1 = awaiting response to WM_COMMAND nudge
 
 @dataclass
 class PendingTimer:
@@ -170,29 +234,105 @@ class SystemTimer:
 # ════════════════════════════════════════════════════════════════════════════
 
 class MessageQueue:
-    def __init__(self):
+    def __init__(self, idle_activity_chance=0.05):
         self.queue = deque()   # real posted messages — highest priority
+        self.idle_activity_chance = idle_activity_chance
 
     def post(self, hwnd: int, message: int, wparam: int, lparam: int, time_ms: int):
         self.queue.append(QueuedMessage(hwnd, message, wparam, lparam, time_ms))
 
-    def retrieve(self, timer: SystemTimer, remove: bool):
-        """
-        Priority order: real posted messages first, then a synthesized
-        WM_TIMER for the earliest-due timer if the queue is otherwise
-        empty — matching real Windows' documented lowest-priority
-        treatment of WM_TIMER (it's synthesized by GetMessage/PeekMessage,
-        never actually queued).
-        """
+    def retrieve(self, timer, remove: bool):
         if self.queue:
             return self.queue.popleft() if remove else self.queue[0]
 
         t = timer.dueTimer()
-        if t is None:
-            return None
-        if remove:
-            timer.consumeTimer(t.timer_id)
-        return QueuedMessage(
-            hwnd=t.hwnd, message=WM_TIMER, wparam=t.timer_id, lparam=t.proc_addr,
-            time_ms=timer.currentTimeTicks(), is_timer=True, timer_id=t.timer_id,
-        )
+        if t is not None:
+            if remove:
+                timer.consumeTimer(t.timer_id)
+            return QueuedMessage(
+                hwnd=t.hwnd, message=WM_TIMER, wparam=t.timer_id, lparam=t.proc_addr,
+                time_ms=timer.currentTimeMs(), is_timer=True, timer_id=t.timer_id,
+            )
+        if remove and random.random() < self.idle_activity_chance:
+            msg, wparam = random.choice([
+                (WM_MOUSEWHEEL, (WHEEL_DELTA << 16)),
+                (WM_MOUSEWHEEL, ((-WHEEL_DELTA) << 16) & 0xFFFFFFFF),
+                (WM_VSCROLL, 0),
+            ])
+            return QueuedMessage(hwnd=0, message=msg, wparam=wparam, lparam=0,
+                                  time_ms=timer.currentTimeMs())
+
+        return None
+
+# ════════════════════════════════════════════════════════════════════════════
+# DialogBox — control redirection
+# ════════════════════════════════════════════════════════════════════════════
+
+def continueDialog(uc, em):
+    if not em.dialogStack:
+        print("[DIALOG] continueDialog called with empty dialogStack — ignoring")
+        return
+    frame = em.dialogStack[-1]
+
+    if frame.ended:
+        em.dialogStack.pop()
+        _resume(uc, em, frame.saved_eip, frame.saved_esp, frame.nResult)
+        print(f"[DIALOG] ended via EndDialog — nResult={frame.nResult}")
+        return
+
+    if frame.stage == 0:
+        frame.stage = 1
+        print("[DIALOG] no EndDialog after WM_INITDIALOG — sending WM_COMMAND/IDOK nudge")
+        _invoke(uc, em, frame.proc_addr, frame.hDlg, WM_COMMAND, IDOK, 0)
+        return
+
+    em.dialogStack.pop()
+    print("[DIALOG] no EndDialog after nudge — defaulting nResult=IDOK")
+    _resume(uc, em, frame.saved_eip, frame.saved_esp, IDOK)
+
+
+def _invoke(uc, em, proc_addr, hDlg, msg, wparam, lparam):
+    ret_addr = sysEvents.DIALOG_RETURN_ADDR_64 if em.arch == 64 else sysEvents.DIALOG_RETURN_ADDR
+    if em.arch == 64:
+        rsp = uc.reg_read(UC_X86_REG_RSP) - 40
+        uc.mem_write(rsp, ret_addr.to_bytes(8, 'little'))
+        uc.reg_write(UC_X86_REG_RSP, rsp)
+        uc.reg_write(UC_X86_REG_RCX, hDlg)
+        uc.reg_write(UC_X86_REG_RDX, msg)
+        uc.reg_write(UC_X86_REG_R8,  wparam)
+        uc.reg_write(UC_X86_REG_R9,  lparam)
+        uc.reg_write(UC_X86_REG_RIP, proc_addr)
+    else:
+        esp = uc.reg_read(UC_X86_REG_ESP)
+        for val in (lparam, wparam, msg, hDlg, ret_addr):
+            esp -= 4
+            uc.mem_write(esp, val.to_bytes(4, 'little'))
+        uc.reg_write(UC_X86_REG_ESP, esp)
+        uc.reg_write(UC_X86_REG_EIP, proc_addr)
+
+
+def _resume(uc, em, eip, esp, retval):
+    if em.arch == 64:
+        uc.reg_write(UC_X86_REG_RIP, eip)
+        uc.reg_write(UC_X86_REG_RSP, esp)
+        uc.reg_write(UC_X86_REG_RAX, retval)
+    else:
+        uc.reg_write(UC_X86_REG_EIP, eip)
+        uc.reg_write(UC_X86_REG_ESP, esp)
+        uc.reg_write(UC_X86_REG_EAX, retval)
+
+class ScrollManager:
+    def __init__(self):
+        self.bars = {}
+
+    def get(self, hwnd, nBar):
+        key = (hwnd, nBar)
+        if key not in self.bars:
+            self.bars[key] = ScrollBar()
+        return self.bars[key]
+
+    def seedScrollActivity(self, em):
+        now = em.timer.currentTimeMs()
+        em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, (sysEvents.WHEEL_DELTA << 16), 0, now)
+        em.msgQueue.post(0, sysEvents.WM_VSCROLL, 0, 0, now)
+        em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, ((-sysEvents.WHEEL_DELTA) << 16) & 0xFFFFFFFF, 0, now)
