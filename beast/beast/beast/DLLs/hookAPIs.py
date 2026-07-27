@@ -17294,8 +17294,9 @@ class CustomWinAPIs():
     def GetStdHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes =['DWORD'] 
-            pNames = ['nStdHandle'] 
+            pNames = ['nStdHandle']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pVals[0] &= 0xFFFFFFFF
             n = pVals[0]
             skipMe=False
             if n == 0xFFFFFFF6 or n == -10:
