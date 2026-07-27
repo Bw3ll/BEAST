@@ -8732,7 +8732,7 @@ POSVERSIONINFOA_64BIT = POINTER_64BIT
 LPOSVERSIONINFOA_32BIT = POINTER_32BIT
 LPOSVERSIONINFOA_64BIT = POINTER_64BIT
 
-class OSVERSIONINFOA(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+class OSVERSIONINFOA(UcStructure, metaclass=StructFieldsFromTypeHints):
     types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'CHAR']
     lookUps = {}
 
@@ -8767,7 +8767,7 @@ LPOSVERSIONINFOW_64BIT = POINTER_64BIT
 PRTL_OSVERSIONINFOW_32BIT = POINTER_32BIT
 PRTL_OSVERSIONINFOW_64BIT = POINTER_64BIT
 
-class OSVERSIONINFOW(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+class OSVERSIONINFOW(UcStructure, metaclass=StructFieldsFromTypeHints):
     types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'WCHAR']
     lookUps = {}
 
@@ -8798,7 +8798,7 @@ POSVERSIONINFOEXA_64BIT = POINTER_64BIT
 LPOSVERSIONINFOEXA_32BIT = POINTER_32BIT
 LPOSVERSIONINFOEXA_64BIT = POINTER_64BIT
 
-class OSVERSIONINFOEXA(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+class OSVERSIONINFOEXA(UcStructure, metaclass=StructFieldsFromTypeHints):
     types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'CHAR', 'WORD', 'WORD', 'WORD', 'BYTE', 'BYTE']
     lookUps = {}
 
@@ -8837,7 +8837,7 @@ LPOSVERSIONINFOEXW_64BIT = POINTER_64BIT
 PRTL_OSVERSIONINFOEXW_32BIT = POINTER_32BIT
 PRTL_OSVERSIONINFOEXW_64BIT = POINTER_64BIT
 
-class OSVERSIONINFOEXW(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+class OSVERSIONINFOEXW(UcStructure, metaclass=StructFieldsFromTypeHints):
     types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'WCHAR', 'WORD', 'WORD', 'WORD', 'BYTE', 'BYTE']
     lookUps = {}
 

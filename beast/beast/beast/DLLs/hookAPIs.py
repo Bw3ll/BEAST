@@ -15648,34 +15648,56 @@ class CustomWinAPIs():
         logged_calls = ("GetFileSize", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def RtlGetVersion(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PRTL_OSVERSIONINFOW']
+            pNames = ['lpVersionInformation']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            STATUS_SUCCESS = 0
+
+            status, versionStructure = _rtlgetversion(uc, pVals[0], True)
+
+            if status == STATUS_SUCCESS:
+                pVals[0] = makeStructVals(uc, versionStructure, pVals[0])
+
+            retVal = status
+            retValStr = getLookUpVal(status, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("RtlGetVersion", hex(callAddr), retValStr,
+                            'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"EXCEPTION: {e}")
+            print(traceback.format_exc())
+
     ### Has a structure of OSVERSIONINFOA, need help with.
     def GetVersionExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPOSVERSIONINFOA']
         pNames = ['lpVersionInformation']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
     
-        if pVals[0] != 0x0:
-            tempInfo = get_OSVERSIONINFOA(uc, pVals[0], em)
-            if tempInfo.dwOSVersionInfoSize == sizeof(OSVERSIONINFOA):
-                vinfo = get_OSVERSIONINFOA(uc, pVals[0], em)
-                # need to add actuall values to struct like 10.1.19064 etc
-                pVals[0] = makeStructVals(uc, vinfo, pVals[0])
-            elif tempInfo.dwOSVersionInfoSize == sizeof(OSVERSIONINFOEXA):
-                vinfo = get_OSVERSIONINFOEXA(uc, pVals[0], em)
-                # need to add actuall values to struct like 10.1.19064 etc
-                pVals[0] = makeStructVals(uc, vinfo, pVals[0])
-            else:
-                pVals[0] = hex(pVals[0])
+        STATUS_SUCCESS = 0
+        
+        status, versionStructure = _rtlgetversion(uc, pVals[0], False)
+
+        if status == STATUS_SUCCESS:
+            pVals[0] = makeStructVals(uc, versionStructure, pVals[0])
+            retVal = 0x1
+            retValStr = 'TRUE'
         else:
             pVals[0] = hex(pVals[0])
+            retVal = 0x0
+            retValStr = 'FALSE'
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
 
-        retVal = 0x1
-        retValStr = 'TRUE'
         regWriteEax(uc,em,retVal)
 
-        logged_calls = ("GetVersionExA", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
+        logged_calls = ("GetVersionExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetVersionExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -15683,28 +15705,24 @@ class CustomWinAPIs():
         pNames = ['lpVersionInformation']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        if pVals[0] != 0x0:
-            tempInfo = get_OSVERSIONINFOW(uc, pVals[0], em)
-            if tempInfo.dwOSVersionInfoSize == sizeof(OSVERSIONINFOW):
-                vinfo = get_OSVERSIONINFOW(uc, pVals[0], em)
-                # need to add actuall values to struct like 10.1.19064 etc
-                pVals[0] = makeStructVals(uc, vinfo, pVals[0])
-            elif tempInfo.dwOSVersionInfoSize == sizeof(OSVERSIONINFOEXW):
-                vinfo = get_OSVERSIONINFOEXW(uc, pVals[0], em)
-                # need to add actuall values to struct like 10.1.19064 etc
-                pVals[0] = makeStructVals(uc, vinfo, pVals[0])
-            else:
-                pVals[0] = hex(pVals[0])
+        STATUS_SUCCESS = 0
+        
+        status, versionStructure = _rtlgetversion(uc, pVals[0], True)
+        
+        if status == STATUS_SUCCESS:
+            pVals[0] = makeStructVals(uc, versionStructure, pVals[0])
+            retVal = 0x1
+            retValStr = 'TRUE'
         else:
             pVals[0] = hex(pVals[0])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
+            retVal = 0x0
+            retValStr = 'FALSE'
+        
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+        
         regWriteEax(uc,em,retVal)
 
-        logged_calls = ("GetVersionExW", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
+        logged_calls = ("GetVersionExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def SetErrorMode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -17294,8 +17312,9 @@ class CustomWinAPIs():
     def GetStdHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes =['DWORD'] 
-            pNames = ['nStdHandle'] 
+            pNames = ['nStdHandle']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pVals[0] &= 0xFFFFFFFF
             n = pVals[0]
             skipMe=False
             if n == 0xFFFFFFF6 or n == -10:
@@ -24954,3 +24973,47 @@ def get_device_id_list(filterStr: str, ulFlags: int):
     textOut = "".join(deviceIDList) + "\0"
 
     return textOut
+
+
+def _rtlgetversion(uc: Uc, address: int, unicode: bool):
+    from ..modules import giveOsMajorMinorVersions
+    STATUS_SUCCESS = 0x0
+    STATUS_INVALID_PARAMETER = 0xC000000D
+    VER_NT_WORKSTATION = 0x0000001
+
+    versionInfoSize = DWORD.from_buffer_copy(uc.mem_read(address, sizeof(DWORD))).value
+
+    if unicode:
+        if versionInfoSize == sizeof(OSVERSIONINFOW):
+            verStructType = OSVERSIONINFOW
+        elif versionInfoSize == sizeof(OSVERSIONINFOEXW):
+            verStructType = OSVERSIONINFOEXW
+        else:
+            return STATUS_INVALID_PARAMETER, None
+    else:
+        if versionInfoSize == sizeof(OSVERSIONINFOA):
+            verStructType = OSVERSIONINFOA
+        elif versionInfoSize == sizeof(OSVERSIONINFOEXA):
+            verStructType = OSVERSIONINFOEXA
+        else:
+            return STATUS_INVALID_PARAMETER, None
+
+    osMajor, osMinor, osBuild = giveOsMajorMinorVersions()
+
+    servicePackVersion = "Service Pack 3\0"
+    if not unicode:
+        servicePackVersion = bytes(servicePackVersion, encoding="utf-8")
+
+    versionStructure = verStructType(
+        dwOSVersionInfoSize = versionInfoSize,
+        dwMajorVersion=osMajor,
+        dwMinorVersion=osMinor,
+        dwBuildNumber=int(osBuild, base=16),
+        dwPlatformId=2, # VER_PLATFORM_WIN32_NT
+        szCSDVersion=servicePackVersion,
+        wServicePackMajor=3,
+        wServicePackMinor=0,
+        wProductType = VER_NT_WORKSTATION
+    ).write(uc, address)
+    
+    return STATUS_SUCCESS, versionStructure
