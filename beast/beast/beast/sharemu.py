@@ -769,7 +769,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 funcName2="Zw" + funcName[2:]
             elif funcName.startswith("Zw"):
                 funcName2="Nt" + funcName[2:]
-            # print ("we are trying", funcName2)
+            print ("we are trying funcName2", funcName2)
             
             funcInfo, cleanBytes = getattr(WinAPI, funcName2)(uc, eip, esp, st.liveExportDict, addr, em)
             cleanBytes = adjustStackCleanBytes(funcName2, cleanBytes, dllName)

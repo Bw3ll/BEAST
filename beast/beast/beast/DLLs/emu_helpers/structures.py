@@ -1272,6 +1272,22 @@ def get_SCROLLINFO(uc, address, em):
     return SCROLLINFO.from_buffer_copy(uc.mem_read(address, C.sizeof(SCROLLINFO)))
 
 
+class OBJECT_ATTRIBUTES(C.Structure):
+    types = ['ULONG', 'HANDLE', 'PUNICODE_STRING', 'ULONG', 'PVOID', 'PVOID']
+    lookUps = {}
+    _fields_ = [
+        ("Length",                   C.c_uint32),
+        ("RootDirectory",            POINTER_64BIT),
+        ("ObjectName",               POINTER_64BIT),
+        ("Attributes",               C.c_uint32),
+        ("SecurityDescriptor",       POINTER_64BIT),
+        ("SecurityQualityOfService", POINTER_64BIT),
+    ]
+
+def get_OBJECT_ATTRIBUTES(uc, address, em):
+    return OBJECT_ATTRIBUTES.from_buffer_copy(uc.mem_read(address, C.sizeof(OBJECT_ATTRIBUTES)))
+
+
 
 
 

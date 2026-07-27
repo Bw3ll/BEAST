@@ -3567,7 +3567,7 @@ class CustomWinAPIs():
             pNames = ['cInputs', 'pInputs', 'cbSize']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             cInputs, pInputs, cbSize = pVals
-        
+
             mi_offset = 8 if em.arch == 64 else 4
 
             injected = 0
@@ -4791,12 +4791,123 @@ class CustomWinAPIs():
 
         
         retVal = 0x1
-        retValStr = 'FALSE'
+        retValStr = 'True'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("VirtualFree", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
+    def NtCreateSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'PLARGE_INTEGER', 'ULONG', 'ULONG', 'HANDLE']
+            pNames = ['SectionHandle', 'DesiredAccess', 'ObjectAttributes', 'MaximumSize', 'SectionPageProtection', 'AllocationAttributes', 'FileHandle']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pSectionHandle, desiredAccess, pObjAttr, pMaxSize, pageProtect, allocAttr, fileHandle = pVals
+
+            max_size = 0
+            if pMaxSize != 0:
+                li = get_LARGE_INTEGER(uc, pMaxSize, em)
+                max_size = li.QuadPart
+
+            handle = Handle(HandleType.Section, data={
+                "max_size": max_size,
+                "page_protect": pageProtect,
+                "alloc_attr": allocAttr,
+                "file_handle": fileHandle,
+                "backing_addr": None,
+            })
+
+            if pSectionHandle != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pSectionHandle, handle.value.to_bytes(ptr_size, 'little'))
+
+            retVal = 0  # STATUS_SUCCESS
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("NtCreateSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+
+    def NtMapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'HANDLE', 'PPVOID', 'ULONG_PTR', 'SIZE_T', 'PLARGE_INTEGER', 'PSIZE_T', 'DWORD', 'ULONG', 'ULONG']
+            pNames = ['SectionHandle', 'ProcessHandle', 'BaseAddress', 'ZeroBits', 'CommitSize', 'SectionOffset', 'ViewSize', 'InheritDisposition', 'AllocationType', 'Win32Protect']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            sectionHandle, processHandle, pBaseAddr, zeroBits, commitSize, pSecOffset, pViewSize, inheritDisp, allocType, protect = pVals
+
+            sec = HandlesDict.get(sectionHandle)
+            if sec is None or sec.type != HandleType.Section:
+                retVal = 0xC0000008  # STATUS_INVALID_HANDLE
+                regWriteEax(uc, em, retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                logged_calls = ("NtMapViewOfSection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            CURRENT_PROCESS_PSEUDO_HANDLE = 0xFFFFFFFFFFFFFFFF if em.arch == 64 else 0xFFFFFFFF
+            if processHandle not in (CURRENT_PROCESS_PSEUDO_HANDLE, 0):
+                print(f"[NtMapViewOfSection] WARNING: ProcessHandle=0x{processHandle:x} is not "
+                      f"the current process pseudo-handle — BEAST only models one process; "
+                      f"mapping into the current address space regardless.")
+
+            requested_size = 0
+            if pViewSize != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                requested_size = int.from_bytes(uc.mem_read(pViewSize, ptr_size), 'little')
+            view_size = requested_size if requested_size != 0 else sec.data["max_size"]
+            if view_size == 0:
+                view_size = 0x1000
+
+            PAGE_SIZE = 0x1000
+            mapped_size = (view_size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
+
+            if sec.data["backing_addr"] is None:
+                from beast.beast.exceptions import exceptionAlloc
+                sec.data["backing_addr"] = exceptionAlloc(uc, mapped_size)
+            base_addr = sec.data["backing_addr"]
+
+            if pBaseAddr != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pBaseAddr, base_addr.to_bytes(ptr_size, 'little'))
+            if pViewSize != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pViewSize, mapped_size.to_bytes(ptr_size, 'little'))
+
+            retVal = 0
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("NtMapViewOfSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+
+    def NtUnmapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'PVOID']
+            pNames = ['ProcessHandle', 'BaseAddress']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            processHandle, baseAddress = pVals
+
+            # Matches VirtualFree's existing behavior - no actual unmapping.
+            retVal = 0
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("NtUnmapViewOfSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
 
     def WSAStartup(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
