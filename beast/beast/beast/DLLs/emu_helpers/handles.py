@@ -70,6 +70,7 @@ class HandleType(Enum):
     CreateFileMappingNumaW = auto()
     Section = auto()
     WaitCompletionPacket = auto()
+    PowerNotify = auto()
 
     SendMessageA = auto()
     # Mutex

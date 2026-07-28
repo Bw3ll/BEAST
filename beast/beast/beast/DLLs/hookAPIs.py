@@ -1004,6 +1004,87 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             input() # To pause
 
+
+    def SetConsoleCtrlHandler(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PHANDLER_ROUTINE', 'BOOL']
+            pNames = ['HandlerRoutine', 'Add']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            handlerRoutine, add = pVals
+
+            if handlerRoutine == 0:
+                # NULL routine: Add toggles whether THIS process even receives
+                # Ctrl+C at all - a real, standalone anti-termination technique,
+                # independent of registering an actual handler function.
+                em.ctrlCDisabled = bool(add)
+            else:
+                if add:
+                    if handlerRoutine not in em.consoleCtrlHandlers:
+                        em.consoleCtrlHandlers.append(handlerRoutine)
+                else:
+                    if handlerRoutine in em.consoleCtrlHandlers:
+                        em.consoleCtrlHandlers.remove(handlerRoutine)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 1  # TRUE
+            retValStr = 'TRUE'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("SetConsoleCtrlHandler", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def PowerRegisterSuspendResumeNotification(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['DWORD', 'HANDLE', 'PVOID']
+            pNames = ['Flags', 'Recipient', 'RegistrationHandle']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            flags, recipient, pRegHandle = pVals
+
+            DEVICE_NOTIFY_CALLBACK = 0x2
+            isCallback = bool(flags & DEVICE_NOTIFY_CALLBACK)
+
+            handle = Handle(HandleType.PowerNotify, data={
+                "flags": flags,
+                "is_callback": isCallback,
+                "recipient": recipient,  # HWND if window-message mode, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS* if callback mode
+            })
+
+            if pRegHandle != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pRegHandle, handle.value.to_bytes(ptr_size, 'little'))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 0  # ERROR_SUCCESS
+            retValStr = 'ERROR_SUCCESS'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("PowerRegisterSuspendResumeNotification", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def SetProcessPriorityBoost(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'BOOL']
+            pNames = ['hProcess', 'bDisablePriorityBoost']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess, bDisable = pVals
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 1  # TRUE
+            retValStr = 'TRUE'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("SetProcessPriorityBoost", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
     def SetupDiGetDeviceRegistryPropertyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from itertools import chain
