@@ -1004,6 +1004,87 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             input() # To pause
 
+
+    def SetConsoleCtrlHandler(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PHANDLER_ROUTINE', 'BOOL']
+            pNames = ['HandlerRoutine', 'Add']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            handlerRoutine, add = pVals
+
+            if handlerRoutine == 0:
+                # NULL routine: Add toggles whether THIS process even receives
+                # Ctrl+C at all - a real, standalone anti-termination technique,
+                # independent of registering an actual handler function.
+                em.ctrlCDisabled = bool(add)
+            else:
+                if add:
+                    if handlerRoutine not in em.consoleCtrlHandlers:
+                        em.consoleCtrlHandlers.append(handlerRoutine)
+                else:
+                    if handlerRoutine in em.consoleCtrlHandlers:
+                        em.consoleCtrlHandlers.remove(handlerRoutine)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 1  # TRUE
+            retValStr = 'TRUE'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("SetConsoleCtrlHandler", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def PowerRegisterSuspendResumeNotification(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['DWORD', 'HANDLE', 'PVOID']
+            pNames = ['Flags', 'Recipient', 'RegistrationHandle']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            flags, recipient, pRegHandle = pVals
+
+            DEVICE_NOTIFY_CALLBACK = 0x2
+            isCallback = bool(flags & DEVICE_NOTIFY_CALLBACK)
+
+            handle = Handle(HandleType.PowerNotify, data={
+                "flags": flags,
+                "is_callback": isCallback,
+                "recipient": recipient,  # HWND if window-message mode, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS* if callback mode
+            })
+
+            if pRegHandle != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pRegHandle, handle.value.to_bytes(ptr_size, 'little'))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 0  # ERROR_SUCCESS
+            retValStr = 'ERROR_SUCCESS'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("PowerRegisterSuspendResumeNotification", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def SetProcessPriorityBoost(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'BOOL']
+            pNames = ['hProcess', 'bDisablePriorityBoost']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess, bDisable = pVals
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 1  # TRUE
+            retValStr = 'TRUE'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("SetProcessPriorityBoost", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
     def SetupDiGetDeviceRegistryPropertyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from itertools import chain
@@ -5403,6 +5484,55 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print("GetDIBits", e,traceback.format_exc(), '\n\n')
+            breakpoint()
+
+    def ProcessPrng(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PBYTE', 'SIZE_T']
+        pNames = ['pbData', 'cbData']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        def randBytes(count: int) -> bytes:
+                output = bytearray(count)
+                for i in range(count):
+                    output[i] = random.getrandbits(8)
+                
+                return bytes(output)
+        randomBytes = randBytes(pVals[1])
+        uc.mem_write(pVals[0], randomBytes)
+        retVal = True 
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        logged_calls = ("ProcessPrng", hex(callAddr), (retValStr), 'BOOLEAN', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def NtCreateWaitCompletionPacket(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NTSTATUS NtCreateWaitCompletionPacket(
+        #   PHANDLE WaitCompletionPacketHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes)
+        try:
+            pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES']
+            pNames = ['WaitCompletionPacketHandle', 'DesiredAccess', 'ObjectAttributes']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pHandle, desiredAccess, pObjAttr = pVals
+
+            handle = Handle(HandleType.WaitCompletionPacket, data={
+                "associated": False,   # set True once NtAssociateWaitCompletionPacket exists and is called
+            })
+
+            if pHandle != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pHandle, handle.value.to_bytes(ptr_size, 'little'))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 0  # STATUS_SUCCESS
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtCreateWaitCompletionPacket", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
             breakpoint()
 
     def CreateThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):

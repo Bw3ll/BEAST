@@ -70,6 +70,8 @@ class EMU(metaclass=Singleton):
 
         # Console output
         self.conout = bytes()
+        self.consoleCtrlHandlers = []
+        self.ctrlCDisabled = False
 
         self.kernelStack = KERNELSTACK(KERNEL_STACK_ADDR)
         self.errorMode = 0
