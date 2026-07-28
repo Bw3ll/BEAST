@@ -6199,6 +6199,21 @@ class CustomWinAPIs():
         logged_calls= ("InitializeCriticalSectionAndSpinCount", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def RtlGetCurrentPeb(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from ..modules import getPEBAddr
+            pTypes=  []
+            pNames= []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            retVal = getPEBAddr(em.arch)
+            regWriteEax(uc,em,retVal)
+            retValStr = hex(retVal)
+            logged_calls= ("RtlGetCurrentPeb", hex(callAddr), (retValStr), 'PEB*', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e,traceback.format_exc())
+
     def InitializeCriticalSectionEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:      
             # print ("**********InitializeCriticalSectionEx")
