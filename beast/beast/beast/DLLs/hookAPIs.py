@@ -5405,6 +5405,55 @@ class CustomWinAPIs():
             print("GetDIBits", e,traceback.format_exc(), '\n\n')
             breakpoint()
 
+    def ProcessPrng(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PBYTE', 'SIZE_T']
+        pNames = ['pbData', 'cbData']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        def randBytes(count: int) -> bytes:
+                output = bytearray(count)
+                for i in range(count):
+                    output[i] = random.getrandbits(8)
+                
+                return bytes(output)
+        randomBytes = randBytes(pVals[1])
+        uc.mem_write(pVals[0], randomBytes)
+        retVal = True 
+        retValStr = hex(retVal)
+        regWriteEax(uc,em,retVal)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+        logged_calls = ("ProcessPrng", hex(callAddr), (retValStr), 'BOOLEAN', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def NtCreateWaitCompletionPacket(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NTSTATUS NtCreateWaitCompletionPacket(
+        #   PHANDLE WaitCompletionPacketHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes)
+        try:
+            pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES']
+            pNames = ['WaitCompletionPacketHandle', 'DesiredAccess', 'ObjectAttributes']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pHandle, desiredAccess, pObjAttr = pVals
+
+            handle = Handle(HandleType.WaitCompletionPacket, data={
+                "associated": False,   # set True once NtAssociateWaitCompletionPacket exists and is called
+            })
+
+            if pHandle != 0:
+                ptr_size = 8 if em.arch == 64 else 4
+                uc.mem_write(pHandle, handle.value.to_bytes(ptr_size, 'little'))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 0  # STATUS_SUCCESS
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("NtCreateWaitCompletionPacket", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
     def CreateThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPDWORD']
         pNames = ['lpThreadAttributes', 'dwStackSize', 'lpStartAddress', 'lpParameter', 'dwCreationFlags', 'lpThreadId']

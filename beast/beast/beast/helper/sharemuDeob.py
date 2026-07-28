@@ -229,8 +229,8 @@ class sharDeobf:
 		# print (len(self.rawFinal), len(self.original))
 
 	def add(self, api, funcName):
-
-		ansLE=struct.pack('<I',api)
+		# Needs to be able to handle both 64 bit and 32 bit. Changing to 64 bit for now
+		ansLE=struct.pack('<Q',api)
 		# bprint ("addM", api)
 		locInMemory=0xdeadc0de
 		self.APIs.add((api, ansLE, funcName,locInMemory))
