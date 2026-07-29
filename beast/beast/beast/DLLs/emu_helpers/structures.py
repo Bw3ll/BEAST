@@ -7922,8 +7922,8 @@ class MONITORINFO:
         types = []
         lookUps = {}
         cbSize : DWORD
-        # rcMonitor : RECT
-        # rcWork : RECT
+        rcMonitor : RECT
+        rcWork : RECT
         dwFlags : DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
@@ -7940,8 +7940,8 @@ class MONITORINFO:
         types = []
         lookUps = {}
         cbSize: DWORD
-        # rcMonitor: RECT
-        # rcWork: RECT
+        rcMonitor: RECT
+        rcWork: RECT
         dwFlags: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
@@ -7950,7 +7950,7 @@ class MONITORINFO:
         def initialize(self):
             self.cbSize = 40                                    # The size of this struct
             self.rcMonitor = RECT(0, 0, 1920, 1080)             # Monitor's size as a rectangle
-            self.rcWork = RECT(c1=0, c2=0, c3=1920, c4=1040)    # The usable work area rectangle on the monitor
+            self.rcWork = RECT(l=0, t=0, r=1920, b=1040)    # The usable work area rectangle on the monitor
             self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
             return self
 

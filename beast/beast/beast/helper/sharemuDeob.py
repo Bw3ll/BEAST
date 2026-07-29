@@ -229,12 +229,22 @@ class sharDeobf:
 		# print (len(self.rawFinal), len(self.original))
 
 	def add(self, api, funcName):
-		# Needs to be able to handle both 64 bit and 32 bit. Changing to 64 bit for now
-		ansLE=struct.pack('<Q',api)
+		# Check if the memory address exceeds the 32-bit limit
+		if api > 0xFFFFFFFF:
+			ansLE = struct.pack('<Q', api)  # Pack as 64-bit unsigned long long
+		else:
+			ansLE = struct.pack('<I', api)  # Pack as 32-bit unsigned int
+
 		# bprint ("addM", api)
-		locInMemory=0xdeadc0de
-		self.APIs.add((api, ansLE, funcName,locInMemory))
-		# bprint ("done")
+		locInMemory = 0xdeadc0de
+		self.APIs.add((api, ansLE, funcName, locInMemory))
+
+		#   OLD VERSION
+		# ansLE=struct.pack('<I',api)
+		# # bprint ("addM", api)
+		# locInMemory=0xdeadc0de
+		# self.APIs.add((api, ansLE, funcName,locInMemory))
+		# # bprint ("done")
 
 	
 
