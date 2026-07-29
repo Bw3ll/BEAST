@@ -29,7 +29,7 @@ from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
 import random
 
-from unicorn import Uc
+from unicorn import Uc, UcError
 from unicorn.unicorn_const import *
 from unicorn.x86_const import *
 from struct import pack, unpack
@@ -4642,6 +4642,64 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print(e,traceback.format_exc())
+
+    def VirtualQuery(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCVOID', 'PMEMORY_BASIC_INFORMATION', 'SIZE_T']
+            pNames = ['lpAddress', 'lpBuffer', 'dwLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpAddress = pVals[0]
+            lpBuffer = pVals[1]
+            dwLength = pVals[2]
+
+            mem_info = _virtualquery(uc, em, lpAddress)
+
+            data = bytes(mem_info)[:dwLength]
+
+            uc.mem_write(lpBuffer, data)
+
+            pVals[1] = makeStructVals(uc, mem_info, lpBuffer)
+
+            retVal = min(dwLength, sizeof(mem_info))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("VirtualQuery", hex(callAddr), hex(retVal), 'SIZE_T',pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+            breakpoint()
+
+    def VirtualQueryEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'LPCVOID', 'PMEMORY_BASIC_INFORMATION', 'SIZE_T']
+            pNames = ['hProcess', 'lpAddress', 'lpBuffer', 'dwLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess = pVals[0]
+            lpAddress = pVals[1]
+            lpBuffer = pVals[2]
+            dwLength = pVals[3]
+
+            mem_info = _virtualquery(uc, em, lpAddress)
+
+            data = bytes(mem_info)[:dwLength]
+
+            uc.mem_write(lpBuffer, data)
+
+            pVals[2] = makeStructVals(uc, mem_info, lpBuffer)
+
+            retVal = min(dwLength, sizeof(mem_info))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("VirtualQueryEx", hex(callAddr), hex(retVal), 'SIZE_T',pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+            breakpoint()
 
     def ExitProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['UINT']
@@ -25328,3 +25386,62 @@ def _rtlgetversion(uc: Uc, address: int, unicode: bool):
     ).write(uc, address)
     
     return STATUS_SUCCESS, versionStructure
+
+
+def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
+    from operator import attrgetter
+
+    uc_mem_region = NamedTuple('uc_mem_region', (('base', int), ('end', int), ('perms', int)))
+
+    # Round down to next page (4096) 
+    lpAddress = (lpAddress // 4096) * 4096
+
+    mem_info = (MEMORY_BASIC_INFORMATION.ARCH32 if em.arch == 32 else MEMORY_BASIC_INFORMATION.ARCH64)(
+        BaseAddress = lpAddress
+    )
+
+    committed = False
+    reserved = False
+    image = False
+    free = True
+
+    max_address = 0xFFFEFFFF if em.arch == 32 else 0x0000FFFFFFFFFFFF
+
+    perm_bits = 0
+
+    committed_regions = [uc_mem_region(*reg) for reg in uc.mem_regions() if reg[1] >= lpAddress]
+    committed_regions.sort(key=attrgetter("base"))
+
+    next_commit = None
+    if len(committed_regions) >= 2:
+        next_commit = committed_regions[1].base - 1
+
+    region, next_region = maps.perms.getRegion(lpAddress)
+
+    if len(committed_regions) > 0 and (commit_reg := committed_regions[0]).base <= lpAddress:
+        protect = maps.perms._ucToProtect(commit_reg.perms)
+        mem_info.AllocationBase = commit_reg.base
+        mem_info.AllocationProtect = protect
+        mem_info.Protect = protect
+        mem_info.State = 0x1000 # MEM_COMMIT
+        mem_info.RegionSize = (commit_reg.end - commit_reg.base) + 1
+        mem_info.Type = 0x20000 # MEM_PRIVATE
+        # mem_info.Type = 0x40000 # MEM_MAPPED
+    elif region:
+        mem_info.AllocationProtect = maps.perms._permBitsToProtect(region.get('perm_bits', 0))
+        mem_info.AllocationBase = region.get('emu_va_start')
+        mem_info.RegionSize = region.get('size')
+        mem_info.Protect = mem_info.AllocationProtect
+        mem_info.State = 0x2000 # MEM_RESERVE
+        mem_info.Type = 0x20000 # MEM_PRIVATE
+        # mem_info.Type = 0x40000 # MEM_MAPPED
+    else:
+        next_region = next_region - 1 if next_region else max_address
+        final_address = min(next_region, next_commit or max_address)
+        mem_info.RegionSize = (final_address - lpAddress) + 1
+        mem_info.State = 0x10000 # MEM_FREE
+
+    if region:
+        mem_info.AllocationProtect = maps.perms._permBitsToProtect(region.get('perm_bits', 0))
+
+    return mem_info

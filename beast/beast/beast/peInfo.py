@@ -8,6 +8,7 @@ import os
 import struct
 import traceback
 signal.signal(signal.SIGINT, signal.default_int_handler)
+from unicorn.unicorn_const import *
 from .helper.moduleHelpers import *
 from .modules import *
 from . import state as st
@@ -2074,13 +2075,13 @@ PAGE_GUARD			   = 0x100
 PAGE_NOCACHE			 = 0x200
 PAGE_WRITECOMBINE		= 0x400
 
-PERM_R   = 0x01
-PERM_W   = 0x02
-PERM_X   = 0x04
-PERM_G   = 0x08
-PERM_COW = 0x10
-PERM_NC  = 0x20
-PERM_WC  = 0x40
+PERM_R   = 0x01 # read
+PERM_W   = 0x02 # write
+PERM_X   = 0x04 # execute
+PERM_G   = 0x08 # guard
+PERM_COW = 0x10 # copy on write
+PERM_NC  = 0x20 # no cache
+PERM_WC  = 0x40 # write-combine
 
 
 class MemoryPermMap:
@@ -2101,7 +2102,7 @@ class MemoryPermMap:
 		x = int(x)
 		return (x + (self.pageSize - 1)) & ~(self.pageSize - 1)
 
-	def _permBitsToText(self, bits):
+	def _permBitsToText(self, bits: int):
 		out = ""
 		out += "R" if (bits & PERM_R) else "-"
 		out += "W" if (bits & PERM_W) else "-"
@@ -2121,7 +2122,7 @@ class MemoryPermMap:
 			out += " [" + ",".join(extra) + "]"
 		return out
 
-	def _protectToPermBits(self, protect):
+	def _protectToPermBits(self, protect: int):
 		protect = protect
 		bits = 0
 
@@ -2164,6 +2165,49 @@ class MemoryPermMap:
 			bits |= PERM_WC
 
 		return bits
+
+	def _ucToPermBits(self, uc_perms: int):
+		bits = 0
+		if uc_perms & UC_PROT_READ:
+			bits |= PERM_R
+		if uc_perms & UC_PROT_WRITE:
+			bits |= PERM_W
+		if uc_perms & UC_PROT_EXEC:
+			bits |= PERM_X
+
+		return bits
+
+	def _permBitsToProtect(self, perm_bits: int):
+		protect = 0
+
+		if perm_bits & PERM_G:
+			protect |= PAGE_GUARD
+
+		if perm_bits & PERM_NC:
+			protect |= PAGE_NOCACHE
+
+		if perm_bits & PERM_WC:
+			protect |= PAGE_WRITECOMBINE
+
+		unique_bits = perm_bits & (PERM_R | PERM_W | PERM_X | PERM_COW)
+
+		unique_constants = {
+			PERM_X: PAGE_EXECUTE,
+			PERM_X | PERM_R: PAGE_EXECUTE_READ,
+			PERM_X | PERM_R | PERM_W: PAGE_EXECUTE_READWRITE,
+			PERM_X | PERM_R | PERM_W | PERM_COW: PAGE_EXECUTE_WRITECOPY,
+			0x0: PAGE_NOACCESS,
+			PERM_R: PAGE_READONLY,
+			PERM_R | PERM_W: PAGE_READWRITE,
+			PERM_R | PERM_W | PERM_COW: PAGE_WRITECOPY
+		}
+
+		protect |= unique_constants.get(unique_bits, PAGE_NOACCESS)
+
+		return protect
+
+	def _ucToProtect(self, uc_perms: int):
+		return self._permBitsToProtect(self._ucToPermBits(uc_perms))
 
 	def _findBaseRange(self, va):
 		va = int(va)
@@ -2473,6 +2517,34 @@ class MemoryPermMap:
 
 		merged.append(cur)
 		return merged
+
+	def getRegion(self, va: int):
+		overrides = iter(self._mergedOverrides())
+		mapped = iter(self._mergePageMap(self.mappedPages))
+		images = iter(self.baseRanges)
+
+		def checkAndNext(iterator):
+			for x in iterator:
+				if x['emu_va_start'] <= va < x['emu_va_end']:
+					return x, next(iterator, {}).get('emu_va_start', None)
+				elif x['emu_va_start'] > va:
+					return None, x['emu_va_start']
+			return None, None
+
+		def is_not_none(a):
+			return a is not None
+
+		over_region, over_next = checkAndNext(overrides)
+		map_region, map_next = checkAndNext(mapped)
+		image_region, image_next = checkAndNext(images)
+
+		if any((over_next, map_next, image_next)):
+			next_region = min(filter(is_not_none, (over_next, map_next, image_next)))
+		else:
+			next_region = None
+
+		return ((over_region or map_region) or image_region, next_region)
+
 
 	def show(self, showChanges=True):
 		print("\n========== STATIC DEFAULT RANGES ==========")

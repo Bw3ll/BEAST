@@ -20,6 +20,9 @@ from collections import defaultdict
 from typing import overload, Literal, Union
 
 
+STACK_ADDR = 0x7F000000
+STACK_SIZE = 0x10000
+
 
 platformType = platform.uname()[0]
 liveExportDict ={3:4}
@@ -360,8 +363,8 @@ def allocateWinStructs32(mu: Uc, mods):
     mu.mem_write((wa.peb_addr-10), b'\x4a\x41\x43\x4f\x42\x41\x41\x41\x41\x42')
     mu.mem_write(wa.fast_addr, b'\xC3')
 
-    mu.mem_write(wa.tib_addr + 0x04, pack("<I", 0x19000000))   # StackBase
-    mu.mem_write(wa.tib_addr + 0x08, pack("<I", 0x18FF0000))   # StackLimit
+    mu.mem_write(wa.tib_addr + 0x04, pack("<I", STACK_ADDR))   # StackBase
+    mu.mem_write(wa.tib_addr + 0x08, pack("<I", STACK_ADDR-STACK_SIZE))   # StackLimit
 
     # Create PEB data structure. Put pointer to ldr at offset 0xC
     mu.mem_write(wa.peb_addr + 0xc, pack("<I", wa.ldr_addr))
@@ -481,8 +484,8 @@ def allocateWinStructs64(mu: Uc, mods):
 
     # Create PEB data structure. Put pointer to ldr at offset 0x18
     mu.mem_write(wa.peb_addr, b'\x00'*0x18 + pack("<Q", wa.ldr_addr))
-    mu.mem_write(wa.tib_addr + 0x08, pack("<Q", 0x19000000))   # StackBase (TIB+0x08)
-    mu.mem_write(wa.tib_addr + 0x10, pack("<Q", 0x18FF0000))   # StackLimit (TIB+0x10)
+    mu.mem_write(wa.tib_addr + 0x08, pack("<Q", STACK_ADDR))   # StackBase (TIB+0x08)
+    mu.mem_write(wa.tib_addr + 0x10, pack("<Q", STACK_ADDR-STACK_SIZE))   # StackLimit (TIB+0x10)
 
     # Create PEB_LDR_DATA structure
     peb_ldr = PEB_LDR_DATA64(wa.ldr_addr, 0x24, 0x00000000, 0x00000000)
