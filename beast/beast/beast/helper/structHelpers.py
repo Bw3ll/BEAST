@@ -6,9 +6,13 @@ from beast.beast.DLLs.emu_helpers.handles import Handle, HandlesDict
 import traceback
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from unicorn import Uc
-from typing import TypeVar, Generic
+from abc import ABCMeta
+from typing import TypeVar, Generic, TYPE_CHECKING, ClassVar
 import typing
 from typing_extensions import Unpack, TypedDict, NamedTuple, dataclass_transform
+
+if TYPE_CHECKING:
+    from .emu import EMU
 
 # Window C Type Mappings
 # Inspired by WinTypes from cTypes
@@ -155,18 +159,18 @@ class UcStructure(AnnotateInit, LittleEndianStructure):
         data = uc.mem_read(address, sizeof(cls))
         return cls.from_buffer_copy(data)
 
-CData = TypeVar("T", bound=typing.Union[_SimpleCData,Structure])
+_CData = TypeVar("T", bound=typing.Union[_SimpleCData,Structure])
 
-class ptr(Generic[CData]):
-    value: typing.Union[CData, None]
-    def __init__(self, uc: Uc, address: int, type: type[CData]):
+class ptr(Generic[_CData]):
+    value: typing.Union[_CData, None]
+    def __init__(self, uc: Uc, address: int, type: type[_CData]):
         self.uc = uc
         self.address = address
         self.type = type
         self.value = None
         pass
 
-    def __enter__(self) -> CData:
+    def __enter__(self) -> _CData:
         self.value = None if self.address == 0 else self.type.from_buffer_copy(self.uc.mem_read(self.address, sizeof(self.type)))
         return self.value
     

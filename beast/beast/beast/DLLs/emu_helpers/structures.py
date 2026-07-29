@@ -9520,9 +9520,19 @@ PMEMORY_BASIC_INFORMATION_64BIT = POINTER_64BIT
 
 class MEMORY_BASIC_INFORMATION:
 
-    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH32(UcStructure, metaclass=StructFieldsFromTypeHints):
+        class State(ReverseLookUpEnum):
+            MEM_COMMIT = 0x1000
+            MEM_RESERVE = 0x2000
+            MEM_FREE   = 0x10000
+
+        class Type(ReverseLookUpEnum):
+            MEM_PRIVATE = 0x20000
+            MEM_MAPPED = 0x40000
+            MEM_IMAGE = 0x1000000
+
         types = ['PVOID', 'PVOID', 'DWORD', 'WORD', 'SIZE_T', 'DWORD', 'DWORD', 'DWORD']
-        lookUps = {}
+        lookUps = {2: ReverseLookUps.Memmory, 5: State, 6: ReverseLookUps.Memmory, 7: Type}
 
         # Struct Members
         BaseAddress: PVOID_32BIT
@@ -9537,9 +9547,19 @@ class MEMORY_BASIC_INFORMATION:
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
-    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    class ARCH64(UcStructure, metaclass=StructFieldsFromTypeHints):
+        class State(ReverseLookUpEnum):
+            MEM_COMMIT = 0x1000
+            MEM_RESERVE = 0x2000
+            MEM_FREE   = 0x10000
+
+        class Type(ReverseLookUpEnum):
+            MEM_PRIVATE = 0x20000
+            MEM_MAPPED = 0x40000
+            MEM_IMAGE = 0x1000000
+
         types = ['PVOID', 'PVOID', 'DWORD', 'WORD', 'SIZE_T', 'DWORD', 'DWORD', 'DWORD']
-        lookUps = {}
+        lookUps = {2: ReverseLookUps.Memmory, 5: State, 6: ReverseLookUps.Memmory, 7: Type}
 
         # Struct Members
         BaseAddress: PVOID_64BIT

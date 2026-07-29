@@ -37,6 +37,7 @@ import re
 import os
 import colorama
 import traceback
+from bdb import BdbQuit
 
 
 finalAddress=0
@@ -282,7 +283,6 @@ WinSysCall = CustomWinSysCalls()
 
 CODE_ADDR = 0x12000000
 ENTRY_ADDR = 0x1000
-STACK_ADDR = 0x19000000
 EXTRA_ADDR = 0x20000000
 MOD_LOW = 0x14100000
 MOD_HIGH = 0x14100000
@@ -762,6 +762,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         logCall(funcName, funcInfo)
         # print ("funcName", funcName)
         # print ("funcName", funcName)
+    except BdbQuit as e: # allow breakpoints to quit for debugging reasons
+        raise e
     except:
 
         try:
@@ -774,6 +776,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             funcInfo, cleanBytes = getattr(WinAPI, funcName2)(uc, eip, esp, st.liveExportDict, addr, em)
             cleanBytes = adjustStackCleanBytes(funcName2, cleanBytes, dllName)
             logCall(funcName2, funcInfo)
+        except BdbQuit as e: # allow breakpoints to quit for debugging reasons
+            raise e
         except:
             try:
                 print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
@@ -2745,6 +2749,11 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             #     mu.mem_map(0xFFFF0000, 0xFFFFFFFF)
         except:
             print("memory loading error")
+
+        try:
+            mu.mem_map(STACK_ADDR-STACK_SIZE, STACK_SIZE, perms=UC_PROT_READ|UC_PROT_WRITE)
+        except:
+            print("Error creating stack")
         try:
             for vec in range(32):
                 mu.mem_write(IDT_ADDR + vec * 16, buildIdtGateDescriptor(offset=EXTRA_ADDR))
@@ -2763,7 +2772,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         mu.mem_write(EXTRA_ADDR, b'\xC3')
         mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 0x600)
         mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
-        em.stack_bottom   = STACK_ADDR - 0x10000 
+        em.stack_bottom   = STACK_ADDR - STACK_SIZE 
         
         em.sehop_enforce  = True                  
         addImgsToEmulation(peDict, mu)
