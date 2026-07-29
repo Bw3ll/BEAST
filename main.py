@@ -22,7 +22,8 @@ print("DEBUG beast file:", getattr(beast, "__file__", None))
 print("DEBUG beast path:", getattr(beast, "__path__", None))
 print("DEBUG sys.path[0:5]:", sys.path[:5])
 
-
+if not __debug__:
+    sys.stdout.reconfigure(line_buffering=False) # This is a massive performance optimization
 
 
 import argparse

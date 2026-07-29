@@ -37,6 +37,7 @@ import re
 import os
 import colorama
 import traceback
+from bdb import BdbQuit
 
 
 finalAddress=0
@@ -761,6 +762,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         logCall(funcName, funcInfo)
         # print ("funcName", funcName)
         # print ("funcName", funcName)
+    except BdbQuit as e: # allow breakpoints to quit for debugging reasons
+        raise e
     except:
 
         try:
@@ -773,6 +776,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             funcInfo, cleanBytes = getattr(WinAPI, funcName2)(uc, eip, esp, st.liveExportDict, addr, em)
             cleanBytes = adjustStackCleanBytes(funcName2, cleanBytes, dllName)
             logCall(funcName2, funcInfo)
+        except BdbQuit as e: # allow breakpoints to quit for debugging reasons
+            raise e
         except:
             try:
                 print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
