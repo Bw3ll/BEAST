@@ -321,7 +321,6 @@ class emulationSimulationValues:
         if processID not in self.processIDs:
             self.addNewProcess(name, processID, threadID, parentProcessID, path, permissions, debugged, debugger)
 
-    #AW TODO: let's try and update these process methods once testing apis is done
     def addNewProcess(self, name: str, processID: int = None, threadID: int = None, parentProcessID: int = None, path=None, permissions=None, debugged=False, debugger=-1):
         if processID is None:
             processID = self.getNextPID()
