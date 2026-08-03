@@ -247,7 +247,7 @@ class LDR_Module64():
 def giveOsMajorMinorVersions():
     osMajor=0
     osMinor=0
-    osBuild=0
+    osBuild="0"
     try:
         osMajor=builds.windowsOSMajor[em.winVersion]
         osMinor=builds.windowsOSMinor[em.winVersion]
@@ -1839,21 +1839,16 @@ def processReverseRVADict(dllName):
     count = 0
     for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
         apiName = exp.name.decode(errors="ignore") if getattr(exp, "name", None) else f"ord_{exp.ordinal}"
-        rva = int(getattr(exp, "address", 0) or 0)      # note: forwarders will be string RVAs
+        ordinal = int(getattr(exp, "ordinal", 0) or 0)
+        rva = int(getattr(exp, "address", 0) or 0)
         va = emBase + rva
-
-        # liveExportDict: VA → fields
-        st.liveExportDict[va] = {"dllName": dllNameExact, "apiName": apiName, "rva": rva}
-
-        # reverseExportsByName: dll(lower) → apiName → entry
+        if ordinal == 437:
+            print(f"[processReverseRVADict] FOUND ordinal 437: apiName={apiName} rva=0x{rva:x} va=0x{va:x}")
+        st.liveExportDict[va] = {"dllName": dllNameExact, "apiName": apiName, "rva": rva, "ordinal": ordinal}
         if apiName not in dllDict:
-            dllDict[apiName] = { 
-                "va": va,
-                "rva": rva,
-                "dllName": dllNameExact,
-                "apiName": apiName,
-            }
+            dllDict[apiName] = {"va": va, "rva": rva, "dllName": dllNameExact, "apiName": apiName, "ordinal": ordinal}
         count += 1
+    print(f"[processReverseRVADict] {dllNameExact}: indexed {count} exports total")
 
     # print (len(st.liveExportDict), len(st.reverseExportsByName))
     # print (st.reverseExportsByName)
@@ -2098,9 +2093,13 @@ def beastLoadDll(name, genPeInfo1, mu ):
                 funcName = exp.name.decode(errors="ignore") if exp.name else f"ord_{exp.ordinal}"
                 fwd = getattr(exp, "forwarder", None)
                 if not fwd:
-                    rva = int(getattr(exp, "address", 0) or 0)  # RVA in export table
-                    # keep exact DLL case in tempReverse, like you asked before
+                    rva = int(getattr(exp, "address", 0) or 0)
                     tempReverse[(info.modName, funcName)] = rva
+                    # Also index by ordinal even when a real name exists, so an import
+                    # referencing this export by ordinal resolves regardless of
+                    # whether it also has a name.
+                    if exp.name and getattr(exp, "ordinal", None) is not None:
+                        tempReverse[(info.modName, f"ord_{exp.ordinal}")] = rva
 
         try:
             peDict[info.modName.lower()] = info

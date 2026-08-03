@@ -460,7 +460,7 @@ def CliParser(args: Namespace):
 		st.fullDir=PE_path
 		st.fullPath=path1
 
-		#Alex Wood msg: This is super scuffed but it is the best option I have right now
+		
 		proc = emuSimVals.getProcessByPid(emuSimVals.currentProcess)
 		proc.setName(peName)
 		proc.setPath(fullPath)

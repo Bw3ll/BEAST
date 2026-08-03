@@ -792,11 +792,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         stopProcess = True
         print ("Stop: exitAPI, catch_windows_api")
 
-    if isJmp:
-        cleanBytes = 0
-        extraAddrDoCleanup = False
-    else:
-        extraAddrDoCleanup = (cleanBytes > 0)
+    extraAddrDoCleanup = (cleanBytes > 0)
 
     #sys.stdout.reconfigure(line_buffering=True) # NOTE: reconfiguring forces a buffer flush
 
@@ -973,6 +969,8 @@ def hook_mem_access(uc, access, address, size, value, user_data):
         if address < MOD_LOW or address > MOD_HIGH  and (address < STACK_ADDR-0x5000  or address > STACK_ADDR +0x5000 ) and address != ENTRY_ADDR and address != EXTRA_ADDR:
             bReadListTuple.append((hex(address),size))
     check_guard_pages(uc, address, size, user_data)
+    if address == 0:
+        raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION)
 
 def dumpRsp(uc):
     rsp = uc.reg_read(UC_X86_REG_RSP)
@@ -1304,7 +1302,9 @@ def hook_code(uc, address, size, user_data):
                     exp.cached_security_cookie = struct.unpack("<I", data)[0]
             except Exception as e:
                 print("[SEH] Failed to read security cookie:", e)
-    
+    if address == 0:
+        raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION)
+        return
 
     if address == em.timer.TIMER_RETURN_ADDR or address == em.timer.TIMER_RETURN_ADDR_64:
         resetStackCleanup()

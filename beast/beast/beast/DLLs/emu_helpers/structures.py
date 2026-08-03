@@ -8857,6 +8857,38 @@ class OSVERSIONINFOEXW(UcStructure, metaclass=StructFieldsFromTypeHints):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
+class SHFILEINFOW(C.Structure):
+    types = ['HICON', 'int', 'DWORD', 'WCHAR', 'WCHAR']
+    lookUps = {}
+    _fields_ = [
+        ("hIcon",        POINTER_32BIT),
+        ("iIcon",        C.c_int32),
+        ("dwAttributes", C.c_uint32),
+        ("szDisplayName", C.c_wchar * 260),
+        ("szTypeName",    C.c_wchar * 80),
+    ]
+
+def get_SHFILEINFOW(uc, address, em):
+    return SHFILEINFOW.from_buffer_copy(uc.mem_read(address, C.sizeof(SHFILEINFOW)))
+
+class MSGBOXPARAMSW(C.Structure):
+    types = ['UINT', 'HWND', 'HINSTANCE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPCWSTR', 'DWORD_PTR', 'MSGBOXCALLBACK', 'DWORD']
+    lookUps = {}
+    _fields_ = [
+        ("cbSize",             C.c_uint32),
+        ("hwndOwner",          POINTER_32BIT),   
+        ("hInstance",          POINTER_32BIT),
+        ("lpszText",           POINTER_32BIT),
+        ("lpszCaption",        POINTER_32BIT),
+        ("dwStyle",            C.c_uint32),
+        ("lpszIcon",           POINTER_32BIT),
+        ("dwContextHelpId",    C.c_uint32),
+        ("lpfnMsgBoxCallback", POINTER_32BIT),
+        ("dwLanguageId",       C.c_uint32),
+    ]
+
+def get_MSGBOXPARAMSW(uc, address, em):
+    return MSGBOXPARAMSW.from_buffer_copy(uc.mem_read(address, C.sizeof(MSGBOXPARAMSW)))
 
 # Struct CREATEFILE2_EXTENDED_PARAMETERS
 # Alias Names: _CREATEFILE2_EXTENDED_PARAMETERS
