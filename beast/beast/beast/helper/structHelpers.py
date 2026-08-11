@@ -32,6 +32,11 @@ import functools
 if TYPE_CHECKING:
     from .emu import EMU
 
+_T32 = TypeVar("T32")
+_T64 = TypeVar("T64")
+
+ARCHED = TypeAliasType("ARCHED", Union[_T32, _T64], type_params=(_T32, _T64))
+
 # Window C Type Mappings
 # Inspired by WinTypes from cTypes
 # https://github.com/python/cpython/blob/main/Lib/ctypes/wintypes.py
@@ -135,6 +140,8 @@ POINTER_32BIT = c_uint32 # Base Pointer
 # Pointers to Structures 64 Bit
 POINTER_64BIT = c_uint64 # Base Pointer
 
+POINTER = ARCHED[c_uint32, c_int64]
+
 # Strcture Meta Class
 # Based on https://blag.nullteilerfrei.de/2021/06/20/prettier-struct-definitions-for-python-ctypes/
 class StructFieldsFromTypeHints(type(LittleEndianStructure)):
@@ -178,12 +185,6 @@ class UcStructure(AnnotateInit, LittleEndianStructure):
         return cls.from_buffer_copy(data)
 
 _T = TypeVar("T")
-_U = TypeVar("U")
-
-_T32 = TypeVar("T32")
-_T64 = TypeVar("T64")
-
-ARCHED = TypeAliasType("ARCHED", Union[_T32, _T64], type_params=(_T32, _T64))
 
 class OSVersionSelector(NamedTuple):
     major: int = ...
@@ -240,7 +241,7 @@ class FieldProperties:
         return cls(**keys)
 
 def typeof(type: type[_T]) -> Callable[..., _T]:
-    def _set_type(func: Union[Callable[..., ...], FieldProperties]):
+    def _set_type(func: Union[Callable[...], FieldProperties]):
         if not isinstance(func, FieldProperties):
             func = FieldProperties.from_function(func)
         func.field_type = type
@@ -344,6 +345,11 @@ class _VersionedMeta(type(LittleEndianStructure)):
 
         ordered_fields: list[FieldProperties] = []
 
+        # Add fields from base classes
+        for base in bases:
+            if isinstance(base, cls):
+                ordered_fields.extend(base._versioned_fields)
+
         for f_name, f_type in annotations.items():
             if f_name in unordered_fields:
                 ordered_fields.extend(unordered_fields[f_name])
@@ -359,7 +365,9 @@ class _VersionedMeta(type(LittleEndianStructure)):
         structure = self._getstruct()
         return super(type(LittleEndianStructure), structure).__call__(*args, **kwds)
 
-    def _getstruct(self):
+    def _getstruct(self) -> Self:
+        if getattr(self, "_built", False):
+            return super()
         osMajor, osMinor, osBuild = giveOsMajorMinorVersions()
         osBuild = int(osBuild, base=16)
         
@@ -367,6 +375,22 @@ class _VersionedMeta(type(LittleEndianStructure)):
 
     def sizeof(self):
         return _original_sizeof(self._getstruct())
+
+    @override
+    def from_buffer_copy(self, buffer, offset = 0):
+        return self._getstruct().from_buffer_copy(buffer, offset)
+
+    @override
+    def from_buffer(self, obj, offset = 0):
+        return self._getstruct().from_buffer(obj, offset)
+
+    @override
+    def from_param(self, value):
+        return self._getstruct().from_param(value)
+
+    @override
+    def from_address(self, value):
+        return self._getstruct().from_address(value)
 
     @functools.lru_cache(5)
     def _buildstruct(self, arch: Literal[32,64], osMajor: int, osMinor: int, osBuild: int):
@@ -416,13 +440,14 @@ class _VersionedMeta(type(LittleEndianStructure)):
                 struct_lookups[index] = field.lookup
 
         class Built(self):
+            _built = True
+            _pack_ = getattr(self, "_pack_", 8)
             _fields_ = struct_fields
             types = struct_types
             lookUps = struct_lookups
 
         return Built
 
-POINTER = ARCHED[c_uint32, c_int64]
 
 class VersionedStructure(UcStructure, metaclass=_VersionedMeta):
     @override
@@ -430,6 +455,7 @@ class VersionedStructure(UcStructure, metaclass=_VersionedMeta):
     def read(cls, uc: Uc, address: int):
         data = uc.mem_read(address, cls.sizeof())
         return cls.from_buffer_copy(data)
+
 _CData = TypeVar("T", bound=typing.Union[_SimpleCData,Structure])
 
 class ptr(Generic[_CData]):
