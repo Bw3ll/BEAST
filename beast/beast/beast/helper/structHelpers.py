@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import ctypes
+import inspect
 
-_original_sizeof = ctypes.sizeof
+if inspect.isbuiltin(ctypes.sizeof):
+    _original_sizeof = ctypes.sizeof
 
-def custom_sizeof(obj):
-    if isinstance(obj, _VersionedMeta):
-        return obj.sizeof()
-    else:
-        return _original_sizeof(obj)
+    def custom_sizeof(obj):
+        if isinstance(obj, _VersionedMeta):
+            return obj.sizeof()
+        else:
+            return _original_sizeof(obj)
 
-ctypes.sizeof = custom_sizeof
 
 from ctypes import LittleEndianStructure, c_byte, c_char, c_double, c_float, c_int16, c_int32, c_int64, c_ubyte, c_uint16, c_uint32, c_uint64, c_ushort, c_wchar, sizeof, Structure, _SimpleCData
 from struct import unpack
@@ -27,6 +28,7 @@ from dataclasses import dataclass
 import copy as _copy
 from .versioning import *
 import functools
+import sys
 #import ctypes
 
 if TYPE_CHECKING:
@@ -142,16 +144,25 @@ POINTER_64BIT = c_uint64 # Base Pointer
 
 POINTER = ARCHED[c_uint32, c_int64]
 
+def _annotations_from_namespace(namespace):
+    if "__annotations__" in namespace:
+        class AnnotationDummy:
+            __annotations__ = namespace.get("__annotations__", {})
+        from typing_extensions import get_type_hints
+        return get_type_hints(AnnotationDummy, globalns=sys._getframe(2).f_globals, localns=namespace)
+    elif sys.version_info >= (3, 14):
+        from annotationlib import get_annotate_from_class_namespace, call_annotate_function, Format
+        if annotate_func := get_annotate_from_class_namespace(namespace):
+            return call_annotate_function(annotate_func, Format.VALUE)
+        return {}
+    else:
+        return {}
+
 # Strcture Meta Class
 # Based on https://blag.nullteilerfrei.de/2021/06/20/prettier-struct-definitions-for-python-ctypes/
 class StructFieldsFromTypeHints(type(LittleEndianStructure)):
     def __new__(cls, name, bases, namespace):
-        from typing_extensions import get_type_hints
-
-        class AnnotationDummy:
-            __annotations__ = namespace.get("__annotations__", {})
-
-        annotations = get_type_hints(AnnotationDummy)
+        annotations = _annotations_from_namespace(namespace)
         namespace["_fields_"] = list(annotations.items())
         if "_pack_" not in namespace:
             namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
@@ -160,12 +171,7 @@ class StructFieldsFromTypeHints(type(LittleEndianStructure)):
 # Union Meta Class
 class UnionFieldsFromTypeHints(type(LittleEndianUnion)):
     def __new__(cls, name, bases, namespace):
-        from typing_extensions import get_type_hints
-
-        class AnnotationDummy:
-            __annotations__ = namespace.get("__annotations__", {})
-
-        annotations = get_type_hints(AnnotationDummy)
+        annotations = _annotations_from_namespace(namespace)
         namespace["_fields_"] = list(annotations.items())
         namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianUnion).__new__(cls, name, bases, namespace)
@@ -316,10 +322,7 @@ class _VersionedMeta(type(LittleEndianStructure)):
 
     def __new__(cls, name, bases, namespace: dict[str, Any], /, **kwds):
 
-        class AnnotationDummy:
-            __annotations__ = namespace.get("__annotations__", {})
-
-        annotations = get_type_hints(AnnotationDummy)
+        annotations = _annotations_from_namespace(namespace)
         annotation_names = namespace.get("__annotations__", {})
 
         unordered_fields: dict[str, list[FieldProperties]] = {}
