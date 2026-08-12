@@ -1115,14 +1115,25 @@ def _ucReg(uc_arch_prefix, name):
         __import__('unicorn.x86_const', fromlist=['x86_const']), f"UC_X86_REG_{name}")
 
 @functools.lru_cache(maxsize=512)
-def _single_disasm_fast(code) -> (int, str, str):
+def _single_disasm_both(code, address):
+    _, size, mnemonic, op_str = next(cs.disasm_lite(code, address, count=1), (None, 0, "", ""))
+    return (size, mnemonic, op_str)
+
+@functools.lru_cache(maxsize=512)
+def _single_disasm_code_only(code):
     _, size, mnemonic, op_str = next(cs.disasm_lite(code, 0, count=1), (None, 0, "", ""))
     return (size, mnemonic, op_str)
 
-def single_disasm(code, address) -> (int, int, str, str):
-    # cached call returning (address, size, mnemonic, op_str)
+@functools.lru_cache(maxsize=512)
+def _single_disasm_fast(code, address) -> tuple[int, str, str]:
+    size, mnemonic, op_str = _single_disasm_code_only(code)
+    if get_control_flow_mnemonic(mnemonic):
+        size, mnemonic, op_str = _single_disasm_both(code, address)
+    return (size, mnemonic, op_str)
 
-    return (address, *_single_disasm_fast(code))
+def single_disasm(code, address) -> tuple[int, int, str, str]:
+    """Cached call returnning (address, size, mnemonic, op_str)."""
+    return (address, *_single_disasm_fast(code, address))
 
 def checkDivideByZero(uc, em, raw, address, size):
     idx = 0
