@@ -144,12 +144,15 @@ POINTER_64BIT = c_uint64 # Base Pointer
 
 POINTER = ARCHED[c_uint32, c_int64]
 
-def _annotations_from_namespace(namespace):
+def _annotations_from_namespace(cls, namespace: dict):
     if "__annotations__" in namespace:
         class AnnotationDummy:
             __annotations__ = namespace.get("__annotations__", {})
-        from typing_extensions import get_type_hints
-        return get_type_hints(AnnotationDummy, globalns=sys._getframe(2).f_globals, localns=namespace)
+
+        if "__module__" not in namespace:
+            raise RuntimeError("Error: namespace must contain __module__")
+        
+        return get_type_hints(AnnotationDummy, globalns=sys.modules[namespace["__module__"]].__dict__, localns=namespace)
     elif sys.version_info >= (3, 14):
         from annotationlib import get_annotate_from_class_namespace, call_annotate_function, Format
         if annotate_func := get_annotate_from_class_namespace(namespace):
@@ -162,7 +165,7 @@ def _annotations_from_namespace(namespace):
 # Based on https://blag.nullteilerfrei.de/2021/06/20/prettier-struct-definitions-for-python-ctypes/
 class StructFieldsFromTypeHints(type(LittleEndianStructure)):
     def __new__(cls, name, bases, namespace):
-        annotations = _annotations_from_namespace(namespace)
+        annotations = _annotations_from_namespace(cls, namespace)
         namespace["_fields_"] = list(annotations.items())
         if "_pack_" not in namespace:
             namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
@@ -171,7 +174,7 @@ class StructFieldsFromTypeHints(type(LittleEndianStructure)):
 # Union Meta Class
 class UnionFieldsFromTypeHints(type(LittleEndianUnion)):
     def __new__(cls, name, bases, namespace):
-        annotations = _annotations_from_namespace(namespace)
+        annotations = _annotations_from_namespace(cls, namespace)
         namespace["_fields_"] = list(annotations.items())
         namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianUnion).__new__(cls, name, bases, namespace)
@@ -318,11 +321,69 @@ def lookup(lookup: Mapping[int, str]) -> Callable[[Callable[..., _T]], _T]:
         return func
     return _lookup
 
+class _VersionedAnnotationDict(dict):
+    def __init__(self, versioneddict: _VersionedDict, iterable):
+        super().__init__(iterable)
+        self.versioneddict = versioneddict
+
+    def __setitem__(self, name, annotation):
+        # NOTE: This works under the assumption that annotations are set after the field value, which might change
+        if field := self.versioneddict.original_names.get(name):
+            if field.typename is ...:
+                field.typename = annotation
+            if field.field_type is ...:
+                if module := self.versioneddict.get("__module__"):
+                    glob = sys.modules[module].__dict__
+                else:
+                    glob = {}
+                field.field_type = eval(annotation, glob, self.versioneddict | self.versioneddict.original_names)
+        return super().__setitem__(name, annotation)
+
+class _VersionedDict(dict[str, FieldProperties]):
+
+    def __init__(self):
+        from collections import Counter
+        super().__init__()
+        self.fieldcounts: Counter[str] = Counter()
+        self.original_names: dict[str, FieldProperties] = {}
+
+    def __setitem__(self, name, field):
+        if name == "__annotations__":
+            return super().__setitem__(name, _VersionedAnnotationDict(self, field))
+        if not isinstance(field, FieldProperties):
+            return super().__setitem__(name, field)
+
+        self.original_names[name] = field
+
+        if field.name is ...:
+            field.name = name
+        else:
+            name = field.name
+
+        count = self.fieldcounts[name]
+        self.fieldcounts[name] = count + 1
+
+        return super().__setitem__(f"$|#{count}|{name}", field)
+
+    def update(self, fields, /, **morefields):
+        try:
+            for name in fields.keys():
+                self[name] = fields[name]
+        except AttributeError:
+            for name, value in fields:
+                self[name] = value
+        for name, value in morefields.items():
+            self[name] = value
+
 class _VersionedMeta(type(LittleEndianStructure)):
+
+    @classmethod
+    def __prepare__(metacls, name, bases, /, **kwds):
+        return _VersionedDict()
 
     def __new__(cls, name, bases, namespace: dict[str, Any], /, **kwds):
 
-        annotations = _annotations_from_namespace(namespace)
+        annotations = _annotations_from_namespace(cls, namespace)
         annotation_names = namespace.get("__annotations__", {})
 
         unordered_fields: dict[str, list[FieldProperties]] = {}
@@ -448,6 +509,11 @@ class _VersionedMeta(type(LittleEndianStructure)):
             _fields_ = struct_fields
             types = struct_types
             lookUps = struct_lookups
+
+        name_addon = f"_{self.__name__}_x{arch}_{osMajor}.{osMinor}-{osBuild}"
+
+        Built.__name__ += name_addon
+        Built.__qualname__ += name_addon
 
         return Built
 
