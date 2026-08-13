@@ -796,11 +796,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         stopProcess = True
         print ("Stop: exitAPI, catch_windows_api")
 
-    if isJmp:
-        cleanBytes = 0
-        extraAddrDoCleanup = False
-    else:
-        extraAddrDoCleanup = (cleanBytes > 0)
+    extraAddrDoCleanup = (cleanBytes > 0)
 
     #sys.stdout.reconfigure(line_buffering=True) # NOTE: reconfiguring forces a buffer flush
 
@@ -977,6 +973,8 @@ def hook_mem_access(uc, access, address, size, value, user_data):
         if address < MOD_LOW or address > MOD_HIGH  and (address < STACK_ADDR-0x5000  or address > STACK_ADDR +0x5000 ) and address != ENTRY_ADDR and address != EXTRA_ADDR:
             bReadListTuple.append((hex(address),size))
     check_guard_pages(uc, address, size, user_data)
+    if address == 0:
+        raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION)
 
 def dumpRsp(uc):
     rsp = uc.reg_read(UC_X86_REG_RSP)
@@ -1118,14 +1116,25 @@ def _ucReg(uc_arch_prefix, name):
         __import__('unicorn.x86_const', fromlist=['x86_const']), f"UC_X86_REG_{name}")
 
 @functools.lru_cache(maxsize=512)
-def _single_disasm_fast(code) -> (int, str, str):
+def _single_disasm_both(code, address):
+    _, size, mnemonic, op_str = next(cs.disasm_lite(code, address, count=1), (None, 0, "", ""))
+    return (size, mnemonic, op_str)
+
+@functools.lru_cache(maxsize=512)
+def _single_disasm_code_only(code):
     _, size, mnemonic, op_str = next(cs.disasm_lite(code, 0, count=1), (None, 0, "", ""))
     return (size, mnemonic, op_str)
 
-def single_disasm(code, address) -> (int, int, str, str):
-    # cached call returning (address, size, mnemonic, op_str)
+@functools.lru_cache(maxsize=512)
+def _single_disasm_fast(code, address) -> tuple[int, str, str]:
+    size, mnemonic, op_str = _single_disasm_code_only(code)
+    if get_control_flow_mnemonic(mnemonic):
+        size, mnemonic, op_str = _single_disasm_both(code, address)
+    return (size, mnemonic, op_str)
 
-    return (address, *_single_disasm_fast(code))
+def single_disasm(code, address) -> tuple[int, int, str, str]:
+    """Cached call returnning (address, size, mnemonic, op_str)."""
+    return (address, *_single_disasm_fast(code, address))
 
 def checkDivideByZero(uc, em, raw, address, size):
     idx = 0
@@ -1308,7 +1317,9 @@ def hook_code(uc, address, size, user_data):
                     exp.cached_security_cookie = struct.unpack("<I", data)[0]
             except Exception as e:
                 print("[SEH] Failed to read security cookie:", e)
-    
+    if address == 0:
+        raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION)
+        return
 
     if address == em.timer.TIMER_RETURN_ADDR or address == em.timer.TIMER_RETURN_ADDR_64:
         resetStackCleanup()

@@ -131,15 +131,16 @@ class Directory_system:
 			path_list = "\\".join(path_list)
 			return path_list
 
-	def createFile(self,path,fileName,fileData = 'EMPTY'):
-		path = self.convertPath(path)
-		folderNode = self.findAndCreateFolder(path)
-		try:
-			folderNode.files.update({fileName:fileData})
-		except:
-			hashedData = hashlib.md5(fileData)
-			hashedData = hashedData.hexdigest()
-			folderNode.files.update({fileName:hashedData})
+	def createFile(self, path, fileName, fileData='EMPTY'):
+	    path = self.convertPath(path)
+	    folderNode = self.findAndCreateFolder(path)
+	    print(f"[createFile] key={fileName!r} len={len(fileData)} type={type(fileData).__name__}")
+	    try:
+	        folderNode.files.update({fileName: fileData})
+	    except:
+	        hashedData = hashlib.md5(fileData)
+	        hashedData = hashedData.hexdigest()
+	        folderNode.files.update({fileName: hashedData})
 		
 	def writeFile(self,path,fileName,fileData = 'EMPTY'):
 		path = self.convertPath(path)
@@ -495,41 +496,29 @@ class Directory_system:
 		else:
 			return 0
 	
-	def altFileName(self,filename,node):
-		print('==================')
-		print(node,filename)
-		
-		
-		#count the numder of repeat files
-		n = self.countDuplicateFiles(node,filename)
-		print(n)
-		filename = filename.upper()
-		filenamestr = filename.split('.')
-		filename = filenamestr[0]
-		# print(filename)
-		fileExt = filenamestr[1]
-		# print(fileExt)
-		if(len(filename) > 8):
-			if (n > 9):
-				#ex altFile = TE0b15~1
-				hex_n = hex(n)
-				hex_n = format(n,"04X")
-				#default the naming scheme back to 1 for now, later increment this value more
-				n = 1
-				altFileName = filename[0:2]+str(hex_n) + "~"+str(n)+"."+fileExt
-				return altFileName
-			else:
-				#ex altFile = TestDo~1
-				altFilename = filename[0:6] + "~"+str(n)+"."+fileExt
-				return altFileName
-		return filename
+	def countDuplicateFiles(self, node, filename):
+	    count = 1
+	    for each in node.files:
+	        if(each == filename):
+	            count = count + 1
+	    return count
 
-	def countDuplicateFiles(node, filename):
-		count = 1
-		for each in node.files:
-			if(each == filename):
-				count = count + 1
-		return count
+	def altFileName(self, filename, node):
+	    n = self.countDuplicateFiles(node, filename)
+	    filenameUpper = filename.upper()
+	    filenamestr = filenameUpper.split('.')
+	    baseFilename = filenamestr[0]
+	    fileExt = filenamestr[1] if len(filenamestr) > 1 else ''
+	    if len(baseFilename) > 8:
+	        if n > 9:
+	            hex_n = format(n, "04X")
+	            n = 1
+	            newName = baseFilename[0:2] + str(hex_n) + "~" + str(n) + "." + fileExt
+	            return newName
+	        else:
+	            newName = baseFilename[0:6] + "~" + str(n) + "." + fileExt
+	            return newName
+	    return filenameUpper
 
 	################################
 	## Output Functions

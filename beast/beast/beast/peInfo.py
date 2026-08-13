@@ -948,6 +948,8 @@ def showMemStuff():
 		emb = int(getattr(info, "emBase", 0) or 0) & 0xFFFFFFFF
 		inMap = "yes" if maps.getByName(mod_name.lower()) else "no"
 		print(f"{mod_name:<24} 0x{img:04X}  0x{emb:04X}  {inMap:>6}")
+
+
 def buildReverseExportsByName(exportsByVa):
 	# print (blu,"buildReverseExportsByName",res)
 	for va, info in exportsByVa.items():
@@ -3589,7 +3591,15 @@ def resolveIAT(info, mu, reverseExports):
 						ownerDll = "kernelbase.dll"
 
 			if exportRva is None and ordNum is not None:
-				exportRva = reverseExports.get((dllLower, f"ord_{int(ordNum)}"))
+			    exportRva = reverseExports.get((dllLower, f"ord_{int(ordNum)}"))
+			    targetInfoForOrd = peDict.get(dllLower) if 'peDict' in globals() else None
+			    if targetInfoForOrd:
+			        targetPe = getattr(targetInfoForOrd, "pe", None)
+			        if targetPe and getattr(targetPe, "DIRECTORY_ENTRY_EXPORT", None):
+			            for exp in targetPe.DIRECTORY_ENTRY_EXPORT.symbols:
+			                if int(getattr(exp, "ordinal", -1) or -1) == int(ordNum):
+			                    exportRva = int(getattr(exp, "address", 0) or 0)
+			                    break
 
 			if exportRva is None:
 				missing += 1
@@ -3963,7 +3973,15 @@ def resolveDelayIAT(info, mu, reverseExports):
 							dllLower = alt
 							break
 			if exportRva is None and ordNum is not None:
-				exportRva = reverseExports.get((dllLower, f"ord_{ordNum}"))
+			    exportRva = reverseExports.get((dllLower, f"ord_{int(ordNum)}"))
+			    targetInfoForOrd = peDict.get(dllLower) if 'peDict' in globals() else None
+			    if targetInfoForOrd:
+			        targetPe = getattr(targetInfoForOrd, "pe", None)
+			        if targetPe and getattr(targetPe, "DIRECTORY_ENTRY_EXPORT", None):
+			            for exp in targetPe.DIRECTORY_ENTRY_EXPORT.symbols:
+			                if int(getattr(exp, "ordinal", -1) or -1) == int(ordNum):
+			                    exportRva = int(getattr(exp, "address", 0) or 0)
+			                    break
 
 			if exportRva is None:
 				missing += 1
