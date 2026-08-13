@@ -23604,6 +23604,50 @@ class CustomWinAPIs():
         logged_calls = ("ChrCmpIW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def IsCharSpaceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["CHAR"]
+        pNames = ["wch"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Mask with 0xFF to isolate the single-byte ANSI character
+        wch = pVals[0] & 0xFF
+        char_val = chr(wch)
+
+        # Per MS Docs: Returns TRUE (1) if space/whitespace, otherwise FALSE (0)
+        if char_val.isspace():
+            retVal = 1
+            retValStr = "1 (TRUE)"
+        else:
+            retVal = 0
+            retValStr = "0 (FALSE)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("IsCharSpaceA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def IsCharSpaceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["WCHAR"]
+        pNames = ["wch"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Mask with 0xFFFF to isolate the 16-bit UTF-16 code point
+        wch = pVals[0] & 0xFFFF
+        char_val = chr(wch)
+
+        # Per MS Docs: Returns TRUE (1) if space/whitespace, otherwise FALSE (0)
+        if char_val.isspace():
+            retVal = 1
+            retValStr = "1 (TRUE)"
+        else:
+            retVal = 0
+            retValStr = "0 (FALSE)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("IsCharSpaceW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     # Place Other Function Above Here
 
