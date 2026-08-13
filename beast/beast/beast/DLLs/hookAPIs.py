@@ -23353,6 +23353,176 @@ class CustomWinAPIs():
         logged_calls = ("GetKeyboardLayoutNameW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def LookupPrivilegeNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "PLUID", "LPSTR", "LPDWORD"]
+        pNames = ["lpSystemName", "lpLuid", "lpName", "cchName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpSystemName = pVals[0]
+        lpLuid = pVals[1]
+        lpName = pVals[2]
+        cchNamePtr = pVals[3]
+
+        # Standard Windows LUID (LowPart) to Privilege Name mapping
+        LUID_MAPPING = {
+            2: "SeCreateTokenPrivilege",
+            3: "SeAssignPrimaryTokenPrivilege",
+            4: "SeLockMemoryPrivilege",
+            5: "SeIncreaseQuotaPrivilege",
+            7: "SeTcbPrivilege",
+            8: "SeSecurityPrivilege",
+            9: "SeTakeOwnershipPrivilege",
+            10: "SeLoadDriverPrivilege",
+            11: "SeSystemProfilePrivilege",
+            12: "SeSystemtimePrivilege",
+            13: "SeProfileSingleProcessPrivilege",
+            14: "SeIncreaseBasePriorityPrivilege",
+            15: "SeCreatePagefilePrivilege",
+            17: "SeBackupPrivilege",
+            18: "SeRestorePrivilege",
+            19: "SeShutdownPrivilege",
+            20: "SeDebugPrivilege",
+            21: "SeAuditPrivilege",
+            22: "SeSystemEnvironmentPrivilege",
+            23: "SeChangeNotifyPrivilege",
+            25: "SeUndockPrivilege",
+            28: "SeManageVolumePrivilege",
+            29: "SeImpersonatePrivilege",
+            30: "SeCreateGlobalPrivilege",
+            34: "SeTimeZonePrivilege",
+            35: "SeCreateSymbolicLinkPrivilege"
+        }
+
+        try:
+            currentCch = int.from_bytes(uc.mem_read(cchNamePtr, 4), 'little')
+        except Exception:
+            currentCch = 0
+
+        # Read LUID struct (8 bytes: DWORD LowPart, LONG HighPart)
+        try:
+            luidBytes = uc.mem_read(lpLuid, 8)
+            luidLow = int.from_bytes(luidBytes[0:4], 'little')
+            luidHigh = int.from_bytes(luidBytes[4:8], 'little', signed=True)
+        except Exception:
+            luidLow = 0
+            luidHigh = 0
+
+        if luidLow in LUID_MAPPING and luidHigh == 0:
+            privName = LUID_MAPPING[luidLow]
+            reqCch = len(privName) + 1  # Required size includes terminating null byte
+
+            if lpName == 0 or currentCch < reqCch:
+                # Pass 1: Buffer too small / query size
+                uc.mem_write(cchNamePtr, reqCch.to_bytes(4, "little"))
+                retVal = 0
+                retValStr = 'FALSE'
+                emuSimVals.lastErrorCode = 122  # ERROR_INSUFFICIENT_BUFFER
+            else:
+                # Pass 2: Write single-byte ANSI string
+                encodedName = privName.encode('ascii') + b'\x00'
+                uc.mem_write(lpName, encodedName)
+                # On success, cchName receives character count EXCLUDING null byte
+                uc.mem_write(cchNamePtr, len(privName).to_bytes(4, "little"))
+                retVal = 1
+                retValStr = 'TRUE'
+                emuSimVals.lastErrorCode = 0  # ERROR_SUCCESS
+        else:
+            # Invalid or unknown LUID
+            retVal = 0
+            retValStr = 'FALSE'
+            emuSimVals.lastErrorCode = 1313  # ERROR_NO_SUCH_PRIVILEGE
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("LookupPrivilegeNameA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LookupPrivilegeNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "PLUID", "LPWSTR", "LPDWORD"]
+        pNames = ["lpSystemName", "lpLuid", "lpName", "cchName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpSystemName = pVals[0]
+        lpLuid = pVals[1]
+        lpName = pVals[2]
+        cchNamePtr = pVals[3]
+
+        # Standard Windows LUID (LowPart) to Privilege Name mapping
+        LUID_MAPPING = {
+            2: "SeCreateTokenPrivilege",
+            3: "SeAssignPrimaryTokenPrivilege",
+            4: "SeLockMemoryPrivilege",
+            5: "SeIncreaseQuotaPrivilege",
+            7: "SeTcbPrivilege",
+            8: "SeSecurityPrivilege",
+            9: "SeTakeOwnershipPrivilege",
+            10: "SeLoadDriverPrivilege",
+            11: "SeSystemProfilePrivilege",
+            12: "SeSystemtimePrivilege",
+            13: "SeProfileSingleProcessPrivilege",
+            14: "SeIncreaseBasePriorityPrivilege",
+            15: "SeCreatePagefilePrivilege",
+            17: "SeBackupPrivilege",
+            18: "SeRestorePrivilege",
+            19: "SeShutdownPrivilege",
+            20: "SeDebugPrivilege",
+            21: "SeAuditPrivilege",
+            22: "SeSystemEnvironmentPrivilege",
+            23: "SeChangeNotifyPrivilege",
+            25: "SeUndockPrivilege",
+            28: "SeManageVolumePrivilege",
+            29: "SeImpersonatePrivilege",
+            30: "SeCreateGlobalPrivilege",
+            34: "SeTimeZonePrivilege",
+            35: "SeCreateSymbolicLinkPrivilege"
+        }
+
+        try:
+            currentCch = int.from_bytes(uc.mem_read(cchNamePtr, 4), 'little')
+        except Exception:
+            currentCch = 0
+
+        # Read LUID struct (8 bytes: DWORD LowPart, LONG HighPart)
+        try:
+            luidBytes = uc.mem_read(lpLuid, 8)
+            luidLow = int.from_bytes(luidBytes[0:4], 'little')
+            luidHigh = int.from_bytes(luidBytes[4:8], 'little', signed=True)
+        except Exception:
+            luidLow = 0
+            luidHigh = 0
+
+        if luidLow in LUID_MAPPING and luidHigh == 0:
+            privName = LUID_MAPPING[luidLow]
+            reqCch = len(privName) + 1  # Required size includes terminating null char
+
+            if lpName == 0 or currentCch < reqCch:
+                # Pass 1: Buffer too small / query size
+                uc.mem_write(cchNamePtr, reqCch.to_bytes(4, "little"))
+                retVal = 0
+                retValStr = 'FALSE'
+                emuSimVals.lastErrorCode = 122  # ERROR_INSUFFICIENT_BUFFER
+            else:
+                # Pass 2: Write unicode string
+                encodedName = privName.encode('utf-16le') + b'\x00\x00'
+                uc.mem_write(lpName, encodedName)
+                # On success, cchName receives count EXCLUDING null character
+                uc.mem_write(cchNamePtr, len(privName).to_bytes(4, "little"))
+                retVal = 1
+                retValStr = 'TRUE'
+                emuSimVals.lastErrorCode = 0  # ERROR_SUCCESS
+        else:
+            # Invalid or unknown LUID
+            retVal = 0
+            retValStr = 'FALSE'
+            emuSimVals.lastErrorCode = 1313  # ERROR_NO_SUCH_PRIVILEGE
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("LookupPrivilegeNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
