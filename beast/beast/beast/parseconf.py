@@ -171,19 +171,27 @@ class Configuration(metaclass=Singleton):
 		self.simulatedValues_download_files = False
 		self.simulatedValues_adapters = [
 			{
-				'name': '{F83E3456-1234-5678-abcd-ef123456789a}',
-				'friendly': 'Ethernet 1',
-				'desc': 'Intel(R) Ethernet Connection',
-				'mac': [0, 21, 93, 170, 187, 204],
-				'type': 6,
-				'dnsSuffixes': ['corp.internal', 'guest.net']
+                'name': '{F83E3456-1234-5678-abcd-ef123456789a}',
+                'friendly': 'Ethernet 1',
+                'desc': 'Intel(R) Ethernet Connection',
+                # Replaced Hyper-V OUI (00:15:5d) with Intel physical OUI (00:1b:21)
+                'mac': [0x00, 0x1b, 0x21, 0xaa, 0xbb, 0xcc],
+                'type': 6,  # IF_TYPE_ETHERNET_CSMACD
+                'unicastIps': ['192.168.1.105'],
+                'multicastIps': ['224.0.0.1', 'ff02::1'],
+                'dnsServers': ['192.168.1.1'],
+                'dnsSuffixes': ['corp.internal']
 			},
 			{
-				'name': '{84B12345-6789-abcd-ef12-3456789abcdef}',
-				'friendly': 'Loopback Pseudo-Interface 1',
-				'desc': 'Software Loopback Interface 1',
-				'mac': [0, 0, 0, 0, 0, 0],
-				'type': 24
+                'name': '{84B12345-6789-abcd-ef12-3456789abcdef}',
+                'friendly': 'Loopback Pseudo-Interface 1',
+                'desc': 'Software Loopback Interface 1',
+                'mac': [],
+                'type': 24,  # IF_TYPE_SOFTWARE_LOOPBACK
+                'unicastIps': ['127.0.0.1', '::1'],
+                'multicastIps': ['224.0.0.1', 'ff02::1'],
+                'dnsServers': [],
+                'dnsSuffixes': []
 			}
 		]
 

@@ -4619,11 +4619,11 @@ class CustomWinAPIs():
             allocSizeInt=pVals[1]
             protectInt=pVals[3]
 
-            # Round up to next page (4096) 
+            # Round up to next page (4096)
             pVals[1] = (-(pVals[1] // -4096)) * 4096
             #Get Allocation Type
             allocType = pVals[2]
-            
+
             if allocBaseInt == 0:
                 allocLoc = emuSimVals.availMem
                 emuSimVals.availMem += pVals[1]
@@ -4634,7 +4634,7 @@ class CustomWinAPIs():
 
             reserved = maps.perms.getInfo(allocLoc) is not None
 
-            failed = False 
+            failed = False
             if allocType & 8192 or allocBaseInt == 0:
                 if not reserved:
                     maps.perms.addRegion("kernel32", allocLoc, pVals[1], protectInt, label="VirtualAlloc", kind="alloc", source="VirtualAlloc")
@@ -4649,7 +4649,7 @@ class CustomWinAPIs():
 
             if (allocType & 4096) and not failed:
                 if reserved:
-                    try: 
+                    try:
                         uc.mem_map(allocLoc, pVals[1])
                         retVal = allocLoc
                     except UcError as e:
@@ -4659,14 +4659,14 @@ class CustomWinAPIs():
                             retVal = 0x0
                             print("VirtualAlloc: commit failure")
                             breakpoint()
-                            failed = True 
+                            failed = True
                 else:
-                    retVal = 0x0 
+                    retVal = 0x0
                     print("VirtualAlloc: Committing without reserve")
                     breakpoint()
-                    failed = True  
+                    failed = True
 
-            
+
 
             pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Memmory)
             pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.flProtect)
@@ -4679,7 +4679,7 @@ class CustomWinAPIs():
             print(e,traceback.format_exc())
 
     def VirtualAllocEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try: 
+        try:
             pTypes = ['HANDLE', 'LPVOID', 'SIZE_T', 'DWORD', 'DWORD']
             pNames = ['hProcess', 'lpAddress', 'dwSize', 'flAllocationType', 'flProtect']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -4687,11 +4687,11 @@ class CustomWinAPIs():
             allocSizeInt=pVals[2]
             protectInt=pVals[4]
 
-            # Round up to next page (4096) 
+            # Round up to next page (4096)
             pVals[2] = (-(pVals[2] // -4096)) * 4096
             #Get Allocation Type
             allocType = pVals[3]
-            
+
             if allocBaseInt == 0:
                 allocLoc = emuSimVals.availMem
                 emuSimVals.availMem += pVals[2]
@@ -4702,7 +4702,7 @@ class CustomWinAPIs():
 
             reserved = maps.perms.getInfo(allocLoc) is not None
 
-            failed = False 
+            failed = False
             if allocType & 8192 or allocBaseInt == 0:
                 if not reserved:
                     maps.perms.addRegion("kernel32", allocLoc, pVals[2], protectInt, label="VirtualAllocEx", kind="alloc", source="VirtualAllocEx")
@@ -4717,7 +4717,7 @@ class CustomWinAPIs():
 
             if (allocType & 4096) and not failed:
                 if reserved:
-                    try: 
+                    try:
                         uc.mem_map(allocLoc, pVals[2])
                         retVal = allocLoc
                     except UcError as e:
@@ -4727,14 +4727,14 @@ class CustomWinAPIs():
                             retVal = 0x0
                             print("VirtualAllocEx: commit failure")
                             breakpoint()
-                            failed = True 
+                            failed = True
                 else:
-                    retVal = 0x0 
+                    retVal = 0x0
                     print("VirtualAllocEx: Committing without reserve")
                     breakpoint()
-                    failed = True  
+                    failed = True
 
-            
+
 
             pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.Memmory)
             pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.flProtect)
@@ -5736,11 +5736,11 @@ class CustomWinAPIs():
                 output = bytearray(count)
                 for i in range(count):
                     output[i] = random.getrandbits(8)
-                
+
                 return bytes(output)
         randomBytes = randBytes(pVals[1])
         uc.mem_write(pVals[0], randomBytes)
-        retVal = True 
+        retVal = True
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
@@ -6702,7 +6702,7 @@ class CustomWinAPIs():
 
         logged_calls= ("GetDriveTypeA", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-    
+
     def DispatchMessageA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['LPMSG']
@@ -6765,7 +6765,7 @@ class CustomWinAPIs():
             print(f"DispatchMessageA EXCEPTION: {e}")
             print(traceback.format_exc())
 
-    
+
     def SetTimer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HWND', 'UINT_PTR', 'UINT', 'TIMERPROC']
@@ -6981,7 +6981,7 @@ class CustomWinAPIs():
             IDYES      = 6
             IDNO       = 7
             IDTRYAGAIN=10
-            IDCONTINUE=11 
+            IDCONTINUE=11
 
             baseType = (uType & MB_TYPE_MASK)
 
@@ -8841,17 +8841,17 @@ class CustomWinAPIs():
             pTypes = ['DWORD']
             pNames = ['dwOS']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            dwOS = pVals[0]   
+            dwOS = pVals[0]
 
-            
+
             if dwOS in (2,3,4,5,6,12,16,17,18,19,31):
                 retVal = 0
             elif dwOS == 28: #OS_DOMAINMEMBER
                 retVal = 0 # could be changed to 1 if a config value suggests a domain is joined
             elif dwOS == 30: #OS_WOW6432
                 retVal = 1 if em.arch==32 else 0
-            else: 
-                retVal = 1   
+            else:
+                retVal = 1
             print(uc.mem_read(0x408038, 4))
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             retValStr = 'TRUE' if retVal else 'FALSE'
@@ -15991,24 +15991,29 @@ class CustomWinAPIs():
         pNames = ['lpBuffer', 'pcbBuffer']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        username = conr.simulatedValues_current_user.encode('utf-16')[2:]
-        inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
-        usernameLength = len(username) + 2 # include null bytes in length
+        usernameString = conr.simulatedValues_current_user
+        usernameBytes = usernameString.encode('utf-16le')
 
-        if inputBufferLength >= usernameLength:
-            uc.mem_write(pVals[0], pack(f'<{usernameLength}s', username))
+        charCount = len(usernameString) + 1
+        byteCount = len(usernameBytes) + 2
+
+        inputBufferLength = unpack('<I', uc.mem_read(pVals[1], 4))[0]
+        #usernameLength = len(username) + 2 # include null bytes in length
+
+        if inputBufferLength >= charCount:
+            uc.mem_write(pVals[0], usernameBytes + b'\x00\x00')
 
             retVal = 0x1
             retValStr = 'TRUE'
-        else: # fail and set error code
-            emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
+        else:  # fail and set error code
+            emuSimVals.setLastErrorCode(122)  # ERROR_INSUFFICIENT_BUFFER
 
             retVal = 0x0
             retValStr = 'FALSE'
 
-        uc.mem_write(pVals[1], pack('<I', usernameLength)) # write size of username
+        uc.mem_write(pVals[1], pack('<I', charCount))  # Write character count (TCHARs) to pcbBuffer
 
-        regWriteEax(uc,em,retVal)
+        regWriteEax(uc, em, retVal)
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
@@ -16149,6 +16154,8 @@ class CustomWinAPIs():
                 retVal = 0x0
                 retValStr = 'FALSE'
             else:
+                stringForCharCount = outputString
+                charCount = len(stringForCharCount) + 1
                 outputString = bytes(outputString + "\0", 'utf-16le')
 
                 inputBufferLength = unpack('<I', uc.mem_read(pVals[2], 4))[0]
@@ -16165,7 +16172,7 @@ class CustomWinAPIs():
                     retVal = 0x0
                     retValStr = 'FALSE'
 
-                uc.mem_write(pVals[2], pack('<I', outputLength)) # write size of username
+                uc.mem_write(pVals[2], pack('<I', charCount)) # write size of username
         else:
             emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
             retVal = 0x0
@@ -16227,11 +16234,11 @@ class CustomWinAPIs():
 
         windowSim = makeWindowSimulation()
         foregroundWindow = windowSim.getForegroundWindow()
-        handle = foregroundWindow.hWnd
+        handle = foregroundWindow#.hWnd
 
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        retVal = handle.value
+        retVal = foregroundWindow#handle.value
         retValStr = hex(retVal)
         regWriteEax(uc,em,retVal)
 
@@ -16372,7 +16379,7 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
     
         STATUS_SUCCESS = 0
-        
+
         status, versionStructure = _rtlgetversion(uc, pVals[0], False)
 
         if status == STATUS_SUCCESS:
@@ -16397,9 +16404,9 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
         STATUS_SUCCESS = 0
-        
+
         status, versionStructure = _rtlgetversion(uc, pVals[0], True)
-        
+
         if status == STATUS_SUCCESS:
             pVals[0] = makeStructVals(uc, versionStructure, pVals[0])
             retVal = 0x1
@@ -16408,9 +16415,9 @@ class CustomWinAPIs():
             pVals[0] = hex(pVals[0])
             retVal = 0x0
             retValStr = 'FALSE'
-        
+
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-        
+
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetVersionExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
@@ -19742,8 +19749,8 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     # def ReadFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-    #     pTypes =['HANDLE', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED'] 
-    #     pNames = ['hFile', 'lpBuffer', 'nNumberOfBytesToRead', 'lpNumberOfBytesRead', 'lpOverlapped'] 
+    #     pTypes =['HANDLE', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
+    #     pNames = ['hFile', 'lpBuffer', 'nNumberOfBytesToRead', 'lpNumberOfBytesRead', 'lpOverlapped']
     #     pVals = makeArgVals(uc, em, esp, len(pTypes))
 
     #     buffer = pVals[1]
@@ -19766,7 +19773,7 @@ class CustomWinAPIs():
     #     art.path_artifacts.append(path)
     #     art.files_access.append(filename)
     #     SimFileSystem.altFileName(filename)
-        
+
     #     #write the filedata to the buffer
     #     filedataBYTES = bytes(filedata,'utf-8')
     #     uc.mem_write(buffer,filedataBYTES)
@@ -19776,7 +19783,7 @@ class CustomWinAPIs():
     #     retVal = 0x1
     #     retValStr = "TRUE"
     #     regWriteEax(uc,em,retVal)
-        
+
     #     logged_calls= ("ReadFile", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
     #     return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -19860,7 +19867,7 @@ class CustomWinAPIs():
                 uc.mem_write(psfi, bytes(info))
 
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            # Real return meaning depends on uFlags 
+            # Real return meaning depends on uFlags
             retVal = 1
             retValStr = hex(retVal)
             regWriteEax(uc, em, retVal)
@@ -22053,7 +22060,7 @@ class CustomWinAPIs():
                 hex(pVals[0])
 
             pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0,2,3])
-            
+
             handle = Handle(HandleType.Timer,name=pVals[1], data={
                 "due_time_ms": None,
                 "period_ms": 0,
@@ -22063,7 +22070,7 @@ class CustomWinAPIs():
 
             retVal = handle.value
             retValStr= hex(retVal)
-            regWriteEax(uc,em,retVal)     
+            regWriteEax(uc,em,retVal)
 
             logged_calls= ("CreateWaitableTimerExA", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -22511,18 +22518,29 @@ class CustomWinAPIs():
         try:
             pTypes = ['LOGICAL_PROCESSOR_RELATIONSHIP','PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX', 'PDWORD']
             pNames = ['RelationshipType', 'Buffer', 'ReturnedLength']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            #pVals = makeArgVals(uc, em, esp, len(pTypes))
 
             #pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-            # Get the buffer and the pointer to the length value
-            relationshipFilter = pVals[0]
-            buffer = pVals[1]
-            returnedLength = pVals[2]
+            if em.arch == 32:
+                pVals = makeArgVals(uc, em, esp, len(pTypes))
+                relationshipFilter = pVals[0]
+                buffer = pVals[1]
+                returnedLength = pVals[2]
+            else:  # x64 Calling Convention
+                relationshipFilter = uc.reg_read(UC_X86_REG_RCX)
+                buffer = uc.reg_read(UC_X86_REG_RDX)
+                returnedLength = uc.reg_read(UC_X86_REG_R8)
+                pVals = [relationshipFilter, buffer, returnedLength]
+            # # Get the buffer and the pointer to the length value
+            # relationshipFilter = pVals[0]
+            # buffer = pVals[1]
+            # returnedLength = pVals[2]
+
 
             # If the buffer arg passed in was null, this must be the first time this is called => the program expects to
             # get this buffer error and the length needed to make a buffer and call the API again
-            if pVals[1] == 0:
+            if buffer == 0:
                 retVal = 0x0
                 retValStr = "ERROR_INSUFFICIENT_BUFFER"
                 emuSimVals.lastErrorCode = 122
@@ -22537,10 +22555,13 @@ class CustomWinAPIs():
                 retVal = 0x1
                 retValStr = 'TRUE'
 
-            uc.reg_write(UC_X86_REG_EAX, retVal)
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+            #uc.reg_write(UC_X86_REG_EAX, retVal)
 
             logged_calls= ("GetLogicalProcessorInformationEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            cleanup_args = len(pTypes) if em.arch == 32 else 0
+            return logged_calls, stackCleanup(uc, em, esp, cleanup_args)
+            #return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print("Error: ", e, traceback.format_exc())
 
@@ -23267,10 +23288,16 @@ class CustomWinAPIs():
         # The following are the defined keyboard layouts
         # Having just one layout may appear more like an analysis sandbox that was just spun up, so
         # respond with both US English and UK English
-        layouts = [
-            0x00000409,  # English (United States)
-            0x00000809,  # English (United Kingdom)
-        ]
+        if em.arch == 32:
+            layouts = [
+                0x00000409,  # English (United States)
+                0x00000809,  # English (United Kingdom)
+            ]
+        elif em.arch == 64:
+            layouts = [
+                0x0000000000000409,  # English (United States)
+                0x0000000000000809,  # English (United Kingdom)
+            ]
         if nBuff == 0 or lpList == 0:
             # Must be the first call of the two-call pattern, so tell them how big to make their buffer
             retVal = len(layouts)
@@ -23283,7 +23310,11 @@ class CustomWinAPIs():
                 # Calculate the explicit memory target for each array entry
                 # Handles are 4 bytes wide on 32-bit x86 architectures
                 target_addr = lpList + (i * 4)
-                uc.mem_write(target_addr, layouts[i].to_bytes(4, byteorder='little'))
+                if em.arch == 32:
+                    uc.mem_write(target_addr, layouts[i].to_bytes(4, byteorder='little'))
+                elif em.arch == 64:
+                    uc.mem_write(target_addr, layouts[i].to_bytes(8, byteorder='little'))
+
 
             retVal = countToCopy
             retValStr = f"{retVal} (Handles Copied)"
@@ -26165,7 +26196,7 @@ def _rtlgetversion(uc: Uc, address: int, unicode: bool):
         wServicePackMinor=0,
         wProductType = VER_NT_WORKSTATION
     ).write(uc, address)
-    
+
     return STATUS_SUCCESS, versionStructure
 
 
@@ -26174,7 +26205,7 @@ def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
 
     uc_mem_region = NamedTuple('uc_mem_region', (('base', int), ('end', int), ('perms', int)))
 
-    # Round down to next page (4096) 
+    # Round down to next page (4096)
     lpAddress = (lpAddress // 4096) * 4096
 
     mem_info = (MEMORY_BASIC_INFORMATION.ARCH32 if em.arch == 32 else MEMORY_BASIC_INFORMATION.ARCH64)(
