@@ -23554,6 +23554,57 @@ class CustomWinAPIs():
         logged_calls = ("LookupPrivilegeNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def ChrCmpIA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["WORD", "WORD"]
+        pNames = ["w1", "w2"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        w1 = pVals[0]
+        w2 = pVals[1]
+
+        # Convert low bytes to upper-case characters for case-insensitive ANSI comparison
+        char1 = chr(w1 & 0xFF).upper()
+        char2 = chr(w2 & 0xFF).upper()
+
+        # Per MS Docs: Returns 0 if characters match, or non-zero if they differ
+        if char1 == char2:
+            retVal = 0
+            retValStr = "0 (Equal)"
+        else:
+            retVal = 1
+            retValStr = "1 (Not Equal)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("ChrCmpIA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ChrCmpIW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["WCHAR", "WCHAR"]
+        pNames = ["w1", "w2"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        w1 = pVals[0]
+        w2 = pVals[1]
+
+        # Mask with 0xFFFF to isolate the 16-bit WCHAR UTF-16 code point and handle case folding
+        char1 = chr(w1 & 0xFFFF).upper()
+        char2 = chr(w2 & 0xFFFF).upper()
+
+        # Per MS Docs: Returns 0 if characters match, non-zero if they differ
+        if char1 == char2:
+            retVal = 0
+            retValStr = "0 (Equal)"
+        else:
+            retVal = 1
+            retValStr = "1 (Not Equal)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("ChrCmpIW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
     # Place Other Function Above Here
 
 
