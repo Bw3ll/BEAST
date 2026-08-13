@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import ctypes
 from ctypes import LittleEndianStructure, sizeof, c_char
 from struct import pack, unpack

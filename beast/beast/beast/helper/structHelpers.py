@@ -1,5 +1,18 @@
 from __future__ import annotations
 
+import ctypes
+import inspect
+
+if inspect.isbuiltin(ctypes.sizeof):
+    _original_sizeof = ctypes.sizeof
+
+    def custom_sizeof(obj):
+        if isinstance(obj, _VersionedMeta):
+            return obj.sizeof()
+        else:
+            return _original_sizeof(obj)
+
+
 from ctypes import LittleEndianStructure, c_byte, c_char, c_double, c_float, c_int16, c_int32, c_int64, c_ubyte, c_uint16, c_uint32, c_uint64, c_ushort, c_wchar, sizeof, Structure, _SimpleCData
 from struct import unpack
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandlesDict
@@ -7,12 +20,24 @@ import traceback
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from unicorn import Uc
 from abc import ABCMeta
-from typing import TypeVar, Generic, TYPE_CHECKING, ClassVar
+#from typing import TypeVar, Generic, TYPE_CHECKING, ClassVar
 import typing
-from typing_extensions import Unpack, TypedDict, NamedTuple, dataclass_transform
+from typing_extensions import *
+import dataclasses
+from dataclasses import dataclass
+import copy as _copy
+from .versioning import *
+import functools
+import sys
+#import ctypes
 
 if TYPE_CHECKING:
     from .emu import EMU
+
+_T32 = TypeVar("T32")
+_T64 = TypeVar("T64")
+
+ARCHED = TypeAliasType("ARCHED", Union[_T32, _T64], type_params=(_T32, _T64))
 
 # Window C Type Mappings
 # Inspired by WinTypes from cTypes
@@ -117,16 +142,30 @@ POINTER_32BIT = c_uint32 # Base Pointer
 # Pointers to Structures 64 Bit
 POINTER_64BIT = c_uint64 # Base Pointer
 
+POINTER = ARCHED[c_uint32, c_int64]
+
+def _annotations_from_namespace(cls, namespace: dict):
+    if "__annotations__" in namespace:
+        class AnnotationDummy:
+            __annotations__ = namespace.get("__annotations__", {})
+
+        if "__module__" not in namespace:
+            raise RuntimeError("Error: namespace must contain __module__")
+        
+        return get_type_hints(AnnotationDummy, globalns=sys.modules[namespace["__module__"]].__dict__, localns=namespace)
+    elif sys.version_info >= (3, 14):
+        from annotationlib import get_annotate_from_class_namespace, call_annotate_function, Format
+        if annotate_func := get_annotate_from_class_namespace(namespace):
+            return call_annotate_function(annotate_func, Format.VALUE)
+        return {}
+    else:
+        return {}
+
 # Strcture Meta Class
 # Based on https://blag.nullteilerfrei.de/2021/06/20/prettier-struct-definitions-for-python-ctypes/
 class StructFieldsFromTypeHints(type(LittleEndianStructure)):
     def __new__(cls, name, bases, namespace):
-        from typing import get_type_hints
-
-        class AnnotationDummy:
-            __annotations__ = namespace.get("__annotations__", {})
-
-        annotations = get_type_hints(AnnotationDummy)
+        annotations = _annotations_from_namespace(cls, namespace)
         namespace["_fields_"] = list(annotations.items())
         if "_pack_" not in namespace:
             namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
@@ -135,12 +174,7 @@ class StructFieldsFromTypeHints(type(LittleEndianStructure)):
 # Union Meta Class
 class UnionFieldsFromTypeHints(type(LittleEndianUnion)):
     def __new__(cls, name, bases, namespace):
-        from typing import get_type_hints
-
-        class AnnotationDummy:
-            __annotations__ = namespace.get("__annotations__", {})
-
-        annotations = get_type_hints(AnnotationDummy)
+        annotations = _annotations_from_namespace(cls, namespace)
         namespace["_fields_"] = list(annotations.items())
         namespace["_pack_"] = 8 # Packing Alignment Windows Default 8
         return type(LittleEndianUnion).__new__(cls, name, bases, namespace)
@@ -157,6 +191,338 @@ class UcStructure(AnnotateInit, LittleEndianStructure):
     @classmethod
     def read(cls, uc: Uc, address: int):
         data = uc.mem_read(address, sizeof(cls))
+        return cls.from_buffer_copy(data)
+
+_T = TypeVar("T")
+
+class OSVersionSelector(NamedTuple):
+    major: int = ...
+    minor: int = ...
+    build: int = ...
+
+@dataclass
+class FieldProperties:
+    typename: str = ...
+    name: str = ...
+    field_type: type = ...
+    max_version: OSVersionSelector = OSVersionSelector()
+    min_version: OSVersionSelector = OSVersionSelector()
+    arch: int = ...
+    lookup: Mapping[int, str] = dataclasses.field(default_factory=dict)
+
+    def split_arched(self):
+        if get_origin(self.field_type) is ARCHED:
+            arch32, arch64 = get_args(self.field_type)
+            if self.arch is ...:
+                second_field = _copy.copy(self)
+
+                self.arch = 32
+                self.field_type = arch32
+
+                second_field.arch = 64
+                second_field.field_type = arch64
+                
+                return (self, second_field)
+            elif self.arch == 32:
+                self.field_type = arch32
+                return (self,)
+            elif self.arch == 64:
+                self.field_type = arch64
+                return (self,)
+        else:
+            return (self,)
+
+    @classmethod
+    def from_function(cls, function: Callable[...]):
+        keys = {'name': function.__name__}
+
+        returnType: type = get_type_hints(function).get("return", None)
+
+        if returnType and not isinstance(returnType, str):
+            keys['field_type'] = returnType
+            keys['typename'] = (function.__annotations__ or {}).get("return", returnType.__name__)
+
+        keys |= function.__kwdefaults__ or {}
+
+        keys['max_version'] = OSVersionSelector(*keys.get('max_version', tuple()))
+        keys['min_version'] = OSVersionSelector(*keys.get('min_version', tuple()))
+
+        return cls(**keys)
+
+def typeof(type: type[_T]) -> Callable[..., _T]:
+    def _set_type(func: Union[Callable[...], FieldProperties]):
+        if not isinstance(func, FieldProperties):
+            func = FieldProperties.from_function(func)
+        func.field_type = type
+        return func
+    return _set_type
+
+@overload
+def max_version(major: int = ..., minor: int = ..., build: int = ...) -> Callable[[Callable[..., _T]], _T]: ...
+
+@overload
+def max_version(max_version: Union[OSVersionSelector, tuple[int,int,int]]) -> Callable[[Callable[..., _T]], _T]: ...
+
+def max_version(major: int = ..., minor: int = ..., build: int = ...) -> Callable[[Callable[..., _T]], _T]:
+    if isinstance(major, tuple):
+        return max_version(*major)
+    def _max_version(func):
+        if not isinstance(func, FieldProperties):
+            func = FieldProperties.from_function(func)
+        func.max_version = OSVersionSelector(major=major, minor=minor, build=build)
+        return func
+    return _max_version
+
+@overload
+def min_version(major: int = ..., minor: int = ..., build: int = ...) -> Callable[[Callable[..., _T]], _T]: ...
+
+@overload
+def min_version(min_version: Union[OSVersionSelector, tuple[int,int,int]]) -> Callable[[Callable[..., _T]], _T]: ...
+
+def min_version(major: int = ..., minor: int = ..., build: int = ...) -> Callable[[Callable[..., _T]], _T]:
+    if isinstance(major, tuple):
+        return min_version(*major)
+    def _max_version(func):
+        if not isinstance(func, FieldProperties):
+            func = FieldProperties.from_function(func)
+        func.max_version = OSVersionSelector(major=major, minor=minor, build=build)
+        return func
+    return _max_version
+
+def arch(arch: Literal[32, 64]) -> Callable[[Callable[..., _T]], _T]:
+    def _arch(func):
+        if not isinstance(func, FieldProperties):
+            func = FieldProperties.from_function(func)
+        func.arch = arch
+        return func
+    return _arch
+
+def named(name: str) -> Callable[[Callable[..., _T]], _T]:
+    def _set_name(func):
+        if not isinstance(func, FieldProperties):
+            func = FieldProperties.from_function(func)
+        func.name = name
+        return func
+    return _set_name
+
+def typename(typename: str) -> Callable[[Callable[..., _T]], _T]:
+    def _typename(func):
+        if not isinstance(func, FieldProperties):
+            func = FieldProperties.from_function(func)
+        func.typename = typename
+        return func
+    return _typename
+
+def lookup(lookup: Mapping[int, str]) -> Callable[[Callable[..., _T]], _T]:
+    def _lookup(func):
+        if not isinstance(func, FieldProperties):
+            func = FieldProperties.from_function(func)
+        func.lookup = lookup
+        return func
+    return _lookup
+
+class _VersionedAnnotationDict(dict):
+    def __init__(self, versioneddict: _VersionedDict, iterable):
+        super().__init__(iterable)
+        self.versioneddict = versioneddict
+
+    def __setitem__(self, name, annotation):
+        # NOTE: This works under the assumption that annotations are set after the field value, which might change
+        if field := self.versioneddict.original_names.get(name):
+            if field.typename is ...:
+                field.typename = annotation
+            if field.field_type is ...:
+                if module := self.versioneddict.get("__module__"):
+                    glob = sys.modules[module].__dict__
+                else:
+                    glob = {}
+                field.field_type = eval(annotation, glob, self.versioneddict | self.versioneddict.original_names)
+        return super().__setitem__(name, annotation)
+
+class _VersionedDict(dict[str, FieldProperties]):
+
+    def __init__(self):
+        from collections import Counter
+        super().__init__()
+        self.fieldcounts: Counter[str] = Counter()
+        self.original_names: dict[str, FieldProperties] = {}
+
+    def __setitem__(self, name, field):
+        if name == "__annotations__":
+            return super().__setitem__(name, _VersionedAnnotationDict(self, field))
+        if not isinstance(field, FieldProperties):
+            return super().__setitem__(name, field)
+
+        self.original_names[name] = field
+
+        if field.name is ...:
+            field.name = name
+        else:
+            name = field.name
+
+        count = self.fieldcounts[name]
+        self.fieldcounts[name] = count + 1
+
+        return super().__setitem__(f"$|#{count}|{name}", field)
+
+    def update(self, fields, /, **morefields):
+        try:
+            for name in fields.keys():
+                self[name] = fields[name]
+        except AttributeError:
+            for name, value in fields:
+                self[name] = value
+        for name, value in morefields.items():
+            self[name] = value
+
+class _VersionedMeta(type(LittleEndianStructure)):
+
+    @classmethod
+    def __prepare__(metacls, name, bases, /, **kwds):
+        return _VersionedDict()
+
+    def __new__(cls, name, bases, namespace: dict[str, Any], /, **kwds):
+
+        annotations = _annotations_from_namespace(cls, namespace)
+        annotation_names = namespace.get("__annotations__", {})
+
+        unordered_fields: dict[str, list[FieldProperties]] = {}
+
+        for f_name, field in namespace.copy().items():
+            if not isinstance(field, FieldProperties):
+                continue
+
+            if field.name is ...:
+                field.name = f_name
+
+            if field.field_type is ...:
+                field.field_type = annotations[field.name]
+
+            if field.typename is ...:
+                field.typename = annotation_names[field.name]
+
+            if field.name not in unordered_fields:
+                unordered_fields[field.name] = []
+
+            unordered_fields[field.name].extend(field.split_arched())
+            del namespace[f_name]
+
+        ordered_fields: list[FieldProperties] = []
+
+        # Add fields from base classes
+        for base in bases:
+            if isinstance(base, cls):
+                ordered_fields.extend(base._versioned_fields)
+
+        for f_name, f_type in annotations.items():
+            if f_name in unordered_fields:
+                ordered_fields.extend(unordered_fields[f_name])
+            else:
+                ordered_fields.extend(FieldProperties(typename=annotation_names[f_name], name=f_name, field_type=f_type).split_arched())
+
+        namespace["_versioned_fields"] = ordered_fields
+
+        new_class = super().__new__(cls, name, bases, namespace, **kwds)
+        return new_class
+
+    def __call__(self, *args, **kwds) -> Self:
+        structure = self._getstruct()
+        return super(type(LittleEndianStructure), structure).__call__(*args, **kwds)
+
+    def _getstruct(self) -> Self:
+        if getattr(self, "_built", False):
+            return super()
+        osMajor, osMinor, osBuild = giveOsMajorMinorVersions()
+        osBuild = int(osBuild, base=16)
+        
+        return self._buildstruct(getArch(), osMajor, osMinor, osBuild)
+
+    def sizeof(self):
+        return _original_sizeof(self._getstruct())
+
+    @override
+    def from_buffer_copy(self, buffer, offset = 0):
+        return self._getstruct().from_buffer_copy(buffer, offset)
+
+    @override
+    def from_buffer(self, obj, offset = 0):
+        return self._getstruct().from_buffer(obj, offset)
+
+    @override
+    def from_param(self, value):
+        return self._getstruct().from_param(value)
+
+    @override
+    def from_address(self, value):
+        return self._getstruct().from_address(value)
+
+    @functools.lru_cache(5)
+    def _buildstruct(self, arch: Literal[32,64], osMajor: int, osMinor: int, osBuild: int):
+        from operator import attrgetter, le, eq, ge
+        self._versioned_fields: list[FieldProperties]
+
+        def match_or_ellipse(val: _T, comparison: Callable[[_T, _T], bool], field, attr: str):
+            target = attrgetter(attr)(field)
+            return target is ... or comparison(val, target)
+
+        def matchesVersion(field: FieldProperties):
+            if not match_or_ellipse(arch, eq, field, "arch"):
+                return False
+            
+            if not match_or_ellipse(osMajor, le, field, "max_version.major"):
+                return False
+
+            if not match_or_ellipse(osMajor, ge, field, "min_version.major"):
+                return False
+
+            if not match_or_ellipse(osMinor, le, field, "max_version.minor"):
+                return False
+
+            if not match_or_ellipse(osMinor, ge, field, "min_version.minor"):
+                return False
+
+            if not match_or_ellipse(osBuild, le, field, "max_version.build"):
+                return False
+        
+            if not match_or_ellipse(osBuild, ge, field, "min_version.build"):
+                return False
+
+            return True
+
+        struct_types = []
+        struct_fields = []
+        struct_lookups = {}
+
+        for index, field in enumerate(_field for _field in self._versioned_fields if matchesVersion(_field)):
+            f_type = field.field_type
+            if isinstance(f_type, _VersionedMeta):
+                f_type = f_type._buildstruct(arch, osMajor, osMinor, osBuild)
+
+            struct_fields.append((field.name, f_type))
+            struct_types.append(field.typename)
+            if field.lookup:
+                struct_lookups[index] = field.lookup
+
+        class Built(self):
+            _built = True
+            _pack_ = getattr(self, "_pack_", 8)
+            _fields_ = struct_fields
+            types = struct_types
+            lookUps = struct_lookups
+
+        name_addon = f"_{self.__name__}_x{arch}_{osMajor}.{osMinor}-{osBuild}"
+
+        Built.__name__ += name_addon
+        Built.__qualname__ += name_addon
+
+        return Built
+
+
+class VersionedStructure(UcStructure, metaclass=_VersionedMeta):
+    @override
+    @classmethod
+    def read(cls, uc: Uc, address: int):
+        data = uc.mem_read(address, cls.sizeof())
         return cls.from_buffer_copy(data)
 
 _CData = TypeVar("T", bound=typing.Union[_SimpleCData,Structure])
