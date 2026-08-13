@@ -23554,6 +23554,92 @@ class CustomWinAPIs():
         logged_calls = ("LookupPrivilegeNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def ExpandEnvironmentStringsW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "LPWSTR", "DWORD"]
+        pNames = ["lpSrc", "lpDst", "nSize"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpSrc = pVals[0]
+        lpDst = pVals[1]
+        nSize = pVals[2]
+
+        # Read UTF-16LE string safely
+        src_str = ""
+        if lpSrc != 0:
+            raw = bytearray()
+            for i in range(0, 1024, 2):
+                try:
+                    char_bytes = uc.mem_read(lpSrc + i, 2)
+                    if char_bytes == b'\x00\x00':
+                        break
+                    raw.extend(char_bytes)
+                except Exception:
+                    break
+            src_str = raw.decode('utf-16le', errors='ignore')
+
+        expanded = expand_env_string(src_str)
+        reqCch = len(expanded) + 1  # Includes terminating null
+
+        if lpDst == 0 or nSize < reqCch:
+            # Query / Buffer too small
+            retVal = reqCch
+            emuSimVals.lastErrorCode = 122  # ERROR_INSUFFICIENT_BUFFER
+        else:
+            # Write expanded string
+            encoded = expanded.encode('utf-16le') + b'\x00\x00'
+            uc.mem_write(lpDst, encoded)
+            retVal = reqCch
+            emuSimVals.lastErrorCode = 0  # ERROR_SUCCESS
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("ExpandEnvironmentStringsW", hex(callAddr), hex(retVal), 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ExpandEnvironmentStringsA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "LPSTR", "DWORD"]
+        pNames = ["lpSrc", "lpDst", "nSize"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpSrc = pVals[0]
+        lpDst = pVals[1]
+        nSize = pVals[2]
+
+        # Read ANSI string safely
+        src_str = ""
+        if lpSrc != 0:
+            raw = bytearray()
+            for i in range(512):
+                try:
+                    char_bytes = uc.mem_read(lpSrc + i, 1)
+                    if char_bytes == b'\x00':
+                        break
+                    raw.extend(char_bytes)
+                except Exception:
+                    break
+            src_str = raw.decode('ascii', errors='ignore')
+
+        expanded = expand_env_string(src_str)
+        reqCch = len(expanded) + 1  # Includes terminating null byte
+
+        if lpDst == 0 or nSize < reqCch:
+            # Query / Buffer too small
+            retVal = reqCch
+            emuSimVals.lastErrorCode = 122  # ERROR_INSUFFICIENT_BUFFER
+        else:
+            # Write expanded string
+            encoded = expanded.encode('ascii') + b'\x00'
+            uc.mem_write(lpDst, encoded)
+            retVal = reqCch
+            emuSimVals.lastErrorCode = 0  # ERROR_SUCCESS
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("ExpandEnvironmentStringsA", hex(callAddr), hex(retVal), 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 

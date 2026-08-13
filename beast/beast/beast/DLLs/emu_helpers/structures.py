@@ -18,6 +18,7 @@ import traceback
 import struct
 import socket
 import ipaddress
+import re
 
 
 
@@ -8304,6 +8305,31 @@ class MONITORINFO:
             self.dwFlags = 1    # MONITORINFOF_PRIMARY - value of 1 indicates this is the primary monitor
             return self
 
+
+def expand_env_string(src_str: str) -> str:
+    ENV_VARS = {
+        "%TEMP%": r"C:\Users\User\AppData\Local\Temp",
+        "%TMP%": r"C:\Users\User\AppData\Local\Temp",
+        "%APPDATA%": r"C:\Users\User\AppData\Roaming",
+        "%LOCALAPPDATA%": r"C:\Users\User\AppData\Local",
+        "%SystemRoot%": r"C:\Windows",
+        "%windir%": r"C:\Windows",
+        "%SystemDrive%": "C:",
+        "%USERPROFILE%": r"C:\Users\User",
+        "%ProgramFiles%": r"C:\Program Files",
+        "%ProgramFiles(x86)%": r"C:\Program Files (x86)",
+        "%PUBLIC%": r"C:\Users\Public",
+        "%ComSpec%": r"C:\Windows\System32\cmd.exe",
+    }
+
+    def replacer(match):
+        var_key = f"%{match.group(1)}%"
+        for k, v in ENV_VARS.items():
+            if k.lower() == var_key.lower():
+                return v
+        return match.group(0)  # Unmatched variables are left unexpanded per MSDN
+
+    return re.sub(r"%([^%]+)%", replacer, src_str)
 
 #------------------------------------------------------------------------
 
