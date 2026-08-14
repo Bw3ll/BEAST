@@ -2235,10 +2235,10 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
 
     # print(mag, "forwardedExport.dumpAll")
     # optional debugging
-    print("After")
-    forwardedExport.dumpAll(limit=800)
-    print(res,yel, "dumpForwarderResolution")
-    dumpForwarderResolution(forwardedExports, limit=800)
+    # print("After")
+    # forwardedExport.dumpAll(limit=800)
+    # print(res,yel, "dumpForwarderResolution")
+    # dumpForwarderResolution(forwardedExports, limit=800)
 
 
 
