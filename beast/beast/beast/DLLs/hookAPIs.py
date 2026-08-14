@@ -4668,6 +4668,7 @@ class CustomWinAPIs():
 
 
 
+
             pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Memmory)
             pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.flProtect)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
@@ -4675,6 +4676,7 @@ class CustomWinAPIs():
 
             logged_calls = ("VirtualAlloc", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
         except Exception as e:
             print(e,traceback.format_exc())
 

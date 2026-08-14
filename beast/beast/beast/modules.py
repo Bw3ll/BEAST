@@ -2643,7 +2643,14 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
         ourImports=[]
         for d in peDict["main"].IAT:
             dT=d.replace(".dll","")
+            if "api-ms" in dT:
+                # print (1,dT)
+                exactAlias = resolveApiSetViaLoader(dT)
+                dT=exactAlias
+                # print (2,dT)
             ourImports.append(dT)
+
+
         new = list(set(ourImports)-(set(allDlls)))
         newL=[]
         newOrg=[]
@@ -2748,6 +2755,7 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
                 mods[dllName] = WinDLL(dllName, absPath2, absPath2)
                 mods[dllName].absPath=absPath2
 
+        # print (mods)
         reverseExports, forwarders, mods, mod_high_val = iter_and_dump_dlls2_threaded(uc, em, reverseExports, forwarders, source_path, save_path, mods)
         t1 = time.perf_counter()
         print("threaded time:", t1 - t0, "s")

@@ -53,14 +53,29 @@ Additional information:
 
          ''')
 
+        # group = parser.add_mutually_exclusive_group(required=True)
+        # group.add_argument('-pe', type=str, help="Reads PE file only.")
+        # group.add_argument('-r',type=str, help="Read shellcode architecture from the config file")
+        # group.add_argument('-r64',  type=str, help="Reads 64-bit shellcode only")
+        # group.add_argument('-r32', type=str, help="Reads 32-bit shellcode only.")
+        # group.add_argument('-d', type=str, required=False, help="Parse shellcodes or pe files from a given directory.")
+
+
+
         group = parser.add_mutually_exclusive_group(required=True)
         group.add_argument('-pe', type=str, help="Reads PE file only.")
-        group.add_argument('-r',type=str, help="Read shellcode architecture from the config file")
-        group.add_argument('-r64',  type=str, help="Reads 64-bit shellcode only")
+        group.add_argument('-z', type=str, help="Reads PE file from ZIP archive in memory.")
+        group.add_argument('-Z', dest='zInfected', type=str, help="Reads PE from ZIP/RAR archive in memory using password infected.")
+        group.add_argument('-r', type=str, help="Read shellcode architecture from the config file")
+        group.add_argument('-r64', type=str, help="Reads 64-bit shellcode only")
         group.add_argument('-r32', type=str, help="Reads 32-bit shellcode only.")
         group.add_argument('-d', type=str, required=False, help="Parse shellcodes or pe files from a given directory.")
 
+        parser.add_argument('-p', type=str, required=False, help="ZIP password for -z.")
         parser.add_argument('-c', type=str, required=False, help="Read config file from a given path.")
+
+
+        # parser.add_argument('-c', type=str, required=False, help="Read config file from a given path.")
 
 
         # SharemMain(parser)    
