@@ -1,5 +1,18 @@
-liveExportDict={}
-reverseExportsByName={}
+import typing_extensions as _t_ext
+
+class LiveExport(_t_ext.TypedDict):
+	dllName: str
+	apiName: str
+	rva: int
+
+class ReverseExport(_t_ext.TypedDict):
+	va: int
+	rva: int
+	dllName: str
+	apiName: str
+
+liveExportDict: dict[int, LiveExport] = {}
+reverseExportsByName: dict[str, dict[str, ReverseExport]] = {}
 prototypeDict={}
 prototypeDictByAPI={}
 wsaRefCount=0

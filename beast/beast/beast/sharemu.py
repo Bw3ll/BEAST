@@ -1291,6 +1291,9 @@ def hook_code(uc, address, size, user_data):
     global showInstructions
     global n2
     global ourAutomaticEnd
+
+    #verbose = False
+
     # print ("hook_code stopProcessCC", stopProcessCC, hex(address))
     if address==ourAutomaticEnd:
          stopProcess=True
@@ -1516,10 +1519,10 @@ def hook_code(uc, address, size, user_data):
     i_addr, i_size, mnemonic, op_str = single_disasm(shells, address)
     if i_size > 0:
         valInstruction = mnemonic + " " + op_str
-        instructLine += valInstruction + "\n"
         if em.debug:
             em = debugger(uc, em)
         if verbose:
+            instructLine += valInstruction + "\n"
             outFile.write(instructLine)
         if em.timeless_debugging_stack:
             stackFile.write("  "+valInstruction)
@@ -1567,7 +1570,7 @@ def hook_code(uc, address, size, user_data):
 
         # track for code coverage
         
-    if jmpFlag != "" or mnemonic == "jmp" or mnemonic == "jecxz" or mnemonic == "jcxz" or mnemonic == "loop" or mnemonic == "loope" or mnemonic == "loopz" or mnemonic == "loopne" or mnemonic == "loopnz":
+    if jmpFlag != "" or mnemonic in {"jmp", "jecxz", "jcxz", "loop", "loope", "loopz", "loopne", "loopnz"}:
         # em.maxLoop = 30
         if em.breakOutOfLoops:
             if address not in jmpInstructs:
@@ -1600,7 +1603,7 @@ def hook_code(uc, address, size, user_data):
         ###Code Coverage stuff
         em.includeJmpInCC=False  #todo delete this
 
-        if address not in traversedAdds and em.codeCoverage == True:
+        if em.codeCoverage == True and address not in traversedAdds:
             if jmpFlag != "":
                 eflags = uc.reg_read(UC_X86_REG_EFLAGS)
                 if boolFollowJump(jmpFlag, mnemonic, eflags, uc):
