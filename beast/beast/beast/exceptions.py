@@ -181,6 +181,13 @@ def log(msg):
     except Exception:
         pass
 
+def emuLog(msg):
+    from .sharemu import outFile
+    try: 
+        outFile.write(msg + "\n")
+    except Exception:
+        pass
+
 # ════════════════════════════════════════════════════════════════════════════
 # VEH  –  arch-agnostic (same handler list on x86 and x64)
 # ════════════════════════════════════════════════════════════════════════════
@@ -195,7 +202,8 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
     if em.verbose_exceptions:
         global trace_on
         trace_on = True
-    log(f"[VEH] dispatchVEH called")
+    emuLog(f"\n[VEH] dispatchVEH called at 0x{except_address:016X}" if is64 else f"\n[VEH] dispatchVEH called at 0x{except_address:08X}")
+    log(f"\n[VEH] dispatchVEH called at 0x{except_address:016X}" if is64 else f"\n[VEH] dispatchVEH called at 0x{except_address:08X}")
     log(f"[VEH]   except_code    = 0x{except_code:08X}")
     log(f"[VEH]   except_flags   = 0x{except_flags:08X}")
     log(f"[VEH]   except_address = 0x{except_address:016X}" if is64

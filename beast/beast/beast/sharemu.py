@@ -2967,7 +2967,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                         except_code=except_code,
                         except_address=except_address
                     )
-
+                    if em.unhandled_terminate:
+                        break
                     if handled:
                         currentStart = mu.reg_read(UC_X86_REG_EIP)
                         print(f"[SEH] restarting from 0x{currentStart:x}")
@@ -3000,7 +3001,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                         except_address=except_address,
                         exception_information = exc_info,
                     )
-                    
+                    if em.unhandled_terminate:
+                        break
                     if handled:
                         currentStart = mu.reg_read(UC_X86_REG_RIP)
                         print(f"[SEH64] restarting from 0x{currentStart:x}")
@@ -3030,6 +3032,9 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                                       except_address=instr,
                                       exception_information=[1 if is_write else 0, fault_addr],
                                       resume_eip=instr)
+                if em.unhandled_terminate:
+                    break
+
                 if handled:
                     currentStart = mu.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
                     print(f"[SEH] restarting from 0x{currentStart:x}")
