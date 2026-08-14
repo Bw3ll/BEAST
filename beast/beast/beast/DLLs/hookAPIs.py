@@ -17985,7 +17985,6 @@ class CustomWinAPIs():
         art.path_artifacts.append(destinationPath)
         art.files_copy.append((originPath,destinationPath))
 
-
         retVal = 0x1
         retValStr = "S_OK"
         regWriteEax(uc,em,retVal)
