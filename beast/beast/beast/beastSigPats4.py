@@ -338,7 +338,9 @@ def rebuildPatDb(patRoot):
 	return PatDatabase(signatures, buildPatAnchorIndex(signatures), cachePath)
 
 def loadPatDb(patRoot):
+	print ("patRoot", patRoot)
 	cachePath = getPatCachePath(patRoot)
+	print ("cachePath", cachePath)
 	if os.path.isfile(cachePath):
 		try:
 			signatures = loadPatCache(cachePath)
@@ -594,6 +596,7 @@ def matchDisplayName(match):
 	return match.name
 
 def dumpPatLibraryMatches(peInfo, limit=None):
+	limit=None
 	matches = getattr(peInfo, "patLibraryMatchesFinal", []) or []
 	print("\n[PAT LIBRARY MATCHES] {}".format(getattr(peInfo, "peName", "<?>")))
 	print("count:", len(matches))

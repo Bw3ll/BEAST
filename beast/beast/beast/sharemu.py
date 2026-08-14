@@ -320,6 +320,7 @@ loadModsFromFile = True
 foundDLLAddresses32 = os.path.join(os.path.dirname(__file__), "foundDLLAddresses32.json")
 foundDLLAddresses64 = os.path.join(os.path.dirname(__file__), "foundDLLAddresses64.json")
 outFile = open(os.path.join(os.path.dirname(__file__), 'emulationLog.txt'), 'w')
+missingFile=open(os.path.join(os.path.dirname(__file__), 'missingLog.txt'), 'w')
 stackFile = open(os.path.join(os.path.dirname(__file__), 'stackLog.txt'), 'w')
 cleanStackFlag = False
 stopProcess = False
@@ -1264,6 +1265,7 @@ def hook_code(uc, address, size, user_data):
     #     ctx = snapshotContext(uc, em.arch)
         # breakpoint()
 
+
     debug=True
     debug=False
     exceptions = exp.exceptionStack
@@ -1320,8 +1322,8 @@ def hook_code(uc, address, size, user_data):
     except Exception:
         opcode_bytes = b''
 
-    if checkDivideByZero(uc, em, address, size):
-        return
+    # if checkDivideByZero(uc, em, address, size):
+        # return
     
     lastAddress=address
     showInstructions=False     #have both of these commentted off if you are using advancedShowInstructions
@@ -1351,6 +1353,8 @@ def hook_code(uc, address, size, user_data):
 
     if stopProcess == True or stopProcessCC == True:
         rip = uc.reg_read(UC_X86_REG_RIP)
+        rip = uc.reg_read(UC_X86_REG_EIP)
+
         print(f"[STOP] stopProcess triggered at RIP=0x{rip:016X}")
         uc.emu_stop()
         print (red,"uc.emu_stop() 1",res, hex(address), blu, "stopProcess", res, stopProcess, cya,"stopProcessCC",res, stopProcessCC) 
@@ -1407,10 +1411,12 @@ def hook_code(uc, address, size, user_data):
 
     #myhere
     if em.runSigsBefore:
-        m = bsp.getLibraryMatchByRvaStart(peDict["main"], address)
+        # m = bsp.getLibraryMatchByRvaStart(peDict["main"], address2)
+        m = bsp.getLibraryMatchByEmuVaStart(peDict["main"], address)
         if m != None:
             name= bsp.matchDisplayName(m)
-            print(blu,"library code", whi,hex(address), mag,name,res)
+            print(blu,"library code", whi,hex(address), mag,name[:20],res)
+            # exit()
             try:
                 outFile.write("\n\t^*^*^*^*  library code:\t" +name)
             except Exception as e:
@@ -2686,7 +2692,9 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     try:
         codeLen = len(code)
         try:
-            mu.mem_map(0x00001000, 0x23050000)
+            # mu.mem_map(0x00001000, 0x23050000)
+            mu.mem_map(0x00000000, 0x23050000)
+
             # if mode == UC_MODE_64:
             #     mu.mem_map(0xFFFF000000000000, 0xFFFF00000000FFFF)
             # else:
@@ -2722,7 +2730,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                 page_info["perm_bits"] |= PERM_G
             else:
                 print(f"[STACK] WARNING: no page_info at 0x{page_addr:x} — guard page not armed")
-        em.sehop_enforce  = True                  
+        # em.sehop_enforce  = True                  
         addImgsToEmulation(peDict, mu)
 
         if mode == UC_MODE_32:
@@ -2767,7 +2775,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
         
 
-        exp.installSEHTerminator(mu, em, em.stack_top)
+        exp.installSEHTerminator(mu, em, STACK_ADDR)
         exp.log(f"[DEBUG] right after installSEHTerminator: em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)}")
         term_addr = (em.stack_top - 8) & 0xFFFFFFFF
         raw = bytes(mu.mem_read(term_addr, 8))
@@ -2862,6 +2870,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
                 continue
 
+
             # fake_start=0x00401000
             # fake_end=0x00401053
 
@@ -2902,6 +2911,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                     else:
                         outFile.write("[SEH] no UnhandledExceptionFilter registered - stopping")
                         print("[SEH] no UnhandledExceptionFilter registered - stopping")
+                        em.unhandled_terminate=True
                         mu.emu_stop()
                         break
                 else:
@@ -3093,19 +3103,146 @@ def printUncoveredRanges(missingRanges):
     for start, end, size in missingRanges:
         totalMissing += size
 
-    print("\n========== UNCOVERED MAIN IMAGE RANGES ==========")
-    print(f"Total Ranges : {len(missingRanges)}")
-    print(f"Total Bytes  : {totalMissing} (0x{totalMissing:X})")
-    print("--------------------------------------------------")
+    out=("\n========== UNCOVERED MAIN IMAGE RANGES ==========\n")
+    out+=(f"Total Ranges : {len(missingRanges)}")
+    out+=(f"\nTotal Bytes  : {totalMissing} (0x{totalMissing:X})")
+    out+=("--------------------------------------------------\n")
 
     for start, end, size in missingRanges:
-        print(
-            f"0x{start:08X} - 0x{end:08X} "
+        out+=(
+            f"\n0x{start:08X} - 0x{end:08X} "
             f"| size: {size:6d} (0x{size:X})"
         )
 
-    print("==================================================\n")
+    out+=("\n==================================================\n\n")
+    return out
+def getMissingNonLibraryRanges(libraryStats):
+    try:
+        if not isinstance(libraryStats, dict):
+            return []
 
+        missingRanges = libraryStats.get("missingRanges", []) or []
+        libraryRows = libraryStats.get("libraryRows", []) or []
+
+        nonLibraryRanges = []
+
+        for item in missingRanges:
+            missingStart = int(item[0])
+            missingEnd = int(item[1])
+
+            if missingEnd < missingStart:
+                continue
+
+            overlapRanges = []
+
+            for row in libraryRows:
+                overlapStart = int(row.get("overlapStart", 0))
+                overlapEnd = int(row.get("overlapEnd", -1))
+
+                if overlapEnd < missingStart:
+                    continue
+
+                if overlapStart > missingEnd:
+                    continue
+
+                overlapStart = max(missingStart, overlapStart)
+                overlapEnd = min(missingEnd, overlapEnd)
+
+                if overlapStart <= overlapEnd:
+                    overlapRanges.append((overlapStart, overlapEnd))
+
+            if not overlapRanges:
+                nonLibraryRanges.append((missingStart, missingEnd, (missingEnd - missingStart) + 1))
+                continue
+
+            overlapRanges.sort()
+
+            mergedOverlaps = []
+            curStart, curEnd = overlapRanges[0]
+
+            i = 1
+            while i < len(overlapRanges):
+                start, end = overlapRanges[i]
+
+                if start <= curEnd + 1:
+                    if end > curEnd:
+                        curEnd = end
+                else:
+                    mergedOverlaps.append((curStart, curEnd))
+                    curStart, curEnd = start, end
+
+                i += 1
+
+            mergedOverlaps.append((curStart, curEnd))
+
+            cursor = missingStart
+
+            for libStart, libEnd in mergedOverlaps:
+                if cursor < libStart:
+                    start = cursor
+                    end = libStart - 1
+                    nonLibraryRanges.append((start, end, (end - start) + 1))
+
+                if libEnd + 1 > cursor:
+                    cursor = libEnd + 1
+
+            if cursor <= missingEnd:
+                nonLibraryRanges.append((cursor, missingEnd, (missingEnd - cursor) + 1))
+
+        totalNonLibraryMissing = 0
+        for start, end, size in nonLibraryRanges:
+            totalNonLibraryMissing += int(size)
+
+        libraryStats["nonLibraryMissingRanges"] = nonLibraryRanges
+        libraryStats["nonLibraryMissingBytes"] = totalNonLibraryMissing
+
+        return nonLibraryRanges
+
+    except Exception as e:
+        import traceback
+        print(e)
+        print(traceback.format_exc())
+        return []
+
+
+def printUncoveredNonLibraryRanges(missingRanges):
+    if not missingRanges:
+        out = "\n========== UNCOVERED MAIN IMAGE RANGES NOT ACCOUNTED FOR BY LIBRARY CODE ==========\n"
+        out += "Total Ranges : 0\n"
+        out += "Total Bytes  : 0 (0x0)\n"
+        out += "--------------------------------------------------\n"
+        out += "No uncovered non-library ranges.\n"
+        out += "==================================================\n\n"
+        return out
+
+    totalMissing = 0
+
+    for start, end, size in missingRanges:
+        totalMissing += int(size)
+
+    out = "\n========== UNCOVERED MAIN IMAGE RANGES NOT ACCOUNTED FOR BY LIBRARY CODE ==========\n"
+    out += f"Total Ranges : {len(missingRanges)}"
+    out += f"\nTotal Bytes  : {totalMissing} (0x{totalMissing:X})"
+    out += "\n--------------------------------------------------\n"
+
+    for start, end, size in missingRanges:
+        out += (
+            f"\n0x{start:08X} - 0x{end:08X} "
+            f"| size: {size:6d} (0x{size:X})"
+        )
+
+    out += "\n==================================================\n\n"
+
+    return out
+
+
+def reportMissingNonLibraryCodeRanges(libraryStats):
+    try:
+        nonLibraryMissingRanges = getMissingNonLibraryRanges(libraryStats)
+        return printUncoveredNonLibraryRanges(nonLibraryMissingRanges)
+    except Exception as e:
+        import traceback
+        return "[MISSING NON-LIBRARY CODE REPORT ERROR]\n" + str(e) + "\n" + traceback.format_exc()
 def calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges):
     print("calcCoverage")
     global traversedAdds
@@ -3122,11 +3259,13 @@ def calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges):
 
         main = peDict.get("main")
         if not main:
-            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+            # return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+            return calcCoverageZeroReturn()
 
         mainBase = int(getattr(main, "emBase", 0) or 0)
         if not mainBase:
-            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+            # return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+            return calcCoverageZeroReturn()
 
         mainMap = maps.getByBase(mainBase)
         if mainMap:
@@ -3186,7 +3325,8 @@ def calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges):
         totalConsideredBytes = len(totalConsideredBytesSet)
 
         if totalConsideredBytes <= 0:
-            return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+            # return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
+            return calcCoverageZeroReturn()
 
         # 2) Data bytes from mem reads/writes:
         #    only consider them if they are inside executable sections
@@ -3288,22 +3428,34 @@ def calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges):
         pctData = (dataBytes * 100.0) / totalConsideredBytes
         pctTotal = (totalBytes * 100.0) / totalConsideredBytes
 
-        print("totalConsideredBytes:", totalConsideredBytes)
-        print("execSectionBytes:", len(execSectionBytes))
-        print("execBytes:", execBytes)
-        print("dataBytes:", dataBytes)
-        print("totalBytes:", totalBytes)
-        print("pctExec:", pctExec)
-        print("pctData:", pctData)
-        print("pctTotal:", pctTotal)
+        # print("totalConsideredBytes:", totalConsideredBytes)
+        # print("execSectionBytes:", len(execSectionBytes))
+        # print("execBytes:", execBytes)
+        # print("dataBytes:", dataBytes)
+        # print("totalBytes:", totalBytes)
+        # print("libraryBytes:", libraryStats.get("libraryBytes", 0))
+        # print("accountedBytes:", libraryStats.get("accountedBytes", totalBytes))
+        # print("missingBytesBeforeLibrary:", libraryStats.get("missingBytesBeforeLibrary", 0))
+        # print("missingBytes:", libraryStats.get("missingBytes", 0))
+        # print("pctExec:", pctExec)
+        # print("pctData:", pctData)
+        # print("pctTotal:", pctTotal)
+        # print("pctLibrary:", libraryStats.get("pctLibrary", 0.0))
+        # print("pctAccounted:", libraryStats.get("pctAccounted", pctTotal))
+        # print("pctMissingBeforeLibrary:", libraryStats.get("pctMissingBeforeLibrary", 0.0))
+        # print("pctMissing:", libraryStats.get("pctMissing", 0.0))
+        # print("patLibraryMatches:", libraryStats.get("patLibraryMatches", 0))
+        # print("libraryOverlapRows:", len(libraryStats.get("libraryRows", []) or []))
 
-        return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered
+        missingRanges = getUncoveredMainImageRanges(totalCovered)
+        libraryStats = calcMissingLibraryCoverageStatsFromRanges(missingRanges, totalBytes, totalConsideredBytes)
+        return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered, libraryStats
 
-    except Exception as e:
+    except Exception as e:        
         print(e)
         print(traceback.format_exc())
-        return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set()
-
+        return calcCoverageZeroReturn()
+        
 def calcCoverageOLD4(zeroRanges, int3Ranges):
     print("calcCoverage")
     global traversedAdds
@@ -3689,7 +3841,6 @@ def calcCoverageOLD():
         pctData = (dataBytes * 100.0) / codeLen
         pctTotal = (totalBytes * 100.0) / codeLen
 
-        # return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal
         return execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered
     except Exception as e:
         print(e)
@@ -3955,10 +4106,386 @@ def printBytesWithOffsets(buf: bytes, baseAddress: int = 0, maxBytes: int = 100)
         print(f"{relOffset:08X}  0x{absAddr:08X}  {byteVal:02X}")
         i += 1
 
+
+
+
+def patMatchDisplayNameSafe(m):
+    try:
+        if "bsp" in globals() and hasattr(bsp, "matchDisplayName"):
+            return str(bsp.matchDisplayName(m))
+    except Exception:
+        pass
+
+    try:
+        if getattr(m, "aliases", None):
+            return str(getattr(m, "name", "?")) + " aliases=" + ",".join(list(getattr(m, "aliases", []) or [])[:4])
+        return str(getattr(m, "name", "?"))
+    except Exception:
+        return "?"
+
+
+def getPatLibraryIdMap(main):
+    try:
+        idMap = getattr(main, "patLibraryIdByRva", None)
+        if idMap is not None and len(idMap) > 0:
+            return idMap
+    except Exception:
+        pass
+
+    try:
+        if "bsp" in globals() and hasattr(bsp, "buildPatLookups"):
+            bsp.buildPatLookups(main)
+            idMap = getattr(main, "patLibraryIdByRva", None)
+            if idMap is not None and len(idMap) > 0:
+                return idMap
+    except Exception as e:
+        print("getPatLibraryIdMap failed", e)
+
+    return None
+
+
+
+def patMatchDisplayNameForCoverage(m):
+    try:
+        if "bsp" in globals() and hasattr(bsp, "matchDisplayName"):
+            return str(bsp.matchDisplayName(m))
+    except Exception:
+        pass
+
+    try:
+        return str(getattr(m, "name", "?"))
+    except Exception:
+        return "?"
+
+def pctPart(part, whole):
+    try:
+        whole = int(whole)
+        if whole <= 0:
+            return 0.0
+        return (float(int(part or 0)) / float(whole)) * 100.0
+    except Exception:
+        return 0.0
+
+
+def emptyLibraryStats(totalBytes=0, totalConsideredBytes=0):
+    totalBytes = int(totalBytes or 0)
+    totalConsideredBytes = int(totalConsideredBytes or 0)
+    missingBytes = max(0, totalConsideredBytes - totalBytes)
+
+    return {
+        "missingRanges": [],
+        "libraryRows": [],
+        "libraryBytes": 0,
+        "pctLibrary": 0.0,
+        "accountedBytes": totalBytes,
+        "pctAccounted": pctPart(totalBytes, totalConsideredBytes),
+        "missingBytesBeforeLibrary": missingBytes,
+        "pctMissingBeforeLibrary": pctPart(missingBytes, totalConsideredBytes),
+        "missingBytes": missingBytes,
+        "pctMissing": pctPart(missingBytes, totalConsideredBytes),
+        "uniqueLibraryMatches": 0,
+        "patLibraryMatches": 0,
+    }
+
+
+def calcCoverageZeroReturn():
+    return 0, 0, 0, 0.0, 0.0, 0.0, set(), set(), set(), emptyLibraryStats(0, 0)
+
+
+def patMatchDisplayNameForCoverage(m):
+    try:
+        if "bsp" in globals() and hasattr(bsp, "matchDisplayName"):
+            return str(bsp.matchDisplayName(m))
+    except Exception:
+        pass
+
+    try:
+        name = str(getattr(m, "name", "?"))
+        aliases = list(getattr(m, "aliases", []) or [])
+        if aliases:
+            return name + " aliases=" + ",".join(aliases[:4])
+        return name
+    except Exception:
+        return "?"
+
+
+def calcMissingLibraryCoverageStatsFromRanges(missingRanges, totalBytes, totalConsideredBytes):
+    global peDict
+
+    stats = emptyLibraryStats(totalBytes, totalConsideredBytes)
+    stats["missingRanges"] = list(missingRanges or [])
+
+    try:
+        main = peDict.get("main")
+        if not main:
+            return stats
+
+        emBase = int(getattr(main, "emBase", 0) or 0)
+        if not emBase:
+            return stats
+
+        matches = getattr(main, "patLibraryMatchesFinal", []) or []
+        stats["patLibraryMatches"] = len(matches)
+
+        if not matches:
+            return stats
+
+        libraryRows = []
+        libraryByteSet = set()
+        uniqueMatches = set()
+        seenRows = set()
+
+        for item in stats["missingRanges"]:
+            missingStart = int(item[0])
+            missingEnd = int(item[1])
+            missingSize = int(item[2]) if len(item) > 2 else (missingEnd - missingStart) + 1
+
+            if missingEnd < missingStart:
+                continue
+
+            for m in matches:
+                libSize = int(getattr(m, "size", 0) or 0)
+                if libSize <= 0:
+                    continue
+
+                libStart = int(getattr(m, "emuVa", 0) or 0)
+                if not libStart:
+                    libStart = emBase + int(getattr(m, "rva", 0) or 0)
+
+                libEnd = libStart + libSize - 1
+
+                if libEnd < missingStart:
+                    continue
+
+                if libStart > missingEnd:
+                    continue
+
+                overlapStart = max(missingStart, libStart)
+                overlapEnd = min(missingEnd, libEnd)
+
+                if overlapEnd < overlapStart:
+                    continue
+
+                overlapSize = (overlapEnd - overlapStart) + 1
+                name = patMatchDisplayNameForCoverage(m)
+
+                rowKey = (missingStart, missingEnd, overlapStart, overlapEnd, libStart, libEnd, name)
+                if rowKey in seenRows:
+                    continue
+
+                seenRows.add(rowKey)
+
+                addr = overlapStart
+                while addr <= overlapEnd:
+                    libraryByteSet.add(addr)
+                    addr += 1
+
+                uniqueMatches.add((int(getattr(m, "rva", 0) or 0), libSize, str(getattr(m, "name", ""))))
+
+                libraryRows.append({
+                    "missingStart": missingStart,
+                    "missingEnd": missingEnd,
+                    "missingSize": missingSize,
+                    "overlapStart": overlapStart,
+                    "overlapEnd": overlapEnd,
+                    "overlapSize": overlapSize,
+                    "libraryStart": libStart,
+                    "libraryEnd": libEnd,
+                    "librarySize": libSize,
+                    "name": name,
+                })
+
+        libraryBytes = len(libraryByteSet)
+        accountedBytes = int(totalBytes or 0) + int(libraryBytes)
+        missingBytesBeforeLibrary = max(0, int(totalConsideredBytes or 0) - int(totalBytes or 0))
+        missingBytes = max(0, int(totalConsideredBytes or 0) - accountedBytes)
+
+        stats["libraryRows"] = libraryRows
+        stats["libraryBytes"] = int(libraryBytes)
+        stats["pctLibrary"] = pctPart(libraryBytes, totalConsideredBytes)
+        stats["accountedBytes"] = int(accountedBytes)
+        stats["pctAccounted"] = pctPart(accountedBytes, totalConsideredBytes)
+        stats["missingBytesBeforeLibrary"] = int(missingBytesBeforeLibrary)
+        stats["pctMissingBeforeLibrary"] = pctPart(missingBytesBeforeLibrary, totalConsideredBytes)
+        stats["missingBytes"] = int(missingBytes)
+        stats["pctMissing"] = pctPart(missingBytes, totalConsideredBytes)
+        stats["uniqueLibraryMatches"] = len(uniqueMatches)
+
+        return stats
+
+    except Exception as e:
+        print(e)
+        print(traceback.format_exc())
+        return stats
+def calcMissingLibraryCoverageStats(totalCovered, totalBytes, totalConsideredBytes):
+    global peDict
+
+    stats = emptyLibraryStats(totalBytes, totalConsideredBytes)
+
+    try:
+        main = peDict.get("main")
+        if not main:
+            return stats
+
+        emBase = int(getattr(main, "emBase", 0) or 0)
+        if not emBase:
+            return stats
+
+        matches = getattr(main, "patLibraryMatchesFinal", []) or []
+        if not matches:
+            return stats
+
+        idMap = getPatLibraryIdMapForCoverage(main)
+        if idMap is None or len(idMap) == 0:
+            return stats
+
+        missingRanges = libraryStats.get("missingRanges", [])
+        if not missingRanges:
+            missingRanges = getUncoveredMainImageRanges(totalCovered)
+
+        libraryBytes = 0
+        libraryRows = []
+        uniqueMatches = set()
+
+        for item in missingRanges:
+            missingStart = int(item[0])
+            missingEnd = int(item[1])
+            missingSize = int(item[2]) if len(item) > 2 else (missingEnd - missingStart) + 1
+
+            if missingEnd < missingStart:
+                continue
+
+            curId = 0
+            curStart = 0
+            addr = missingStart
+
+            while addr <= missingEnd:
+                rva = addr - emBase
+                matchId = 0
+
+                if rva >= 0 and rva < len(idMap):
+                    matchId = int(idMap[rva])
+
+                if matchId != curId:
+                    if curId != 0 and curId - 1 < len(matches):
+                        runEnd = addr - 1
+                        m = matches[curId - 1]
+                        overlapSize = (runEnd - curStart) + 1
+                        libStart = int(getattr(m, "emuVa", 0) or (emBase + int(getattr(m, "rva", 0) or 0)))
+                        libSize = int(getattr(m, "size", 0) or 0)
+                        libEnd = libStart + libSize - 1 if libSize else libStart
+                        libraryBytes += overlapSize
+                        uniqueMatches.add((int(getattr(m, "rva", 0) or 0), int(getattr(m, "size", 0) or 0), str(getattr(m, "name", ""))))
+                        libraryRows.append({"missingStart": missingStart, "missingEnd": missingEnd, "missingSize": missingSize, "overlapStart": curStart, "overlapEnd": runEnd, "overlapSize": overlapSize, "libraryStart": libStart, "libraryEnd": libEnd, "librarySize": libSize, "name": patMatchDisplayNameForCoverage(m)})
+
+                    curId = matchId
+                    curStart = addr
+
+                addr += 1
+
+            if curId != 0 and curId - 1 < len(matches):
+                runEnd = missingEnd
+                m = matches[curId - 1]
+                overlapSize = (runEnd - curStart) + 1
+                libStart = int(getattr(m, "emuVa", 0) or (emBase + int(getattr(m, "rva", 0) or 0)))
+                libSize = int(getattr(m, "size", 0) or 0)
+                libEnd = libStart + libSize - 1 if libSize else libStart
+                libraryBytes += overlapSize
+                uniqueMatches.add((int(getattr(m, "rva", 0) or 0), int(getattr(m, "size", 0) or 0), str(getattr(m, "name", ""))))
+                libraryRows.append({"missingStart": missingStart, "missingEnd": missingEnd, "missingSize": missingSize, "overlapStart": curStart, "overlapEnd": runEnd, "overlapSize": overlapSize, "libraryStart": libStart, "libraryEnd": libEnd, "librarySize": libSize, "name": patMatchDisplayNameForCoverage(m)})
+
+        accountedBytes = int(totalBytes or 0) + int(libraryBytes)
+        missingBytesBeforeLibrary = max(0, int(totalConsideredBytes or 0) - int(totalBytes or 0))
+        missingBytes = max(0, int(totalConsideredBytes or 0) - accountedBytes)
+
+        stats["missingRanges"] = missingRanges
+        stats["libraryRows"] = libraryRows
+        stats["libraryBytes"] = int(libraryBytes)
+        stats["pctLibrary"] = pctPart(libraryBytes, totalConsideredBytes)
+        stats["accountedBytes"] = int(accountedBytes)
+        stats["pctAccounted"] = pctPart(accountedBytes, totalConsideredBytes)
+        stats["missingBytesBeforeLibrary"] = int(missingBytesBeforeLibrary)
+        stats["pctMissingBeforeLibrary"] = pctPart(missingBytesBeforeLibrary, totalConsideredBytes)
+        stats["missingBytes"] = int(missingBytes)
+        stats["pctMissing"] = pctPart(missingBytes, totalConsideredBytes)
+        stats["uniqueLibraryMatches"] = len(uniqueMatches)
+
+        return stats
+
+    except Exception as e:
+        print(e)
+        print(traceback.format_exc())
+        return stats
+
+def reportMissingLibraryCodeRanges(libraryStats, maxNameLen=180):
+    try:
+        if libraryStats is None:
+            libraryStats = emptyLibraryStats(0, 0)
+
+        if not isinstance(libraryStats, dict):
+            out = "\n========== MISSING CODE ACCOUNTED FOR BY LIBRARY CODE ==========\n"
+            out += "ERROR: expected libraryStats dict, got " + str(type(libraryStats)) + "\n"
+            return out
+
+        out = "\n========== MISSING CODE ACCOUNTED FOR BY LIBRARY CODE ==========\n"
+        out += "missing ranges checked: " + str(len(libraryStats.get("missingRanges", []) or [])) + "\n"
+        out += "pat library matches available: " + str(libraryStats.get("patLibraryMatches", 0)) + "\n"
+        out += "library-overlap rows: " + str(len(libraryStats.get("libraryRows", []) or [])) + "\n"
+        out += "unique library matches: " + str(libraryStats.get("uniqueLibraryMatches", 0)) + "\n"
+        out += "libraryBytes: " + str(libraryStats.get("libraryBytes", 0)) + "\n"
+        out += "pctLibrary: " + str(libraryStats.get("pctLibrary", 0.0)) + "\n"
+        out += "--------------------------------------------------\n"
+
+        for row in libraryStats.get("libraryRows", []) or []:
+            name = str(row.get("name", "?"))
+            if maxNameLen and len(name) > int(maxNameLen):
+                name = name[:int(maxNameLen)] + "...[truncated]"
+
+            out += "missing=0x{:08X}-0x{:08X} size=0x{:X} | overlap=0x{:08X}-0x{:08X} size=0x{:X} | library=0x{:08X}-0x{:08X} size=0x{:X} | {}\n".format(
+                int(row.get("missingStart", 0)),
+                int(row.get("missingEnd", 0)),
+                int(row.get("missingSize", 0)),
+                int(row.get("overlapStart", 0)),
+                int(row.get("overlapEnd", 0)),
+                int(row.get("overlapSize", 0)),
+                int(row.get("libraryStart", 0)),
+                int(row.get("libraryEnd", 0)),
+                int(row.get("librarySize", 0)),
+                name
+            )
+
+        if not libraryStats.get("libraryRows", []):
+            out += "no missing ranges overlapped identified library code\n"
+
+        return out
+
+    except Exception as e:
+        import traceback
+        return "[MISSING LIBRARY CODE REPORT ERROR]\n" + str(e) + "\n" + traceback.format_exc()
+
+def missingLibraryMatchName(m):
+    try:
+        bsp = globals().get("bsp", None)
+        if bsp is not None and hasattr(bsp, "matchDisplayName"):
+            return str(bsp.matchDisplayName(m))
+    except Exception:
+        pass
+
+    try:
+        name = str(getattr(m, "name", "?"))
+        aliases = list(getattr(m, "aliases", []) or [])
+        if aliases:
+            return "{} aliases={}".format(name, ",".join(aliases[:4]))
+        return name
+    except Exception:
+        return "?"
+
+
 def loadSigs():
 
-    patRoot = r"C:\sigdb\sigdb-source-main\pe\x86\32\VisualStudio2022"
+    # patRoot = r"C:\sigdb\sigdb-source-main\pe\x86\32\VisualStudio2022"
     # patRoot = r"C:\sigdb\sigdb-source-main\pe\x86\32"
+    patRoot = r"C:\sigdb\sigdb-source-main\pe\x86\32\VisualStudio2017"
     patSigs = bsp.timedCall("PAT load/cache", bsp.loadPatDb, patRoot)
     return patSigs
    
@@ -4006,12 +4533,13 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     calculateAddressesSkipCCC()
 
     # our new signature loading content:
-    # if em.runSigsBefore:
-    #     if not em.ranSigsLoad:
-    #         patSigs=loadSigs()
-    #         em.ranSigsLoad=True
-    #     runSigs(patSigs, peDict)
-    #     em.ranSigsBefore  =True  
+    em.runSigsBefore=False
+    if em.runSigsBefore:
+        if not em.ranSigsLoad:
+            patSigs=loadSigs()
+            em.ranSigsLoad=True
+        runSigs(patSigs, peDict)
+        em.ranSigsBefore  =True  
 
     if peDict["main"].magic == 0x10B:
         em.arch=32
@@ -4067,7 +4595,10 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     pruned = 0
     em.showCCDebugInfo=True
     print ("size of coverage_objects", len(coverage_objects))
+
+    usedCoverage=False
     while len(coverage_objects) > 0:
+        usedCoverage=True
         startLoc = coverage_objects[0].address
 
         if startLoc == -1 or startLoc in deletedCoverageAdds or startLoc in traversedAdds:
@@ -4106,7 +4637,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         if didRestart:
             runs += 1
 
-
+    # if em.codeCoverage:
     main = peDict.get("main")
     imageBase = int(getattr(main, "emBase", 0))
 
@@ -4115,22 +4646,28 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     totalInt3Bytes, int3Ranges = countInt3BytesInRuns(data, imageBase+VirtualAdd, 2)
 
 
-    if em.codeCoverage or 1==1:
+    if em.codeCoverage:
         # 1) Iterate runs without allocating a big list:
-        for start, length in iter_zero_runs(data, min_len=16):
-            print(f"zero run at offset {start:#x}, length={length}")
+        zeroCmt="Detailed Zero Data\n\nZero Runs"
+        for start, length in iter_zero_runs(data, min_len=5):
+            zeroCmt+=f"zero run at offset {start:#x}, length={length}"+"\n"
 
         # 2) Just lengths:
         lengths = zero_run_lengths(data, min_len=1)
         # print ("lengths", lengths)
+        zeroCmt+= "zero run lengths of min_len 1: " + str(lengths) + "\n"
         # 3) Stats:
-        stats = zero_run_stats(data, min_len=1)
-        print(stats)
+        stats = str(zero_run_stats(data, min_len=1))
+        print (type(stats))
+        zeroCmt+="Zero run stats:\n"+stats+"\n"
 
         # 4) Distribution:
         hist = zero_run_histogram(data, min_len=1)
-        print ("hist", hist)
 
+        print (zeroCmt)
+        print("hist", hist)
+
+        missingFile.write("\n***** Zero info " +"\n\n"+zeroCmt)
 
         # totalPaddingZeros = countZeroBytesInRuns(data, minRunLen=4)
 
@@ -4139,6 +4676,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         if fRaw.status():
             findDataBytesEmu(data)   # or a PE-specialized version (see steps below)
 
+        initialAnalytics=""
         print ("em.codeCoverage",em.codeCoverage)
 
         print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
@@ -4150,16 +4688,18 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         # print (len(traversedAdds)/len(data))
         # w=0
        
-        print ("traversedAddsTotalSize", traversedAddsTotalSize)
+        initialAnalytics += "traversedAddsTotalSize:"+ " " +  str(traversedAddsTotalSize) +"\n"
 
-        print ("true % ", len(traversedAdds))
-        print (len(data))
+        initialAnalytics += "traversedAdds len: "+ " " +  str(len(traversedAdds)) +"\n"
+        initialAnalytics += "total data size: " + " " + str(len(data)) +"\n"
         
-        print (traversedAddsTotalSize/len(data))
-        print ("with totalPaddingZeros",(traversedAddsTotalSize+totalPaddingZeros)/len(data))
+        initialAnalytics += "total (traversedAddsTotalSize/len(data)): " + str(traversedAddsTotalSize/len(data)) +"\n"
+        initialAnalytics += "with totalPaddingZeros (traversedAddsTotalSize+totalPaddingZeros)/len(data)): " + str((traversedAddsTotalSize+totalPaddingZeros)/len(data)) +"\n"
 
-        print ("bAddWrite", len(bAddWrite))
-        print ("bAddRead", len(bAddRead))
+        initialAnalytics += "len(bAddWrite): "+ str(len(bAddWrite)) +"\n"
+        initialAnalytics += "len(bAddRead): "+ str(len(bAddRead)) +"\n\n"
+        missingFile.write("\n***** Initial Analytics " +"\n\n"+initialAnalytics)
+
         # w=0
         # for x in bAddRead:
         #     if w >= 10:
@@ -4193,48 +4733,90 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         except Exception as e:
             print (e, traceback.format_exc())
 
+        showAnalytics = True
+        execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered, libraryStats = calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges)
 
+        finalAnalytics = "\nexecBytes: " + str(execBytes) + "\n"
+        finalAnalytics += "dataBytes: " + str(dataBytes) + "\n"
+        finalAnalytics += "totalBytes: " + str(totalBytes) + "\n"
+        finalAnalytics += "libraryBytes: " + str(libraryStats.get("libraryBytes", 0)) + "\n"
+        finalAnalytics += "accountedBytes: " + str(libraryStats.get("accountedBytes", totalBytes)) + "\n"
+        finalAnalytics += "missingBytesBeforeLibrary: " + str(libraryStats.get("missingBytesBeforeLibrary", 0)) + "\n"
+        finalAnalytics += "missingBytes: " + str(libraryStats.get("missingBytes", 0)) + "\n"
+        finalAnalytics += "pctExec: " + str(pctExec) + "\n"
+        finalAnalytics += "pctData: " + str(pctData) + "\n"
+        finalAnalytics += "pctTotal: " + str(pctTotal) + "\n"
+        finalAnalytics += "pctLibrary: " + str(libraryStats.get("pctLibrary", 0.0)) + "\n"
+        finalAnalytics += "pctAccounted: " + str(libraryStats.get("pctAccounted", pctTotal)) + "\n"
+        finalAnalytics += "pctMissingBeforeLibrary: " + str(libraryStats.get("pctMissingBeforeLibrary", 0.0)) + "\n"
+        finalAnalytics += "pctMissing: " + str(libraryStats.get("pctMissing", 0.0)) + "\n\n"
 
-        execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered = calcCoverage(zeroRanges, int3Ranges,nopRanges, ud2Ranges, trapRanges)
-        print("execBytes:", execBytes)
-        print("dataBytes:", dataBytes)
-        print("totalBytes:", totalBytes)
-        print("pctExec:", pctExec)
-        print("pctData:", pctData)
-        print("pctTotal:", pctTotal)
+        
+        missingRanges = libraryStats.get("missingRanges", [])
+        unrecoveredRanges = printUncoveredRanges(missingRanges)
+        missingLibraryReport = reportMissingLibraryCodeRanges(libraryStats)
 
+        nonLibraryMissingRanges = getMissingNonLibraryRanges(libraryStats)
+        nonLibraryUnrecoveredRanges = printUncoveredNonLibraryRanges(nonLibraryMissingRanges)
 
-        # missingRanges = getUncoveredMainImageRanges(totalCovered)
-        # printUncoveredRanges(missingRanges)
+        if showAnalytics:
+            print(initialAnalytics)
 
-        # t=0
+            print (finalAnalytics)
 
-        # print (red,"zeroRanges",res, len(zeroRanges))
-        # for x in zeroRanges:
-        #     # print (x)
-        #     a,b,c=x
+        missingFile.write("***** Final Analytics " +"\n\n"+finalAnalytics)
 
-        #     print (hex(a), hex(b), c)
+        missingFile.write("***** Unrecovered Ranges " +"\n\n"+str(unrecoveredRanges))
+
+        missingFile.write("\n***** Missing Library Code Ranges " + "\n\n" + missingLibraryReport)
+
+        missingFile.write("\n***** Missing Non-Library Code Ranges " + "\n\n" + str(nonLibraryUnrecoveredRanges))
+
+        t=0
+        if showAnalytics:
+            print(unrecoveredRanges)
+            print(missingLibraryReport)
+            print(nonLibraryUnrecoveredRanges)
+            # print (red,"zeroRanges",res, len(zeroRanges))
+            # print (red,"missing ranges",res, len(missingRanges))
+
+        zeroOut="zeroRanges" + str(len(zeroRanges))
+        zeroRangesTxt=""
+        for x in zeroRanges:
+            # print (x)
+            a,b,c=x
+
+            zeroRangesTxt+= hex(a) + " " +  hex(b) + " " + hex(c)+"\n"
+                        
+            t+=1
+            # if t>30:
+            #     break
+        # print (zeroRangesTxt)
+        missingFile.write("\n***** Zero Ranges " +"\n\n"+zeroRangesTxt)
+
+        # missingFile.write("***** zeroRanges Ranges " +"\n\n"+str(unrecoveredRanges))
+
+        t=0
+
+        missingROut="missing ranges: "  + str(len(missingRanges))+"\n"
+
+        for x in missingRanges:
+            # print (x)
+            a,b,c=x 
+            # if t < 40:
+            missingROut+=str(t)+"\t"+hex(a) +" " + hex(b) + str(c) + "\n"
             
-        #     t+=1
-        #     if t>30:
-        #         break
+            t+=1
+            # if t>40:
+            #     # exit()
+            #     break
 
-        # print (red,"missing ranges",res, len(missingRanges))
-        # t=0
-        # print (len(missingRanges))
-        # for x in missingRanges:
-        #     # print (x)
-        #     a,b,c=x
-        #     print (t,hex(a), hex(b), c)
-        #     t+=1
-        #     if t>40:
-        #         # exit()
-        #         break
-
-
+        # missingFile.write("***** Missing Ranges  " +"\n\n"+missingROut)
+        if showAnalytics:
+            print(missingLibraryReport)
         printRestartedCovObjErrors()
         print ("printed restarted cov obj errors.")
+        exit()
         # input()
         # outFile.close()
 

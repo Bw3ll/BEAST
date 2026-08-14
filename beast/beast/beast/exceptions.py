@@ -2209,7 +2209,8 @@ def validateSEHChain(uc, em):
     head = getSEHChainHead(uc, em.arch)
     if head in (SEH_CHAIN_END_32, 0):
         return True, "empty chain (no SEH installed)"
-    sentinel     = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+    sentinel          = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
+    terminator_frame  = getattr(em, "sehop_terminator", None)
     stack_top    = getattr(em, "stack_top", None)
     stack_bottom = getattr(em, "stack_bottom", None)
     visited = set()
@@ -2224,11 +2225,14 @@ def validateSEHChain(uc, em):
         if frame in visited:
             return False, f"chain cycle detected at frame 0x{frame:x}"
         visited.add(frame)
-        if frame != SEH_DISPATCHER_MARKER_FRAME:
-            if stack_top is not None and stack_bottom is not None:
-                if not (stack_bottom <= frame < stack_top):
-                    return False, (f"frame 0x{frame:x} not on stack "
-                                   f"[0x{stack_bottom:x}, 0x{stack_top:x})")
+        if not (stack_bottom <= frame < stack_top):
+            if frame != SEH_DISPATCHER_MARKER_FRAME and frame != terminator_frame:
+                log(f"[SEH] frame 0x{frame:x} out of stack range "
+                    f"[0x{stack_bottom:x}, 0x{stack_top:x}) and not a recognized "
+                    f"sentinel — chain corrupted, terminating")
+                em.unhandled_terminate = True
+                uc.emu_stop()
+                return False, f"frame 0x{frame:x} corrupted (out of range, non-sentinel)"
         try:
             reg = readExceptionRegistration(uc, frame, em.arch)
         except Exception as e:

@@ -86,6 +86,8 @@ class PEInfo:
 		self.IAT=set()
 		self.tls = None		# {"present":bool, "raw_rva":int, "raw_size":int, "zerofill":int,
 							#  "index_rva":int, "callbacks_rva":int, "callbacks":[int], "characteristics":int}
+		self.unzipped = False
+		self.primarySectionData = b'\x00'
 		self.safeseh_table = None
 		self.safeseh_enabled = False
 		self.safeseh_count = 0
@@ -663,13 +665,16 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
 				if sizeOfHeaders > 0:
 					hdrSize = round_up(sizeOfHeaders)
 					try:
+						# print (hex(info.emBase), info.modName)
 						mu.mem_map(info.emBase, hdrSize)
 					except Exception as e1:
-						print (111,e1, traceback.format_exc())
+						# testingInfo(mu)
+						# print (111,e1, traceback.format_exc())
 						try:
 							_ = mu.mem_read(info.emBase, 1)
+							# print ("check here 3")
 						except Exception as e2:
-							print (222,e2, traceback.format_exc())
+							# print (222,e2, traceback.format_exc())
 
 							try:
 								mu.mem_unmap(info.emBase, hdrSize)
@@ -677,6 +682,7 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
 								print (333,e3, traceback.format_exc())
 								pass
 							mu.mem_map(info.emBase, hdrSize)
+							# print ("check here")
 					hdrData = info.pe.__data__[:sizeOfHeaders] if getattr(info, "pe", None) else b""
 					if hdrData:
 						mu.mem_write(info.emBase, hdrData)

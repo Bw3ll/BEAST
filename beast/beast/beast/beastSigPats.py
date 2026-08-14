@@ -1,5 +1,5 @@
 # To use this: https://github.com/rizinorg/sigdb-source
-# e. g. git clone https://github.com/rizinorg/sigdb-source C:\s
+# e. g. git clone https://github.com/rizinorg/sigdb-source C:\sigdb
 
 
 import os
@@ -465,15 +465,20 @@ def runPatScan(peInfo, patRoot):
 	return scanPeInfo(peInfo, signatures)
 
 def dumpPatLibraryMatches(peInfo, limit=None):
+	limit=None
+	print ("hardcoded limit")
 	matches = getattr(peInfo, "patLibraryMatches", []) or []
 	print("\n[PAT LIBRARY MATCHES] {}".format(getattr(peInfo, "peName", "<?>")))
 	print("count:", len(matches))
 	shown = 0
+	t=0
 	for m in matches:
 		emu = hex(int(m["emuVa"])) if m.get("emuVa") is not None else "None"
 		va = hex(int(m["va"])) if m.get("va") is not None else "None"
+		print (t)
 		print("{}\trva=0x{:X}\tva={}\tsize=0x{:X}\t{}!{}\tcrc={}".format(emu, int(m["rva"]), va, int(m["size"]), m["library"], m["name"], m["crcStatus"]))
 		shown += 1
+		t=t+1
 		if limit and shown >= int(limit):
 			break
 	return shown

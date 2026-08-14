@@ -17,8 +17,17 @@ import csv
 import json
 import datetime
 import colorama
-
-
+import zipfile
+import struct
+import zipfile
+try:
+	import rarfile
+except Exception:
+	rarfile = None
+try:
+	import pyzipper
+except Exception:
+	pyzipper = None
 import ast
 import argparse
 from argparse import Namespace
@@ -322,7 +331,86 @@ def isPE(file_path):
 		return True
 	else:
 		return False
+def readZippedPeBytes(archivePath, password=None):
+	archivePath = os.path.normpath(os.path.abspath(archivePath))
+	ext = os.path.splitext(archivePath)[1].lower()
 
+	if ext == ".zip":
+		return readZipBytes(archivePath, password)
+
+	if ext == ".rar":
+		return readRarBytes(archivePath, password)
+
+	raise RuntimeError("-z only supports .zip and .rar")
+
+
+def readZipBytes(zipPath, password=None):
+	pwd = None
+
+	if password:
+		pwd = str(password).encode("utf-8")
+
+	try:
+		with zipfile.ZipFile(zipPath, "r") as zf:
+			for info in zf.infolist():
+				if info.is_dir():
+					continue
+
+				data = zf.read(info, pwd=pwd)
+				return data, info.filename
+
+		raise RuntimeError("ZIP archive contains no files: " + str(zipPath))
+
+	except NotImplementedError as e:
+		if pyzipper is None:
+			raise RuntimeError(
+				"ZIP uses a compression/encryption method Python zipfile cannot read. "
+				"Install pyzipper with: py -m pip install pyzipper. Original error: " + str(e)
+			)
+
+		with pyzipper.AESZipFile(zipPath, "r") as zf:
+			if pwd:
+				zf.setpassword(pwd)
+
+			for info in zf.infolist():
+				if info.is_dir():
+					continue
+
+				data = zf.read(info.filename)
+				return data, info.filename
+
+		raise RuntimeError("ZIP archive contains no files: " + str(zipPath))
+
+def readRarBytes(rarPath, password=None):
+	if rarfile is None:
+		raise RuntimeError("RAR support requires rarfile")
+
+	with rarfile.RarFile(rarPath, "r") as rf:
+		if password:
+			rf.setpassword(str(password))
+
+		for info in rf.infolist():
+			try:
+				if info.isdir():
+					continue
+			except Exception:
+				pass
+
+			data = rf.read(info)
+			return data, info.filename
+
+	raise RuntimeError("RAR archive contains no files: " + str(rarPath))
+
+def getPeBitsFromBytes(data):
+	peOff = struct.unpack_from("<I", data, 0x3C)[0]
+	magic = struct.unpack_from("<H", data, peOff + 0x18)[0]
+
+	if magic == 0x20B:
+		return 64
+
+	return 32
+
+unzippedPeBytes=None
 def CliParser(args: Namespace):
 	global gName
 	global peName
@@ -338,7 +426,7 @@ def CliParser(args: Namespace):
 	global bit32_argparse
 	global known_arch
 	global fullPath,appName
-
+	global unzippedPeBytes
 # 	parser = argparse.ArgumentParser(prog='Sharem',
 #	   formatter_class=argparse.RawDescriptionHelpFormatter,
 #	   epilog='''
@@ -420,7 +508,82 @@ def CliParser(args: Namespace):
 		# print (gDirectory, tail)
 	# 
 
-	if args.pe:
+
+
+	if args.z or args.zInfected:
+		if args.zInfected:
+			archivePath = os.path.normpath(os.path.abspath(args.zInfected))
+			archivePassword = "infected"
+		else:
+			archivePath = os.path.normpath(os.path.abspath(args.z))
+			archivePassword = args.p
+
+		try:
+			unzippedPeBytes, innerName = readZippedPeBytes(archivePath, archivePassword)
+		
+		except Exception as e:
+			print("Archive load failed:", e)
+			print (traceback.format_exc())
+			sys.exit()
+		unzippedPeName = innerName
+
+		appName = os.path.basename(innerName.replace("/", "\\"))
+		peName = appName
+		PE_path = os.path.dirname(archivePath) or os.getcwd()
+		fullPath = archivePath + "::" + innerName
+		skipPath = False
+
+		st.peName = appName
+		st.fullDir = PE_path
+		st.fullPath = fullPath
+
+		proc = emuSimVals.getProcessByPid(emuSimVals.currentProcess)
+		proc.setName(appName)
+		proc.setPath(fullPath)
+
+
+		# archivePath = os.path.normpath(os.path.abspath(args.z))
+
+		# try:
+		#	 rawData2, innerName = readZippedPeBytes(archivePath, args.p)
+		# except Exception as e:
+		#	 print("Archive load failed:", e)
+		#	 sys.exit()
+
+		# bits = getPeBitsFromBytes(rawData2)
+
+		# if bits == 64:
+		#	 bit32 = False
+		#	 genPeInfo.bits = False
+		# else:
+		#	 bit32 = True
+		#	 genPeInfo.bits = True
+
+		# gName = os.path.basename(innerName.replace("/", "\\"))
+		# gDirectory = os.path.dirname(archivePath) or os.getcwd()
+		# PE_path = gDirectory
+		# peName = gName
+		# fullPath = archivePath + "::" + innerName
+
+		# st.peName = gName
+		# st.fullDir = PE_path
+		# st.fullPath = fullPath
+		# st.inMemoryPe = True
+		# st.peBytes = rawData2
+		# st.archivePath = archivePath
+		# st.archiveMember = innerName
+
+		# print(st.peName)
+		# print(PE_path)
+		# print(peName)
+
+		# proc = emuSimVals.getProcessByPid(emuSimVals.currentProcess)
+		# proc.setName(peName)
+		# proc.setPath(fullPath)
+		# print("currentproc name: ", proc.getName())
+		# print("currentproc path: ", proc.getPath())
+
+	elif args.pe:
 
 		if platformType == "Windows":
 			with disable_file_system_redirection():
@@ -459,6 +622,10 @@ def CliParser(args: Namespace):
 		st.peName=gName
 		st.fullDir=PE_path
 		st.fullPath=path1
+		st.inMemoryPe = False
+		st.peBytes = None
+		st.archivePath = None
+		st.archiveMember = None
 
 		#Alex Wood msg: This is super scuffed but it is the best option I have right now
 		proc = emuSimVals.getProcessByPid(emuSimVals.currentProcess)
@@ -841,13 +1008,24 @@ class MyBytes:
 		self.ssdeep=ssdeepHash
 	def setHashesPE(self):
 		global peName
-		print (peName)
-		ssdeepHash = ssdeep.hash(open(peName,'rb').read())
-		md5sum=hashlib.md5(open(peName,'rb').read()).hexdigest()
-		sha256=hashlib.sha256(open(peName,'rb').read()).hexdigest()
+		global unzippedPeBytes
+
+		print(peName)
+
+		if unzippedPeBytes is not None:
+			data = bytes(unzippedPeBytes)
+		else:
+			f = open(peName, "rb")
+			data = f.read()
+			f.close()
+
+		ssdeepHash = ssdeep.hash(data)
+		md5sum = hashlib.md5(data).hexdigest()
+		sha256 = hashlib.sha256(data).hexdigest()
+
 		self.md5 = md5sum
-		self.sha256=sha256
-		self.ssdeep=ssdeepHash
+		self.sha256 = sha256
+		self.ssdeep = ssdeepHash
 	def getHashes(self):
 		# out=mag+"Shellcode hashes\n"+res
 		out+=yel+ "\tmd5: " +res +self.md5 + "\n"
@@ -1432,13 +1610,23 @@ def collectIatDlls(peObj, dstSet):
 		print("IAT parse error:", e)
 		return 0
 
+unzippedPeBytes = None
+unzippedPeName = ""
 def Extraction2():
 	print ("Extraction2")
 	global o, peName, myPE, n, peDict, PE_path, skipPath,fullPath,appName
+	global unzippedPeBytes, unzippedPeName
 	n = appName
 	newPE(n)					  # assuming this creates peDict[n] object
 	peDict[n].setPeName(n)
 	peDict[n].setModName(n)
+	if unzippedPeBytes is not None:
+		peDict[n].unzipped = True
+		peDict[n].data = bytes(unzippedPeBytes)
+	else:
+		peDict[n].unzipped = False
+
+
 	try:
 		# preserve your original path/modname handling
 		try:
@@ -1455,28 +1643,51 @@ def Extraction2():
 		PEtemp = PE_path + "/" + peName
 		myPE = None
 
-		with disable_file_system_redirection():
-			if skipPath == False:
-				myPE = pefile.PE(peName)
-			else:
-				myPE = pefile.PE(PEtemp)
-		
-		# printIatDlls(myPE)
+		if peDict[n].unzipped:
+			myPE = pefile.PE(data=peDict[n].data)
+		else:
+			with disable_file_system_redirection():
+				if skipPath == False:
+					myPE = pefile.PE(peName)
+				else:
+					myPE = pefile.PE(PEtemp)
 
 		collectIatDlls(myPE, peDict[n].IAT)
 		# architect / machine bitness
+		# try:
+		# 	# print (1,PE_path, 2,peName,3, "gDirectory",gDirectory)
+		# 	# print ("args.pe",args.pe)
+		# 	bMachinex64 = is_x64(fullPath)
+		# 	peDict[n].setMachine(bMachinex64)
+		# 	genPeInfo.set(bMachinex64)
+		# 	# print (cya, bMachinex64,peDict[n].machine, genPeInfo.bits, genPeInfo.arch,res )
+
+		# except Exception as e:
+		# 	print ("exception",e)
+		# 	pass
+
 		try:
-			# print (1,PE_path, 2,peName,3, "gDirectory",gDirectory)
-			# print ("args.pe",args.pe)
-			bMachinex64 = is_x64(fullPath)
+			if peDict[n].unzipped:
+				bMachinex64 = False
+
+				try:
+					if int(myPE.OPTIONAL_HEADER.Magic) == 0x20B:
+						bMachinex64 = True
+				except Exception:
+					try:
+						if int(myPE.FILE_HEADER.Machine) == 0x8664:
+							bMachinex64 = True
+					except Exception:
+						bMachinex64 = False
+			else:
+				bMachinex64 = is_x64(fullPath)
+
 			peDict[n].setMachine(bMachinex64)
 			genPeInfo.set(bMachinex64)
-			# print (cya, bMachinex64,peDict[n].machine, genPeInfo.bits, genPeInfo.arch,res )
 
 		except Exception as e:
-			print ("exception",e)
+			print("exception", e)
 			pass
-
 		findEvilImports2(myPE)
 
 		# initialize per-image variables
@@ -1583,6 +1794,10 @@ def Extraction2():
 		if primary:
 			# keep the old top-level fields for compatibility
 			peDict[n].setData(primary["data"])
+			# if peDict[n].unzipped:
+			#	 peDict[n].primarySectionData = primary["data"]
+			# else:
+			#	 peDict[n].setData(primary["data"])
 			peDict[n].setVirtualAdd(primary["rva"])
 			peDict[n].setVSize(primary["vsize"])
 			peDict[n].setSizeOfRawData(primary["raw_size"])
@@ -2117,6 +2332,7 @@ def Extraction():
 	global peName
 	global index
 	global pe
+	global unzippedPeBytes
 	# print("Extracting ", peName)
 
 	modName = peName
@@ -2126,11 +2342,16 @@ def Extraction():
 	except Exception as e:
 		print(e)
 		pass
-	PEtemp = PE_path + "/"+ peName
-	if skipPath == False:
-		pe = pefile.PE(peName)
-	if skipPath == True:
-		pe = pefile.PE(PEtemp)
+	
+	PEtemp = PE_path + "/" + peName
+
+	if unzippedPeBytes is not None:
+		pe = pefile.PE(data=unzippedPeBytes)
+	else:
+		if skipPath == False:
+			pe = pefile.PE(peName)
+		if skipPath == True:
+			pe = pefile.PE(PEtemp)
 	# print("peName : ", peName, m)
 	old=o
 	m[o].magic = int(pe.OPTIONAL_HEADER.Magic)
@@ -2770,13 +2991,18 @@ def ObtainAndExtractSections():
 	global modName
 	global sections
 	global pe
+	global unzippedPeBytes
 
 
 	test = ""
 	i = 0
 	# print ("pename " + peName)
 	print ("peName oe", peName)
-	pe = pefile.PE(peName)
+	# pe = pefile.PE(peName)
+	if unzippedPeBytes is not None:
+		pe = pefile.PE(data=unzippedPeBytes)
+	else:
+		pe = pefile.PE(peName)
 	# print (pe.OPTIONAL_HEADER.AddressOfEntryPoint)
 
 
@@ -8248,14 +8474,8 @@ def parse64Shellcode():
 		output = print_from_directory(i, 64)
 		print(output)
 		filename = i
-		# print("list_of_files64 ", rawHex)
-			# newModule()
-			# Extraction()
-			# newModule()
 
 		if i[-3:] == "txt":
-			# newModule(o, rawData2)
-			# Extraction()
 			rawHex = True
 			bit32 = False
 			rawBin = False
@@ -8277,73 +8497,7 @@ def parse64Shellcode():
 		startupPrint()
 		clearAll()
 
-def parse32PE():
-	global peName
-	global filename
-	global rawHex
-	global rawBin
-	global shellBit
-	global bit32
-	global known_arch
 
-	known_arch = True
-
-	for i in list_of_pe32:
-			# print("Processing ", i)
-		tmpName = os.path.basename(i)
-		peName = i
-		filename = i
-		rawHex = False
-		rawBin = False
-		shellBit = 32
-		# print(" PE 32 --> ", rawHex)
-		newModule(i, 0, tmpName)
-
-		Extraction()
-		output = print_from_directory(i, 32)
-		print(output)
-		bit32 = True
-		init2(i)
-
-		startupPrint()
-
-		clearAll()
-
-
-
-def parse64PE():
-	global peName
-	global filename
-	global rawHex
-	global rawBin
-	global shellBit
-	global bit32
-	global known_arch
-
-	# print("############", list_of_pe64)
-	known_arch = True
-	for i in list_of_pe64:
-		# print("Processing ", i)
-		peName = i
-		tmpName = os.path.basename(i)
-
-		filename = i
-		rawHex = False
-		# print(" PE 64 --> ", rawHex)
-
-		rawBin = False
-		# newSection()
-		newModule(i, 0, tmpName)
-		Extraction()
-		output = print_from_directory(i, 64)
-		print(output)
-		bit32 = False
-		shellBit = 64
-		init2(i)
-		# print("64 file ", i)
-		startupPrint()
-		clearAll()
-		# print("Cleared <,--")
 
 
 def parseUnkownArch():
@@ -8462,85 +8616,7 @@ def work_from_directory():
 	if list_of_files64:
 
 		parse64Shellcode()
-		# for i in list_of_files64:
-		# 	# print("Processing ", i)
-
-		# 	output = print_from_directory(i)
-		# 	print(output)
-		# 	filename = i
-		# 	# print("list_of_files64 ", rawHex)
-		# 		# newModule()
-		# 		# Extraction()
-		# 		# newModule()
-
-		# 	if i[-3:] == "txt":
-		# 		# newModule(o, rawData2)
-		# 		# Extraction()
-		# 		rawHex = True
-		# 		bit32 = False
-		# 		rawBin = False
-		# 		shellBit = 64
-		# 		init2(filename)
-		# 	elif i[-3:] == "bin":
-		# 		rawHex = True
-		# 		rawBin = True
-		# 		shellBit = 64
-		# 		bit32 = False
-		# 		# peName = i
-		# 		f = open(i, "rb")
-		# 		readRawData2 = f.read()
-		# 		newModule(o, readRawData2)
-		# 		# print("Length of m[o].rawData2", len(m[o].rawData2))
-		# 		f.close()
-		# 	startupPrint()
-		# 	clearAll()
-
-	if list_of_pe32:
-
-		parse32PE()
-
-		# for i in list_of_pe32:
-		# 	# print("Processing ", i)
-
-		# 	peName = i
-		# 	filename = i
-		# 	rawHex = False
-		# 	rawBin = False
-		# 	shellBit = 32
-		# 	# print(" PE 32 --> ", rawHex)
-
-		# 	newModule(i, 0)
-		# 	Extraction()
-		# 	output = print_from_directory(i)
-		# 	print(output)
-		# 	bit32 = True
-		# 	init2(i)
-		# 	startupPrint()
-		# 	clearAll()
-
-
-	if len(list_of_pe64) > 0:
-
-		parse64PE()
-
-		# for i in list_of_pe64:
-		# 	# print("Processing ", i)
-
-		# 	peName = i
-		# 	filename = i
-		# 	rawHex = False
-		# 	# print(" PE 64 --> ", rawHex)
-
-		# 	rawBin = False
-		# 	newModule(i, 0)
-		# 	Extraction()
-		# 	output = print_from_directory(i)
-		# 	print(output)
-		# 	bit32 = False
-		# 	shellBit = 64
-		# 	init2(i)
-		# 	startupPrint()
-		# 	clearAll()
+		
 
 
 	if list_of_unk_files:
@@ -8552,45 +8628,7 @@ def work_from_directory():
 			# 	print("Length ", len(sec.pushStrings))
 
 
-	# for i in list_of_files:
-	# 	dirName = '\\'.join(i.split(slash)[:-1])
-	# 	fileName = i.split(slash)[-1]
-	# 	output = "******************************\n"
-	# 	output += yel + "\nFile	  : " + gre + fileName +res + "\n"
-	# 	output += yel + "Directory : " + gre + dirName + res + "\n\n"
-	# 	output += "******************************\n\n"
-	# 	print(output)
-	# 	# print("******************************"  + yel + "\nFile: " + gre + i +res + "\n******************************")
 
-	# 	if os.path.isfile(i):
-	# 		if i[-3:] == "txt":
-	# 			newModule()
-	# 			# Extraction()
-	# 			rawHex = True
-	# 		elif i[-3:] == "exe":
-	# 			peName = i
-	# 			rawHex = False
-
-	# 		else:
-	# 			newModule()
-
-	# 			rawHex = True
-	# 			rawBin = True
-	# 			# peName = i
-	# 			f = open(i, "rb")
-	# 			rawData2 = f.read()
-	# 			# print("Length of rawData2", len(rawData2))
-	# 			f.close()
-	# 		filename = i
-	# 		# print(filename)
-	# 		# input()
-	# 		# print("O Before ", m)
-
-	# 		init2(filename)
-	# 		startupPrint()
-	# 		# print("peb: ", mBool[o].bPEBFound)
-
-	# 		clearAll()
 
 
 def getHeavenRawHex_old(address, linesBack, secNum, data):
@@ -17846,19 +17884,6 @@ def init2(filename):
 
 
 
-# Extraction()
-
-# starting()
-# AustinStart()
-# AustinTesting()
-
-
-# bramwellStart()
-# testing8Start()
-
-
-# testing8Start()
-
 def saveBinAscii():
 	global sharem_out_dir
 	if sharem_out_dir == "current_dir":
@@ -26162,6 +26187,7 @@ def BeastMain(parserNamespace: Namespace):
 		newModule(o,rawData2, gName)
 	else:
 		newModule(peName,rawData2, gName)
+		
 		Extraction()
 
 	try:
