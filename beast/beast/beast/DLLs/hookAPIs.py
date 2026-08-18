@@ -23663,6 +23663,21 @@ class CustomWinAPIs():
         logged_calls = ("GetOEMCP", hex(callAddr), retValStr, 'UINT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetSystemDefaultUILanguage(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Simulate standard US-English system UI language ID (0x0409)
+        retVal = 0x0409
+        retValStr = "0x0409 (en-US)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetSystemDefaultUILanguage", hex(callAddr), retValStr, 'LANGID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
     # Place Other Function Above Here
 
 
