@@ -23649,6 +23649,19 @@ class CustomWinAPIs():
         logged_calls = ("IsCharSpaceW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetOEMCP(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Simulate realistic US-English OEM Code Page (437)
+        retVal = 437
+        retValStr = "437 (OEM - United States)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetOEMCP", hex(callAddr), retValStr, 'UINT', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     # Place Other Function Above Here
 
