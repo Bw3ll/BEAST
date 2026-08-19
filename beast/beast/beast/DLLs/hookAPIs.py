@@ -24549,6 +24549,51 @@ class CustomWinAPIs():
         logged_calls = ("GetWindowTextLengthW", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetSysColor(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["int"]
+        pNames = ["nIndex"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        nIndex = pVals[0]
+
+        SYS_COLORS = {
+            0: 0x00D4D0C8,  # COLOR_SCROLLBAR
+            1: 0x00000000,  # COLOR_BACKGROUND / COLOR_DESKTOP
+            2: 0x00993300,  # COLOR_ACTIVECAPTION
+            3: 0x00808080,  # COLOR_INACTIVECAPTION
+            4: 0x00C0C0C0,  # COLOR_MENU
+            5: 0x00FFFFFF,  # COLOR_WINDOW
+            6: 0x00000000,  # COLOR_WINDOWFRAME
+            7: 0x00000000,  # COLOR_MENUTEXT
+            8: 0x00000000,  # COLOR_WINDOWTEXT
+            9: 0x00000000,  # COLOR_CAPTIONTEXT
+            10: 0x00C0C0C0,  # COLOR_ACTIVEBORDER
+            11: 0x00C0C0C0,  # COLOR_INACTIVEBORDER
+            12: 0x00808080,  # COLOR_APPWORKSPACE
+            13: 0x00000000,  # COLOR_HIGHLIGHTTEXT
+            14: 0x00000000,  # COLOR_HIGHLIGHT
+            15: 0x00F0F0F0,  # COLOR_BTNFACE / COLOR_3DFACE
+            16: 0x00A0A0A0,  # COLOR_BTNSHADOW
+            17: 0x00808080,  # COLOR_GRAYTEXT
+            18: 0x00000000,  # COLOR_BTNTEXT
+            19: 0x00000000,  # COLOR_INACTIVECAPTIONTEXT
+            20: 0x00FFFFFF,  # COLOR_BTNHIGHLIGHT
+        }
+
+        # MS Docs: If nIndex is out of range, the return value is zero (0)
+        if 0 <= nIndex <= 30:
+            color_val = SYS_COLORS.get(nIndex, 0x00FFFFFF)
+        else:
+            color_val = 0
+
+        retVal = color_val
+        retValStr = f"0x{color_val:08X}"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetSysColor", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
