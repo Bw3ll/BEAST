@@ -63,6 +63,70 @@ conr = Configuration()
 FakeProcess = 0xbadd0000
 RtlHeapAllocSizes = {}
 
+# C runtime globals for memory
+@dataclass(slots=True)
+class CRT_MemoryRegion:
+    base_address: int
+    reserved_size: int
+    largest_free_region: int
+    used_size: int = 0
+    allocations: dict[Annotated[int, "address"], Annotated[int, "size"]] = dataclasses.field(default_factory=dict)
+
+    def allocate(self, size: int) -> int:
+        if size <= 0:
+            raise ValueError("allocation size must be positive")
+
+        alignment = 16
+        size = (size + alignment - 1) & ~(alignment - 1)
+        region_start = (self.base_address + alignment - 1) & ~(alignment - 1)
+        region_end = (self.base_address + self.reserved_size) & ~(alignment - 1)
+        previous_end = region_start
+        selected_address = None
+        selected_free_size = None
+
+        for address, allocation_size in sorted(self.allocations.items()):
+            free_size = address - previous_end
+            if free_size >= size and (
+                selected_free_size is None or free_size < selected_free_size
+            ):
+                selected_address = previous_end
+                selected_free_size = free_size
+            previous_end = max(
+                previous_end,
+                (address + allocation_size + alignment - 1) & ~(alignment - 1),
+            )
+
+        free_size = region_end - previous_end
+        if free_size >= size and (
+            selected_free_size is None or free_size < selected_free_size
+        ):
+            selected_address = previous_end
+
+        if selected_address is None:
+            raise MemoryError("insufficient space in memory region")
+
+        self.allocations[selected_address] = size
+        self.used_size += size
+
+        previous_end = region_start
+        self.largest_free_region = 0
+        for address, allocation_size in sorted(self.allocations.items()):
+            self.largest_free_region = max(
+                self.largest_free_region, address - previous_end
+            )
+            previous_end = max(
+                previous_end,
+                (address + allocation_size + alignment - 1) & ~(alignment - 1),
+            )
+        self.largest_free_region = max(
+            self.largest_free_region, region_end - previous_end
+        )
+
+        return selected_address
+
+crt_memory_regions: Annotated[list[CRT_MemoryRegion], "sorted by base_address"] = []
+crt_latest_memory_region = None
+
 
 apiHookAliases = {
     "__initterm": "_initterm",
@@ -18177,6 +18241,324 @@ class CustomWinAPIs():
 
         logged_calls = ("lstrcmpiW", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def strcpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['char*', 'char*']
+            pNames = ['destination', 'source']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pDestination = pVals[0]
+            pSource      = pVals[1]
+
+            pVals[0] = f'{hex(pDestination)} -> {read_string(uc, pDestination, raw=True)!r}'
+            pVals[1] = f'{hex(pSource)} -> {read_string(uc, pSource, raw=True)!r}'
+
+            data = b''
+
+            i = 0
+
+            while (char := uc.mem_read(pSource+i, 1)) != b'\0':
+                data += char
+                i += 1
+
+            data += b'\0'
+
+            uc.mem_write(pDestination, data)
+    
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
+
+            retVal = pDestination
+            retValStr = f'{hex(pDestination)} -> {read_string(uc, pDestination, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+    
+            logged_calls = ("strcpy", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def strcat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['char*', 'char*']
+            pNames = ['destination', 'source']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            pDestination = pVals[0]
+            pSource      = pVals[1]
+            
+            pVals[0] = f'{hex(pDestination)} -> {read_string(uc, pDestination, raw=True)!r}'
+            pVals[1] = f'{hex(pSource)} -> {read_string(uc, pSource, raw=True)!r}'
+
+            # locate null pointer
+            dst_offset = 0
+            while (uc.mem_read(pDestination+dst_offset, 1)) != b'\0':
+                dst_offset += 1
+
+            def ascii_iter(uc: Uc, address: int):
+                from itertools import count
+                for char in (uc.mem_read(address+offset,1) for offset in count(0)):
+                    yield char
+                    if char == b'\0':
+                        break
+            
+            uc.mem_write(pDestination+dst_offset, bytes(ascii_iter(uc, pSource)))
+            
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
+            
+            retVal = pDestination
+            retValStr = f'{hex(pDestination)} -> {read_string(uc, pDestination, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("strcat", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def wcscat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['wchar_t*', 'wchar_t*']
+            pNames = ['destination', 'source']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pDestination = pVals[0]
+            pSource      = pVals[1]
+
+            pVals[0] = f'{hex(pDestination)} -> {read_unicode(uc, pDestination, raw=True)!r}'
+            pVals[1] = f'{hex(pSource)} -> {read_unicode(uc, pSource, raw=True)!r}'
+
+            def unicode_iter(uc: Uc, address: int):
+                from itertools import count
+                for char in (uc.mem_read(address+offset,2) for offset in count(0,2)):
+                    yield char
+                    if char == b'\0\0':
+                        break
+
+            # locate null pointer
+            for dst_index, _ in enumerate(unicode_iter(uc, pDestination)): ...
+
+            dst_offset = dst_index * 2
+
+            from itertools import chain
+
+            uc.mem_write(pDestination+dst_offset, bytes(chain.from_iterable(unicode_iter(uc, pSource))))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
+
+            retVal = pDestination
+            retValStr = f'{hex(pDestination)} -> {read_unicode(uc, pDestination, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("wcscat", hex(callAddr), (retValStr), 'wchar_t*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def strrchr(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['char*', 'int']
+            pNames = ['str', 'character']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pStr      = pVals[0]
+            character = pVals[1]
+
+            pVals[0] = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+
+            target_bytes = bytes(c_char(character))
+
+            if character <= 0xFF:
+                target_char = chr(character & 0xFF)
+
+                pVals[1] = f"{target_char!r}" if target_char.isprintable() else hex(character)
+            else:
+                pVals[1] = hex(character)
+
+            def ascii_iter(uc: Uc, address: int):
+                from itertools import count
+                for char in (uc.mem_read(address+offset,1) for offset in count(0)):
+                    yield char
+                    if char == b'\0':
+                        break
+
+            lastOccurance = None
+
+            for offset, char in enumerate(ascii_iter(uc, pStr)):
+                if char == target_bytes:
+                    lastOccurance = offset
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
+
+            retVal = 0 if lastOccurance is None else pStr+lastOccurance
+            retValStr = f'{hex(pStr)} -> {read_string(uc, retVal, raw=True)!r}' if retVal != 0 else "NULL (0x0)"
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("strrchr", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def wcslen(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['wchar_t*']
+            pNames = ['str']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pSrc = pVals[0]
+
+            sourceStr = read_unicode(uc, pSrc, raw=True)
+
+            pVals[0] = f'{hex(pSrc)} -> {sourceStr!r}'
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            retVal = len(sourceStr)
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("wcslen", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def strlen(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['char*']
+            pNames = ['str']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pSrc = pVals[0]
+
+            sourceStr = read_string(uc, pSrc, raw=True)
+
+            pVals[0] = f'{hex(pSrc)} -> {sourceStr!r}'
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            retVal = len(sourceStr)
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("strlen", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def rand(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = []
+            pNames = []
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            em.crt_randstate = c_int64(em.crt_randstate * 214013 + 2531011).value
+
+            retVal = (em.crt_randstate >> 16) & 0x7fff
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("rand", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def srand(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ["unsigned int"]
+            pNames = ["seed"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            seed = pVals[0]
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            em.crt_randstate = seed
+
+            retValStr = ''
+
+            logged_calls = ("srand", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def malloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['size_t']
+            pNames = ['size']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            size = pVals[0]
+
+            # allocBaseInt=pVals[0]
+            # allocSizeInt=pVals[1]
+            # protectInt=pVals[3]
+
+            PAGE_EXECUTE_READWRITE = 0x40
+
+            def alignUp(value: int, alignment: int) -> int:
+                return (-(value // -alignment)) * alignment
+
+            # Round to fundamental alignment (16 bytes)
+            sizeFundRound = alignUp(size, 16)
+
+            target_region = None
+
+            for region in reversed(crt_memory_regions):
+                if region.largest_free_region >= sizeFundRound:
+                    target_region = region
+                    break
+
+            if target_region is None:
+                sizePageRound = alignUp(size, 4096)
+                allocLoc = alignUp(emuSimVals.availMem, 4096)
+                emuSimVals.availMem = allocLoc + sizePageRound
+
+                try:
+                    uc.mem_map(allocLoc, sizePageRound)
+                except Exception as e:
+                    raise e
+                else:
+                    maps.perms.addRegion("msvcrt", allocLoc, sizePageRound, PAGE_EXECUTE_READWRITE, label="malloc", kind="alloc", source="malloc")
+
+                target_region = CRT_MemoryRegion(base_address = allocLoc, reserved_size=sizePageRound, largest_free_region=sizePageRound)
+
+                import bisect
+                import operator
+                bisect.insort(crt_memory_regions, target_region, key=operator.attrgetter("base_address"))
+
+            retVal = target_region.allocate(sizeFundRound)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("malloc", hex(callAddr), hex(retVal), 'void*',pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
 
     def MulDiv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['int', 'int', 'int'] 

@@ -781,6 +781,7 @@ def constConvert(uc, string):
 def callback(match):
     return next(callback.v)
 
+@functools.cache
 def getJmpFlag(mnemonic):
     if re.match("^(je)|(jz)|(jne)|(jnz)", mnemonic, _re_M_I):
         return "zf"

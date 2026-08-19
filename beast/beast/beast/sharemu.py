@@ -1795,10 +1795,10 @@ def hook_code(uc, address, size, user_data):
 	i_addr, i_size, mnemonic, op_str = single_disasm(shells, address)
 	if i_size > 0:
 		valInstruction = mnemonic + " " + op_str
-		instructLine += valInstruction + "\n"
 		if em.debug:
 			em = debugger(uc, em)
 		if verbose:
+			instructLine += valInstruction + "\n"
 			outFile.write(instructLine)
 		if em.timeless_debugging_stack:
 			stackFile.write("  "+valInstruction)
@@ -1806,7 +1806,7 @@ def hook_code(uc, address, size, user_data):
 	else:
 		# Jump to code coverage branch if shellcode is already done
 		# if em.beginCoverage == True and em.codeCoverage == True:
-		#	 coverage_branch(uc, address, mnemonic, bad_instruct)
+		#     coverage_branch(uc, address, mnemonic, bad_instruct)
 		print(f"[hook_code] WARNING: failed to disassemble at 0x{address:x} "
 				f"size={size} shells={shells.hex()}")
 		try:
@@ -1846,7 +1846,7 @@ def hook_code(uc, address, size, user_data):
 
 		# track for code coverage
 		
-	if jmpFlag != "" or mnemonic == "jmp" or mnemonic == "jecxz" or mnemonic == "jcxz" or mnemonic == "loop" or mnemonic == "loope" or mnemonic == "loopz" or mnemonic == "loopne" or mnemonic == "loopnz":
+	if jmpFlag != "" or mnemonic in {"jmp", "jecxz", "jcxz", "loop", "loope", "loopz", "loopne", "loopnz"}:
 		# em.maxLoop = 30
 		if em.breakOutOfLoops:
 			if address not in jmpInstructs:
@@ -1858,15 +1858,15 @@ def hook_code(uc, address, size, user_data):
 				breakLoop(uc, jmpFlag, mnemonic, op_str, address, size, jumpAddr, jmpInstructs[address])
 				jmpInstructs[address] = 0
 			# if em.useBreakOutLifetimeLimit:
-			#	 if address in JmpInstructLast:
-			#		 if programCounter - JmpInstructLast[address] >= em.breakLoopLifetimeLimit:
-			#			 print ("RESETTING lifetime limit")
-			#			 jmpInstructsLifetime[address] = 0
-			#			 jmpInstructs[address] = 1
-			#	 if address not in jmpInstructsLifetime:
-			#		 jmpInstructsLifetime[address] = 1
-			#	 else:
-			#		 jmpInstructsLifetime[address] += 1
+			#     if address in JmpInstructLast:
+			#         if programCounter - JmpInstructLast[address] >= em.breakLoopLifetimeLimit:
+			#             print ("RESETTING lifetime limit")
+			#             jmpInstructsLifetime[address] = 0
+			#             jmpInstructs[address] = 1
+			#     if address not in jmpInstructsLifetime:
+			#         jmpInstructsLifetime[address] = 1
+			#     else:
+			#         jmpInstructsLifetime[address] += 1
 
 			#	 JmpInstructLast[address] = programCounter
 
@@ -1879,7 +1879,7 @@ def hook_code(uc, address, size, user_data):
 		###Code Coverage stuff
 		em.includeJmpInCC=False  #todo delete this
 
-		if address not in traversedAdds and em.codeCoverage == True:
+		if em.codeCoverage == True and address not in traversedAdds:
 			if jmpFlag != "":
 				eflags = uc.reg_read(UC_X86_REG_EFLAGS)
 				if boolFollowJump(jmpFlag, mnemonic, eflags, uc):
@@ -1903,12 +1903,12 @@ def hook_code(uc, address, size, user_data):
 						if em.showCCDebugInfo:
 							print(cya + "\t[*] " + cya + "Creating code coverage object:" + res2, cvg2.coverage_num, gre + "   Address:" + res2, hex(address + size))
 		# if address not in traversedAdds and em.codeCoverage == True:
-		#	 # cvg = Coverage(uc, address)
-		#	 # coverage_num += 1
-		#	 # coverage_objects.append(cvg)
-		#	 eflags = uc.reg_read(UC_X86_REG_EFLAGS)
-		#	 # cvg.giveAddress(jumpAddr)
-		#	 # cvg.giveAddress(address + size)
+		#     # cvg = Coverage(uc, address)
+		#     # coverage_num += 1
+		#     # coverage_objects.append(cvg)
+		#     eflags = uc.reg_read(UC_X86_REG_EFLAGS)
+		#     # cvg.giveAddress(jumpAddr)
+		#     # cvg.giveAddress(address + size)
 
 		#	 # if boolFollowJump(jmpFlag, mnemonic, eflags):
 		#	 #	 print ("boolFollowJump true - adding:", hex(jumpAddr))

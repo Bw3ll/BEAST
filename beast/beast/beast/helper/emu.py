@@ -77,6 +77,9 @@ class EMU(metaclass=Singleton):
         self.errorMode = 0
         self.werFlags  = 0
 
+        # Store the MSVC runtime random number generator state for srand and rand
+        self.crt_randstate = 1 # Starting state is 1
+
     # timer compatibility shims: em.X still works, em.timer.X is the real storage, can migrate later fully
 
     @property
