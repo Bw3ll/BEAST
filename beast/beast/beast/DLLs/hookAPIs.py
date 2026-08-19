@@ -23677,6 +23677,38 @@ class CustomWinAPIs():
         logged_calls = ("GetSystemDefaultUILanguage", hex(callAddr), retValStr, 'LANGID', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def HideCaret(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HWND"]
+        pNames = ["hWnd"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hWnd = pVals[0]
+
+        win_sim = getattr(em, 'window_sim', None) or WindowSimulation()
+        success, retValStr = win_sim.hideCaret(hWnd)
+        retVal = 1 if success else 0
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("HideCaret", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ShowCaret(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HWND"]
+        pNames = ["hWnd"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hWnd = pVals[0]
+
+        win_sim = getattr(em, 'window_sim', None) or WindowSimulation()
+        success, retValStr = win_sim.showCaret(hWnd)
+        retVal = 1 if success else 0
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("ShowCaret", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     # Place Other Function Above Here
 
