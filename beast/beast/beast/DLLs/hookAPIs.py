@@ -24042,6 +24042,77 @@ class CustomWinAPIs():
 
         logged_calls = ("DestroyIcon", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def AddConsoleAliasA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPSTR", "LPSTR", "LPSTR"]
+        pNames = ["Source", "Target", "ExeName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        exeNamePtr = pVals[2]
+        exeNameStr = read_string(uc, exeNamePtr) if exeNamePtr else ""
+
+        console_sim = get_console_sim(em)
+        success = console_sim.add_alias(exeNameStr)
+
+        retVal = 1 if success else 0
+        retValStr = "1 (TRUE)" if success else "0 (FALSE)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("AddConsoleAliasA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def AddConsoleAliasW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPWSTR", "LPWSTR", "LPWSTR"]
+        pNames = ["Source", "Target", "ExeName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        exeNamePtr = pVals[2]
+        exeNameStr = read_unicode(uc, exeNamePtr) if exeNamePtr else ""
+
+        console_sim = get_console_sim(em)
+        success = console_sim.add_alias(exeNameStr)
+
+        retVal = 1 if success else 0
+        retValStr = "1 (TRUE)" if success else "0 (FALSE)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("AddConsoleAliasW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetConsoleAliasExesLengthA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        console_sim = get_console_sim(em)
+        length_bytes = console_sim.get_exes_length_a()
+
+        retVal = length_bytes
+        retValStr = f"{length_bytes} ({length_bytes} bytes)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetConsoleAliasExesLengthA", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetConsoleAliasExesLengthW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        console_sim = get_console_sim(em)
+        length_bytes = console_sim.get_exes_length_w()
+
+        retVal = length_bytes
+        retValStr = f"{length_bytes} ({length_bytes} bytes)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetConsoleAliasExesLengthW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
