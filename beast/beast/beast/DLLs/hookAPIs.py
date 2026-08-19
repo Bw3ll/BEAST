@@ -24495,6 +24495,60 @@ class CustomWinAPIs():
         logged_calls = ("GetConsoleAliasExesLengthW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetWindowTextLengthA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HWND"]
+        pNames = ["hWnd"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hWndVal = pVals[0]
+
+        ERROR_INVALID_WINDOW_HANDLE = 1400
+
+        win_sim = getattr(em, 'window_sim', None) or WindowSimulation()
+        winData = win_sim.getWindowData(hWndVal)
+
+        if winData and "windowTitle" in winData:
+            length = len(winData["windowTitle"])
+            retVal = length
+            retValStr = f"{length} ({length} characters)"
+        else:
+            retVal = 0
+            retValStr = "0 (ERROR_INVALID_WINDOW_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_WINDOW_HANDLE)
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetWindowTextLengthA", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetWindowTextLengthW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HWND"]
+        pNames = ["hWnd"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hWndVal = pVals[0]
+
+        ERROR_INVALID_WINDOW_HANDLE = 1400
+
+        win_sim = getattr(em, 'window_sim', None) or WindowSimulation()
+        winData = win_sim.getWindowData(hWndVal)
+
+        if winData and "windowTitle" in winData:
+            length = len(winData["windowTitle"])
+            retVal = length
+            retValStr = f"{length} ({length} characters)"
+        else:
+            retVal = 0
+            retValStr = "0 (ERROR_INVALID_WINDOW_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_WINDOW_HANDLE)
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetWindowTextLengthW", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
