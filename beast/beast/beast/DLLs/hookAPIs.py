@@ -23980,6 +23980,68 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
+    def LoadIconA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HINSTANCE", "LPCSTR"]
+        pNames = ["hInstance", "lpIconName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hInstance = pVals[0]
+        lpIconName = pVals[1]
+
+        # Create a new handle instance; automatically registers into HandlesDict
+        icon_handle = Handle(HandleType.HICON, name=f"IconResource_{lpIconName}")
+        hIconVal = icon_handle.value
+
+        retValStr = f"{hex(hIconVal)}"
+        regWriteEax(uc, em, hIconVal)
+
+        logged_calls = ("LoadIconA", hex(callAddr), retValStr, 'HICON', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LoadIconW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HINSTANCE", "LPCWSTR"]
+        pNames = ["hInstance", "lpIconName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hInstance = pVals[0]
+        lpIconName = pVals[1]
+
+        # Register the Unicode icon handle into HandlesDict
+        icon_handle = Handle(HandleType.HICON, name=f"IconResource_W_{lpIconName}")
+        hIconVal = icon_handle.value
+
+        retValStr = f"{hex(hIconVal)}"
+        regWriteEax(uc, em, hIconVal)
+
+        logged_calls = ("LoadIconW", hex(callAddr), retValStr, 'HICON', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def DestroyIcon(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HICON"]
+        pNames = ["hIcon"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hIconVal = pVals[0]
+
+        ERROR_INVALID_HANDLE = 6
+
+        # Validate handle presence in HandlesDict and verify HandleType
+        if hIconVal in HandlesDict and HandlesDict[hIconVal].type == HandleType.HICON:
+            # Remove handle from dictionary upon destruction
+            HandlesDict.pop(hIconVal)
+            retVal = 1
+            retValStr = "1 (TRUE)"
+        else:
+            # Fail on invalid, non-HICON, or double-destroyed handles
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_HANDLE)
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("DestroyIcon", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     # Place Other Function Above Here
 
 

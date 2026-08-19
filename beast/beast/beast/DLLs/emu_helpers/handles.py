@@ -93,6 +93,7 @@ class HandleType(Enum):
     HMODULE = auto()
     # Desktop/Window
     HWND = auto()
+    HICON = auto()
     ClipBoard = auto()
     # Registry
     HKEY = auto()
