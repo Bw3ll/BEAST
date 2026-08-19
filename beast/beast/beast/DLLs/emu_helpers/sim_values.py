@@ -480,15 +480,15 @@ class WindowSimulation:
     def getCurrentOpenWindows(self):
         return self.openWindows
 
-    def addOpenTopLevelWindow(self, hWnd, className, windowTitle):
-        self.openWindows[hWnd.value] = { "hWnd": hWnd, "className": className, "windowTitle": windowTitle, "children": [] }
+    def addOpenTopLevelWindow(self, hWnd, className, windowTitle, hasCaret=False, caretHideCount=0):
+        self.openWindows[hWnd.value] = { "hWnd": hWnd, "className": className, "windowTitle": windowTitle, "children": [], "hasCaret": hasCaret, "caretHideCount": caretHideCount }
         return
 
-    def addOpenChildWindow(self, parentWindowClassName, hWnd, className, windowTitle):
+    def addOpenChildWindow(self, parentWindowClassName, hWnd, className, windowTitle, hasCaret=False, caretHideCount=0):
         # Currently supports adding child windows to top level windows
         parenthWnd = self.searchOpenWindows(className=parentWindowClassName)
         if parenthWnd and parenthWnd.value in self.openWindows:
-            childStructure = { "hWnd": hWnd, "className": className, "windowTitle": windowTitle}
+            childStructure = { "hWnd": hWnd, "className": className, "windowTitle": windowTitle, "hasCaret": hasCaret, "caretHideCount": caretHideCount}
             self.openWindows[parenthWnd.value]["children"].append(childStructure)
             return True
         else:
@@ -545,24 +545,87 @@ class WindowSimulation:
         self.openWindows.pop(hwndVal)
         return
 
+    def _get_hwnd_val(self, hwndVal):
+        if hasattr(hwndVal, "value"):
+            return hwndVal.value
+        return hwndVal
+
+    def getWindowData(self, hwndVal):
+        val = self._get_hwnd_val(hwndVal)
+        if val in self.openWindows:
+            return self.openWindows[val]
+        for win in self.openWindows.values():
+            for child in win.get("children", []):
+                childVal = self._get_hwnd_val(child["hWnd"])
+                if childVal == val:
+                    return child
+        return None
+
+    def findWindowWithCaret(self):
+        for win in self.openWindows.values():
+            if win.get("hasCaret", False):
+                return win
+            for child in win.get("children", []):
+                if child.get("hasCaret", False):
+                    return child
+        return None
+
+    def hideCaret(self, hwndVal):
+        val = self._get_hwnd_val(hwndVal)
+        winData = None
+
+        # Resolve NULL handles to the foreground or active caret window
+        if not val or val == 0:
+            if self.foregroundWindow:
+                winData = self.getWindowData(self.foregroundWindow)
+            if not winData or not winData.get("hasCaret", False):
+                winData = self.findWindowWithCaret()
+        else:
+            winData = self.getWindowData(val)
+
+        if not winData or not winData.get("hasCaret", False):
+            return False, "0 (FALSE - Invalid HWND or Unowned Caret)"
+
+        winData["caretHideCount"] += 1
+        return True, f"1 (TRUE - Hide Count: {winData['caretHideCount']})"
+
+    def showCaret(self, hwndVal):
+        val = self._get_hwnd_val(hwndVal)
+        winData = None
+
+        if not val or val == 0:
+            if self.foregroundWindow:
+                winData = self.getWindowData(self.foregroundWindow)
+            if not winData or not winData.get("hasCaret", False):
+                winData = self.findWindowWithCaret()
+        else:
+            winData = self.getWindowData(val)
+
+        # Fail if window does not exist, lacks a caret, or hide count is already 0 (MSDN spec)
+        if not winData or not winData.get("hasCaret", False) or winData.get("caretHideCount", 0) <= 0:
+            return False, "0 (FALSE - Caret Already Visible or Unowned)"
+
+        winData["caretHideCount"] -= 1
+        return True, f"1 (TRUE - Hide Count: {winData['caretHideCount']})"
 
     def __init__(self):
-        # Ensure that the initialization only happens once
         if self._initialized:
             return
         from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType
 
         self.openWindows = {}
         self.foregroundWindow = None
+
         notepadHandle = Handle(HandleType.HWND, name="Notepad")
         self.addOpenTopLevelWindow(notepadHandle, "Notepad", "Untitled - Notepad")
         self.setForegroundWindow(notepadHandle.value)
 
+        # Initialize child edit control with an active caret (hasCaret=True, caretHideCount=1)
         notepadChildHandle = Handle(HandleType.HWND, name="NotepadChild")
         self.addOpenChildWindow(parentWindowClassName="Notepad", hWnd=notepadChildHandle,
-                                className="NotepadChild", windowTitle="Child - Notepad")
-
-        self.avoidWindows = {"OllyDbg": ("OLLYDBG", None), "x64dbg": ( None, "x64dbg"), "x32dbg": (None, "x32dbg")}
+                                className="NotepadChild", windowTitle="Child - Notepad",
+                                hasCaret=True, caretHideCount=1)
+        self.avoidWindows = {"OllyDbg": ("OLLYDBG", None), "x64dbg": (None, "x64dbg"), "x32dbg": (None, "x32dbg")}
         self._initialized = True
 
 
@@ -570,10 +633,12 @@ def makeWindowSimulation():
     return WindowSimulation()
 
 class Window:
-    def __init__(self, handle, className, windowTitle):
+    def __init__(self, handle, className, windowTitle, hasCaret=False, caretHideCount=0):
         self.hWnd = handle
         self.className = className
         self.windowTitle = windowTitle
+        self.hasCaret = hasCaret
+        self.caretHideCount = caretHideCount
 
 emuSimVals = emulationSimulationValues()
 

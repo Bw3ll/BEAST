@@ -2235,10 +2235,10 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
 
     # print(mag, "forwardedExport.dumpAll")
     # optional debugging
-    print("After")
-    forwardedExport.dumpAll(limit=800)
-    print(res,yel, "dumpForwarderResolution")
-    dumpForwarderResolution(forwardedExports, limit=800)
+    # print("After")
+    # forwardedExport.dumpAll(limit=800)
+    # print(res,yel, "dumpForwarderResolution")
+    # dumpForwarderResolution(forwardedExports, limit=800)
 
 
 
@@ -2535,36 +2535,36 @@ def findDllInWinSxS(dllName):
         print("WinSxS search failed for", dllName, e)
 
     return None
-def initMods(uc, em, export_dict, source_path, save_path):
-    # print ("export_dict size2", len(export_dict))
+# def initMods(uc, em, export_dict, source_path, save_path):
+#     # print ("export_dict size2", len(export_dict))
 
-    global allDlls
-    allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
-               "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
-               "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "setupapi", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
-    path32 = 'C:\\Windows\\SysWOW64\\'
-    path64 = 'C:\\Windows\\System32\\'
+#     global allDlls
+#     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
+#                "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
+#                "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
+#                "netutils", "samcli", "secur32", "setupapi", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost"]
+#     path32 = 'C:\\Windows\\SysWOW64\\'
+#     path64 = 'C:\\Windows\\System32\\'
     
-    # allDlls = ["ntdll", "kernel32"]
+#     # allDlls = ["ntdll", "kernel32"]
     
-    mods = {}
-    not_found = []
+#     mods = {}
+#     not_found = []
 
-    for dll_name in allDlls:
-            with disable_file_system_redirection():
-                if os.path.exists(source_path + dll_name + ".dll"):
-                    mods[dll_name] = WinDLL(dll_name, path32+dll_name, path64+dll_name)
-                else:
-                    not_found.append(dll_name)
+#     for dll_name in allDlls:
+#             with disable_file_system_redirection():
+#                 if os.path.exists(source_path + dll_name + ".dll"):
+#                     mods[dll_name] = WinDLL(dll_name, path32+dll_name, path64+dll_name)
+#                 else:
+#                     not_found.append(dll_name)
 
-    for n in not_found:
-        allDlls.remove(n)
+#     for n in not_found:
+#         allDlls.remove(n)
 
-    export_dict, mods, mod_high_val = iter_and_dump_dlls(uc, em, export_dict, source_path, save_path, mods)
+#     export_dict, mods, mod_high_val = iter_and_dump_dlls(uc, em, export_dict, source_path, save_path, mods)
 
 
-    return mods, export_dict, mod_high_val
+#     return mods, export_dict, mod_high_val
 
 
 def initMods2Backup(uc, em, reverseExports, forwarders, source_path, save_path,fullPath, PE_path): # Backup
@@ -2643,7 +2643,17 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
         ourImports=[]
         for d in peDict["main"].IAT:
             dT=d.replace(".dll","")
+            dT0=dT
+            if "api-ms" in dT:
+                # print (1,dT)
+                exactAlias = resolveApiSetViaLoader(dT)
+                dT=exactAlias
+                dT=dT.replace(".dll","")
+                st.modsAlias[dT0]=dT
+                # print (2, "alias",dT)
             ourImports.append(dT)
+
+
         new = list(set(ourImports)-(set(allDlls)))
         newL=[]
         newOrg=[]
@@ -2733,6 +2743,8 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
         for n in not_foundImports:
             newL.remove(n)        
 
+        # for m in mods:
+        #     print (m)
 
         # print ("not_found", not_found)
         # print ("not_foundImports", not_foundImports)
@@ -2748,12 +2760,19 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
                 mods[dllName] = WinDLL(dllName, absPath2, absPath2)
                 mods[dllName].absPath=absPath2
 
+        # print (mods)
         reverseExports, forwarders, mods, mod_high_val = iter_and_dump_dlls2_threaded(uc, em, reverseExports, forwarders, source_path, save_path, mods)
+        st.globalMods=mods
         t1 = time.perf_counter()
+
         print("threaded time:", t1 - t0, "s")
 
         buildModsExportDict(reverseExports)
         print (len(liveExportDict))
+        # print ("st.globalMods",len(st.globalMods))
+        # for kv in st.globalMods:
+        #     print (kv)
+      
     except Exception as e:
         print (e, traceback.format_exc())
     return mods, reverseExports, forwarders, mod_high_val

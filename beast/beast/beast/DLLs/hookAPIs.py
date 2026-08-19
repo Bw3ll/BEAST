@@ -25,6 +25,8 @@ from beast.beast.helper.printingOutput import PrintingOutput
 from beast.beast.helper.jsonPrinting import *
 from beast.beast.helper.structHelpers import *
 
+
+
 # from beast.beast.DLLs.emu_helpers.structures import *
 from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
@@ -124,6 +126,38 @@ class CRT_MemoryRegion:
 
 crt_memory_regions: Annotated[list[CRT_MemoryRegion], "sorted by base_address"] = []
 crt_latest_memory_region = None
+
+
+apiHookAliases = {
+    "__initterm": "_initterm",
+    "initterm": "_initterm",
+    "__initterm_e": "_initterm_e",
+    "initterm_e": "_initterm_e",
+}
+
+def push(uc, arch, val):
+    if arch == 64:
+        # read and subtract 8 from esp
+        esp = uc.reg_read(UC_X86_REG_RSP) - 8
+        uc.reg_write(UC_X86_REG_ESP, esp)
+
+        # insert new value onto the stack
+        uc.mem_write(esp, pack("<Q", val))
+    else:
+        # read and subtract 4 from esp
+        esp = uc.reg_read(UC_X86_REG_ESP) - 4
+        uc.reg_write(UC_X86_REG_ESP, esp)
+
+        # insert new value onto the stack
+        uc.mem_write(esp, pack("<I", val))
+
+
+def regWriteIP(uc, em,val):
+    if em.arch==64:     
+        uc.reg_write(UC_X86_REG_RIP, val)
+
+    else:
+        uc.reg_write(UC_X86_REG_EIP, val)
 
 
 class CustomWinAPIs():
@@ -4732,6 +4766,7 @@ class CustomWinAPIs():
 
 
 
+
             pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Memmory)
             pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.flProtect)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
@@ -4739,6 +4774,7 @@ class CustomWinAPIs():
 
             logged_calls = ("VirtualAlloc", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
         except Exception as e:
             print(e,traceback.format_exc())
 
@@ -6799,15 +6835,15 @@ class CustomWinAPIs():
                     uc.reg_write(UC_X86_REG_RIP, msg.lParam)
                 else:
                     newEsp = uc.reg_read(UC_X86_REG_ESP)
-                    def push(val):
+                    def push1(val):
                         nonlocal newEsp
                         newEsp -= 4
                         uc.mem_write(newEsp, val.to_bytes(4, 'little'))
-                    push(em.timer.currentTimeTicks() & 0xFFFFFFFF)
-                    push(msg.wParam)
-                    push(WM_TIMER)
-                    push(msg.hwnd)
-                    push(TIMER_RETURN_ADDR)
+                    push1(em.timer.currentTimeTicks() & 0xFFFFFFFF)
+                    push1(msg.wParam)
+                    push1(WM_TIMER)
+                    push1(msg.hwnd)
+                    push1(TIMER_RETURN_ADDR)
                     uc.reg_write(UC_X86_REG_ESP, newEsp)
                     uc.reg_write(UC_X86_REG_EIP, msg.lParam)
 
@@ -17449,6 +17485,242 @@ class CustomWinAPIs():
         logged_calls = ("FlushFileBuffers", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    # _initterm_e
+    def _initterm_e(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_PIFV *', '_PIFV *']
+            pNames = ['First', 'Last']
+
+            ptrSize = 8 if em.arch == 64 else 4
+
+            if em.arch == 64:
+                first = int(uc.reg_read(UC_X86_REG_RCX))
+                last = int(uc.reg_read(UC_X86_REG_RDX))
+                pVals = [first, last]
+            else:
+                sp = uc.reg_read(UC_X86_REG_ESP)
+                first = readPointer(uc, sp + 4, 4)
+                last = readPointer(uc, sp + 8, 4)
+                pVals = [first, last]
+
+            print("\n[INITTERM_E] entered")
+            print("[INITTERM_E] callAddr:", hex(int(callAddr)))
+            print("[INITTERM_E] arch:", em.arch)
+            print("[INITTERM_E] First:", hex(int(first)))
+            print("[INITTERM_E] Last :", hex(int(last)))
+
+            callbacks = []
+            slotRows = []
+
+            if first and last and last >= first:
+                count = int((last - first) // ptrSize)
+                print("[INITTERM_E] slot count:", count)
+
+                i = 0
+                while i < count:
+                    slot = first + (i * ptrSize)
+
+                    try:
+                        target = readPointer(uc, slot, ptrSize)
+                        owner = None
+
+                        try:
+                            owner = maps.containsAddr(int(target))
+                        except Exception:
+                            owner = None
+
+                        ownerName = owner["name"] if owner else "none"
+                        slotRows.append((i, slot, target, ownerName))
+
+                        print("[INITTERM_E] slot", i, "slotVa", hex(int(slot)), "target", hex(int(target)), "owner", ownerName)
+
+                        if target != 0:
+                            callbacks.append(target)
+
+                    except Exception as slotError:
+                        print("[INITTERM_E] slot read failed", i, hex(int(slot)), slotError)
+
+                    i += 1
+            else:
+                print("[INITTERM_E] invalid or empty range")
+
+            pVals[0] = hex(first)
+            pVals[1] = hex(last)
+
+            retVal = 0
+            retValStr = hex(retVal)
+
+            try:
+                outFile.write("\n\t[INITTERM_E] First=" + hex(int(first)) + " Last=" + hex(int(last)) + " nonzeroCallbacks=" + str(len(callbacks)))
+                for i, slot, target, ownerName in slotRows:
+                    outFile.write("\n\t[INITTERM_E] slot " + str(i) + " slotVa=" + hex(int(slot)) + " target=" + hex(int(target)) + " owner=" + str(ownerName))
+            except Exception:
+                pass
+
+            if not callbacks:
+                print("[INITTERM_E] no nonzero callbacks; returning 0 normally")
+                regWriteEax(uc, em, retVal)
+                logged_calls = ("_initterm_e", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+                return logged_calls, 0
+
+            sp = getStackPointer(uc, em)
+            origRet = readPointer(uc, sp, ptrSize)
+
+            print("[INITTERM_E] original return:", hex(int(origRet)))
+
+            em.inittermState = {
+                "kind": "_initterm_e",
+                "callbacks": callbacks,
+                "index": 0,
+                "returnAddress": origRet,
+                "shadowActive": False,
+            }
+
+            if not hasattr(em, "inittermContinueVa") or int(getattr(em, "inittermContinueVa", 0) or 0) == 0:
+                em.inittermContinueVa = initInittermContinueThunk(uc, em)
+
+            print("[INITTERM_E] continue thunk:", hex(int(em.inittermContinueVa)))
+            print("[INITTERM_E] dispatching first callback:", hex(int(callbacks[0])))
+
+            dispatchInittermCallback(uc, em, callbacks[0])
+
+            if em.arch == 64:
+                nextIp = uc.reg_read(UC_X86_REG_RIP)
+                nextSp = uc.reg_read(UC_X86_REG_RSP)
+            else:
+                nextIp = uc.reg_read(UC_X86_REG_EIP)
+                nextSp = uc.reg_read(UC_X86_REG_ESP)
+
+            print("[INITTERM_E] after dispatch IP:", hex(int(nextIp)), "SP:", hex(int(nextSp)))
+
+            em.api_control_transferred = True
+
+            logged_calls = ("_initterm_e", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[INITTERM_E] exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_initterm_e", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+
+    def _initterm(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_PVFV *', '_PVFV *']
+            pNames = ['First', 'Last']
+
+            ptrSize = 8 if em.arch == 64 else 4
+
+            if em.arch == 64:
+                first = int(uc.reg_read(UC_X86_REG_RCX))
+                last = int(uc.reg_read(UC_X86_REG_RDX))
+                pVals = [first, last]
+            else:
+                sp = uc.reg_read(UC_X86_REG_ESP)
+                first = readPointer(uc, sp + 4, 4)
+                last = readPointer(uc, sp + 8, 4)
+                pVals = [first, last]
+
+            print("\n[INITTERM] entered")
+            print("[INITTERM] callAddr:", hex(int(callAddr)))
+            print("[INITTERM] arch:", em.arch)
+            print("[INITTERM] First:", hex(int(first)))
+            print("[INITTERM] Last :", hex(int(last)))
+
+            callbacks = []
+            slotRows = []
+
+            if first and last and last >= first:
+                count = int((last - first) // ptrSize)
+                print("[INITTERM] slot count:", count)
+
+                i = 0
+                while i < count:
+                    slot = first + (i * ptrSize)
+
+                    try:
+                        target = readPointer(uc, slot, ptrSize)
+                        owner = None
+
+                        try:
+                            owner = maps.containsAddr(int(target))
+                        except Exception:
+                            owner = None
+
+                        ownerName = owner["name"] if owner else "none"
+                        slotRows.append((i, slot, target, ownerName))
+
+                        print("[INITTERM] slot", i, "slotVa", hex(int(slot)), "target", hex(int(target)), "owner", ownerName)
+
+                        if target != 0:
+                            callbacks.append(target)
+
+                    except Exception as slotError:
+                        print("[INITTERM] slot read failed", i, hex(int(slot)), slotError)
+
+                    i += 1
+            else:
+                print("[INITTERM] invalid or empty range")
+
+            pVals[0] = hex(first)
+            pVals[1] = hex(last)
+
+            try:
+                outFile.write("\n\t[INITTERM] First=" + hex(int(first)) + " Last=" + hex(int(last)) + " nonzeroCallbacks=" + str(len(callbacks)))
+                for i, slot, target, ownerName in slotRows:
+                    outFile.write("\n\t[INITTERM] slot " + str(i) + " slotVa=" + hex(int(slot)) + " target=" + hex(int(target)) + " owner=" + str(ownerName))
+            except Exception:
+                pass
+
+            if not callbacks:
+                print("[INITTERM] no nonzero callbacks; returning normally")
+                logged_calls = ("_initterm", hex(callAddr), "NONE", 'VOID', pVals, pTypes, pNames, False)
+                return logged_calls, 0
+
+            sp = getStackPointer(uc, em)
+            origRet = readPointer(uc, sp, ptrSize)
+
+            print("[INITTERM] original return:", hex(int(origRet)))
+
+            em.inittermState = {
+                "kind": "_initterm",
+                "callbacks": callbacks,
+                "index": 0,
+                "returnAddress": origRet,
+                "shadowActive": False,
+            }
+
+            if not hasattr(em, "inittermContinueVa") or int(getattr(em, "inittermContinueVa", 0) or 0) == 0:
+                em.inittermContinueVa = initInittermContinueThunk(uc, em)
+
+            print("[INITTERM] continue thunk:", hex(int(em.inittermContinueVa)))
+            print("[INITTERM] dispatching first callback:", hex(int(callbacks[0])))
+
+            dispatchInittermCallback(uc, em, callbacks[0])
+
+            if em.arch == 64:
+                nextIp = uc.reg_read(UC_X86_REG_RIP)
+                nextSp = uc.reg_read(UC_X86_REG_RSP)
+            else:
+                nextIp = uc.reg_read(UC_X86_REG_EIP)
+                nextSp = uc.reg_read(UC_X86_REG_ESP)
+
+            print("[INITTERM] after dispatch IP:", hex(int(nextIp)), "SP:", hex(int(nextSp)))
+
+            em.api_control_transferred = True
+
+            logged_calls = ("_initterm", hex(callAddr), "NONE", 'VOID', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[INITTERM] exception:", e)
+            print(traceback.format_exc())
+
+            logged_calls = ("_initterm", hex(callAddr), "NONE", 'VOID', [], [], [], False)
+            return logged_calls, 0
+
     def IsDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = []
         pNames = []
@@ -18366,7 +18638,6 @@ class CustomWinAPIs():
         art.path_artifacts.append(originPath)
         art.path_artifacts.append(destinationPath)
         art.files_copy.append((originPath,destinationPath))
-
 
         retVal = 0x1
         retValStr = "S_OK"
@@ -23936,6 +24207,223 @@ class CustomWinAPIs():
         logged_calls = ("LookupPrivilegeNameW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def ChrCmpIA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["WORD", "WORD"]
+        pNames = ["w1", "w2"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        w1 = pVals[0]
+        w2 = pVals[1]
+
+        # Convert low bytes to upper-case characters for case-insensitive ANSI comparison
+        char1 = chr(w1 & 0xFF).upper()
+        char2 = chr(w2 & 0xFF).upper()
+
+        # Per MS Docs: Returns 0 if characters match, or non-zero if they differ
+        if char1 == char2:
+            retVal = 0
+            retValStr = "0 (Equal)"
+        else:
+            retVal = 1
+            retValStr = "1 (Not Equal)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("ChrCmpIA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ChrCmpIW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["WCHAR", "WCHAR"]
+        pNames = ["w1", "w2"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        w1 = pVals[0]
+        w2 = pVals[1]
+
+        # Mask with 0xFFFF to isolate the 16-bit WCHAR UTF-16 code point and handle case folding
+        char1 = chr(w1 & 0xFFFF).upper()
+        char2 = chr(w2 & 0xFFFF).upper()
+
+        # Per MS Docs: Returns 0 if characters match, non-zero if they differ
+        if char1 == char2:
+            retVal = 0
+            retValStr = "0 (Equal)"
+        else:
+            retVal = 1
+            retValStr = "1 (Not Equal)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("ChrCmpIW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def IsCharSpaceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["CHAR"]
+        pNames = ["wch"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Mask with 0xFF to isolate the single-byte ANSI character
+        wch = pVals[0] & 0xFF
+        char_val = chr(wch)
+
+        # Per MS Docs: Returns TRUE (1) if space/whitespace, otherwise FALSE (0)
+        if char_val.isspace():
+            retVal = 1
+            retValStr = "1 (TRUE)"
+        else:
+            retVal = 0
+            retValStr = "0 (FALSE)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("IsCharSpaceA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def IsCharSpaceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["WCHAR"]
+        pNames = ["wch"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Mask with 0xFFFF to isolate the 16-bit UTF-16 code point
+        wch = pVals[0] & 0xFFFF
+        char_val = chr(wch)
+
+        # Per MS Docs: Returns TRUE (1) if space/whitespace, otherwise FALSE (0)
+        if char_val.isspace():
+            retVal = 1
+            retValStr = "1 (TRUE)"
+        else:
+            retVal = 0
+            retValStr = "0 (FALSE)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("IsCharSpaceW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetOEMCP(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Simulate realistic US-English OEM Code Page (437)
+        retVal = 437
+        retValStr = "437 (OEM - United States)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetOEMCP", hex(callAddr), retValStr, 'UINT', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetSystemDefaultUILanguage(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        # Simulate standard US-English system UI language ID (0x0409)
+        retVal = 0x0409
+        retValStr = "0x0409 (en-US)"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetSystemDefaultUILanguage", hex(callAddr), retValStr, 'LANGID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def HideCaret(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HWND"]
+        pNames = ["hWnd"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hWnd = pVals[0]
+
+        win_sim = getattr(em, 'window_sim', None) or WindowSimulation()
+        success, retValStr = win_sim.hideCaret(hWnd)
+        retVal = 1 if success else 0
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("HideCaret", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ShowCaret(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HWND"]
+        pNames = ["hWnd"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hWnd = pVals[0]
+
+        win_sim = getattr(em, 'window_sim', None) or WindowSimulation()
+        success, retValStr = win_sim.showCaret(hWnd)
+        retVal = 1 if success else 0
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("ShowCaret", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def LoadIconA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HINSTANCE", "LPCSTR"]
+        pNames = ["hInstance", "lpIconName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hInstance = pVals[0]
+        lpIconName = pVals[1]
+
+        # Create a new handle instance; automatically registers into HandlesDict
+        icon_handle = Handle(HandleType.HICON, name=f"IconResource_{lpIconName}")
+        hIconVal = icon_handle.value
+
+        retValStr = f"{hex(hIconVal)}"
+        regWriteEax(uc, em, hIconVal)
+
+        logged_calls = ("LoadIconA", hex(callAddr), retValStr, 'HICON', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LoadIconW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HINSTANCE", "LPCWSTR"]
+        pNames = ["hInstance", "lpIconName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hInstance = pVals[0]
+        lpIconName = pVals[1]
+
+        # Register the Unicode icon handle into HandlesDict
+        icon_handle = Handle(HandleType.HICON, name=f"IconResource_W_{lpIconName}")
+        hIconVal = icon_handle.value
+
+        retValStr = f"{hex(hIconVal)}"
+        regWriteEax(uc, em, hIconVal)
+
+        logged_calls = ("LoadIconW", hex(callAddr), retValStr, 'HICON', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def DestroyIcon(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HICON"]
+        pNames = ["hIcon"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hIconVal = pVals[0]
+
+        ERROR_INVALID_HANDLE = 6
+
+        # Validate handle presence in HandlesDict and verify HandleType
+        if hIconVal in HandlesDict and HandlesDict[hIconVal].type == HandleType.HICON:
+            # Remove handle from dictionary upon destruction
+            HandlesDict.pop(hIconVal)
+            retVal = 1
+            retValStr = "1 (TRUE)"
+        else:
+            # Fail on invalid, non-HICON, or double-destroyed handles
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_HANDLE)
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("DestroyIcon", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     # Place Other Function Above Here
 
 
@@ -25884,6 +26372,92 @@ def stackCleanup(uc: Uc, em: EMU, esp: int, numParams: int):
     return numBytes
     # uc.reg_write(UC_X86_REG_ESP, esp + bytes)
 
+def getStackPointer(uc, em):
+    if em.arch == 64:
+        return uc.reg_read(UC_X86_REG_RSP)
+    return uc.reg_read(UC_X86_REG_ESP)
+
+def readPointer(uc, va, ptrSize):
+    raw = uc.mem_read(int(va), int(ptrSize))
+    return int.from_bytes(raw, "little", signed=False)
+
+    
+
+
+def initInittermContinueThunk(uc, em):
+    global maps
+    global runtimeThunkNames
+
+    blk = maps.getByName("__initterm_continue")
+    if blk:
+        base = int(blk["base"])
+    else:
+        base = maps.allocateRegion("__initterm_continue", 0x1000)
+        try:
+            uc.mem_map(base, 0x1000)
+        except Exception:
+            try:
+                uc.mem_read(base, 1)
+            except Exception:
+                raise
+
+    try:
+        uc.mem_write(base, b"\xCC" * 0x1000)
+    except Exception:
+        pass
+
+    runtimeThunkNames[int(base)] = "__initterm_continue"
+    return int(base)
+
+def dispatchInittermCallback(uc, em, target):
+    target = int(target)
+
+    if em.arch == 64:
+        rsp = uc.reg_read(UC_X86_REG_RSP)
+
+        if not em.inittermState.get("shadowActive", False):
+            rsp -= 0x28
+            uc.reg_write(UC_X86_REG_RSP, rsp)
+            em.inittermState["shadowActive"] = True
+
+        push(uc, em.arch, int(em.inittermContinueVa))
+        regWriteIP(uc, em, target)
+        return
+
+    push(uc, em.arch, int(em.inittermContinueVa))
+    regWriteIP(uc, em, target)
+
+def finishInittermCallbacks(uc, em, retVal):
+    state = getattr(em, "inittermState", None)
+    if not state:
+        regWriteEax(uc, em, int(retVal))
+        return
+
+    origRet = int(state.get("returnAddress", 0) or 0)
+
+    if em.arch == 64:
+        rsp = uc.reg_read(UC_X86_REG_RSP)
+
+        if state.get("shadowActive", False):
+            rsp += 0x28
+            uc.reg_write(UC_X86_REG_RSP, rsp)
+
+        uc.reg_write(UC_X86_REG_RAX, int(retVal) & 0xFFFFFFFFFFFFFFFF)
+
+        rsp = uc.reg_read(UC_X86_REG_RSP)
+        uc.reg_write(UC_X86_REG_RSP, rsp + 8)
+
+        regWriteIP(uc, em, origRet)
+        em.inittermState = None
+        return
+
+    uc.reg_write(UC_X86_REG_EAX, int(retVal) & 0xFFFFFFFF)
+
+    esp = uc.reg_read(UC_X86_REG_ESP)
+    uc.reg_write(UC_X86_REG_ESP, esp + 4)
+
+    regWriteIP(uc, em, origRet)
+    em.inittermState = None
 def findStringsParms(uc: Uc, pTypes: 'list[str]', pVals: 'list', skip: 'list[int]'):
     i = 0
     for each in pTypes:
