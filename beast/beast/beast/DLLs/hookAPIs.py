@@ -63,70 +63,6 @@ conr = Configuration()
 FakeProcess = 0xbadd0000
 RtlHeapAllocSizes = {}
 
-# C runtime globals for memory
-@dataclass(slots=True)
-class CRT_MemoryRegion:
-    base_address: int
-    reserved_size: int
-    largest_free_region: int
-    used_size: int = 0
-    allocations: dict[Annotated[int, "address"], Annotated[int, "size"]] = dataclasses.field(default_factory=dict)
-
-    def allocate(self, size: int) -> int:
-        if size <= 0:
-            raise ValueError("allocation size must be positive")
-
-        alignment = 16
-        size = (size + alignment - 1) & ~(alignment - 1)
-        region_start = (self.base_address + alignment - 1) & ~(alignment - 1)
-        region_end = (self.base_address + self.reserved_size) & ~(alignment - 1)
-        previous_end = region_start
-        selected_address = None
-        selected_free_size = None
-
-        for address, allocation_size in sorted(self.allocations.items()):
-            free_size = address - previous_end
-            if free_size >= size and (
-                selected_free_size is None or free_size < selected_free_size
-            ):
-                selected_address = previous_end
-                selected_free_size = free_size
-            previous_end = max(
-                previous_end,
-                (address + allocation_size + alignment - 1) & ~(alignment - 1),
-            )
-
-        free_size = region_end - previous_end
-        if free_size >= size and (
-            selected_free_size is None or free_size < selected_free_size
-        ):
-            selected_address = previous_end
-
-        if selected_address is None:
-            raise MemoryError("insufficient space in memory region")
-
-        self.allocations[selected_address] = size
-        self.used_size += size
-
-        previous_end = region_start
-        self.largest_free_region = 0
-        for address, allocation_size in sorted(self.allocations.items()):
-            self.largest_free_region = max(
-                self.largest_free_region, address - previous_end
-            )
-            previous_end = max(
-                previous_end,
-                (address + allocation_size + alignment - 1) & ~(alignment - 1),
-            )
-        self.largest_free_region = max(
-            self.largest_free_region, region_end - previous_end
-        )
-
-        return selected_address
-
-crt_memory_regions: Annotated[list[CRT_MemoryRegion], "sorted by base_address"] = []
-crt_latest_memory_region = None
-
 
 apiHookAliases = {
     "__initterm": "_initterm",
@@ -27213,3 +27149,66 @@ def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
         mem_info.AllocationProtect = maps.perms._permBitsToProtect(region.get('perm_bits', 0))
 
     return mem_info
+
+# C runtime globals for memory
+@dataclass(slots=True)
+class CRT_MemoryRegion:
+    base_address: int
+    reserved_size: int
+    largest_free_region: int
+    used_size: int = 0
+    allocations: dict[Annotated[int, "address"], Annotated[int, "size"]] = dataclasses.field(default_factory=dict)
+
+    def allocate(self, size: int) -> int:
+        if size <= 0:
+            raise ValueError("allocation size must be positive")
+
+        alignment = 16
+        size = (size + alignment - 1) & ~(alignment - 1)
+        region_start = (self.base_address + alignment - 1) & ~(alignment - 1)
+        region_end = (self.base_address + self.reserved_size) & ~(alignment - 1)
+        previous_end = region_start
+        selected_address = None
+        selected_free_size = None
+
+        for address, allocation_size in sorted(self.allocations.items()):
+            free_size = address - previous_end
+            if free_size >= size and (
+                selected_free_size is None or free_size < selected_free_size
+            ):
+                selected_address = previous_end
+                selected_free_size = free_size
+            previous_end = max(
+                previous_end,
+                (address + allocation_size + alignment - 1) & ~(alignment - 1),
+            )
+
+        free_size = region_end - previous_end
+        if free_size >= size and (
+            selected_free_size is None or free_size < selected_free_size
+        ):
+            selected_address = previous_end
+
+        if selected_address is None:
+            raise MemoryError("insufficient space in memory region")
+
+        self.allocations[selected_address] = size
+        self.used_size += size
+
+        previous_end = region_start
+        self.largest_free_region = 0
+        for address, allocation_size in sorted(self.allocations.items()):
+            self.largest_free_region = max(
+                self.largest_free_region, address - previous_end
+            )
+            previous_end = max(
+                previous_end,
+                (address + allocation_size + alignment - 1) & ~(alignment - 1),
+            )
+        self.largest_free_region = max(
+            self.largest_free_region, region_end - previous_end
+        )
+
+        return selected_address
+
+crt_memory_regions: Annotated[list[CRT_MemoryRegion], "sorted by base_address"] = []
