@@ -2,6 +2,7 @@
 from beast.beast.singleton.helpers import Singleton
 from .kernelstack import KERNELSTACK
 from .systemevents import SystemTimer, MessageQueue, sysEvents, ScrollManager
+from ..DLLs.emu_helpers.crt import CRT
 
 KERNEL_STACK_ADDR = 0x89000000
 
@@ -77,8 +78,8 @@ class EMU(metaclass=Singleton):
         self.errorMode = 0
         self.werFlags  = 0
 
-        # Store the MSVC runtime random number generator state for srand and rand
-        self.crt_randstate = 1 # Starting state is 1
+        # Store C runtime globals
+        self.crt = CRT(self)
 
     # timer compatibility shims: em.X still works, em.timer.X is the real storage, can migrate later fully
 
