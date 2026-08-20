@@ -24594,6 +24594,37 @@ class CustomWinAPIs():
         logged_calls = ("GetSysColor", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def AllowSetForegroundWindow(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["DWORD"]
+        pNames = ["dwProcessId"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        dwProcessId = pVals[0]
+
+        ASFW_ANY = 0xFFFFFFFF
+        ERROR_INVALID_PARAMETER = 87
+
+        # Get current simulated PID or default to standard process ID
+        if dwProcessId == ASFW_ANY:
+            retVal = 1
+            retValStr = "1 (TRUE)"
+        elif dwProcessId != 0:
+            currentProcess = emuSimVals.getProcessByPid(dwProcessId)
+            # Valid if ASFW_ANY or matches a active/valid process ID
+            if dwProcessId == ASFW_ANY or dwProcessId == currentProcess.processID or dwProcessId > 0:
+                retVal = 1
+                retValStr = "1 (TRUE)"
+        else:
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("AllowSetForegroundWindow", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
