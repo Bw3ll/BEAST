@@ -18216,6 +18216,46 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             pdb.post_mortem()
 
+    def wcscpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['wchar_t*', 'wchar_t*']
+            pNames = ['destination', 'source']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pDestination = pVals[0]
+            pSource      = pVals[1]
+
+            pVals[0] = f'{hex(pDestination)} -> {read_unicode(uc, pDestination, raw=True)!r}'
+            pVals[1] = f'{hex(pSource)} -> {read_unicode(uc, pSource, raw=True)!r}'
+
+            def unicode_iter(uc: Uc, address: int):
+                from itertools import count
+                for char in (uc.mem_read(address+offset,2) for offset in count(0,2)):
+                    yield char
+                    if char == b'\0\0':
+                        break
+
+            data = b''
+
+            for char in unicode_iter(uc, pSource):
+                data += char
+            
+            uc.mem_write(pDestination, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
+
+            retVal = pDestination
+            retValStr = f'{hex(pDestination)} -> {read_unicode(uc, pDestination, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("wcscpy", hex(callAddr), (retValStr), 'wchar_t*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
     def strcat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
