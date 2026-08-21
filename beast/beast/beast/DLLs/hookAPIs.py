@@ -31,6 +31,7 @@ from beast.beast.helper.structHelpers import *
 from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
 import random
+import functools
 
 from unicorn import Uc, UcError
 from unicorn.unicorn_const import *
@@ -71,6 +72,14 @@ apiHookAliases = {
     "initterm_e": "_initterm_e",
 }
 
+def add_alias(alias: str):
+    """Adds an alias to apiHookAliases"""
+    def alias_wrapper(func: Callable):
+        global apiHookAliases
+        apiHookAliases[alias] = func.__name__
+        return func
+    return alias_wrapper
+
 def push(uc, arch, val):
     if arch == 64:
         # read and subtract 8 from esp
@@ -95,6 +104,16 @@ def regWriteIP(uc, em,val):
     else:
         uc.reg_write(UC_X86_REG_EIP, val)
 
+@functools.singledispatch
+def winapi(fun: Callable, /, name=None):
+    if name is None:
+        name = fun.__name__
+
+    setattr(CustomWinAPIs, name, fun)
+
+@winapi.register(str)
+def _(name: str):
+    return functools.partial(winapi, name=name)
 
 class CustomWinAPIs():
 
@@ -18280,8 +18299,13 @@ class CustomWinAPIs():
                     yield char
                     if char == b'\0':
                         break
+
+            data = bytearray()
+
+            for char in ascii_iter(uc, pSource):
+                data += char
             
-            uc.mem_write(pDestination+dst_offset, bytes(ascii_iter(uc, pSource)))
+            uc.mem_write(pDestination+dst_offset, bytes(data))
             
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
             
@@ -18482,6 +18506,7 @@ class CustomWinAPIs():
             pdb.post_mortem()
 
     def malloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
         try:
             pTypes = ['size_t']
             pNames = ['size']
@@ -18495,11 +18520,33 @@ class CustomWinAPIs():
             regWriteEax(uc,em,retVal)
 
             logged_calls = ("malloc", hex(callAddr), hex(retVal), 'void*',pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    @add_alias("??2@YAPAXI@Z")
+    def crt_operator_new(self: CustomWinAPIs, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        # NOTE: ??2@YAPAXI@Z
+        try:
+            pTypes = ['size_t']
+            pNames = ['size']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+        
+            size = pVals[0]
+        
+            retVal = em.crt.malloc(uc, size, maps, emuSimVals, label="??2@YAPAXI@Z")
+        
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc,em,retVal)
+        
+            logged_calls = ("??2@YAPAXI@Z", hex(callAddr), hex(retVal), 'void*',pVals, pTypes, pNames, False)
+            return logged_calls, 0
         except Exception as e:
             print(e,traceback.format_exc())
 
     def free(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
         try:
             pTypes = ['void*']
             pNames = ['memblock']
@@ -18518,7 +18565,32 @@ class CustomWinAPIs():
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
             logged_calls = ("free", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    @add_alias("??3@YAXPAX@Z")
+    def crt_operator_delete(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['void*']
+            pNames = ['memblock']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            memblock = pVals[0]
+
+            EFAULT = 14
+
+            try:
+                em.crt.free(memblock)
+            except ValueError as e:
+                em.crt.errno = EFAULT
+                print("free error:", *e.args)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("??3@YAXPAX@Z", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+            return logged_calls, 0
         except Exception as e:
             print(e,traceback.format_exc())
 
