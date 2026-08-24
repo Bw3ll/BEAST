@@ -18594,6 +18594,39 @@ class CustomWinAPIs():
         except Exception as e:
             print(e,traceback.format_exc())
 
+    def exit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        # NOTE: `exit` is supposed to run cleanup functions such as those registered with `atexit` while `_exit` does not
+        try:
+            pTypes = ['int']
+            pNames = ['status']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            # TODO: run cleanup functions registered with `atexit` and `_onexit`
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("exit", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    @add_alias("_Exit")
+    def _exit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        # NOTE: `exit` is supposed to run cleanup functions such as those registered with `atexit` while `_exit` does not
+        try:
+            pTypes = ['int']
+            pNames = ['status']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("_exit", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
     def MulDiv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['int', 'int', 'int'] 
         pNames = ['nNumber', 'nNumerator', 'nDenominator'] 
