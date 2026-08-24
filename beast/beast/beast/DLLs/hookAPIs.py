@@ -24654,6 +24654,74 @@ class CustomWinAPIs():
         logged_calls = ("DeleteMenu", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetEnvironmentVariableA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "LPSTR", "DWORD"]
+        pNames = ["lpName", "lpBuffer", "nSize"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpNamePtr, lpBufferPtr, nSize = pVals[0], pVals[1], pVals[2]
+        var_name = read_string(uc, lpNamePtr) if lpNamePtr else ""
+
+        ERROR_ENVVAR_NOT_FOUND = 203
+
+        # Pull directly from EmuEnvManager instance
+        env_vars = getattr(em, 'envManager', envManager).envVars
+        var_value = next((v for k, v in env_vars.items() if k.upper() == var_name.upper()), None)
+
+        if var_value is None:
+            retVal = 0
+            retValStr = "0 (ERROR_ENVVAR_NOT_FOUND)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_ENVVAR_NOT_FOUND)
+        else:
+            req_chars = len(var_value) + 1  # includes null terminator
+            if lpBufferPtr == 0 or nSize < req_chars:
+                retVal = req_chars
+                retValStr = f"{req_chars} (Buffer required)"
+            else:
+                encoded = var_value.encode('ansi', errors='replace') + b'\x00'
+                uc.mem_write(lpBufferPtr, encoded)
+                retVal = len(var_value)  # chars copied excluding null
+                retValStr = f"{retVal} ('{var_value}')"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("GetEnvironmentVariableA", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetEnvironmentVariableW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "LPWSTR", "DWORD"]
+        pNames = ["lpName", "lpBuffer", "nSize"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpNamePtr, lpBufferPtr, nSize = pVals[0], pVals[1], pVals[2]
+        var_name = read_unicode(uc, lpNamePtr) if lpNamePtr else ""
+
+        ERROR_ENVVAR_NOT_FOUND = 203
+
+        # Pull directly from EmuEnvManager instance
+        env_vars = getattr(em, 'envManager', envManager).envVars
+        var_value = next((v for k, v in env_vars.items() if k.upper() == var_name.upper()), None)
+
+        if var_value is None:
+            retVal = 0
+            retValStr = "0 (ERROR_ENVVAR_NOT_FOUND)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_ENVVAR_NOT_FOUND)
+        else:
+            req_chars = len(var_value) + 1
+            if lpBufferPtr == 0 or nSize < req_chars:
+                retVal = req_chars
+                retValStr = f"{req_chars} (Buffer required)"
+            else:
+                encoded = var_value.encode('utf-16le') + b'\x00\x00'
+                uc.mem_write(lpBufferPtr, encoded)
+                retVal = len(var_value)
+                retValStr = f"{retVal} ('{var_value}')"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("GetEnvironmentVariableW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
