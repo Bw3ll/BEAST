@@ -24586,6 +24586,74 @@ class CustomWinAPIs():
         logged_calls = ("AllowSetForegroundWindow", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetSystemMenu(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HWND", "BOOL"]
+        pNames = ["hWnd", "bRevert"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hWndVal = pVals[0]
+        bRevert = pVals[1]
+
+        ERROR_INVALID_WINDOW_HANDLE = 1400
+
+        win_sim = getattr(em, 'window_sim', None) or WindowSimulation()
+        winData = win_sim.getWindowData(hWndVal)
+
+        # Probe 1: HWND Validation
+        if not winData:
+            retVal = 0
+            retValStr = "0 (NULL - ERROR_INVALID_WINDOW_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_WINDOW_HANDLE)
+
+        # Probe 2: bRevert == TRUE must return NULL per MSDN
+        elif bRevert != 0:
+            # Reset system menu state in simulation
+            winData["sys_menu_hmenu"] = winData.get("default_sys_menu", hWndVal + 0x1000)
+            retVal = 0
+            retValStr = "0 (NULL - System Menu Reverted)"
+
+        # Probe 3: Idempotent HMENU Retrieval
+        else:
+            if "sys_menu_hmenu" not in winData:
+                winData["sys_menu_hmenu"] = hWndVal + 0x1000  # Deterministic handle mapping
+
+            retVal = winData["sys_menu_hmenu"]
+            retValStr = f"0x{retVal:X}"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetSystemMenu", hex(callAddr), retValStr, 'HMENU', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def DeleteMenu(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HMENU", "UINT", "UINT"]
+        pNames = ["hMenu", "uPosition", "uFlags"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hMenu = pVals[0]
+        uPosition = pVals[1]
+        uFlags = pVals[2]
+
+        ERROR_INVALID_MENU_HANDLE = 1401
+        MF_BYCOMMAND = 0x00000000
+        MF_BYPOSITION = 0x00000400
+
+        # Validate menu handle presence
+        if hMenu != 0:
+            retVal = 1
+            retValStr = "1 (TRUE)"
+        else:
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_MENU_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_MENU_HANDLE)
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("DeleteMenu", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
