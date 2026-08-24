@@ -18216,6 +18216,45 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             pdb.post_mortem()
 
+    def strncpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['char*', 'char', 'size_t']
+            pNames = ['destination', 'source', 'num']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pDestination = pVals[0]
+            pSource      = pVals[1]
+            pNum         = pVals[2]
+
+            pVals[0] = f'{hex(pDestination)} -> {read_string(uc, pDestination, raw=True)!r}'
+            pVals[1] = f'{hex(pSource)} -> {read_string(uc, pSource, raw=True)!r}'
+            #pVals[2] = f'{hex(pNum)}'
+
+            data = b''
+
+            for i in range(pNum):
+                char = uc.mem_read(pSource+i, 1)
+                if char == b'\0':
+                    data += b'\0' * (pNum - i)
+                    break
+                data += char
+
+            uc.mem_write(pDestination, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
+
+            retVal = pDestination
+            retValStr = f'{hex(pDestination)} -> {read_string(uc, pDestination, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("strncpy", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
     def strcat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
