@@ -18255,6 +18255,70 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             pdb.post_mortem()
 
+    def memcpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['void*', 'const void*', 'size_t']
+            pNames = ['destination', 'source', 'num']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pDestination = pVals[0]
+            pSource      = pVals[1]
+            pNum         = pVals[2]
+
+            data = uc.mem_read(pSource, pNum)
+            uc.mem_write(pDestination, bytes(data))
+
+            MAX_SIZE = 20
+
+            pVals[1] = f'{hex(pSource)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pDestination
+            retValStr = f'{hex(pDestination)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("memcpy", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb 
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def memmove(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['void*', 'const void*', 'size_t']
+            pNames = ['destination', 'source', 'num']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pDestination = pVals[0]
+            pSource      = pVals[1]
+            pNum         = pVals[2]
+
+            data = uc.mem_read(pSource, pNum)
+            uc.mem_write(pDestination, bytes(data))
+
+            MAX_SIZE = 20
+
+            pVals[1] = f'{hex(pSource)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pDestination
+            retValStr = f'{hex(pDestination)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("memmove", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
     def strcat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
