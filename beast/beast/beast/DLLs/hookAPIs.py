@@ -18359,6 +18359,61 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             pdb.post_mortem()
 
+    def strncat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['char*', 'char*', 'size_t']
+            pNames = ['destination', 'source', 'num']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pDestination = pVals[0]
+            pSource      = pVals[1]
+            pNum         = pVals[2]
+
+            pVals[0] = f'{hex(pDestination)} -> {read_string(uc, pDestination, raw=True)!r}'
+            pVals[1] = f'{hex(pSource)} -> {read_string(uc, pSource, raw=True)!r}'
+            # pVals[2] = f'{pNum}'
+
+            # Locate the null terminator of destination
+            dst_offset = 0
+            while uc.mem_read(pDestination + dst_offset, 1) != b'\0':
+                dst_offset += 1
+
+            # Copy at most pNum characters from source
+            src_bytes = bytearray()
+
+            for offset in range(pNum):
+                char = uc.mem_read(pSource + offset, 1)
+
+                # Stop at source null terminator
+                if char == b'\0':
+                    break
+
+                src_bytes.extend(char)
+
+            # Write the copied characters
+            #if len(src_bytes) > 0:
+            uc.mem_write(pDestination + dst_offset,bytes(src_bytes)+b'\0')
+
+            # strncat always adds a null terminator
+            #uc.mem_write(pDestination + dst_offset + len(src_bytes),b'\0')
+
+            pTypes, pVals = findStringsParms(uc,pTypes,pVals,skip=[0, 1])
+
+            retVal = pDestination
+
+            retValStr = (f'{hex(pDestination)} -> 'f'{read_string(uc, pDestination, raw=True)!r}')
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("strncat", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+            
     def wcscat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
