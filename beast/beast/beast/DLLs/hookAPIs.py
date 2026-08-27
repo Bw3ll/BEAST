@@ -18683,7 +18683,7 @@ class CustomWinAPIs():
             print(e,traceback.format_exc())
 
     @add_alias("??2@YAPAXI@Z")
-    def crt_operator_new(self: CustomWinAPIs, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def crt_operator_new(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         # NOTE: ??2@YAPAXI@Z
         try:
@@ -25031,6 +25031,100 @@ class CustomWinAPIs():
 
         regWriteEax(uc, em, retVal)
         logged_calls = ("GetEnvironmentVariableW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CopyAcceleratorTableA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HACCEL", "LPACCEL", "int"]
+        pNames = ["hAccelSrc", "lpAccelDst", "cAccelEntries"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hAccelSrc, lpAccelDst, cAccelEntries = pVals[0], pVals[1], pVals[2]
+
+        ERROR_INVALID_ACCEL_HANDLE = 1403
+
+        # Default accelerator table fallback (fVirt, key, cmd)
+        DEFAULT_ACCEL_TABLE = [
+            {"fVirt": 0x01, "key": 0x4F, "cmd": 1001},  # FVIRTKEY, 'O' (Open)
+            {"fVirt": 0x01, "key": 0x53, "cmd": 1002},  # FVIRTKEY, 'S' (Save)
+        ]
+
+        # Validate HACCEL
+        if hAccelSrc == 0:
+            retVal = 0
+            retValStr = "0 (ERROR_INVALID_ACCEL_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_ACCEL_HANDLE)
+        else:
+            accel_data = getattr(em, 'accel_tables', {}).get(hAccelSrc, DEFAULT_ACCEL_TABLE)
+            total_entries = len(accel_data)
+
+            if lpAccelDst == 0:
+                # Query mode: return total entry count
+                retVal = total_entries
+                retValStr = f"{total_entries} (Total Entries Count)"
+            else:
+                # Copy mode: write ACCEL structs to emulated memory
+                entries_to_copy = min(cAccelEntries, total_entries)
+                offset = 0
+                for i in range(entries_to_copy):
+                    entry = accel_data[i]
+                    # Win32 ACCEL struct: BYTE fVirt (1b), 1b pad, WORD key (2b), WORD cmd (2b) = 6 bytes
+                    packed_accel = struct.pack("<BxHH", entry["fVirt"], entry["key"], entry["cmd"])
+                    uc.mem_write(lpAccelDst + offset, packed_accel)
+                    offset += len(packed_accel)
+
+                retVal = entries_to_copy
+                retValStr = f"{retVal} (Entries Copied)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CopyAcceleratorTableA", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CopyAcceleratorTableW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HACCEL", "LPACCEL", "int"]
+        pNames = ["hAccelSrc", "lpAccelDst", "cAccelEntries"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hAccelSrc, lpAccelDst, cAccelEntries = pVals[0], pVals[1], pVals[2]
+
+        ERROR_INVALID_ACCEL_HANDLE = 1403
+
+        # Default accelerator table fallback (fVirt, key, cmd)
+        DEFAULT_ACCEL_TABLE = [
+            {"fVirt": 0x01, "key": 0x4F, "cmd": 1001},  # FVIRTKEY, 'O' (Open)
+            {"fVirt": 0x01, "key": 0x53, "cmd": 1002},  # FVIRTKEY, 'S' (Save)
+        ]
+
+        # Validate HACCEL
+        if hAccelSrc == 0:
+            retVal = 0
+            retValStr = "0 (ERROR_INVALID_ACCEL_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_ACCEL_HANDLE)
+        else:
+            accel_data = getattr(em, 'accel_tables', {}).get(hAccelSrc, DEFAULT_ACCEL_TABLE)
+            total_entries = len(accel_data)
+
+            if lpAccelDst == 0:
+                # Query mode: return total entry count
+                retVal = total_entries
+                retValStr = f"{total_entries} (Total Entries Count)"
+            else:
+                # Copy mode: write ACCEL structs to emulated memory
+                entries_to_copy = min(cAccelEntries, total_entries)
+                offset = 0
+                for i in range(entries_to_copy):
+                    entry = accel_data[i]
+                    # Win32 ACCEL struct: BYTE fVirt (1b), 1b pad, WORD key (2b), WORD cmd (2b) = 6 bytes
+                    packed_accel = struct.pack("<BxHH", entry["fVirt"], entry["key"], entry["cmd"])
+                    uc.mem_write(lpAccelDst + offset, packed_accel)
+                    offset += len(packed_accel)
+
+                retVal = entries_to_copy
+                retValStr = f"{retVal} (Entries Copied)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CopyAcceleratorTableW", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     # Place Other Function Above Here
