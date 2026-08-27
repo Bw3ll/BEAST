@@ -18468,15 +18468,9 @@ class CustomWinAPIs():
             retVal = 0
             i = 0
 
-            # data1 = bytearray()
-            # data2 = bytearray()
-
             while True:
                 c1 = uc.mem_read(pStr1 + i, 1)[0]
                 c2 = uc.mem_read(pStr2 + i, 1)[0]
-
-                # data1.append(c1)
-                # data2.append(c2)
 
                 if c1 < c2:
                     retVal = -1
