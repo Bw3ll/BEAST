@@ -6511,7 +6511,7 @@ class CustomWinAPIs():
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
         retVal = 0x88888888
 
-        retValStr='True'
+        retValStr=hex(retVal)
         regWriteEax(uc,em,retVal)     
 
         logged_calls= ("LockResource", hex(callAddr), (retValStr), 'LPVOID', pVals, pTypes, pNames, False)
@@ -6736,7 +6736,7 @@ class CustomWinAPIs():
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
         retVal = 0x88888888
 
-        retValStr='True'
+        retValStr= hex(retVal)
         regWriteEax(uc,em,retVal)     
 
         logged_calls= ("FindResourceA", hex(callAddr), (retValStr), 'HRSRC', pVals, pTypes, pNames, False)
@@ -8290,28 +8290,6 @@ class CustomWinAPIs():
         logged_calls = ("WriteProcessMemory", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def memcpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['void', 'const void', 'size_t']
-        pNames = ['*dest', '*src', 'count']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        try:
-            buffer = uc.mem_read(pVals[1], pVals[2])
-            fmt = '<' + str(pVals[2]) + 's'
-            uc.mem_write(pVals[0], pack(fmt, buffer))
-        except:
-            pass
-
-        retVal = pVals[0]
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("memcpy", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def memcpy_s(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['void', 'size_t', 'const void', 'size_t']
@@ -18285,26 +18263,35 @@ class CustomWinAPIs():
             pSource      = pVals[1]
             pNum         = pVals[2]
 
-            data = uc.mem_read(pSource, pNum)
-            uc.mem_write(pDestination, bytes(data))
-
             MAX_SIZE = 20
 
-            pVals[1] = f'{hex(pSource)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
+            try:
+                data = uc.mem_read(pSource, pNum)
+            except UcError:
+                data = b'\0' * pNum
+                pVals[1] = f'{red}{hex(pSource)} is unmapped or unreadable, replacing data with nulls!{res}'
+            else:
+                pVals[1] = f'{hex(pSource)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
+
+            try:
+                uc.mem_write(pDestination, bytes(data))
+            except UcError:
+                retValStr = f"{red}{hex(pSource)} could not be written to!{res}"
+            else:
+                retValStr = f'{hex(pDestination)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
 
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
 
             retVal = pDestination
-            retValStr = f'{hex(pDestination)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
             regWriteEax(uc,em,retVal)
 
             logged_calls = ("memcpy", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
             return logged_calls, 0
 
         except Exception as e:
-            import pdb 
+            #import pdb 
             print(traceback.format_exc())
-            pdb.post_mortem()
+            #pdb.post_mortem()
 
     def memmove(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
