@@ -31,6 +31,7 @@ from beast.beast.helper.structHelpers import *
 from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
 import random
+import functools
 
 from unicorn import Uc, UcError
 from unicorn.unicorn_const import *
@@ -71,6 +72,14 @@ apiHookAliases = {
     "initterm_e": "_initterm_e",
 }
 
+def add_alias(alias: str):
+    """Adds an alias to apiHookAliases"""
+    def alias_wrapper(func: Callable):
+        global apiHookAliases
+        apiHookAliases[alias] = func.__name__
+        return func
+    return alias_wrapper
+
 def push(uc, arch, val):
     if arch == 64:
         # read and subtract 8 from esp
@@ -95,6 +104,16 @@ def regWriteIP(uc, em,val):
     else:
         uc.reg_write(UC_X86_REG_EIP, val)
 
+@functools.singledispatch
+def winapi(fun: Callable, /, name=None):
+    if name is None:
+        name = fun.__name__
+
+    setattr(CustomWinAPIs, name, fun)
+
+@winapi.register(str)
+def _(name: str):
+    return functools.partial(winapi, name=name)
 
 class CustomWinAPIs():
 
@@ -18358,6 +18377,46 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             pdb.post_mortem()
 
+    def wcscpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['wchar_t*', 'wchar_t*']
+            pNames = ['destination', 'source']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pDestination = pVals[0]
+            pSource      = pVals[1]
+
+            pVals[0] = f'{hex(pDestination)} -> {read_unicode(uc, pDestination, raw=True)!r}'
+            pVals[1] = f'{hex(pSource)} -> {read_unicode(uc, pSource, raw=True)!r}'
+
+            def unicode_iter(uc: Uc, address: int):
+                from itertools import count
+                for char in (uc.mem_read(address+offset,2) for offset in count(0,2)):
+                    yield char
+                    if char == b'\0\0':
+                        break
+
+            data = b''
+
+            for char in unicode_iter(uc, pSource):
+                data += char
+            
+            uc.mem_write(pDestination, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
+
+            retVal = pDestination
+            retValStr = f'{hex(pDestination)} -> {read_unicode(uc, pDestination, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("wcscpy", hex(callAddr), (retValStr), 'wchar_t*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
     def strcat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
@@ -18382,8 +18441,13 @@ class CustomWinAPIs():
                     yield char
                     if char == b'\0':
                         break
+
+            data = bytearray()
+
+            for char in ascii_iter(uc, pSource):
+                data += char
             
-            uc.mem_write(pDestination+dst_offset, bytes(ascii_iter(uc, pSource)))
+            uc.mem_write(pDestination+dst_offset, bytes(data))
             
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
             
@@ -18689,6 +18753,7 @@ class CustomWinAPIs():
             pdb.post_mortem()
 
     def malloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
         try:
             pTypes = ['size_t']
             pNames = ['size']
@@ -18702,11 +18767,33 @@ class CustomWinAPIs():
             regWriteEax(uc,em,retVal)
 
             logged_calls = ("malloc", hex(callAddr), hex(retVal), 'void*',pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    @add_alias("??2@YAPAXI@Z")
+    def crt_operator_new(self: CustomWinAPIs, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        # NOTE: ??2@YAPAXI@Z
+        try:
+            pTypes = ['size_t']
+            pNames = ['size']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+        
+            size = pVals[0]
+        
+            retVal = em.crt.malloc(uc, size, maps, emuSimVals, label="??2@YAPAXI@Z")
+        
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc,em,retVal)
+        
+            logged_calls = ("??2@YAPAXI@Z", hex(callAddr), hex(retVal), 'void*',pVals, pTypes, pNames, False)
+            return logged_calls, 0
         except Exception as e:
             print(e,traceback.format_exc())
 
     def free(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
         try:
             pTypes = ['void*']
             pNames = ['memblock']
@@ -18725,7 +18812,112 @@ class CustomWinAPIs():
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
             logged_calls = ("free", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    @add_alias("??3@YAXPAX@Z")
+    def crt_operator_delete(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['void*']
+            pNames = ['memblock']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            memblock = pVals[0]
+
+            EFAULT = 14
+
+            try:
+                em.crt.free(memblock)
+            except ValueError as e:
+                em.crt.errno = EFAULT
+                print("free error:", *e.args)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("??3@YAXPAX@Z", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    def exit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        # NOTE: `exit` is supposed to run cleanup functions such as those registered with `atexit` while `_exit` does not
+        try:
+            pTypes = ['int']
+            pNames = ['status']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            # TODO: run cleanup functions registered with `atexit` and `_onexit`
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("exit", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    @add_alias("_Exit")
+    def _exit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        # NOTE: `exit` is supposed to run cleanup functions such as those registered with `atexit` while `_exit` does not
+        try:
+            pTypes = ['int']
+            pNames = ['status']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            logged_calls = ("_exit", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    def _local_unwind2(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        # NOTE: local_unwind2 should only be called on 32-bit
+        from ..sharemu import readStackPointerForRet
+        try:
+            pTypes = ['PEXCEPTION_REGISTRATION', 'int']
+            pNames = ['xr', 'stop']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            xr = pVals[0]
+            stop = pVals[1]
+
+            TRYLEVEL_OFFSET = 0xC
+
+            TryLevel = int.from_bytes(uc.mem_read(xr+TRYLEVEL_OFFSET, 4))
+
+            # create new exception dispatch
+
+            dispatch = exp.ExceptionDispatch()
+            exp.exceptionStack.append(dispatch)
+
+            dispatch.real_esp = esp + 4
+            dispatch.real_ret,_,_ = readStackPointerForRet(uc, em)
+
+            # collect finally handlers
+
+            unwind_queue = exp.collectFinallys(uc, em, xr, TryLevel, stop, lambda _,__,frame,entry,level: uc.mem_write(frame+TRYLEVEL_OFFSET, bytes(DWORD(level))))
+
+            # populate the exception dispatch queue
+
+            dispatch.queue = unwind_queue
+
+            # start unwind
+
+            exp.unwindExecuteNext(uc, em)
+
+            em.api_control_transferred = True
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            pVals[0] = makeStructVals(uc, readExceptionRegistration(uc, xr, em.arch), xr)
+
+            logged_calls = ("_local_unwind2", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+            return logged_calls, 0
         except Exception as e:
             print(e,traceback.format_exc())
 
@@ -24792,6 +24984,142 @@ class CustomWinAPIs():
         regWriteEax(uc, em, retVal)
 
         logged_calls = ("AllowSetForegroundWindow", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetSystemMenu(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HWND", "BOOL"]
+        pNames = ["hWnd", "bRevert"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hWndVal = pVals[0]
+        bRevert = pVals[1]
+
+        ERROR_INVALID_WINDOW_HANDLE = 1400
+
+        win_sim = getattr(em, 'window_sim', None) or WindowSimulation()
+        winData = win_sim.getWindowData(hWndVal)
+
+        # Probe 1: HWND Validation
+        if not winData:
+            retVal = 0
+            retValStr = "0 (NULL - ERROR_INVALID_WINDOW_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_WINDOW_HANDLE)
+
+        # Probe 2: bRevert == TRUE must return NULL per MSDN
+        elif bRevert != 0:
+            # Reset system menu state in simulation
+            winData["sys_menu_hmenu"] = winData.get("default_sys_menu", hWndVal + 0x1000)
+            retVal = 0
+            retValStr = "0 (NULL - System Menu Reverted)"
+
+        # Probe 3: Idempotent HMENU Retrieval
+        else:
+            if "sys_menu_hmenu" not in winData:
+                winData["sys_menu_hmenu"] = hWndVal + 0x1000  # Deterministic handle mapping
+
+            retVal = winData["sys_menu_hmenu"]
+            retValStr = f"0x{retVal:X}"
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("GetSystemMenu", hex(callAddr), retValStr, 'HMENU', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def DeleteMenu(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HMENU", "UINT", "UINT"]
+        pNames = ["hMenu", "uPosition", "uFlags"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hMenu = pVals[0]
+        uPosition = pVals[1]
+        uFlags = pVals[2]
+
+        ERROR_INVALID_MENU_HANDLE = 1401
+        MF_BYCOMMAND = 0x00000000
+        MF_BYPOSITION = 0x00000400
+
+        # Validate menu handle presence
+        if hMenu != 0:
+            retVal = 1
+            retValStr = "1 (TRUE)"
+        else:
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_MENU_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_MENU_HANDLE)
+
+        regWriteEax(uc, em, retVal)
+
+        logged_calls = ("DeleteMenu", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetEnvironmentVariableA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "LPSTR", "DWORD"]
+        pNames = ["lpName", "lpBuffer", "nSize"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpNamePtr, lpBufferPtr, nSize = pVals[0], pVals[1], pVals[2]
+        var_name = read_string(uc, lpNamePtr) if lpNamePtr else ""
+
+        ERROR_ENVVAR_NOT_FOUND = 203
+
+        # Pull directly from EmuEnvManager instance
+        env_vars = getattr(em, 'envManager', envManager).envVars
+        var_value = next((v for k, v in env_vars.items() if k.upper() == var_name.upper()), None)
+
+        if var_value is None:
+            retVal = 0
+            retValStr = "0 (ERROR_ENVVAR_NOT_FOUND)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_ENVVAR_NOT_FOUND)
+        else:
+            req_chars = len(var_value) + 1  # includes null terminator
+            if lpBufferPtr == 0 or nSize < req_chars:
+                retVal = req_chars
+                retValStr = f"{req_chars} (Buffer required)"
+            else:
+                encoded = var_value.encode('ansi', errors='replace') + b'\x00'
+                uc.mem_write(lpBufferPtr, encoded)
+                retVal = len(var_value)  # chars copied excluding null
+                retValStr = f"{retVal} ('{var_value}')"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("GetEnvironmentVariableA", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetEnvironmentVariableW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "LPWSTR", "DWORD"]
+        pNames = ["lpName", "lpBuffer", "nSize"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        lpNamePtr, lpBufferPtr, nSize = pVals[0], pVals[1], pVals[2]
+        var_name = read_unicode(uc, lpNamePtr) if lpNamePtr else ""
+
+        ERROR_ENVVAR_NOT_FOUND = 203
+
+        # Pull directly from EmuEnvManager instance
+        env_vars = getattr(em, 'envManager', envManager).envVars
+        var_value = next((v for k, v in env_vars.items() if k.upper() == var_name.upper()), None)
+
+        if var_value is None:
+            retVal = 0
+            retValStr = "0 (ERROR_ENVVAR_NOT_FOUND)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_ENVVAR_NOT_FOUND)
+        else:
+            req_chars = len(var_value) + 1
+            if lpBufferPtr == 0 or nSize < req_chars:
+                retVal = req_chars
+                retValStr = f"{req_chars} (Buffer required)"
+            else:
+                encoded = var_value.encode('utf-16le') + b'\x00\x00'
+                uc.mem_write(lpBufferPtr, encoded)
+                retVal = len(var_value)
+                retValStr = f"{retVal} ('{var_value}')"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("GetEnvironmentVariableW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     # Place Other Function Above Here
