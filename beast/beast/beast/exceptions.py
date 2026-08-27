@@ -161,7 +161,7 @@ class ExceptionDispatch:
     pending_terminator:        bool = False
 
 
-exceptionStack = []
+exceptionStack: list[ExceptionDispatch] = []
 global trace_on
 trace_on = False
 
@@ -1561,7 +1561,10 @@ def eh4ValidateCookies(uc, em, scope_header: int, frame_pointer: int):
 # RtlUnwind / __finally helpers  (x86 only)
 # ════════════════════════════════════════════════════════════════════════════
 
-def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int):
+class CollectFinallysCallback(Protocol):
+    def __call__(self, uc: Uc, em: EMU, frame: int, entry: SCOPETABLE_ENTRY, level: int) -> None: ...
+
+def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int, for_each: CollectFinallysCallback = None):
     try:
         reg = readExceptionRegistration(uc, frame, em.arch)
     except Exception as e:
@@ -1598,6 +1601,10 @@ def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int):
         except Exception as e:
             log(f"[UNWIND] cannot read scope entry @ level {level}: {e}")
             break
+        else:
+            if for_each is not None:
+                for_each(uc, em, frame, entry, level)
+        
         if entry.FilterFunc == 0 and entry.HandlerFunc != 0:
             tag = 'EH4' if is_eh4 else 'EH3'
             log(f"[UNWIND] [{tag}] __finally @ 0x{entry.HandlerFunc:x}  "

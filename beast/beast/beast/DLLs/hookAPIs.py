@@ -18627,6 +18627,53 @@ class CustomWinAPIs():
         except Exception as e:
             print(e,traceback.format_exc())
 
+    def _local_unwind2(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        # NOTE: local_unwind2 should only be called on 32-bit
+        from ..sharemu import readStackPointerForRet
+        try:
+            pTypes = ['PEXCEPTION_REGISTRATION', 'int']
+            pNames = ['xr', 'stop']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            xr = pVals[0]
+            stop = pVals[1]
+
+            TRYLEVEL_OFFSET = 0xC
+
+            TryLevel = int.from_bytes(uc.mem_read(xr+TRYLEVEL_OFFSET, 4))
+
+            # create new exception dispatch
+
+            dispatch = exp.ExceptionDispatch()
+            exp.exceptionStack.append(dispatch)
+
+            dispatch.real_esp = esp + 4
+            dispatch.real_ret,_,_ = readStackPointerForRet(uc, em)
+
+            # collect finally handlers
+
+            unwind_queue = exp.collectFinallys(uc, em, xr, TryLevel, stop, lambda _,__,frame,entry,level: uc.mem_write(frame+TRYLEVEL_OFFSET, bytes(DWORD(level))))
+
+            # populate the exception dispatch queue
+
+            dispatch.queue = unwind_queue
+
+            # start unwind
+
+            exp.unwindExecuteNext(uc, em)
+
+            em.api_control_transferred = True
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+            pVals[0] = makeStructVals(uc, readExceptionRegistration(uc, xr, em.arch), xr)
+
+            logged_calls = ("_local_unwind2", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print(e,traceback.format_exc())
+
     def MulDiv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['int', 'int', 'int'] 
         pNames = ['nNumber', 'nNumerator', 'nDenominator'] 

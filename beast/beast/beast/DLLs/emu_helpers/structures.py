@@ -684,12 +684,16 @@ class EXCEPTION_RECORD:
 # ============================================================
 class EXCEPTION_REGISTRATION:
     class EXCEPTION_REGISTRATION32(C.Structure):
+        types = ["PEXCEPTION_REGISTRATION", "PVOID"]
+        lookUps = {}
         _fields_ = [
             ("Next",    C.c_uint32),    # 0x00
             ("Handler", C.c_uint32),    # 0x04
         ]                               # 0x08 total
 
     class EXCEPTION_REGISTRATION64(C.Structure):
+        types = ["PEXCEPTION_REGISTRATION", "PVOID"]
+        lookUps = {}
         _fields_ = [
             ("Next",    C.c_uint64),    # 0x00
             ("Handler", C.c_uint64),    # 0x08
