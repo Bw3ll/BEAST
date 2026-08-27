@@ -18319,6 +18319,45 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             pdb.post_mortem()
 
+    def memcmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:    
+            pTypes = ['const void*', 'const void*', 'size_t']
+            pNames = ['str1', 'str2', 'num']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pStr1 = pVals[0]
+            pStr2 = pVals[1]
+            pNum = pVals[2]
+
+            data1 = uc.mem_read(pStr1, pNum)
+            data2 = uc.mem_read(pStr2, pNum)
+
+            retVal = 0
+            for i in range(pNum):
+                if data1[i] < data2[i]:
+                    retVal = -1
+                    break
+                elif data1[i] > data2[i]:
+                    retVal = 1
+                    break
+
+            pVals[0] = f'{hex(pStr1)} -> {read_string(uc, pStr1, raw=True)!r}'
+            pVals[1] = f'{hex(pStr2)} -> {read_string(uc, pStr2, raw=True)!r}' 
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("memcmp", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
     def strcat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
@@ -18413,7 +18452,63 @@ class CustomWinAPIs():
             import pdb
             print(traceback.format_exc())
             pdb.post_mortem()
-            
+
+    def strcmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['const char*', 'const char*']
+            pNames = ['str1', 'str2']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pStr1 = pVals[0]
+            pStr2 = pVals[1]
+
+            # Compare the two null-terminated strings
+            retVal = 0
+            i = 0
+
+            # data1 = bytearray()
+            # data2 = bytearray()
+
+            while True:
+                c1 = uc.mem_read(pStr1 + i, 1)[0]
+                c2 = uc.mem_read(pStr2 + i, 1)[0]
+
+                # data1.append(c1)
+                # data2.append(c2)
+
+                if c1 < c2:
+                    retVal = -1
+                    break
+
+                elif c1 > c2:
+                    retVal = 1
+                    break
+
+                elif c1 == 0: #checking c2==0 is not necessary since if c1==0 and c2!=0, the first two conditions will catch it
+                    retVal = 0
+                    break
+                i += 1
+
+            pVals[0] = f'{hex(pStr1)} -> {read_string(uc, pStr1, raw=True)!r}'
+            pVals[1] = f'{hex(pStr2)} -> {read_string(uc, pStr2, raw=True)!r}'
+
+            pTypes, pVals = findStringsParms(uc,pTypes,pVals,skip=[0, 1])
+
+            retValStr = hex(retVal)
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("strcmp",hex(callAddr),retValStr,'int',pVals,pTypes,pNames,False)
+
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem() 
+
     def wcscat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
