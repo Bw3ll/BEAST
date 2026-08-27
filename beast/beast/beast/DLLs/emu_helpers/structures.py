@@ -8311,6 +8311,47 @@ class MONITORINFO:
             return self
 
 
+class ConsoleSimulation:
+    instance = None
+
+    def __new__(cls):
+        if cls.instance is None:
+            cls.instance = super().__new__(cls)
+            cls.instance._initialized = False
+        return cls.instance
+
+    def __init__(self):
+        if getattr(self, '_initialized', False):
+            return
+        self.alias_exes = set()
+        self._initialized = True
+
+    def add_alias(self, exe_name: str) -> bool:
+        if not exe_name:
+            return False
+        self.alias_exes.add(exe_name.strip().lower())
+        return True
+
+    def get_exes_length_a(self) -> int:
+        if not self.alias_exes:
+            return 0
+        total_chars = sum(len(exe) + 1 for exe in self.alias_exes) + 1
+        return total_chars
+
+    def get_exes_length_w(self) -> int:
+        if not self.alias_exes:
+            return 0
+        return self.get_exes_length_a() * 2
+
+
+def makeConsoleSimulation():
+    return ConsoleSimulation()
+
+def get_console_sim(em: EMU) -> ConsoleSimulation:
+    if not hasattr(em, 'console_sim') or em.console_sim is None:
+        em.console_sim = ConsoleSimulation()
+    return em.console_sim
+
 #------------------------------------------------------------------------
 
 # Struct DISPLAY_DEVICEA

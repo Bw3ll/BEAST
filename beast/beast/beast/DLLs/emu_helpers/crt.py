@@ -14,7 +14,7 @@ if _TYPE_CHECKING:
 
 
 # C runtime globals for memory
-@dataclass(slots=True)
+@dataclass
 class CRT_MemoryRegion:
     base_address: int
     reserved_size: int
