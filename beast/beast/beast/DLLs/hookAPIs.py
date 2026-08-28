@@ -70,6 +70,7 @@ apiHookAliases = {
     "initterm": "_initterm",
     "__initterm_e": "_initterm_e",
     "initterm_e": "_initterm_e",
+    "__p__commode": "_p__commode",
 }
 
 def add_alias(alias: str):
@@ -17674,6 +17675,80 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
             logged_calls = ("_initterm", hex(callAddr), "NONE", 'VOID', [], [], [], False)
+            return logged_calls, 0
+
+    def _crt_atexit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_PVFV']
+            pNames = ['Function']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            callback = int(pVals[0])
+
+            ptrSize = 8 if em.arch == 64 else 4
+            info = peDict.get("main")
+            crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+            if "atexitCallbacks" not in crtData:
+                crtData["atexitCallbacks"] = []
+
+            if callback != 0:
+                crtData["atexitCallbacks"].append(callback)
+
+            crtData["atexitCallbackCount"] = len(crtData["atexitCallbacks"])
+
+            pVals[0] = hex(callback)
+
+            crtAtexitDebug = True
+            if crtAtexitDebug:
+                try:
+                    owner = maps.containsAddr(callback)
+                    ownerName = owner["name"] if owner else "none"
+                except Exception:
+                    ownerName = "none"
+                print("[CRT ATEXIT] callback:", hex(callback), "owner:", ownerName, "count:", crtData["atexitCallbackCount"])
+
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("_crt_atexit", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ATEXIT] exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_crt_atexit", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+
+    def _p__commode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            ptrSize = 8 if em.arch == 64 else 4
+            info = peDict.get("main")
+
+            crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+            commodeVa = int(crtData["commodeVa"])
+
+            try:
+                uc.mem_write(commodeVa, packDword(int(crtData.get("commode", 0))))
+            except Exception:
+                pass
+
+            regWriteEax(uc, em, commodeVa)
+
+            logged_calls = ("__p__commode", hex(callAddr), hex(commodeVa), 'int *', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p__commode", hex(callAddr), hex(0), 'int *', [], [], [], False)
             return logged_calls, 0
 
     def IsDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
