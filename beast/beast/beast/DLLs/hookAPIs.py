@@ -18533,7 +18533,58 @@ class CustomWinAPIs():
             i = 0
 
             while True:
-                c1 = uc.mem_read(pStr1 + i, 1)[0]
+                c1 = uc.mem_read(pStr1 + i, 1)[0] 
+                c2 = uc.mem_read(pStr2 + i, 1)[0]
+
+                if c1 < c2:
+                    retVal = -1
+                    break
+
+                elif c1 > c2:
+                    retVal = 1
+                    break
+
+                elif c1 == 0: 
+                    retVal = 0
+                    break
+                i += 1
+
+            pVals[0] = f'{hex(pStr1)} -> {read_string(uc, pStr1, raw=True)!r}'
+            pVals[1] = f'{hex(pStr2)} -> {read_string(uc, pStr2, raw=True)!r}'
+
+            pTypes, pVals = findStringsParms(uc,pTypes,pVals,skip=[0, 1])
+
+            retValStr = hex(retVal)
+
+            regWriteEax(uc, em, retVal)  
+
+            logged_calls = ("strcmp",hex(callAddr),retValStr,'int',pVals,pTypes,pNames,False)
+
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem() 
+
+    def strncmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['const char*', 'const char*', 'size_t']
+            pNames = ['str1', 'str2', 'n']
+            
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pStr1 = pVals[0]
+            pStr2 = pVals[1]
+            n = pVals[2]
+
+            # Compare the two null-terminated strings
+            retVal = 0
+            i = 0
+
+            while True and i < n:
+                c1 = uc.mem_read(pStr1 + i, 1)[0] 
                 c2 = uc.mem_read(pStr2 + i, 1)[0]
 
                 if c1 < c2:
@@ -18558,14 +18609,14 @@ class CustomWinAPIs():
 
             regWriteEax(uc, em, retVal)
 
-            logged_calls = ("strcmp",hex(callAddr),retValStr,'int',pVals,pTypes,pNames,False)
+            logged_calls = ("strncmp",hex(callAddr),retValStr,'int',pVals,pTypes,pNames,False)
 
             return logged_calls, 0
 
         except Exception as e:
             import pdb
             print(traceback.format_exc())
-            pdb.post_mortem() 
+            pdb.post_mortem()
 
     def wcscat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
