@@ -3514,6 +3514,9 @@ def getOrCreateCrtRuntimeData(info, mu, ptrSize):
     envVa = storeRuntimePtrArray(mu, state, [0], ptrSize)
     wenvVa = storeRuntimePtrArray(mu, state, [0], ptrSize)
 
+    fmodeVa = storeRuntimeBlob(mu, state, packDword(0), 4)
+    commodeVa = storeRuntimeBlob(mu, state, packDword(0), 4)
+
     maps.crtRuntimeData = {
         "ptrSize": ptrSize,
         "base": int(base),
@@ -3532,8 +3535,12 @@ def getOrCreateCrtRuntimeData(info, mu, ptrSize):
         "wenvVa": int(wenvVa),
 
         "argc": 1,
-        "fmode": 0,
-        "commode": 0,
+
+		"fmode": 0,
+		"fmodeVa": int(fmodeVa),
+
+		"commode": 0,
+		"commodeVa": int(commodeVa),
 
         "osplatform": 2,
         "osver": 0x0A000000,
