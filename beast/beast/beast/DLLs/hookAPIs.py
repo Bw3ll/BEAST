@@ -25040,17 +25040,17 @@ class CustomWinAPIs():
         ASFW_ANY = 0xFFFFFFFF
         ERROR_INVALID_PARAMETER = 87
 
-        # Get current simulated PID or default to standard process ID
-        if dwProcessId == ASFW_ANY:
+        current_pid = emuSimVals.getCurrentProcessId()
+
+        # Check if PID exists in simulation dictionary
+        target_proc = emuSimVals.getProcessByPid(dwProcessId) if emuSimVals else None
+
+        # Valid if ASFW_ANY (0xFFFFFFFF), current process PID, or a registered process ID
+        if dwProcessId == ASFW_ANY or dwProcessId == current_pid or target_proc is not None:
             retVal = 1
             retValStr = "1 (TRUE)"
-        elif dwProcessId != 0:
-            currentProcess = emuSimVals.getProcessByPid(dwProcessId)
-            # Valid if ASFW_ANY or matches a active/valid process ID
-            if dwProcessId == ASFW_ANY or dwProcessId == currentProcess.processID or dwProcessId > 0:
-                retVal = 1
-                retValStr = "1 (TRUE)"
         else:
+            # Invalid / non-existent PID
             retVal = 0
             retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
             if hasattr(emuSimVals, 'setLastErrorCode'):

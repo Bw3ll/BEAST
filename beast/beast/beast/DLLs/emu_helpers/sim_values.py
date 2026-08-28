@@ -349,8 +349,7 @@ class emulationSimulationValues:
         self.threadIDs.append(process.threadID)
 
     def getProcessByPid(self, index: int):
-        return self.pIDProcessDict[index]
-
+        return self.pIDProcessDict.get(index, None)
 
     def getProcessByName(self, name:str):
         return self.nameProcessDict[name]
