@@ -3521,6 +3521,8 @@ def getOrCreateCrtRuntimeData(info, mu, ptrSize):
         "ptrSize": ptrSize,
         "base": int(base),
         "size": int(size),
+        "next": int(state["next"]),
+		"end": int(state["end"]),
 
         "acmdlnVa": int(acmdlnVa),
         "wcmdlnVa": int(wcmdlnVa),

@@ -283,7 +283,7 @@ WinSysCall = CustomWinSysCalls()
 
 CODE_ADDR = 0x12000000
 ENTRY_ADDR = 0x1000
-EXTRA_ADDR = 0x20000000
+# EXTRA_ADDR = 0x20000000 # this one moved to hookAPIs.py
 MOD_LOW = 0x14100000
 MOD_HIGH = 0x14100000
 SYSRET_ADDR = 0x24000000
@@ -318,7 +318,7 @@ coverage_num = 1
 loadModsFromFile = True
 
 cleanStackFlag = False
-stopProcess = False
+# stopProcess = False  # moved to hookAPIs.py
 stopProcessCC = False
 cleanBytes = 0
 bad_instruct_count = 0
@@ -348,64 +348,52 @@ res2 = '\u001b[0m'
 
 
 
-logAlwaysFlush = False
-logFlushBytes = 262144
-# 0		= flush every write, safest, slowest
-# 65536	= flush every 64 KB, cautious
-# 262144   = flush every 256 KB, good middle ground
-# 1048576  = flush every 1 MB, faster
-# 4194304  = flush every 4 MB, faster but more possible tail loss
 
-# logAlwaysFlush = False
-logAlwaysFlush = True
+# class BeastLogFile:  -- moved to hookAPIs.py
+#     def __init__(self, path):
+#         self.path = path
+#         self.closed = False
+#         self.bytesSinceFlush = 0
+#         self.file = open(path, "w", buffering=1024 * 1024, encoding="utf-8", errors="ignore")
 
-logFlushBytes = 262144
+#     def write(self, text):
+#         global logAlwaysFlush
+#         global logFlushBytes
 
-class BeastLogFile:
-    def __init__(self, path):
-        self.path = path
-        self.closed = False
-        self.bytesSinceFlush = 0
-        self.file = open(path, "w", buffering=1024 * 1024, encoding="utf-8", errors="ignore")
+#         if self.closed:
+#             return
+#         if text is None:
+#             return
 
-    def write(self, text):
-        global logAlwaysFlush
-        global logFlushBytes
+#         text = str(text)
+#         self.file.write(text)
 
-        if self.closed:
-            return
-        if text is None:
-            return
+#         if logAlwaysFlush:
+#             self.file.flush()
+#             self.bytesSinceFlush = 0
+#             return
 
-        text = str(text)
-        self.file.write(text)
+#         if int(logFlushBytes) <= 0:
+#             return
 
-        if logAlwaysFlush:
-            self.file.flush()
-            self.bytesSinceFlush = 0
-            return
+#         self.bytesSinceFlush += len(text.encode("utf-8", "ignore"))
 
-        if int(logFlushBytes) <= 0:
-            return
+#         if self.bytesSinceFlush >= int(logFlushBytes):
+#             self.file.flush()
+#             self.bytesSinceFlush = 0
 
-        self.bytesSinceFlush += len(text.encode("utf-8", "ignore"))
+#     def flush(self):
+#         if self.closed:
+#             return
+#         self.file.flush()
+#         self.bytesSinceFlush = 0
 
-        if self.bytesSinceFlush >= int(logFlushBytes):
-            self.file.flush()
-            self.bytesSinceFlush = 0
-
-    def flush(self):
-        if self.closed:
-            return
-        self.file.flush()
-        self.bytesSinceFlush = 0
-
-    def close(self):
-        if self.closed:
-            return
-        self.file.flush()
-        self.file.close()
-        self.closed = True
+#     def close(self):
+#         if self.closed:
+#             return
+#         self.file.flush()
+#         self.file.close()
+#         self.closed = True
 
 
 def installLogExceptionHook(logFile):
@@ -428,8 +416,8 @@ def installLogExceptionHook(logFile):
 
 foundDLLAddresses32 = os.path.join(os.path.dirname(__file__), "foundDLLAddresses32.json")
 foundDLLAddresses64 = os.path.join(os.path.dirname(__file__), "foundDLLAddresses64.json")
-# outFile = open(os.path.join(os.path.dirname(__file__), 'emulationLog.txt'), 'w')
-outFile = BeastLogFile(os.path.join(os.path.dirname(__file__), "emulationLog.txt"))
+# outFile = open(os.path.join(os.path.dirname(__file__), 'emulationLog.txt'), 'w')  
+# outFile = BeastLogFile(os.path.join(os.path.dirname(__file__), "emulationLog.txt")) -- moved to hookAPIs.py
 installLogExceptionHook(outFile)
 missingFile=open(os.path.join(os.path.dirname(__file__), 'missingLog.txt'), 'w')
 stackFile = open(os.path.join(os.path.dirname(__file__), 'stackLog.txt'), 'w')
@@ -762,12 +750,42 @@ class CustomThunks():
                 index += 1
                 state["index"] = index
 
+            if state.get("kind") == "exit":
+                finishCrtExitCallbacks(uc, em)
+                return True, 0
+            if state.get("kind") == "_cexit":
+                try:
+                    print("[CRT CEXIT] finished callbacks return:", hex(int(state.get("returnAddress", 0) or 0)))
+                except Exception:
+                    pass
+                finishInittermCallbacks(uc, em, 0)
+                return True, 0
+
+            if state.get("kind") == "quick_exit":
+                finishCrtQuickExitCallbacks(uc, em)
+                return True, 0
+                
             finishInittermCallbacks(uc, em, 0)
             return True, 0
 
         except Exception as e:
             print(e)
             print(traceback.format_exc())
+
+            state = getattr(em, "inittermState", None)
+            if state and state.get("kind") == "exit":
+                finishCrtExitCallbacks(uc, em)
+                return True, 0
+            if state and state.get("kind") == "_cexit":
+                finishInittermCallbacks(uc, em, 0)
+                return True, 0
+            state = getattr(em, "inittermState", None)
+
+            if state and state.get("kind") == "quick_exit":
+                finishCrtQuickExitCallbacks(uc, em)
+                return True, 0
+            finishInittermCallbacks(uc, em, 0)
+            return True, 0
             finishInittermCallbacks(uc, em, 0)
             return True, 0
     

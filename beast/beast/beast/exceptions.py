@@ -1261,9 +1261,9 @@ def dispatchSEH32(uc, em):
 def continueSEH32(uc, em):
     info     = exceptionStack[-1]
     eh4      = info.is_eh4
-    log(f"Frame before pop: {info.frame}")
+    log(f"Frame before pop: " + hex(info.frame))
     popDispatcherMarker(uc, em, info)
-    log(f"Frame after pop: {info.frame}")
+    log(f"Frame after pop: " + hex(info.frame))
 
     in_filter = info.in_filter
     ret_val   = uc.reg_read(UC_X86_REG_EAX)

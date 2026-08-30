@@ -50,8 +50,81 @@ from .. import state as s
 from ..peInfo import *
 
 
+EXTRA_ADDR = 0x20000000
+stopProcess = False
+
+
+logAlwaysFlush = False
+logFlushBytes = 262144
+# 0     = flush every write, safest, slowest
+# 65536 = flush every 64 KB, cautious
+# 262144   = flush every 256 KB, good middle ground
+# 1048576  = flush every 1 MB, faster
+# 4194304  = flush every 4 MB, faster but more possible tail loss
+
+# logAlwaysFlush = False
+logAlwaysFlush = True
+
+logFlushBytes = 262144
+class BeastLogFile:
+    def __init__(self, path):
+        self.path = path
+        self.closed = False
+        self.bytesSinceFlush = 0
+        self.file = open(path, "w", buffering=1024 * 1024, encoding="utf-8", errors="ignore")
+
+    def write(self, text):
+        global logAlwaysFlush
+        global logFlushBytes
+
+        if self.closed:
+            return
+        if text is None:
+            return
+
+        text = str(text)
+        self.file.write(text)
+
+        if logAlwaysFlush:
+            self.file.flush()
+            self.bytesSinceFlush = 0
+            return
+
+        if int(logFlushBytes) <= 0:
+            return
+
+        self.bytesSinceFlush += len(text.encode("utf-8", "ignore"))
+
+        if self.bytesSinceFlush >= int(logFlushBytes):
+            self.file.flush()
+            self.bytesSinceFlush = 0
+
+    def flush(self):
+        if self.closed:
+            return
+        self.file.flush()
+        self.bytesSinceFlush = 0
+
+    def close(self):
+        if self.closed:
+            return
+        self.file.flush()
+        self.file.close()
+        self.closed = True
+
+outFile = BeastLogFile(os.path.join(os.path.dirname(__file__), "emulationLog.txt"))
+
+outFile.write("\n***** my testing")
 
 var = Variables()
+crtOnExitDebug = True
+crtExitDebug = True
+crtAtexitDebug = True
+crtQuickExitDebug = True
+crtDllOnExitDebug = True
+crtStartupStateDebug = True
+crtArgvEnvDebug = True
+crtCommandLineDebug = True
 
 #Artifacts class initialization
 art = var.art
@@ -71,7 +144,24 @@ apiHookAliases = {
     "__initterm_e": "_initterm_e",
     "initterm_e": "_initterm_e",
     "__p__commode": "_p__commode",
+    "__dllonexit": "_dllonexit",
+    "___dllonexit": "_dllonexit",
+    "__p___argv": "_p___argv",
+    "__p___argc": "_p___argc",
+    "__p___wargv" : "_p___wargv",
+    "__p___wargc" : "_p___wargc",
+    "__p__environ" : "_p__environ",
+    "__p__wenviron" : "_p__wenviron",
+    "__p___initenv" : "_p___initenv",
+    "__p___winitenv" : "_p___winitenv",
+    "__p__acmdln" : "_p__acmdln",
+    "__p__wcmdln" : "_p__wcmdln",
+    "__p__pgmptr" : "_p__pgmptr",
+    "__p__wpgmptr" : "_p__wpgmptr",
+    "__p__fmode" :"_p__fmode",
 }
+
+
 
 def add_alias(alias: str):
     """Adds an alias to apiHookAliases"""
@@ -17441,6 +17531,229 @@ class CustomWinAPIs():
         logged_calls = ("FlushFileBuffers", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def _onexit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_onexit_t']
+            pNames = ['Function']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            callback = int(pVals[0])
+            ptrSize = 8 if em.arch == 64 else 4
+            info = peDict.get("main")
+            crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+            if "atexitCallbacks" not in crtData:
+                crtData["atexitCallbacks"] = []
+
+            if callback != 0:
+                crtData["atexitCallbacks"].append(callback)
+                retVal = callback
+            else:
+                retVal = 0
+
+            crtData["atexitCallbackCount"] = len(crtData["atexitCallbacks"])
+            pVals[0] = hex(callback)
+
+            if crtAtexitDebug:
+                try:
+                    owner = maps.containsAddr(callback)
+                    ownerName = owner["name"] if owner else "none"
+                except Exception:
+                    ownerName = "none"
+                print("[CRT ONEXIT] _onexit callback:", hex(callback), "owner:", ownerName, "count:", crtData["atexitCallbackCount"], "ret:", hex(retVal))
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("_onexit", hex(callAddr), hex(retVal), '_onexit_t', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT ONEXIT] _onexit exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_onexit", hex(callAddr), hex(0), '_onexit_t', [], [], [], False)
+            return logged_calls, 0
+
+    def _execute_onexit_table(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_onexit_table_t *']
+            pNames = ['Table']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            table = int(pVals[0])
+            onexitTables, crtData, ptrSize = getCrtOnExitTables(uc, em)
+
+            callbacks = []
+
+            if table in onexitTables:
+                callbacks = list(onexitTables[table].get("callbacks", []) or [])
+            else:
+                try:
+                    first = readPointer(uc, table, ptrSize)
+                    last = readPointer(uc, table + ptrSize, ptrSize)
+                    cur = int(first)
+
+                    while cur < int(last):
+                        target = readPointer(uc, cur, ptrSize)
+
+                        if int(target) != 0:
+                            callbacks.append(int(target))
+
+                        cur += ptrSize
+                except Exception as tableReadError:
+                    print("[CRT ONEXIT] _execute_onexit_table table read failed", hex(table), tableReadError)
+
+            callbacks = [int(x) for x in callbacks if int(x) != 0]
+            execCallbacks = list(reversed(callbacks))
+
+            pVals[0] = hex(table)
+
+            if crtOnExitDebug:
+                print("[CRT ONEXIT] _execute_onexit_table table:", hex(table), "callbacks:", len(callbacks), "exec:", [hex(x) for x in execCallbacks])
+
+            if not execCallbacks:
+                retVal = 0
+                regWriteEax(uc, em, retVal)
+                logged_calls = ("_execute_onexit_table", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+                return logged_calls, 0
+
+            if table in onexitTables:
+                tableInfo = onexitTables[table]
+                tableInfo["callbacks"] = []
+                tableInfo["last"] = int(tableInfo.get("first", 0) or 0)
+
+                try:
+                    first = int(tableInfo.get("first", 0) or 0)
+                    end = int(tableInfo.get("end", 0) or 0)
+
+                    if first:
+                        uc.mem_write(table + (0 * ptrSize), int(first).to_bytes(ptrSize, "little"))
+                        uc.mem_write(table + (1 * ptrSize), int(first).to_bytes(ptrSize, "little"))
+                        uc.mem_write(table + (2 * ptrSize), int(end).to_bytes(ptrSize, "little"))
+                except Exception:
+                    pass
+
+            sp = getStackPointer(uc, em)
+            origRet = readPointer(uc, sp, ptrSize)
+
+            em.inittermState = {"kind": "_execute_onexit_table", "callbacks": execCallbacks, "index": 0, "returnAddress": int(origRet), "shadowActive": False}
+
+            if not hasattr(em, "inittermContinueVa") or int(getattr(em, "inittermContinueVa", 0) or 0) == 0:
+                em.inittermContinueVa = initInittermContinueThunk(uc, em)
+
+            if crtOnExitDebug:
+                print("[CRT ONEXIT] dispatching first onexit callback:", hex(int(execCallbacks[0])), "return:", hex(int(origRet)), "continue:", hex(int(em.inittermContinueVa)))
+
+            dispatchInittermCallback(uc, em, execCallbacks[0])
+            em.api_control_transferred = True
+
+            logged_calls = ("_execute_onexit_table", hex(callAddr), hex(0), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ONEXIT] _execute_onexit_table exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_execute_onexit_table", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+    def _initialize_onexit_table(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_onexit_table_t *']
+            pNames = ['Table']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            table = int(pVals[0])
+
+            onexitTables, crtData, ptrSize = getCrtOnExitTables(uc, em)
+
+            if table != 0:
+                onexitTables[table] = {"callbacks": [],"first": 0,"last": 0,"end": 0}
+                i = 0
+                while i < 3:
+                    uc.mem_write(table + (i * ptrSize), int(0).to_bytes(ptrSize, "little"))
+                    i += 1
+                retVal = 0
+            else:
+                retVal = 22
+
+            pVals[0] = hex(table)
+
+            if crtOnExitDebug:
+                print("[CRT ONEXIT] _initialize_onexit_table table:", hex(table), "ret:", hex(retVal))
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("_initialize_onexit_table", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ONEXIT] _initialize_onexit_table exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_initialize_onexit_table", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+
+    def _register_onexit_function(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_onexit_table_t *', '_onexit_t']
+            pNames = ['Table', 'Function']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            table = int(pVals[0])
+            function = int(pVals[1])
+
+            if table == 0 or function == 0:
+                retVal = 22
+                regWriteEax(uc, em, retVal)
+                pVals[0] = hex(table)
+                pVals[1] = hex(function)
+                logged_calls = ("_register_onexit_function", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+                return logged_calls, 0
+
+            tableInfo, ptrSize = ensureCrtOnExitTableBacking(uc, em, table)
+            callbacks = tableInfo["callbacks"]
+            if len(callbacks) >= int(tableInfo["capacity"]):
+                retVal = 12
+                regWriteEax(uc, em, retVal)
+                pVals[0] = hex(table)
+                pVals[1] = hex(function)
+                logged_calls = ("_register_onexit_function", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+                return logged_calls, 0
+
+            callbacks.append(function)
+            first = int(tableInfo["first"])
+            last = first + (len(callbacks) * ptrSize)
+            end = int(tableInfo["end"])
+            slot = first + ((len(callbacks) - 1) * ptrSize)
+            tableInfo["last"] = int(last)
+
+            uc.mem_write(slot, int(function).to_bytes(ptrSize, "little"))
+            uc.mem_write(table + (0 * ptrSize), int(first).to_bytes(ptrSize, "little"))
+            uc.mem_write(table + (1 * ptrSize), int(last).to_bytes(ptrSize, "little"))
+            uc.mem_write(table + (2 * ptrSize), int(end).to_bytes(ptrSize, "little"))
+
+            if crtOnExitDebug:
+                try:
+                    owner = maps.containsAddr(function)
+                    ownerName = owner["name"] if owner else "none"
+                except Exception:
+                    ownerName = "none"
+                print("[CRT ONEXIT] _register_onexit_function table:", hex(table), "function:", hex(function), "owner:", ownerName, "count:", len(callbacks))
+
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            pVals[0] = hex(table)
+            pVals[1] = hex(function)
+            logged_calls = ("_register_onexit_function", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ONEXIT] _register_onexit_function exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_register_onexit_function", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+
     # _initterm_e
     def _initterm_e(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -17488,7 +17801,8 @@ class CustomWinAPIs():
                         ownerName = owner["name"] if owner else "none"
                         slotRows.append((i, slot, target, ownerName))
 
-                        print("[INITTERM_E] slot", i, "slotVa", hex(int(slot)), "target", hex(int(target)), "owner", ownerName)
+                        if target != 0:
+                            print("[INITTERM_E] slot", i, "slotVa", hex(int(slot)), "target", hex(int(target)), "owner", ownerName)
 
                         if target != 0:
                             callbacks.append(target)
@@ -17607,8 +17921,8 @@ class CustomWinAPIs():
 
                         ownerName = owner["name"] if owner else "none"
                         slotRows.append((i, slot, target, ownerName))
-
-                        print("[INITTERM] slot", i, "slotVa", hex(int(slot)), "target", hex(int(target)), "owner", ownerName)
+                        if target != 0:
+                            print("[INITTERM] slot", i, "slotVa", hex(int(slot)), "target", hex(int(target)), "owner", ownerName)
 
                         if target != 0:
                             callbacks.append(target)
@@ -17675,6 +17989,206 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
             logged_calls = ("_initterm", hex(callAddr), "NONE", 'VOID', [], [], [], False)
+            return logged_calls, 0
+
+    def _controlfp_s(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['unsigned int *', 'unsigned int', 'unsigned int']
+            pNames = ['CurrentState', 'NewValue', 'Mask']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            currentState = int(pVals[0])
+            newValue = int(pVals[1])
+            mask = int(pVals[2])
+
+            ptrSize = 8 if em.arch == 64 else 4
+            info = peDict.get("main")
+            crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+            oldState = int(crtData.get("controlfp", 0))
+            newState = (oldState & (~mask & 0xFFFFFFFF)) | (newValue & mask)
+            newState = newState & 0xFFFFFFFF
+
+            crtData["controlfp"] = newState
+            crtData["controlfpLastNewValue"] = newValue
+            crtData["controlfpLastMask"] = mask
+
+            if currentState != 0:
+                try:
+                    uc.mem_write(currentState, int(newState).to_bytes(4, "little"))
+                except Exception as writeError:
+                    print("[CRT CONTROLFP] failed writing CurrentState", hex(currentState), writeError)
+
+            pVals[0] = hex(currentState)
+            pVals[1] = hex(newValue)
+            pVals[2] = hex(mask)
+
+            print("[CRT CONTROLFP] _controlfp_s currentState:", hex(currentState), "newValue:", hex(newValue), "mask:", hex(mask), "old:", hex(oldState), "new:", hex(newState))
+
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("_controlfp_s", hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT CONTROLFP] _controlfp_s exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_controlfp_s", hex(callAddr), hex(0), 'errno_t', [], [], [], False)
+            return logged_calls, 0
+
+    def _set_app_type(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_crt_app_type']
+            pNames = ['Type']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            appType = int(pVals[0])
+            crtData, ptrSize = getCrtStateForHook(uc, em)
+            crtData["appType"] = appType
+            pVals[0] = hex(appType)
+            if crtStartupStateDebug:
+                print("[CRT STATE] _set_app_type appType:", hex(appType))
+            regWriteEax(uc, em, 0)
+
+            logged_calls = ("_set_app_type", hex(callAddr), "NONE", 'void', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT STATE] _set_app_type exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_set_app_type", hex(callAddr), "NONE", 'void', [], [], [], False)
+            return logged_calls, 0
+
+    def _set_fmode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['int']
+            pNames = ['Mode']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            mode = int(pVals[0])
+            crtData, ptrSize = getCrtStateForHook(uc, em)
+            ensureCrtDwordVa(uc, crtData, "fmode", 0)
+            writeCrtDwordState(uc, crtData, "fmode", mode)
+            pVals[0] = hex(mode)
+            if crtStartupStateDebug:
+                print("[CRT STATE] _set_fmode mode:", hex(mode), "fmodeVa:", hex(int(crtData.get("fmodeVa", 0) or 0)))
+
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("_set_fmode", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT STATE] _set_fmode exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_set_fmode", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+
+    def _set_new_mode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['int']
+            pNames = ['NewMode']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            newMode = int(pVals[0])
+            crtData, ptrSize = getCrtStateForHook(uc, em)
+            prevMode = int(crtData.get("newMode", 0) or 0)
+            crtData["newMode"] = newMode
+
+            pVals[0] = hex(newMode)
+            if crtStartupStateDebug:
+                print("[CRT STATE] _set_new_mode newMode:", hex(newMode), "prev:", hex(prevMode))
+            regWriteEax(uc, em, prevMode)
+
+            logged_calls = ("_set_new_mode", hex(callAddr), hex(prevMode), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT STATE] _set_new_mode exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_set_new_mode", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+
+    def _configthreadlocale(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['int']
+            pNames = ['Flag']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            flag = int(pVals[0])
+            crtData, ptrSize = getCrtStateForHook(uc, em)
+            prevFlag = int(crtData.get("threadLocaleMode", 0) or 0)
+            crtData["threadLocaleMode"] = flag
+            pVals[0] = hex(flag)
+
+            if crtStartupStateDebug:
+                print("[CRT STATE] _configthreadlocale flag:", hex(flag), "prev:", hex(prevFlag))
+
+            regWriteEax(uc, em, prevFlag)
+            logged_calls = ("_configthreadlocale", hex(callAddr), hex(prevFlag), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT STATE] _configthreadlocale exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_configthreadlocale", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+                                                
+    def _configure_narrow_argv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_crt_argv_mode']
+            pNames = ['mode']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            mode = int(pVals[0])
+            ptrSize = 8 if em.arch == 64 else 4
+            info = peDict.get("main")
+            crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+            crtData["narrowArgvMode"] = mode
+            crtData["narrowArgvConfigured"] = True
+
+            if "argc" not in crtData:
+                crtData["argc"] = 1
+            if "argvVa" not in crtData:
+                crtData["argvVa"] = 0
+            if "argcVa" in crtData:
+                try:
+                    writeDword(uc, int(crtData["argcVa"]), int(crtData["argc"]))
+                except Exception:
+                    pass
+
+            modeName = "unknown"
+            if mode == 0:
+                modeName = "no_arguments"
+            elif mode == 1:
+                modeName = "unexpanded_arguments"
+            elif mode == 2:
+                modeName = "expanded_arguments"
+            pVals[0] = hex(mode) + " " + modeName
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            print("[CRT ARGV] _configure_narrow_argv mode:", hex(mode), modeName, "argc:", crtData.get("argc"), "argvVa:", hex(int(crtData.get("argvVa", 0) or 0)))
+            logged_calls = ("_configure_narrow_argv", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ARGV] _configure_narrow_argv exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_configure_narrow_argv", hex(callAddr), hex(0), 'int', [], [], [], False)
             return logged_calls, 0
 
     def _crt_atexit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -17751,6 +18265,447 @@ class CustomWinAPIs():
             logged_calls = ("__p__commode", hex(callAddr), hex(0), 'int *', [], [], [], False)
             return logged_calls, 0
 
+    def _p___argv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtArgvGlobals(uc, em)
+            retVal = int(crtData["argvGlobalVa"])
+            print("[CRT ARGV] __p___argv argvGlobalVa:", hex(retVal), "argvVa:", hex(int(crtData.get("argvVa", 0))))
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("__p___argv", hex(callAddr), hex(retVal), 'char ***', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ARGV] __p___argv exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p___argv", hex(callAddr), hex(0), 'char ***', [], [], [], False)
+            return logged_calls, 0
+
+    def _p___argc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtArgvGlobals(uc, em)
+            retVal = int(crtData["argcVa"])
+
+            print("[CRT ARGV] __p___argc argcVa:", hex(retVal), "argc:", int(crtData.get("argc", 1)))
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("__p___argc", hex(callAddr), hex(retVal), 'int *', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ARGV] __p___argc exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p___argc", hex(callAddr), hex(0), 'int *', [], [], [], False)
+            return logged_calls, 0
+    def _p___wargv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            crtData, ptrSize = ensureCrtArgvEnvGlobals(uc, em)
+            retVal = int(crtData["wargvGlobalVa"])
+
+            if crtArgvEnvDebug:
+                print("[CRT ARGV] __p___wargv wargvGlobalVa:", hex(retVal), "wargvVa:", hex(int(crtData.get("wargvVa", 0))))
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("__p___wargv", hex(callAddr), hex(retVal), 'wchar_t ***', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ARGV] __p___wargv exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p___wargv", hex(callAddr), hex(0), 'wchar_t ***', [], [], [], False)
+            return logged_calls, 0
+
+    def _p___wargc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            crtData, ptrSize = ensureCrtArgvEnvGlobals(uc, em)
+            retVal = int(crtData["wargcVa"])
+
+            if crtArgvEnvDebug:
+                print("[CRT ARGV] __p___wargc wargcVa:", hex(retVal), "argc:", int(crtData.get("argc", 1)))
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("__p___wargc", hex(callAddr), hex(retVal), 'int *', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ARGV] __p___wargc exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p___wargc", hex(callAddr), hex(0), 'int *', [], [], [], False)
+            return logged_calls, 0
+
+    def _get_initial_narrow_environment(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtArgvGlobals(uc, em)
+            retVal = int(crtData.get("envVa", 0))
+
+            print("[CRT ENV] _get_initial_narrow_environment envVa:", hex(retVal))
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("_get_initial_narrow_environment", hex(callAddr), hex(retVal), 'char **', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ENV] _get_initial_narrow_environment exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_get_initial_narrow_environment", hex(callAddr), hex(0), 'char **', [], [], [], False)
+            return logged_calls, 0            
+
+    def _initialize_narrow_environment(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtArgvGlobals(uc, em)
+            crtData["narrowEnvironmentInitialized"] = True
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            print("[CRT ENV] _initialize_narrow_environment envVa:", hex(int(crtData.get("envVa", 0))), "ret:", hex(retVal))
+
+            logged_calls = ("_initialize_narrow_environment", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ENV] _initialize_narrow_environment exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_initialize_narrow_environment", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+
+    def _initialize_wide_environment(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            crtData, ptrSize = ensureCrtArgvEnvGlobals(uc, em)
+            crtData["wideEnvironmentInitialized"] = True
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+
+            if crtArgvEnvDebug:
+                print("[CRT ENV] _initialize_wide_environment wenvVa:", hex(int(crtData.get("wenvVa", 0))), "ret:", hex(retVal))
+
+            logged_calls = ("_initialize_wide_environment", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ENV] _initialize_wide_environment exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_initialize_wide_environment", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+    
+    def _get_initial_wide_environment(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            crtData, ptrSize = ensureCrtArgvEnvGlobals(uc, em)
+            retVal = int(crtData["wenvVa"])
+
+            if crtArgvEnvDebug:
+                print("[CRT ENV] _get_initial_wide_environment wenvVa:", hex(retVal))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("_get_initial_wide_environment", hex(callAddr), hex(retVal), 'wchar_t **', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ENV] _get_initial_wide_environment exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_get_initial_wide_environment", hex(callAddr), hex(0), 'wchar_t **', [], [], [], False)
+            return logged_calls, 0
+
+
+    def _p__environ(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            crtData, ptrSize = ensureCrtArgvEnvGlobals(uc, em)
+            retVal = int(crtData["environGlobalVa"])
+            if crtArgvEnvDebug:
+                print("[CRT ENV] __p__environ environGlobalVa:", hex(retVal), "envVa:", hex(int(crtData.get("envVa", 0))))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("__p__environ", hex(callAddr), hex(retVal), 'char ***', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT ENV] __p__environ exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p__environ", hex(callAddr), hex(0), 'char ***', [], [], [], False)
+            return logged_calls, 0
+
+    def _p__wenviron(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            crtData, ptrSize = ensureCrtArgvEnvGlobals(uc, em)
+            retVal = int(crtData["wenvironGlobalVa"])
+            if crtArgvEnvDebug:
+                print("[CRT ENV] __p__wenviron wenvironGlobalVa:", hex(retVal), "wenvVa:", hex(int(crtData.get("wenvVa", 0))))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("__p__wenviron", hex(callAddr), hex(retVal), 'wchar_t ***', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT ENV] __p__wenviron exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p__wenviron", hex(callAddr), hex(0), 'wchar_t ***', [], [], [], False)
+            return logged_calls, 0
+    
+    def _p___initenv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            crtData, ptrSize = ensureCrtArgvEnvGlobals(uc, em)
+            retVal = int(crtData["initenvGlobalVa"])
+            if crtArgvEnvDebug:
+                print("[CRT ENV] __p___initenv initenvGlobalVa:", hex(retVal), "envVa:", hex(int(crtData.get("envVa", 0))))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("__p___initenv", hex(callAddr), hex(retVal), 'char ***', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT ENV] __p___initenv exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p___initenv", hex(callAddr), hex(0), 'char ***', [], [], [], False)
+            return logged_calls, 0
+
+
+    def _p___winitenv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtArgvEnvGlobals(uc, em)
+            retVal = int(crtData["winitenvGlobalVa"])
+            if crtArgvEnvDebug:
+                print("[CRT ENV] __p___winitenv winitenvGlobalVa:", hex(retVal), "wenvVa:", hex(int(crtData.get("wenvVa", 0))))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("__p___winitenv", hex(callAddr), hex(retVal), 'wchar_t ***', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT ENV] __p___winitenv exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p___winitenv", hex(callAddr), hex(0), 'wchar_t ***', [], [], [], False)
+            return logged_calls, 0
+    
+    def _p__acmdln(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtCommandLineGlobals(uc, em)
+            retVal = int(crtData["acmdlnGlobalVa"])
+            if crtCommandLineDebug:
+                print("[CRT CMD] __p__acmdln acmdlnGlobalVa:", hex(retVal), "acmdlnVa:", hex(int(crtData.get("acmdlnVa", 0))))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("__p__acmdln", hex(callAddr), hex(retVal), 'char **', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT CMD] __p__acmdln exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p__acmdln", hex(callAddr), hex(0), 'char **', [], [], [], False)
+            return logged_calls, 0
+
+    def _p__wcmdln(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtCommandLineGlobals(uc, em)
+            retVal = int(crtData["wcmdlnGlobalVa"])
+            if crtCommandLineDebug:
+                print("[CRT CMD] __p__wcmdln wcmdlnGlobalVa:", hex(retVal), "wcmdlnVa:", hex(int(crtData.get("wcmdlnVa", 0))))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("__p__wcmdln", hex(callAddr), hex(retVal), 'wchar_t **', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT CMD] __p__wcmdln exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p__wcmdln", hex(callAddr), hex(0), 'wchar_t **', [], [], [], False)
+            return logged_calls, 0
+
+    def _p__pgmptr(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtCommandLineGlobals(uc, em)
+            retVal = int(crtData["pgmptrGlobalVa"])
+            if crtCommandLineDebug:
+                print("[CRT CMD] __p__pgmptr pgmptrGlobalVa:", hex(retVal), "pgmptrVa:", hex(int(crtData.get("pgmptrVa", 0))))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("__p__pgmptr", hex(callAddr), hex(retVal), 'char **', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT CMD] __p__pgmptr exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p__pgmptr", hex(callAddr), hex(0), 'char **', [], [], [], False)
+            return logged_calls, 0
+
+    def _p__wpgmptr(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtCommandLineGlobals(uc, em)
+            retVal = int(crtData["wpgmptrGlobalVa"])
+            if crtCommandLineDebug:
+                print("[CRT CMD] __p__wpgmptr wpgmptrGlobalVa:", hex(retVal), "wpgmptrVa:", hex(int(crtData.get("wpgmptrVa", 0))))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("__p__wpgmptr", hex(callAddr), hex(retVal), 'wchar_t **', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT CMD] __p__wpgmptr exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p__wpgmptr", hex(callAddr), hex(0), 'wchar_t **', [], [], [], False)
+            return logged_calls, 0
+
+    def _p__fmode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+            crtData, ptrSize = ensureCrtCommandLineGlobals(uc, em)
+            retVal = int(crtData["fmodeVa"])
+            if crtCommandLineDebug:
+                value = readCrtDwordState(uc, crtData, "fmode", 0)
+                print("[CRT STATE] __p__fmode fmodeVa:", hex(retVal), "value:", hex(value))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("__p__fmode", hex(callAddr), hex(retVal), 'int *', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            print("[CRT STATE] __p__fmode exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p__fmode", hex(callAddr), hex(0), 'int *', [], [], [], False)
+            return logged_calls, 0
+
+    def _get_pgmptr(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['char **']
+            pNames = ['pValue']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pValue = int(pVals[0])
+            crtData, ptrSize = ensureCrtCommandLineGlobals(uc, em)
+            if pValue == 0:
+                retVal = 22
+            else:
+                uc.mem_write(pValue, int(crtData["pgmptrVa"]).to_bytes(ptrSize, "little"))
+                retVal = 0
+            pVals[0] = hex(pValue)
+            if crtCommandLineDebug:
+                print("[CRT CMD] _get_pgmptr pValue:", hex(pValue), "pgmptrVa:", hex(int(crtData.get("pgmptrVa", 0))), "ret:", hex(retVal))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("_get_pgmptr", hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT CMD] _get_pgmptr exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 22)
+            logged_calls = ("_get_pgmptr", hex(callAddr), hex(22), 'errno_t', [], [], [], False)
+            return logged_calls, 0
+                                          
+    def _get_wpgmptr(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['wchar_t **']
+            pNames = ['pValue']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pValue = int(pVals[0])
+            crtData, ptrSize = ensureCrtCommandLineGlobals(uc, em)
+            if pValue == 0:
+                retVal = 22
+            else:
+                uc.mem_write(pValue, int(crtData["wpgmptrVa"]).to_bytes(ptrSize, "little"))
+                retVal = 0
+            pVals[0] = hex(pValue)
+
+            if crtCommandLineDebug:
+                print("[CRT CMD] _get_wpgmptr pValue:", hex(pValue), "wpgmptrVa:", hex(int(crtData.get("wpgmptrVa", 0))), "ret:", hex(retVal))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("_get_wpgmptr", hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT CMD] _get_wpgmptr exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 22)
+            logged_calls = ("_get_wpgmptr", hex(callAddr), hex(22), 'errno_t', [], [], [], False)
+            return logged_calls, 0
+
+    def _get_fmode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['int *']
+            pNames = ['pMode']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pMode = int(pVals[0])
+            crtData, ptrSize = ensureCrtCommandLineGlobals(uc, em)
+            if pMode == 0:
+                retVal = 22
+            else:
+                value = readCrtDwordState(uc, crtData, "fmode", 0)
+                uc.mem_write(pMode, int(value).to_bytes(4, "little"))
+                retVal = 0
+            pVals[0] = hex(pMode)
+            if crtCommandLineDebug:
+                print("[CRT STATE] _get_fmode pMode:", hex(pMode), "value:", hex(int(crtData.get("fmode", 0))), "ret:", hex(retVal))
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("_get_fmode", hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT STATE] _get_fmode exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 22)
+            logged_calls = ("_get_fmode", hex(callAddr), hex(22), 'errno_t', [], [], [], False)
+            return logged_calls, 0
+                                                                  
     def IsDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = []
         pNames = []
@@ -18967,22 +19922,92 @@ class CustomWinAPIs():
         except Exception as e:
             print(e,traceback.format_exc())
 
+    @add_alias("_atexit")
+    def atexit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_PVFV']
+            pNames = ['Function']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            callback = int(pVals[0])
+
+            ptrSize = 8 if em.arch == 64 else 4
+            info = peDict.get("main")
+            crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+            if "atexitCallbacks" not in crtData:
+                crtData["atexitCallbacks"] = []
+
+            if callback != 0:
+                crtData["atexitCallbacks"].append(callback)
+                retVal = 0
+            else:
+                retVal = 22
+            crtData["atexitCallbackCount"] = len(crtData["atexitCallbacks"])
+            pVals[0] = hex(callback)
+
+            if crtAtexitDebug:
+                try:
+                    owner = maps.containsAddr(callback)
+                    ownerName = owner["name"] if owner else "none"
+                except Exception:
+                    ownerName = "none"
+                print("[CRT ATEXIT] atexit callback:", hex(callback), "owner:", ownerName, "count:", crtData["atexitCallbackCount"], "ret:", hex(retVal))
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("atexit", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ATEXIT] atexit exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 1)
+            logged_calls = ("atexit", hex(callAddr), hex(1), 'int', [], [], [], False)
+            return logged_calls, 0
     def exit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # NOTE: __cdecl
-        # NOTE: `exit` is supposed to run cleanup functions such as those registered with `atexit` while `_exit` does not
         try:
             pTypes = ['int']
             pNames = ['status']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            # TODO: run cleanup functions registered with `atexit` and `_onexit`
+            status = int(pVals[0])
+            callbacks, crtData, ptrSize = getCrtAtexitCallbacks(uc, em)
+            execCallbacks = list(reversed(callbacks))
+            pVals[0] = hex(status)
 
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            if crtExitDebug:
+                print("[CRT EXIT] exit status:", hex(status), "callbacks:", len(callbacks), "exec:", [hex(x) for x in execCallbacks])
+            if execCallbacks:
+                crtData["atexitCallbacks"] = []
+                sp = getStackPointer(uc, em)
+                origRet = readPointer(uc, sp, ptrSize)
+                em.inittermState = {"kind": "exit", "callbacks": execCallbacks, "index": 0, "returnAddress": int(origRet), "shadowActive": False, "exitStatus": int(status)}
+                if not hasattr(em, "inittermContinueVa") or int(getattr(em, "inittermContinueVa", 0)) == 0:
+                    em.inittermContinueVa = initInittermContinueThunk(uc, em)
+                if crtExitDebug:
+                    print("[CRT EXIT] dispatching first callback:", hex(int(execCallbacks[0])), "continue:", hex(int(em.inittermContinueVa)))
 
-            logged_calls = ("exit", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+                dispatchInittermCallback(uc, em, execCallbacks[0])
+                em.api_control_transferred = True
+                logged_calls = ("exit", hex(callAddr), "", 'void', pVals, pTypes, pNames, False)
+                return logged_calls, 0
+
+            try:
+                em.exitStatus = status
+            except Exception:
+                pass
+
+            logged_calls = ("exit", hex(callAddr), "", 'void', pVals, pTypes, pNames, False)
             return logged_calls, 0
+
         except Exception as e:
-            print(e,traceback.format_exc())
+            print("[CRT EXIT] exit exception:", e)
+            print(traceback.format_exc())
+
+            logged_calls = ("exit", hex(callAddr), "", 'void', [], [], [], False)
+            return logged_calls, 0
 
     @add_alias("_Exit")
     def _exit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -18993,12 +20018,243 @@ class CustomWinAPIs():
             pNames = ['status']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            status = int(pVals[0])
+            try:
+                em.exitStatus = status
+            except Exception:
+                pass
 
-            logged_calls = ("_exit", hex(callAddr), "", 'void',pVals, pTypes, pNames, False)
+            pVals[0] = hex(status)
+            if crtExitDebug:
+                print("[CRT EXIT] _exit status:", hex(status), "callbacks not run")
+
+            logged_calls = ("_exit", hex(callAddr), "", 'void', pVals, pTypes, pNames, False)
             return logged_calls, 0
+
         except Exception as e:
-            print(e,traceback.format_exc())
+            print("[CRT EXIT] _exit exception:", e)
+            print(traceback.format_exc())
+
+            logged_calls = ("_exit", hex(callAddr), "", 'void', [], [], [], False)
+            return logged_calls, 0
+
+
+    def _cexit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            callbacks, crtData, ptrSize = getCrtAtexitCallbacks(uc, em)
+            execCallbacks = list(reversed(callbacks))
+
+            if crtExitDebug:
+                print("[CRT CEXIT] callbacks:", len(callbacks), "exec:", [hex(x) for x in execCallbacks])
+
+            if execCallbacks:
+                crtData["atexitCallbacks"] = []
+                sp = getStackPointer(uc, em)
+                origRet = readPointer(uc, sp, ptrSize)
+                em.inittermState = {"kind": "_cexit", "callbacks": execCallbacks, "index": 0, "returnAddress": int(origRet), "shadowActive": False}
+
+                if not hasattr(em, "inittermContinueVa") or int(getattr(em, "inittermContinueVa", 0)) == 0:
+                    em.inittermContinueVa = initInittermContinueThunk(uc, em)
+
+                if crtExitDebug:
+                    print("[CRT CEXIT] dispatching first callback:", hex(int(execCallbacks[0])), "return:", hex(int(origRet)), "continue:", hex(int(em.inittermContinueVa)))
+
+                dispatchInittermCallback(uc, em, execCallbacks[0])
+                em.api_control_transferred = True
+                logged_calls = ("_cexit", hex(callAddr), "NONE", 'void', pVals, pTypes, pNames, False)
+                return logged_calls, 0
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_cexit", hex(callAddr), "NONE", 'void', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT CEXIT] exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_cexit", hex(callAddr), "NONE", 'void', [], [], [], False)
+            return logged_calls, 0
+
+    def _crt_at_quick_exit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_PVFV']
+            pNames = ['Function']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            callback = int(pVals[0])
+            callbacks, crtData, ptrSize = getCrtQuickExitCallbacks(uc, em)
+
+            if callback != 0:
+                crtData["quickExitCallbacks"].append(callback)
+                retVal = 0
+            else:
+                retVal = 22
+            crtData["quickExitCallbackCount"] = len(crtData["quickExitCallbacks"])
+            pVals[0] = hex(callback)
+
+            if crtQuickExitDebug:
+                try:
+                    owner = maps.containsAddr(callback)
+                    ownerName = owner["name"] if owner else "none"
+                except Exception:
+                    ownerName = "none"
+                print("[CRT QUICK EXIT] _crt_at_quick_exit callback:", hex(callback), "owner:", ownerName, "count:", crtData["quickExitCallbackCount"], "ret:", hex(retVal))
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("_crt_at_quick_exit", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT QUICK EXIT] _crt_at_quick_exit exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 1)
+            logged_calls = ("_crt_at_quick_exit", hex(callAddr), hex(1), 'int', [], [], [], False)
+            return logged_calls, 0
+
+    def quick_exit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        global stopProcess
+        try:
+            pTypes = ['int']
+            pNames = ['status']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            status = int(pVals[0])
+            callbacks, crtData, ptrSize = getCrtQuickExitCallbacks(uc, em)
+            execCallbacks = list(reversed(callbacks))
+            pVals[0] = hex(status)
+
+            if crtQuickExitDebug:
+                print("[CRT QUICK EXIT] quick_exit status:", hex(status), "callbacks:", len(callbacks), "exec:", [hex(x) for x in execCallbacks])
+
+            if execCallbacks:
+                crtData["quickExitCallbacks"] = []
+                sp = getStackPointer(uc, em)
+                origRet = readPointer(uc, sp, ptrSize)
+                em.inittermState = {"kind": "quick_exit", "callbacks": execCallbacks, "index": 0, "returnAddress": int(origRet), "shadowActive": False, "exitStatus": int(status)}
+                if not hasattr(em, "inittermContinueVa") or int(getattr(em, "inittermContinueVa", 0)) == 0:
+                    em.inittermContinueVa = initInittermContinueThunk(uc, em)
+
+                if crtQuickExitDebug:
+                    print("[CRT QUICK EXIT] dispatching first callback:", hex(int(execCallbacks[0])), "continue:", hex(int(em.inittermContinueVa)))
+                dispatchInittermCallback(uc, em, execCallbacks[0])
+                em.api_control_transferred = True
+                logged_calls = ("quick_exit", hex(callAddr), "", 'void', pVals, pTypes, pNames, False)
+                return logged_calls, 0
+            try:
+                em.exitStatus = status
+            except Exception:
+                pass
+            stopProcess = True
+            regWriteIP(uc, em, EXTRA_ADDR)
+    
+            print("\n***** ([CRT EXIT] emu_stop()")
+            outFile.write("\n***** ([CRT EXIT] emu_stop()")
+            uc.emu_stop()
+
+            logged_calls = ("quick_exit", hex(callAddr), "", 'void', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT QUICK EXIT] quick_exit exception:", e)
+            print(traceback.format_exc())
+
+            logged_calls = ("quick_exit", hex(callAddr), "", 'void', [], [], [], False)
+            return logged_calls, 0
+                                    
+    def _dllonexit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_onexit_t', '_PVFV **', '_PVFV **']
+            pNames = ['Function', 'pbegin', 'pend']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            function = int(pVals[0])
+            pbegin = int(pVals[1])
+            pend = int(pVals[2])
+            retVal = 0
+
+            if function != 0 and pbegin != 0 and pend != 0:
+                dllOnExitTables, crtData, ptrSize = getCrtDllOnExitTables(uc, em)
+                tableKey = (pbegin, pend)
+                existingCallbacks = []
+                try:
+                    begin = readPointer(uc, pbegin, ptrSize)
+                except Exception:
+                    begin = 0
+                try:
+                    end = readPointer(uc, pend, ptrSize)
+                except Exception:
+                    end = 0
+
+                if tableKey in dllOnExitTables:
+                    existingCallbacks = list(dllOnExitTables[tableKey].get("callbacks", []) or [])
+                else:
+                    if begin != 0 and end != 0 and end >= begin:
+                        cur = int(begin)
+                        while cur < int(end):
+                            try:
+                                target = readPointer(uc, cur, ptrSize)
+                                if int(target) != 0:
+                                    existingCallbacks.append(int(target))
+                            except Exception:
+                                pass
+                            cur += ptrSize
+                needed = len(existingCallbacks) + 1
+                needNewBacking = False
+                if tableKey not in dllOnExitTables:
+                    needNewBacking = True
+                else:
+                    tableInfo = dllOnExitTables[tableKey]
+                    if needed > int(tableInfo.get("capacity", 0) or 0):
+                        needNewBacking = True
+                if needNewBacking:
+                    capacity = max(64, needed * 2)
+                    arraySize = int(capacity) * int(ptrSize)
+                    arrayVa = storeRuntimeBlob(uc, crtData, b"\x00" * arraySize, ptrSize)
+                    i = 0
+                    for cb in existingCallbacks:
+                        uc.mem_write(int(arrayVa) + (i * ptrSize), int(cb).to_bytes(ptrSize, "little"))
+                        i += 1
+                    dllOnExitTables[tableKey] = {"callbacks": existingCallbacks, "first": int(arrayVa), "last": int(arrayVa) + (len(existingCallbacks) * ptrSize), "end": int(arrayVa) + int(arraySize), "capacity": int(capacity), "pbegin": int(pbegin), "pend": int(pend)}
+                tableInfo = dllOnExitTables[tableKey]
+                callbacks = tableInfo["callbacks"]
+                slot = int(tableInfo["first"]) + (len(callbacks) * ptrSize)
+                callbacks.append(function)
+                last = int(tableInfo["first"]) + (len(callbacks) * ptrSize)
+                uc.mem_write(slot, int(function).to_bytes(ptrSize, "little"))
+                uc.mem_write(pbegin, int(tableInfo["first"]).to_bytes(ptrSize, "little"))
+                uc.mem_write(pend, int(last).to_bytes(ptrSize, "little"))
+                tableInfo["last"] = int(last)
+                retVal = function
+
+                if crtDllOnExitDebug:
+                    try:
+                        owner = maps.containsAddr(function)
+                        ownerName = owner["name"] if owner else "none"
+                    except Exception:
+                        ownerName = "none"
+                    print("[CRT DLLONEXIT] function:", hex(function), "owner:", ownerName, "pbegin:", hex(pbegin), "pend:", hex(pend), "first:", hex(int(tableInfo["first"])), "last:", hex(last), "count:", len(callbacks), "ret:", hex(retVal))
+            else:
+                if crtDllOnExitDebug:
+                    print("[CRT DLLONEXIT] invalid args function:", hex(function), "pbegin:", hex(pbegin), "pend:", hex(pend))
+
+            pVals[0] = hex(function)
+            pVals[1] = hex(pbegin)
+            pVals[2] = hex(pend)
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("__dllonexit", hex(callAddr), hex(retVal), '_onexit_t', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT DLLONEXIT] exception:", e)
+            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__dllonexit", hex(callAddr), hex(0), '_onexit_t', [], [], [], False)
+            return logged_calls, 0
 
     def _local_unwind2(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
@@ -27248,6 +28504,170 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
     return arg
 
 
+def getCrtOnExitTables(uc, em):
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peDict.get("main")
+    crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+    if "onexitTables" not in crtData:
+        crtData["onexitTables"] = {}
+
+    return crtData["onexitTables"], crtData, ptrSize
+
+def ensureCrtOnExitTableBacking(uc, em, table, capacity=64):
+    onexitTables, crtData, ptrSize = getCrtOnExitTables(uc, em)
+
+    if table not in onexitTables:
+        onexitTables[table] = {"callbacks": [], "first": 0, "last": 0, "end": 0, "capacity": 0}
+    tableInfo = onexitTables[table]
+
+    if int(tableInfo.get("first", 0)) == 0:
+        arraySize = int(capacity) * int(ptrSize)
+        arrayVa = storeRuntimeBlob(uc, crtData, b"\x00" * arraySize, ptrSize)
+        tableInfo["first"] = int(arrayVa)
+        tableInfo["last"] = int(arrayVa)
+        tableInfo["end"] = int(arrayVa) + int(arraySize)
+        tableInfo["capacity"] = int(capacity)
+    return tableInfo, ptrSize
+
+def getCrtAtexitCallbacks(uc, em):
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peDict.get("main")
+    crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+    callbacks = list(crtData.get("atexitCallbacks", []))
+    callbacks = [int(x) for x in callbacks if int(x) != 0]
+    return callbacks, crtData, ptrSize
+
+
+def finishCrtExitCallbacks(uc, em):
+    global stopProcess
+
+    state = getattr(em, "inittermState", None)
+    status = 0
+
+    if state:
+        status = int(state.get("exitStatus", 0))
+
+    try:
+        em.exitStatus = status
+    except Exception:
+        pass
+
+    if em.arch == 64 and state and state.get("shadowActive", False):
+        try:
+            rsp = uc.reg_read(UC_X86_REG_RSP)
+            uc.reg_write(UC_X86_REG_RSP, rsp + 0x28)
+        except Exception:
+            pass
+
+    try:
+        if em.arch == 64:
+            uc.reg_write(UC_X86_REG_RAX, int(status) & 0xFFFFFFFFFFFFFFFF)
+        else:
+            uc.reg_write(UC_X86_REG_EAX, int(status) & 0xFFFFFFFF)
+    except Exception:
+        pass
+
+    em.inittermState = None
+    stopProcess = True
+    regWriteIP(uc, em, EXTRA_ADDR)
+
+    print("[CRT EXIT] finished callbacks status:", hex(status))
+    outFile.write("\n***** ([CRT EXIT] finished callbacks status: " + hex(status))
+    stopProcess=True
+
+    uc.emu_stop()
+
+def getCrtDllOnExitTables(uc, em):
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peDict.get("main")
+    crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+    if "dllOnExitTables" not in crtData:
+        crtData["dllOnExitTables"] = {}
+
+    return crtData["dllOnExitTables"], crtData, ptrSize
+
+def getCrtQuickExitCallbacks(uc, em):
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peDict.get("main")
+    crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+    if "quickExitCallbacks" not in crtData:
+        crtData["quickExitCallbacks"] = []
+
+    callbacks = list(crtData.get("quickExitCallbacks", []))
+    callbacks = [int(x) for x in callbacks if int(x) != 0]
+    return callbacks, crtData, ptrSize
+
+def ensureCrtArgvGlobals(uc, em):
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peDict.get("main")
+    crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+    if "argc" not in crtData:
+        crtData["argc"] = 1
+
+    if "argvVa" not in crtData:
+        crtData["argvVa"] = 0
+
+    if "envVa" not in crtData:
+        crtData["envVa"] = 0
+
+    if "argcVa" not in crtData:
+        crtData["argcVa"] = int(storeRuntimeBlob(uc, crtData, int(crtData["argc"]).to_bytes(4, "little"), 4))
+
+    if "argvGlobalVa" not in crtData:
+        crtData["argvGlobalVa"] = int(storeRuntimeBlob(uc, crtData, int(crtData["argvVa"]).to_bytes(ptrSize, "little"), ptrSize))
+
+    try:
+        uc.mem_write(int(crtData["argcVa"]), int(crtData["argc"]).to_bytes(4, "little"))
+    except Exception:
+        pass
+
+    try:
+        uc.mem_write(int(crtData["argvGlobalVa"]), int(crtData["argvVa"]).to_bytes(ptrSize, "little"))
+    except Exception:
+        pass
+
+    return crtData, ptrSize
+def finishCrtQuickExitCallbacks(uc, em):
+    global stopProcess
+
+    state = getattr(em, "inittermState", None)
+    status = 0
+
+    if state:
+        status = int(state.get("exitStatus", 0))
+
+    try:
+        em.exitStatus = status
+    except Exception:
+        pass
+
+    if em.arch == 64 and state and state.get("shadowActive", False):
+        try:
+            rsp = uc.reg_read(UC_X86_REG_RSP)
+            uc.reg_write(UC_X86_REG_RSP, rsp + 0x28)
+        except Exception:
+            pass
+
+    try:
+        if em.arch == 64:
+            uc.reg_write(UC_X86_REG_RAX, int(status) & 0xFFFFFFFFFFFFFFFF)
+        else:
+            uc.reg_write(UC_X86_REG_EAX, int(status) & 0xFFFFFFFF)
+    except Exception:
+        pass
+
+    em.inittermState = None
+    stopProcess = True
+    regWriteIP(uc, em, EXTRA_ADDR)
+
+    if crtQuickExitDebug:
+        print("[CRT QUICK EXIT] finished callbacks status:", hex(status))
+
+    uc.emu_stop()
 def loadModulePE(name: str, mu, em):
     print("loadModulePE")
     try:
@@ -27268,6 +28688,104 @@ def loadModulePE(name: str, mu, em):
 
 # def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
 #     makeArgVals(uc, em, esp, numParams)
+
+def getCrtStateForHook(uc, em):
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peDict.get("main")
+    crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+    return crtData, ptrSize
+
+def ensureCrtDwordVa(uc, crtData, field, defaultVal=0):
+    if field not in crtData:
+        crtData[field] = int(defaultVal)
+    vaName = field + "Va"
+    if vaName not in crtData or int(crtData.get(vaName, 0) or 0) == 0:
+        crtData[vaName] = int(storeRuntimeBlob(uc, crtData, int(crtData[field]).to_bytes(4, "little"), 4))
+    return int(crtData[vaName])
+
+def writeCrtDwordState(uc, crtData, field, value):
+    value = int(value) & 0xFFFFFFFF
+    crtData[field] = value
+    vaName = field + "Va"
+    if vaName in crtData and int(crtData.get(vaName, 0) or 0) != 0:
+        try:
+            uc.mem_write(int(crtData[vaName]), int(value).to_bytes(4, "little"))
+        except Exception as e:
+            print("[CRT STATE] failed writing", field, hex(int(crtData[vaName])), e)
+    return value
+
+def writeCrtPtrSlot(uc, ptrVa, value, ptrSize):
+    uc.mem_write(int(ptrVa), int(value).to_bytes(int(ptrSize), "little"))
+
+def ensureCrtGlobalPointerSlot(uc, crtData, slotName, value, ptrSize):
+    key = slotName + "Va"
+
+    if key not in crtData or int(crtData.get(key, 0)) == 0:
+        crtData[key] = int(storeRuntimeBlob(uc, crtData, int(value).to_bytes(int(ptrSize), "little"), int(ptrSize)))
+    else:
+        try:
+            writeCrtPtrSlot(uc, int(crtData[key]), int(value), ptrSize)
+        except Exception as e:
+            print("[CRT ARGV/ENV] failed writing", key, hex(int(crtData[key])), e)
+    return int(crtData[key])
+
+def ensureCrtArgvEnvGlobals(uc, em):
+    crtData, ptrSize = ensureCrtArgvGlobals(uc, em)
+
+    if "wargvVa" not in crtData or int(crtData.get("wargvVa", 0)) == 0:
+        warg0Va = int(crtData.get("wcmdlnVa", 0))
+        crtData["wargvVa"] = int(storeRuntimePtrArray(uc, crtData, [warg0Va, 0], ptrSize))
+    if "envVa" not in crtData or int(crtData.get("envVa", 0)) == 0:
+        crtData["envVa"] = int(storeRuntimePtrArray(uc, crtData, [0], ptrSize))
+    if "wenvVa" not in crtData or int(crtData.get("wenvVa", 0)) == 0:
+        crtData["wenvVa"] = int(storeRuntimePtrArray(uc, crtData, [0], ptrSize))
+    if "argcVa" not in crtData or int(crtData.get("argcVa", 0)) == 0:
+        crtData["argcVa"] = int(storeRuntimeBlob(uc, crtData, int(crtData.get("argc", 1)).to_bytes(4, "little"), 4))
+
+    crtData["wargcVa"] = int(crtData["argcVa"])
+
+    ensureCrtGlobalPointerSlot(uc, crtData, "wargvGlobal", int(crtData["wargvVa"]), ptrSize)
+    ensureCrtGlobalPointerSlot(uc, crtData, "environGlobal", int(crtData["envVa"]), ptrSize)
+    ensureCrtGlobalPointerSlot(uc, crtData, "wenvironGlobal", int(crtData["wenvVa"]), ptrSize)
+    ensureCrtGlobalPointerSlot(uc, crtData, "initenvGlobal", int(crtData["envVa"]), ptrSize)
+    ensureCrtGlobalPointerSlot(uc, crtData, "winitenvGlobal", int(crtData["wenvVa"]), ptrSize)
+    try:
+        uc.mem_write(int(crtData["argcVa"]), int(crtData.get("argc", 1)).to_bytes(4, "little"))
+    except Exception:
+        pass
+
+    return crtData, ptrSize
+
+def ensureCrtCommandLineGlobals(uc, em):
+    crtData, ptrSize = ensureCrtArgvEnvGlobals(uc, em)
+
+    if "acmdlnVa" not in crtData or int(crtData.get("acmdlnVa", 0) or 0) == 0:
+        crtData["acmdlnVa"] = int(storeRuntimeString(uc, crtData, "beast.exe", False))
+    if "wcmdlnVa" not in crtData or int(crtData.get("wcmdlnVa", 0) or 0) == 0:
+        crtData["wcmdlnVa"] = int(storeRuntimeString(uc, crtData, "beast.exe", True))
+    if "pgmptrVa" not in crtData or int(crtData.get("pgmptrVa", 0) or 0) == 0:
+        crtData["pgmptrVa"] = int(storeRuntimeString(uc, crtData, "beast.exe", False))
+    if "wpgmptrVa" not in crtData or int(crtData.get("wpgmptrVa", 0) or 0) == 0:
+        crtData["wpgmptrVa"] = int(storeRuntimeString(uc, crtData, "beast.exe", True))
+
+    ensureCrtGlobalPointerSlot(uc, crtData, "acmdlnGlobal", int(crtData["acmdlnVa"]), ptrSize)
+    ensureCrtGlobalPointerSlot(uc, crtData, "wcmdlnGlobal", int(crtData["wcmdlnVa"]), ptrSize)
+    ensureCrtGlobalPointerSlot(uc, crtData, "pgmptrGlobal", int(crtData["pgmptrVa"]), ptrSize)
+    ensureCrtGlobalPointerSlot(uc, crtData, "wpgmptrGlobal", int(crtData["wpgmptrVa"]), ptrSize)
+    ensureCrtDwordVa(uc, crtData, "fmode", int(crtData.get("fmode", 0) or 0))
+    return crtData, ptrSize
+
+def readCrtDwordState(uc, crtData, field, defaultVal=0):
+    ensureCrtDwordVa(uc, crtData, field, defaultVal)
+    vaName = field + "Va"
+
+    try:
+        raw = uc.mem_read(int(crtData[vaName]), 4)
+        value = int.from_bytes(bytes(raw), "little") & 0xFFFFFFFF
+        crtData[field] = value
+        return value
+    except Exception:
+        return int(crtData.get(field, defaultVal) or 0) & 0xFFFFFFFF
 
 def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
     # print ("numParams", numParams)
