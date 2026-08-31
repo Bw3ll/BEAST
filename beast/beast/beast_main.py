@@ -357,9 +357,10 @@ def readZipBytes(zipPath, password=None):
 					continue
 
 				data = zf.read(info, pwd=pwd)
-				return data, info.filename
+				if data[:2] == b'\x4d\x5a':
+					return data, info.filename
 
-		raise RuntimeError("ZIP archive contains no files: " + str(zipPath))
+		raise RuntimeError("ZIP archive contains no PE files: " + str(zipPath))
 
 	except NotImplementedError as e:
 		if pyzipper is None:
@@ -377,9 +378,10 @@ def readZipBytes(zipPath, password=None):
 					continue
 
 				data = zf.read(info.filename)
-				return data, info.filename
+				if data[:2] == b'\x4d\x5a':
+					return data, info.filename
 
-		raise RuntimeError("ZIP archive contains no files: " + str(zipPath))
+		raise RuntimeError("ZIP archive contains no PE files: " + str(zipPath))
 
 def readRarBytes(rarPath, password=None):
 	if rarfile is None:
@@ -397,9 +399,10 @@ def readRarBytes(rarPath, password=None):
 				pass
 
 			data = rf.read(info)
-			return data, info.filename
+			if data[:2] == b'\x4d\x5a':
+				return data, info.filename
 
-	raise RuntimeError("RAR archive contains no files: " + str(rarPath))
+	raise RuntimeError("RAR archive contains no PE files: " + str(rarPath))
 
 def getPeBitsFromBytes(data):
 	peOff = struct.unpack_from("<I", data, 0x3C)[0]
