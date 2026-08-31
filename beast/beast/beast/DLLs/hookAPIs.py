@@ -15153,6 +15153,104 @@ class CustomWinAPIs():
             print("MultiByteToWideChar",e,traceback.format_exc())
             input()
 
+    def LCMapStringW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+
+        try:
+            pTypes = ['LCID', 'DWORD', 'LPCWSTR', 'int', 'LPWSTR', 'int']
+            pNames = ['Locale', 'dwMapFlags', 'lpSrcStr', 'cchSrc', 'lpDestStr', 'cchDest']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            from .emu_helpers.reverseLookUps import Bitfield
+
+            class MapFlags(Bitfield):
+                LCMAP_LOWERCASE           = 0x00000100  
+                LCMAP_UPPERCASE           = 0x00000200  
+                LCMAP_TITLECASE           = 0x00000300  
+                LCMAP_SORTKEY             = 0x00000400  
+                LCMAP_BYTEREV             = 0x00000800  
+                LCMAP_HIRAGANA            = 0x00100000  
+                LCMAP_KATAKANA            = 0x00200000  
+                LCMAP_HALFWIDTH           = 0x00400000  
+                LCMAP_FULLWIDTH           = 0x00800000  
+                LCMAP_LINGUISTIC_CASING   = 0x01000000  
+                LCMAP_SIMPLIFIED_CHINESE  = 0x02000000  
+                LCMAP_TRADITIONAL_CHINESE = 0x04000000  
+                LCMAP_SORTHANDLE          = 0x20000000
+                LCMAP_HASH                = 0x00040000
+
+            ERROR_SUCCESS = 0
+            ERROR_INSUFFICIENT_BUFFER = 122
+            ERROR_INVALID_PARAMETER = 87
+            retVal = 0
+
+            Locale     = pVals[0]
+            dwMapFlags = pVals[1]
+            lpSrcStr   = pVals[2]
+            cchSrc     = pVals[3]
+            lpDestStr  = pVals[4]
+            cchDest    = pVals[5]
+
+            # Default to just showing address
+            pVals[2] = hex(lpSrcStr)
+            pVals[4] = hex(lpDestStr)
+
+            pVals[1] = getLookUpVal(dwMapFlags, MapFlags)
+
+            if lpSrcStr == 0:
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+
+                retVal = 0
+            else:
+                enc = "utf-16-le"
+
+                # --- read input bytes respecting cbMultiByte ---
+                if cchSrc == -1 or cchSrc == 0xFFFFFFFF:
+                    in_bytes = read_utf16le_bytes_z(uc, lpSrcStr)
+                    include_nul = True
+                else:
+                    in_bytes = read_bytes(uc, lpSrcStr, max(0, cchSrc))
+                    include_nul = False
+
+                # decode -> unicode string
+                s = in_bytes.decode(enc, errors="replace")
+
+                pVals[2] = f"{hex(lpSrcStr)} -> {s!r}"
+
+                if dwMapFlags & MapFlags.LCMAP_LOWERCASE:
+                    s = s.lower()
+                elif dwMapFlags & MapFlags.LCMAP_UPPERCASE:
+                    s = s.upper()
+
+                # encode to UTF-16LE bytes (Windows wide chars)
+                out_bytes = s.encode("utf-16-le")
+                if include_nul:
+                    out_bytes += b"\x00\x00"
+
+                required_wchars = len(out_bytes) // 2  # <-- key fix (WCHAR count)
+
+                # size query
+                if cchDest == 0 or lpDestStr == 0:
+                    retVal = required_wchars
+                else:
+                    if cchDest < required_wchars:
+                        emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+                        retVal = 0
+                    else:
+                        uc.mem_write(lpDestStr, out_bytes)
+                        pVals[4] = f"{hex(lpDestStr)} -> {s!r}"
+                        emuSimVals.setLastErrorCode(ERROR_SUCCESS)
+                        retVal = required_wchars
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,4])
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("LCMapStringW", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+            # input()
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("LCMapStringW",e,traceback.format_exc())
+            input()
+
     def MultiByteToWideCharOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['UINT', 'DWORD', 'LPCSTR', 'int', 'LPWSTR', 'int']
         pNames = ['CodePage', 'dwFlags', 'lpMultiByteStr', 'cbMultiByte', 'lpWideCharStr', 'cchWideChar']
