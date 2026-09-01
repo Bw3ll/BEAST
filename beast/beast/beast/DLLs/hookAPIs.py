@@ -7654,6 +7654,11 @@ class CustomWinAPIs():
         logged_calls = ("HeapSize", hex(callAddr), (retValStr), 'SIZE_T', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def RtlSizeHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls, cleanup = self.HeapSize(uc, eip, esp, export_dict, callAddr, em)
+        _, *other_ret = logged_calls
+        return (("RtlSizeHeap", *other_ret), cleanup)
+
     def HeapReAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # DECLSPEC_ALLOCATOR LPVOID HeapReAlloc([in] HANDLE hHeap,[in] DWORD dwFlags,[in] _Frees_ptr_opt_ LPVOID lpMem,[in] SIZE_T dwBytes);
         pTypes = ['HANDLE', 'DWORD', '_Frees_ptr_opt_ LPVOID', 'SIZE_T']
