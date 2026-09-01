@@ -4915,7 +4915,6 @@ class CustomWinAPIs():
         if handle.name == "CONOUT$":
             em.conout += data
         data = data.decode()
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
         
         SimFileSystem.writeFile(SimFileSystem.currentDirPath,handle.name,data)
         
@@ -4927,8 +4926,10 @@ class CustomWinAPIs():
 
 
         ##write the output of bytes written
-        bytes_written = bytes(bytesToWrite)
+        bytes_written = bytes(DWORD(bytesToWrite))
         uc.mem_write(writeAddress, bytes_written)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
         
 
         retVal = 1
@@ -7306,7 +7307,7 @@ class CustomWinAPIs():
             0x00000001: 'HEAP_NO_SERIALIZE'
         }
 
-        pVals[2] = ((pVals[2] // 4096) + 1) * 4096
+        pVals[2] = (-(pVals[2] // -4096)) * 4096
 
         try:
             heap = HeapsDict[pVals[0]]
