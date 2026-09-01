@@ -3594,10 +3594,29 @@ def allocateImportedDataStorage(mu, ptrSize, slotSize=0x100):
 
     return int(va)
 
+def shouldResolveImportedDataTarget(info, ownerDll, importName):
+    name = importName.decode(errors="ignore") if isinstance(importName, bytes) else str(importName or "")
+    name = name.strip()
+    if not name:
+        return False
+    try:
+        if name in getattr(info, "crtDataGlobalSpecs", {}):
+            return True
+    except Exception:
+        pass
+    try:
+        mainInfo = peDict.get("main")
+        if name in getattr(mainInfo, "crtDataGlobalSpecs", {}):
+            return True
+    except Exception:
+        pass
+    return False
 
 def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa, ptrSize):
     if not funcName:
         return int(targetVa)
+    if not shouldResolveImportedDataTarget(info, ownerDll, funcName):
+        return targetVa
 
     ownerDll = str(ownerDll).lower()
     funcName = str(funcName)
@@ -3844,6 +3863,7 @@ def resolveIAT(info, mu, reverseExports):
         # print("end resolveIAT()")
 
         dumpImportedDataGlobals(peDict["main"])
+
 
         return count
     except Exception as e:

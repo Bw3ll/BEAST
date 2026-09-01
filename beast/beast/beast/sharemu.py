@@ -573,6 +573,28 @@ def breakLoop(uc, jmpFlag, jmpType, op_str, addr, size, jumpAddr=-1, maxBkLim=No
     except Exception as e:
         print (e, traceback.format_exc())
 
+def debugIatThunk64(uc, thunkVa, disp):
+    ptrSize = 8
+    iatVa = int(thunkVa) + 6 + int(disp)
+    target = readPointer(uc, iatVa, ptrSize)
+
+    print("[IAT THUNK] thunk:", hex(int(thunkVa)), "iatVa:", hex(int(iatVa)), "target:", hex(int(target)))
+    print("[IAT THUNK] hook64:", hex(int(target) & ~0xFFFF), ((int(target) & ~0xFFFF) in maps.hookPages))
+    print("[IAT THUNK] hook4k:", hex(int(target) & ~0xFFF), ((int(target) & ~0xFFF) in maps.hookPages))
+    print("[IAT THUNK] liveExport:", st.liveExportDict.get(int(target)))
+
+    try:
+        owner = maps.containsAddr(int(target))
+    except Exception as e:
+        owner = None
+
+    print("[IAT THUNK] owner:", owner)
+
+    try:
+        print("[IAT THUNK] bytes:", bytes(uc.mem_read(int(target), 16)).hex())
+    except Exception as e:
+        print("[IAT THUNK] target read failed:", e)
+
 def catchThunk(uc, address, ret, size, thunkAddress, thunkName, em,valInstruction=None):
     global outFile
     global cleanBytes
