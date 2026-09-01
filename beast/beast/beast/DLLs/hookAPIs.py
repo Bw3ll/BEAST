@@ -26684,6 +26684,114 @@ class CustomWinAPIs():
         logged_calls = ("CopyAcceleratorTableW", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def EncodePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PVOID"]
+        pNames = ["Ptr"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        DEFAULT_PROCESS_COOKIE = 0x12345678
+
+        ptr = pVals[0]
+
+        currentPID = emuSimVals.getCurrentProcessId()
+        process = emuSimVals.getProcessByPid(currentPID)
+        procInfo = process.getProcessInfo()
+        if "processCookie" in procInfo:
+            processCookie = procInfo["processCookie"]
+        else:
+            processCookie = DEFAULT_PROCESS_COOKIE
+
+        #cookie = getattr(procInfo, 'processCookie', DEFAULT_PROCESS_COOKIE)
+
+
+        # Encode pointer via XOR (or identity if ptr is NULL)
+        mask = 0xFFFFFFFF if em.arch==32 else 0xFFFFFFFFFFFFFFFF
+        retVal = (ptr ^ processCookie) & mask if ptr != 0 else 0
+        retValStr = f"0x{retVal:08X}" if em.arch==32 else f"0x{retVal:016X}"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("EncodePointer", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlEncodePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PVOID"]
+        pNames = ["Ptr"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        DEFAULT_PROCESS_COOKIE = 0x12345678
+
+        ptr = pVals[0]
+        currentPID = emuSimVals.getCurrentProcessId()
+        process = emuSimVals.getProcessByPid(currentPID)
+        procInfo = process.getProcessInfo()
+        if "processCookie" in procInfo:
+            processCookie = procInfo["processCookie"]
+        else:
+            processCookie = DEFAULT_PROCESS_COOKIE
+
+        # Encode pointer via XOR (or identity if ptr is NULL)
+        mask = 0xFFFFFFFF if em.arch==32 else 0xFFFFFFFFFFFFFFFF
+        retVal = (ptr ^ processCookie) & mask if ptr != 0 else 0
+        retValStr = f"0x{retVal:08X}" if em.arch==32 else f"0x{retVal:016X}"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("RtlEncodePointer", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def DecodePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PVOID"]
+        pNames = ["Ptr"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        DEFAULT_PROCESS_COOKIE = 0x12345678
+
+        ptr = pVals[0]
+        currentPID = emuSimVals.getCurrentProcessId()
+        process = emuSimVals.getProcessByPid(currentPID)
+        procInfo = process.getProcessInfo()
+        if "processCookie" in procInfo:
+            processCookie = procInfo["processCookie"]
+        else:
+            processCookie = DEFAULT_PROCESS_COOKIE
+
+        # Decode pointer (symmetric XOR operation)
+        mask = 0xFFFFFFFF if em.arch==32 else 0xFFFFFFFFFFFFFFFF
+        retVal = (ptr ^ processCookie) & mask if ptr != 0 else 0
+        retValStr = f"0x{retVal:08X}" if em.arch==32 else f"0x{retVal:016X}"
+
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("DecodePointer", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlDecodePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PVOID"]
+        pNames = ["Ptr"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        DEFAULT_PROCESS_COOKIE = 0x12345678
+
+        ptr = pVals[0]
+        currentPID = emuSimVals.getCurrentProcessId()
+        process = emuSimVals.getProcessByPid(currentPID)
+        procInfo = process.getProcessInfo()
+        if "processCookie" in procInfo:
+            processCookie = procInfo["processCookie"]
+        else:
+            processCookie = DEFAULT_PROCESS_COOKIE
+
+        # Decode pointer (symmetric XOR operation)
+        mask = 0xFFFFFFFF if em.arch==32 else 0xFFFFFFFFFFFFFFFF
+        retVal = (ptr ^ processCookie) & mask if ptr != 0 else 0
+        retValStr = f"0x{retVal:08X}" if em.arch==32 else f"0x{retVal:016X}"
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("RtlDecodePointer", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    # NTDLL aliases map directly to the same functions
+    # RtlEncodePointer = EncodePointer
+    # RtlDecodePointer = DecodePointer
+
     # Place Other Function Above Here
 
 
