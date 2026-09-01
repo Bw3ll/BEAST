@@ -5006,7 +5006,6 @@ class CustomWinAPIs():
         if handle.name == "CONOUT$":
             em.conout += data
         data = data.decode()
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
         
         SimFileSystem.writeFile(SimFileSystem.currentDirPath,handle.name,data)
         
@@ -5018,8 +5017,10 @@ class CustomWinAPIs():
 
 
         ##write the output of bytes written
-        bytes_written = bytes(bytesToWrite)
+        bytes_written = bytes(DWORD(bytesToWrite))
         uc.mem_write(writeAddress, bytes_written)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
         
 
         retVal = 1
@@ -6602,7 +6603,7 @@ class CustomWinAPIs():
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
         retVal = 0x88888888
 
-        retValStr='True'
+        retValStr=hex(retVal)
         regWriteEax(uc,em,retVal)     
 
         logged_calls= ("LockResource", hex(callAddr), (retValStr), 'LPVOID', pVals, pTypes, pNames, False)
@@ -6827,7 +6828,7 @@ class CustomWinAPIs():
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
         retVal = 0x88888888
 
-        retValStr='True'
+        retValStr= hex(retVal)
         regWriteEax(uc,em,retVal)     
 
         logged_calls= ("FindResourceA", hex(callAddr), (retValStr), 'HRSRC', pVals, pTypes, pNames, False)
@@ -7397,7 +7398,7 @@ class CustomWinAPIs():
             0x00000001: 'HEAP_NO_SERIALIZE'
         }
 
-        pVals[2] = ((pVals[2] // 4096) + 1) * 4096
+        pVals[2] = (-(pVals[2] // -4096)) * 4096
 
         try:
             heap = HeapsDict[pVals[0]]
@@ -8381,28 +8382,6 @@ class CustomWinAPIs():
         logged_calls = ("WriteProcessMemory", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def memcpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['void', 'const void', 'size_t']
-        pNames = ['*dest', '*src', 'count']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        try:
-            buffer = uc.mem_read(pVals[1], pVals[2])
-            fmt = '<' + str(pVals[2]) + 's'
-            uc.mem_write(pVals[0], pack(fmt, buffer))
-        except:
-            pass
-
-        retVal = pVals[0]
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("memcpy", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def memcpy_s(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['void', 'size_t', 'const void', 'size_t']
@@ -15266,6 +15245,104 @@ class CustomWinAPIs():
             print("MultiByteToWideChar",e,traceback.format_exc())
             input()
 
+    def LCMapStringW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+
+        try:
+            pTypes = ['LCID', 'DWORD', 'LPCWSTR', 'int', 'LPWSTR', 'int']
+            pNames = ['Locale', 'dwMapFlags', 'lpSrcStr', 'cchSrc', 'lpDestStr', 'cchDest']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            from .emu_helpers.reverseLookUps import Bitfield
+
+            class MapFlags(Bitfield):
+                LCMAP_LOWERCASE           = 0x00000100  
+                LCMAP_UPPERCASE           = 0x00000200  
+                LCMAP_TITLECASE           = 0x00000300  
+                LCMAP_SORTKEY             = 0x00000400  
+                LCMAP_BYTEREV             = 0x00000800  
+                LCMAP_HIRAGANA            = 0x00100000  
+                LCMAP_KATAKANA            = 0x00200000  
+                LCMAP_HALFWIDTH           = 0x00400000  
+                LCMAP_FULLWIDTH           = 0x00800000  
+                LCMAP_LINGUISTIC_CASING   = 0x01000000  
+                LCMAP_SIMPLIFIED_CHINESE  = 0x02000000  
+                LCMAP_TRADITIONAL_CHINESE = 0x04000000  
+                LCMAP_SORTHANDLE          = 0x20000000
+                LCMAP_HASH                = 0x00040000
+
+            ERROR_SUCCESS = 0
+            ERROR_INSUFFICIENT_BUFFER = 122
+            ERROR_INVALID_PARAMETER = 87
+            retVal = 0
+
+            Locale     = pVals[0]
+            dwMapFlags = pVals[1]
+            lpSrcStr   = pVals[2]
+            cchSrc     = pVals[3]
+            lpDestStr  = pVals[4]
+            cchDest    = pVals[5]
+
+            # Default to just showing address
+            pVals[2] = hex(lpSrcStr)
+            pVals[4] = hex(lpDestStr)
+
+            pVals[1] = getLookUpVal(dwMapFlags, MapFlags)
+
+            if lpSrcStr == 0:
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+
+                retVal = 0
+            else:
+                enc = "utf-16-le"
+
+                # --- read input bytes respecting cbMultiByte ---
+                if cchSrc == -1 or cchSrc == 0xFFFFFFFF:
+                    in_bytes = read_utf16le_bytes_z(uc, lpSrcStr)
+                    include_nul = True
+                else:
+                    in_bytes = read_bytes(uc, lpSrcStr, max(0, cchSrc))
+                    include_nul = False
+
+                # decode -> unicode string
+                s = in_bytes.decode(enc, errors="replace")
+
+                pVals[2] = f"{hex(lpSrcStr)} -> {s!r}"
+
+                if dwMapFlags & MapFlags.LCMAP_LOWERCASE:
+                    s = s.lower()
+                elif dwMapFlags & MapFlags.LCMAP_UPPERCASE:
+                    s = s.upper()
+
+                # encode to UTF-16LE bytes (Windows wide chars)
+                out_bytes = s.encode("utf-16-le")
+                if include_nul:
+                    out_bytes += b"\x00\x00"
+
+                required_wchars = len(out_bytes) // 2  # <-- key fix (WCHAR count)
+
+                # size query
+                if cchDest == 0 or lpDestStr == 0:
+                    retVal = required_wchars
+                else:
+                    if cchDest < required_wchars:
+                        emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+                        retVal = 0
+                    else:
+                        uc.mem_write(lpDestStr, out_bytes)
+                        pVals[4] = f"{hex(lpDestStr)} -> {s!r}"
+                        emuSimVals.setLastErrorCode(ERROR_SUCCESS)
+                        retVal = required_wchars
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,4])
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("LCMapStringW", hex(callAddr), hex(retVal), 'INT', pVals, pTypes, pNames, False)
+            # input()
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("LCMapStringW",e,traceback.format_exc())
+            input()
+
     def MultiByteToWideCharOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['UINT', 'DWORD', 'LPCSTR', 'int', 'LPWSTR', 'int']
         pNames = ['CodePage', 'dwFlags', 'lpMultiByteStr', 'cbMultiByte', 'lpWideCharStr', 'cchWideChar']
@@ -19341,26 +19418,35 @@ class CustomWinAPIs():
             pSource      = pVals[1]
             pNum         = pVals[2]
 
-            data = uc.mem_read(pSource, pNum)
-            uc.mem_write(pDestination, bytes(data))
-
             MAX_SIZE = 20
 
-            pVals[1] = f'{hex(pSource)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
+            try:
+                data = uc.mem_read(pSource, pNum)
+            except UcError:
+                data = b'\0' * pNum
+                pVals[1] = f'{red}{hex(pSource)} is unmapped or unreadable, replacing data with nulls!{res}'
+            else:
+                pVals[1] = f'{hex(pSource)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
+
+            try:
+                uc.mem_write(pDestination, bytes(data))
+            except UcError:
+                retValStr = f"{red}{hex(pSource)} could not be written to!{res}"
+            else:
+                retValStr = f'{hex(pDestination)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
 
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
 
             retVal = pDestination
-            retValStr = f'{hex(pDestination)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
             regWriteEax(uc,em,retVal)
 
             logged_calls = ("memcpy", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
             return logged_calls, 0
 
         except Exception as e:
-            import pdb 
+            #import pdb 
             print(traceback.format_exc())
-            pdb.post_mortem()
+            #pdb.post_mortem()
 
     def memmove(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
@@ -19387,6 +19473,45 @@ class CustomWinAPIs():
             regWriteEax(uc,em,retVal)
 
             logged_calls = ("memmove", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def memcmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:    
+            pTypes = ['const void*', 'const void*', 'size_t']
+            pNames = ['str1', 'str2', 'num']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pStr1 = pVals[0]
+            pStr2 = pVals[1]
+            pNum = pVals[2]
+
+            data1 = uc.mem_read(pStr1, pNum)
+            data2 = uc.mem_read(pStr2, pNum)
+
+            retVal = 0
+            for i in range(pNum):
+                if data1[i] < data2[i]:
+                    retVal = -1
+                    break
+                elif data1[i] > data2[i]:
+                    retVal = 1
+                    break
+
+            pVals[0] = f'{hex(pStr1)} -> {read_string(uc, pStr1, raw=True)!r}'
+            pVals[1] = f'{hex(pStr2)} -> {read_string(uc, pStr2, raw=True)!r}' 
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("memcmp", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
             return logged_calls, 0
 
         except Exception as e:
@@ -19533,7 +19658,108 @@ class CustomWinAPIs():
             import pdb
             print(traceback.format_exc())
             pdb.post_mortem()
+
+    def strcmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['const char*', 'const char*']
+            pNames = ['str1', 'str2']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pStr1 = pVals[0]
+            pStr2 = pVals[1]
+
+            # Compare the two null-terminated strings
+            retVal = 0
+            i = 0
+
+            while True:
+                c1 = uc.mem_read(pStr1 + i, 1)[0] 
+                c2 = uc.mem_read(pStr2 + i, 1)[0]
+
+                if c1 < c2:
+                    retVal = -1
+                    break
+
+                elif c1 > c2:
+                    retVal = 1
+                    break
+
+                elif c1 == 0: 
+                    retVal = 0
+                    break
+                i += 1
+
+            pVals[0] = f'{hex(pStr1)} -> {read_string(uc, pStr1, raw=True)!r}'
+            pVals[1] = f'{hex(pStr2)} -> {read_string(uc, pStr2, raw=True)!r}'
+
+            pTypes, pVals = findStringsParms(uc,pTypes,pVals,skip=[0, 1])
+
+            retValStr = hex(retVal)
+
+            regWriteEax(uc, em, retVal)  
+
+            logged_calls = ("strcmp",hex(callAddr),retValStr,'int',pVals,pTypes,pNames,False)
+
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem() 
+
+    def strncmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['const char*', 'const char*', 'size_t']
+            pNames = ['str1', 'str2', 'n']
             
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pStr1 = pVals[0]
+            pStr2 = pVals[1]
+            n = pVals[2]
+
+            # Compare the two null-terminated strings
+            retVal = 0
+            i = 0
+
+            while True and i < n:
+                c1 = uc.mem_read(pStr1 + i, 1)[0] 
+                c2 = uc.mem_read(pStr2 + i, 1)[0]
+
+                if c1 < c2:
+                    retVal = -1
+                    break
+
+                elif c1 > c2:
+                    retVal = 1
+                    break
+
+                elif c1 == 0: #checking c2==0 is not necessary since if c1==0 and c2!=0, the first two conditions will catch it
+                    retVal = 0
+                    break
+                i += 1
+
+            pVals[0] = f'{hex(pStr1)} -> {read_string(uc, pStr1, raw=True)!r}'
+            pVals[1] = f'{hex(pStr2)} -> {read_string(uc, pStr2, raw=True)!r}'
+
+            pTypes, pVals = findStringsParms(uc,pTypes,pVals,skip=[0, 1])
+
+            retValStr = hex(retVal)
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("strncmp",hex(callAddr),retValStr,'int',pVals,pTypes,pNames,False)
+
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
     def wcscat(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
@@ -26233,17 +26459,17 @@ class CustomWinAPIs():
         ASFW_ANY = 0xFFFFFFFF
         ERROR_INVALID_PARAMETER = 87
 
-        # Get current simulated PID or default to standard process ID
-        if dwProcessId == ASFW_ANY:
+        current_pid = emuSimVals.getCurrentProcessId()
+
+        # Check if PID exists in simulation dictionary
+        target_proc = emuSimVals.getProcessByPid(dwProcessId) if emuSimVals else None
+
+        # Valid if ASFW_ANY (0xFFFFFFFF), current process PID, or a registered process ID
+        if dwProcessId == ASFW_ANY or dwProcessId == current_pid or target_proc is not None:
             retVal = 1
             retValStr = "1 (TRUE)"
-        elif dwProcessId != 0:
-            currentProcess = emuSimVals.getProcessByPid(dwProcessId)
-            # Valid if ASFW_ANY or matches a active/valid process ID
-            if dwProcessId == ASFW_ANY or dwProcessId == currentProcess.processID or dwProcessId > 0:
-                retVal = 1
-                retValStr = "1 (TRUE)"
         else:
+            # Invalid / non-existent PID
             retVal = 0
             retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
             if hasattr(emuSimVals, 'setLastErrorCode'):
@@ -26389,6 +26615,208 @@ class CustomWinAPIs():
         regWriteEax(uc, em, retVal)
         logged_calls = ("GetEnvironmentVariableW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CopyAcceleratorTableA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HACCEL", "LPACCEL", "int"]
+        pNames = ["hAccelSrc", "lpAccelDst", "cAccelEntries"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hAccelSrc, lpAccelDst, cAccelEntries = pVals[0], pVals[1], pVals[2]
+
+        ERROR_INVALID_ACCEL_HANDLE = 1403
+
+        # Default accelerator table fallback (fVirt, key, cmd)
+        DEFAULT_ACCEL_TABLE = [
+            {"fVirt": 0x01, "key": 0x4F, "cmd": 1001},  # FVIRTKEY, 'O' (Open)
+            {"fVirt": 0x01, "key": 0x53, "cmd": 1002},  # FVIRTKEY, 'S' (Save)
+        ]
+
+        # Validate HACCEL
+        if hAccelSrc == 0:
+            retVal = 0
+            retValStr = "0 (ERROR_INVALID_ACCEL_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_ACCEL_HANDLE)
+        else:
+            accel_data = getattr(em, 'accel_tables', {}).get(hAccelSrc, DEFAULT_ACCEL_TABLE)
+            total_entries = len(accel_data)
+
+            if lpAccelDst == 0:
+                # Query mode: return total entry count
+                retVal = total_entries
+                retValStr = f"{total_entries} (Total Entries Count)"
+            else:
+                # Copy mode: write ACCEL structs to emulated memory
+                entries_to_copy = min(cAccelEntries, total_entries)
+                offset = 0
+                for i in range(entries_to_copy):
+                    entry = accel_data[i]
+                    # Win32 ACCEL struct: BYTE fVirt (1b), 1b pad, WORD key (2b), WORD cmd (2b) = 6 bytes
+                    packed_accel = struct.pack("<BxHH", entry["fVirt"], entry["key"], entry["cmd"])
+                    uc.mem_write(lpAccelDst + offset, packed_accel)
+                    offset += len(packed_accel)
+
+                retVal = entries_to_copy
+                retValStr = f"{retVal} (Entries Copied)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CopyAcceleratorTableA", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CopyAcceleratorTableW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HACCEL", "LPACCEL", "int"]
+        pNames = ["hAccelSrc", "lpAccelDst", "cAccelEntries"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hAccelSrc, lpAccelDst, cAccelEntries = pVals[0], pVals[1], pVals[2]
+
+        ERROR_INVALID_ACCEL_HANDLE = 1403
+
+        # Default accelerator table fallback (fVirt, key, cmd)
+        DEFAULT_ACCEL_TABLE = [
+            {"fVirt": 0x01, "key": 0x4F, "cmd": 1001},  # FVIRTKEY, 'O' (Open)
+            {"fVirt": 0x01, "key": 0x53, "cmd": 1002},  # FVIRTKEY, 'S' (Save)
+        ]
+
+        # Validate HACCEL
+        if hAccelSrc == 0:
+            retVal = 0
+            retValStr = "0 (ERROR_INVALID_ACCEL_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_ACCEL_HANDLE)
+        else:
+            accel_data = getattr(em, 'accel_tables', {}).get(hAccelSrc, DEFAULT_ACCEL_TABLE)
+            total_entries = len(accel_data)
+
+            if lpAccelDst == 0:
+                # Query mode: return total entry count
+                retVal = total_entries
+                retValStr = f"{total_entries} (Total Entries Count)"
+            else:
+                # Copy mode: write ACCEL structs to emulated memory
+                entries_to_copy = min(cAccelEntries, total_entries)
+                offset = 0
+                for i in range(entries_to_copy):
+                    entry = accel_data[i]
+                    # Win32 ACCEL struct: BYTE fVirt (1b), 1b pad, WORD key (2b), WORD cmd (2b) = 6 bytes
+                    packed_accel = struct.pack("<BxHH", entry["fVirt"], entry["key"], entry["cmd"])
+                    uc.mem_write(lpAccelDst + offset, packed_accel)
+                    offset += len(packed_accel)
+
+                retVal = entries_to_copy
+                retValStr = f"{retVal} (Entries Copied)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CopyAcceleratorTableW", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def EncodePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PVOID"]
+        pNames = ["Ptr"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        DEFAULT_PROCESS_COOKIE = 0x12345678
+
+        ptr = pVals[0]
+
+        currentPID = emuSimVals.getCurrentProcessId()
+        process = emuSimVals.getProcessByPid(currentPID)
+        procInfo = process.getProcessInfo()
+        if "processCookie" in procInfo:
+            processCookie = procInfo["processCookie"]
+        else:
+            processCookie = DEFAULT_PROCESS_COOKIE
+
+        #cookie = getattr(procInfo, 'processCookie', DEFAULT_PROCESS_COOKIE)
+
+
+        # Encode pointer via XOR (or identity if ptr is NULL)
+        mask = 0xFFFFFFFF if em.arch==32 else 0xFFFFFFFFFFFFFFFF
+        retVal = (ptr ^ processCookie) & mask if ptr != 0 else 0
+        retValStr = f"0x{retVal:08X}" if em.arch==32 else f"0x{retVal:016X}"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("EncodePointer", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlEncodePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PVOID"]
+        pNames = ["Ptr"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        DEFAULT_PROCESS_COOKIE = 0x12345678
+
+        ptr = pVals[0]
+        currentPID = emuSimVals.getCurrentProcessId()
+        process = emuSimVals.getProcessByPid(currentPID)
+        procInfo = process.getProcessInfo()
+        if "processCookie" in procInfo:
+            processCookie = procInfo["processCookie"]
+        else:
+            processCookie = DEFAULT_PROCESS_COOKIE
+
+        # Encode pointer via XOR (or identity if ptr is NULL)
+        mask = 0xFFFFFFFF if em.arch==32 else 0xFFFFFFFFFFFFFFFF
+        retVal = (ptr ^ processCookie) & mask if ptr != 0 else 0
+        retValStr = f"0x{retVal:08X}" if em.arch==32 else f"0x{retVal:016X}"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("RtlEncodePointer", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def DecodePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PVOID"]
+        pNames = ["Ptr"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        DEFAULT_PROCESS_COOKIE = 0x12345678
+
+        ptr = pVals[0]
+        currentPID = emuSimVals.getCurrentProcessId()
+        process = emuSimVals.getProcessByPid(currentPID)
+        procInfo = process.getProcessInfo()
+        if "processCookie" in procInfo:
+            processCookie = procInfo["processCookie"]
+        else:
+            processCookie = DEFAULT_PROCESS_COOKIE
+
+        # Decode pointer (symmetric XOR operation)
+        mask = 0xFFFFFFFF if em.arch==32 else 0xFFFFFFFFFFFFFFFF
+        retVal = (ptr ^ processCookie) & mask if ptr != 0 else 0
+        retValStr = f"0x{retVal:08X}" if em.arch==32 else f"0x{retVal:016X}"
+
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("DecodePointer", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RtlDecodePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PVOID"]
+        pNames = ["Ptr"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        DEFAULT_PROCESS_COOKIE = 0x12345678
+
+        ptr = pVals[0]
+        currentPID = emuSimVals.getCurrentProcessId()
+        process = emuSimVals.getProcessByPid(currentPID)
+        procInfo = process.getProcessInfo()
+        if "processCookie" in procInfo:
+            processCookie = procInfo["processCookie"]
+        else:
+            processCookie = DEFAULT_PROCESS_COOKIE
+
+        # Decode pointer (symmetric XOR operation)
+        mask = 0xFFFFFFFF if em.arch==32 else 0xFFFFFFFFFFFFFFFF
+        retVal = (ptr ^ processCookie) & mask if ptr != 0 else 0
+        retValStr = f"0x{retVal:08X}" if em.arch==32 else f"0x{retVal:016X}"
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("RtlDecodePointer", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    # NTDLL aliases map directly to the same functions
+    # RtlEncodePointer = EncodePointer
+    # RtlDecodePointer = DecodePointer
 
     # Place Other Function Above Here
 

@@ -22,6 +22,8 @@ class Process_Info:
         self.permissions = '' #future implementation
         self.seDebugPrivilege = False
 
+        self.processCookie = random.randint(0x10000000, 0x7FFFFFFF)
+
     def setProcessID(self, processID: int):
         self.processID = processID
 
@@ -81,6 +83,7 @@ class Process_Info:
         info['path'] = self.path
         info['permissions'] = self.permissions
         info['debugged'] = self.debugged
+        info['processCookie'] = self.processCookie
         return info
 
 
@@ -349,8 +352,7 @@ class emulationSimulationValues:
         self.threadIDs.append(process.threadID)
 
     def getProcessByPid(self, index: int):
-        return self.pIDProcessDict[index]
-
+        return self.pIDProcessDict.get(index, None)
 
     def getProcessByName(self, name:str):
         return self.nameProcessDict[name]
@@ -362,7 +364,7 @@ class emulationSimulationValues:
 
     def getCurrentProcessId(self):
         return self.currentProcess
-        # return self.currentProcess 
+        # return self.currentProcess
 
     def getProcessCurrentThreadId(self):
         curP= self.pIDProcessDict[self.currentProcess]

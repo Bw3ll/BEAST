@@ -188,6 +188,12 @@ def emuLog(msg):
     except Exception:
         pass
 
+def lookupExceptCode(except_code: int) -> str:
+    if status_str := ReverseLookUps.NTSTATUS.get(except_code):
+        return f"0x{except_code:08X} ({status_str})"
+    else:
+        return f"0x{except_code:08X}"
+
 # ════════════════════════════════════════════════════════════════════════════
 # VEH  –  arch-agnostic (same handler list on x86 and x64)
 # ════════════════════════════════════════════════════════════════════════════
@@ -204,7 +210,7 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         trace_on = True
     emuLog(f"\n[VEH] dispatchVEH called at 0x{except_address:016X}" if is64 else f"\n[VEH] dispatchVEH called at 0x{except_address:08X}")
     log(f"\n[VEH] dispatchVEH called at 0x{except_address:016X}" if is64 else f"\n[VEH] dispatchVEH called at 0x{except_address:08X}")
-    log(f"[VEH]   except_code    = 0x{except_code:08X}")
+    log(f"[VEH]   except_code    = {lookupExceptCode(except_code)}")
     log(f"[VEH]   except_flags   = 0x{except_flags:08X}")
     log(f"[VEH]   except_address = 0x{except_address:016X}" if is64
         else f"[VEH]   except_address = 0x{except_address:08X}")
