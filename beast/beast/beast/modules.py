@@ -22,7 +22,7 @@ from typing import overload, Literal, Union
 
 
 STACK_ADDR = 0x7F000000
-STACK_SIZE = 0x10000
+STACK_SIZE = 0x00100000
 
 
 platformType = platform.uname()[0]
