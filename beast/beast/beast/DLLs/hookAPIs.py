@@ -22024,6 +22024,54 @@ class CustomWinAPIs():
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForMultipleObjects32)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
+    def InterlockedIncrement(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes= ['PLONG']
+            pNames= ['Addend']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pAddend = pVals[0]
+
+            with ptr(uc, pAddend, LONG) as Addend:
+                pVals[0] = f"{hex(pAddend)} -> {hex(Addend.value)}"
+                Addend.value += 1
+                retVal = Addend.value
+
+            pTypes,pVals = findStringsParms(uc, pTypes,pVals, skip=[0])
+
+            retValStr= hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls= ("InterlockedIncrement", hex(callAddr), (retValStr), 'LONG', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print ("InterlockedIncrement", e, traceback.format_exc())
+            breakpoint()
+
+    def InterlockedDecrement(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes= ['PLONG']
+            pNames= ['Addend']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pAddend = pVals[0]
+
+            with ptr(uc, pAddend, LONG) as Addend:
+                pVals[0] = f"{hex(pAddend)} -> {hex(Addend.value)}"
+                Addend.value -= 1
+                retVal = Addend.value
+
+            pTypes,pVals = findStringsParms(uc, pTypes,pVals, skip=[0])
+
+            retValStr= hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls= ("InterlockedDecrement", hex(callAddr), (retValStr), 'LONG', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e, traceback.format_exc())
+            breakpoint()
+
     def SetThreadToken(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['PHANDLE', 'HANDLE'] 
         pNames = ['Thread', 'Token'] 
