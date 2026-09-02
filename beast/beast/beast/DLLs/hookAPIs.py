@@ -19309,6 +19309,135 @@ class CustomWinAPIs():
         logged_calls = ("lstrcmpiW", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    @add_alias("_itoa")
+    def _ltoa(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['long', 'char*', 'int']
+            pNames = ['value', 'str', 'radix']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            value = pVals[0] & 0xFFFFFFFF
+            pStr  = pVals[1]
+            radix = pVals[2]
+
+            pVals[1] = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+
+            if radix == 10:
+                value = LONG(value).value
+
+            data = bytes(to_base(value, radix, upper=False)+"\0", encoding="ascii")
+
+            uc.mem_write(pStr, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pStr
+            retValStr = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("_ltoa", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    @add_alias("_itow")
+    def _ltow(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['long', 'wchar_t*', 'int']
+            pNames = ['value', 'str', 'radix']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            value = pVals[0] & 0xFFFFFFFF
+            pStr  = pVals[1]
+            radix = pVals[2]
+
+            pVals[1] = f'{hex(pStr)} -> {read_unicode(uc, pStr, raw=True)!r}'
+
+            if radix == 10:
+                value = LONG(value).value
+
+            data = bytes(to_base(value, radix, upper=False)+"\0", encoding="utf-16-le")
+
+            uc.mem_write(pStr, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pStr
+            retValStr = f'{hex(pStr)} -> {read_unicode(uc, pStr, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("_ltow", hex(callAddr), (retValStr), 'wchar_t*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def _ultoa(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['unsigned long', 'char*', 'int']
+            pNames = ['value', 'str', 'radix']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            value = pVals[0] & 0xFFFFFFFF
+            pStr  = pVals[1]
+            radix = pVals[2]
+
+            pVals[1] = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+
+            data = bytes(to_base(value, radix, upper=False)+"\0", encoding="ascii")
+
+            uc.mem_write(pStr, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pStr
+            retValStr = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("_ultoa", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def _ultow(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['unsigned long', 'wchar_t*', 'int']
+            pNames = ['value', 'str', 'radix']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            value = pVals[0] & 0xFFFFFFFF
+            pStr  = pVals[1]
+            radix = pVals[2]
+
+            pVals[1] = f'{hex(pStr)} -> {read_unicode(uc, pStr, raw=True)!r}'
+
+            data = bytes(to_base(value, radix, upper=False)+"\0", encoding="utf-16-le")
+
+            uc.mem_write(pStr, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pStr
+            retValStr = f'{hex(pStr)} -> {read_unicode(uc, pStr, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("_ultow", hex(callAddr), (retValStr), 'wchar_t*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+
     def strcpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
@@ -29791,3 +29920,30 @@ def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
         mem_info.AllocationProtect = maps.perms._permBitsToProtect(region.get('perm_bits', 0))
 
     return mem_info
+
+# Modified from: https://mathspp.com/blog/base-conversion-in-python
+def to_base(number: int, base: int, upper=True) -> str:
+    """Converts a non-negative number to a list of digits in the given base.
+
+    The base must be an integer between 2-36 inclusive and the first digit in
+    the list of digits is the most significant one.
+    """
+    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    if not upper:
+        alphabet = alphabet.lower()
+
+    if not (2 <= base <= 36):
+        raise ValueError("Base must be between 2 and 36!")
+
+    if not number:
+        return "0"
+
+    if (negative := (number < 0)):
+        number *= -1
+
+    digits: list[int] = []
+    while number:
+        digits.append(number % base)
+        number //= base
+
+    return ("-" if negative else "") + "".join(map(lambda num: alphabet[num], reversed(digits)))
