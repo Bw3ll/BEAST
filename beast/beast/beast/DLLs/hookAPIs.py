@@ -29238,6 +29238,9 @@ def resolveModuleHandleFromMaps(uc, em, name):
     return 0x0bad
 
 def getRuntimeAddressFunc(name, hmodule, uc, em): #test
+    from ..sharemu import getApiHookName
+    # resolve aliases
+    name = getApiHookName(name)
     try:
         try:
             base = int(hmodule)
