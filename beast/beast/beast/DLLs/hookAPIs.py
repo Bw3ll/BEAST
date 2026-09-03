@@ -18073,6 +18073,46 @@ class CustomWinAPIs():
             logged_calls = ("_initterm", hex(callAddr), "NONE", 'VOID', [], [], [], False)
             return logged_calls, 0
 
+    def _controlfp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['unsigned int', 'unsigned int']
+            pNames = ['new', 'Mask']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            newValue = int(pVals[0])
+            mask = int(pVals[1])
+
+            ptrSize = 8 if em.arch == 64 else 4
+            info = peDict.get("main")
+            crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+            oldState = int(crtData.get("controlfp", 0))
+            newState = (oldState & (~mask & 0xFFFFFFFF)) | (newValue & mask)
+            newState = newState & 0xFFFFFFFF
+
+            crtData["controlfp"] = newState
+            crtData["controlfpLastNewValue"] = newValue
+            crtData["controlfpLastMask"] = mask
+
+            pVals[0] = hex(newValue)
+            pVals[1] = hex(mask)
+
+            #print("[CRT CONTROLFP] _controlfp_s currentState:", hex(currentState), "newValue:", hex(newValue), "mask:", hex(mask), "old:", hex(oldState), "new:", hex(newState))
+
+            retVal = newState
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("_controlfp", hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT CONTROLFP] _controlfp_s exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_controlfp_s", hex(callAddr), hex(0), 'errno_t', [], [], [], False)
+            return logged_calls, 0
+
     def _controlfp_s(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['unsigned int *', 'unsigned int', 'unsigned int']
