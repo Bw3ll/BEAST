@@ -526,8 +526,8 @@ def applySetStdHandle(nStdHandle, hHandle):
 
 def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 0):
     from .sim_values import emuSimVals
-    from ...helper.emu import EMU  # Singleton class
-    em = EMU()
+    # from ...helper.emu import EMU  # Singleton class
+    # em = EMU()   - no we should be using the same em object, not making another to confuse things?
     try:
         hv = int(hValue) & 0xFFFFFFFF
         h = HandlesDict.get(hv)
@@ -594,7 +594,7 @@ def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 
     
 def waitForMultipleObjectsCore(hHandles: list[int], dwMilliseconds: int, bWaitAll: bool, bAlertable: bool = False):
     from .sim_values import emuSimVals
-    em = EMU() # Singleton class
+    # em = EMU() # Singleton class   - no we should be using the same em object, not making another to confuse things?
     try:
         for hValue in hHandles:
             hv = int(hValue) & 0xFFFFFFFF

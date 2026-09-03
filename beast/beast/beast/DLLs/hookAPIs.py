@@ -5252,6 +5252,70 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+    def CreateDXGIFactory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['Guid*', 'LPVOID*']
+            pNames = ['riid', 'ppFactory']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            riid = int(pVals[0])
+            ppFactory = int(pVals[1])
+            ptrSize = 8 if em.arch == 64 else 4
+            if ppFactory != 0:
+                uc.mem_write(ppFactory, int(0).to_bytes(ptrSize, "little"))
+                retVal = 0x887A0004
+            else:
+                retVal = 0x80004003
+            pVals[0] = hex(riid)
+            pVals[1] = hex(ppFactory)
+            retValStr = hex(retVal)
+            print("[DXGI] CreateDXGIFactory riid:", hex(riid), "ppFactory:", hex(ppFactory), "ret:", retValStr)
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDXGIFactory", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("[DXGI] CreateDXGIFactory exception:", e)
+            print(traceback.format_exc())
+            retVal = 0x80004005
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDXGIFactory", hex(callAddr), hex(retVal), 'HRESULT', [], [], [], False)
+            return logged_calls, stackCleanup(uc, em, esp, 2)
+
+    def CreateDXGIFactory1(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.CreateDXGIFactory(uc, eip, esp, export_dict, callAddr, em)
+
+    def CreateDXGIFactory2(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['UINT', 'Guid*', 'LPVOID*']
+            pNames = ['Flags', 'riid', 'ppFactory']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            flags = int(pVals[0])
+            riid = int(pVals[1])
+            ppFactory = int(pVals[2])
+            ptrSize = 8 if em.arch == 64 else 4
+            if ppFactory != 0:
+                uc.mem_write(ppFactory, int(0).to_bytes(ptrSize, "little"))
+                retVal = 0x887A0004
+            else:
+                retVal = 0x80004003
+            pVals[0] = hex(flags)
+            pVals[1] = hex(riid)
+            pVals[2] = hex(ppFactory)
+            retValStr = hex(retVal)
+            # print("[DXGI] CreateDXGIFactory2 flags:", hex(flags), "riid:", hex(riid), "ppFactory:", hex(ppFactory), "ret:", retValStr)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDXGIFactory2", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("[DXGI] CreateDXGIFactory2 exception:", e)
+            print(traceback.format_exc())
+            retVal = 0x80004005
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDXGIFactory2", hex(callAddr), hex(retVal), 'HRESULT', [], [], [], False)
+            return logged_calls, stackCleanup(uc, em, esp, 3)
+                                
     def VirtualProtect(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL VirtualProtect([in]  LPVOID lpAddress,[in]  SIZE_T dwSize, [in]  DWORD  flNewProtect, [out] PDWORD lpflOldProtect)
         pTypes = ['LPVOID', 'SIZE_T', 'DWORD', 'PDWORD']

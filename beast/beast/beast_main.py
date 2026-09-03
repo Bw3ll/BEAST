@@ -1534,7 +1534,8 @@ def newPE(modName):
 	peDict[modName]=obj
 
 def get_pe_arch(path):
-	pe = pefile.PE(path, fast_load=True)
+	with disable_file_system_redirection(): 
+		pe = pefile.PE(path, fast_load=True)
 	machine = pe.FILE_HEADER.Machine
 	magic = getattr(pe.OPTIONAL_HEADER, "Magic", None)
 	
@@ -1647,7 +1648,8 @@ def Extraction2():
 		myPE = None
 
 		if peDict[n].unzipped:
-			myPE = pefile.PE(data=peDict[n].data)
+			with disable_file_system_redirection(): 
+				myPE = pefile.PE(data=peDict[n].data)
 		else:
 			with disable_file_system_redirection():
 				if skipPath == False:
@@ -2347,14 +2349,14 @@ def Extraction():
 		pass
 	
 	PEtemp = PE_path + "/" + peName
-
-	if unzippedPeBytes is not None:
-		pe = pefile.PE(data=unzippedPeBytes)
-	else:
-		if skipPath == False:
-			pe = pefile.PE(peName)
-		if skipPath == True:
-			pe = pefile.PE(PEtemp)
+	with disable_file_system_redirection(): 
+		if unzippedPeBytes is not None:
+			pe = pefile.PE(data=unzippedPeBytes)
+		else:
+			if skipPath == False:
+				pe = pefile.PE(peName)
+			if skipPath == True:
+				pe = pefile.PE(PEtemp)
 	# print("peName : ", peName, m)
 	old=o
 	m[o].magic = int(pe.OPTIONAL_HEADER.Magic)
@@ -2864,7 +2866,9 @@ def digDeeper(PE_DLL):
 				doneAlready0.append(dll)
 				paths.append(newpath)
 				try:
-					pe = pefile.PE(newpath)
+					with disable_file_system_redirection(): 
+
+						pe = pefile.PE(newpath)
 				except:
 						# print ("Invalid path found for " + dll + "\nResults, thus, will be inaccurate.")
 					peFound=False
@@ -3002,10 +3006,11 @@ def ObtainAndExtractSections():
 	# print ("pename " + peName)
 	print ("peName oe", peName)
 	# pe = pefile.PE(peName)
-	if unzippedPeBytes is not None:
-		pe = pefile.PE(data=unzippedPeBytes)
-	else:
-		pe = pefile.PE(peName)
+	with disable_file_system_redirection(): 
+		if unzippedPeBytes is not None:
+			pe = pefile.PE(data=unzippedPeBytes)
+		else:
+			pe = pefile.PE(peName)
 	# print (pe.OPTIONAL_HEADER.AddressOfEntryPoint)
 
 
@@ -3123,7 +3128,8 @@ def extractDLLNew(dllName):
 			h_module_base = windll.kernel32.GetModuleHandleW(dllName)
 			module_path = ctypes.create_unicode_buffer(255)
 			windll.kernel32.GetModuleFileNameW(h_module_base, module_path, 255)
-			pe = pefile.PE(module_path.value)
+			with disable_file_system_redirection(): 
+				pe = pefile.PE(module_path.value)
 			win32api.FreeLibrary(dllHandle)
 			# print ("2")
 
@@ -3252,7 +3258,8 @@ def extractDLL_MinNew(dll):
 	m[o].modName=dll
 	newpath = extractDLLNew(dll)
 	# print newpath
-	pe = pefile.PE(newpath)
+	with disable_file_system_redirection(): 
+		pe = pefile.PE(newpath)
 	global PE_Protect
 	m[o].sectionName = pe.sections[0].Name
 	m[o].Hash_sha256_section=	 pe.sections[0].get_hash_md5()
@@ -20404,7 +20411,7 @@ def modConf():
 	numOfIter = em.maxLoop
 
 
-	listofBools = [bPushRet, bCallPop, bFstenv, bSyscall, bHeaven, bPEB, bDisassembly, pebPresent, bit32, bytesForward, bytesBack, linesForward, linesBack,p2screen, bPushStackStrings, bAsciiStrings, bWideCharStrings, dFastMode, dFindAll, dDistr, dCPUcount, dNodesFile, dOutputFile, decryptOpTypes, decryptFile, stubFile, sameFile, stubEntry, stubEnd, shellEntry, pebPoints, minStrLen, maxDistance, sharem_out_dir, bPrintEmulation, emulation_verbose, emulation_multiline, maxEmuInstr, numOfIter, emuObj.breakLoop, emuObj.verbose,em.codeCoverage, conr.simulatedValues_current_user,conr.simulatedValues_computer_name,conr.simulatedValues_temp_file_prefix,conr.simulatedValues_default_registry_value,conr.simulatedValues_computer_ip_address,conr.simulatedValues_timezone,conr.simulatedValues_system_time_since_epoch,conr.simulatedValues_system_uptime_minutes,conr.simulatedValues_clipboard_data,conr.simulatedValues_users,conr.simulatedValues_drive_letter,conr.simulatedValues_start_directory, False]
+	listofBools = [bPushRet, bCallPop, bFstenv, bSyscall, bHeaven, bPEB, bDisassembly, pebPresent, bit32, bytesForward, bytesBack, linesForward, linesBack,p2screen, bPushStackStrings, bAsciiStrings, bWideCharStrings, dFastMode, dFindAll, dDistr, dCPUcount, dNodesFile, dOutputFile, decryptOpTypes, decryptFile, stubFile, sameFile, stubEntry, stubEnd, shellEntry, pebPoints, minStrLen, maxDistance, sharem_out_dir, bPrintEmulation, emulation_verbose, emulation_multiline, maxEmuInstr, numOfIter, emuObj.breakLoop, em.verbose,em.codeCoverage, conr.simulatedValues_current_user,conr.simulatedValues_computer_name,conr.simulatedValues_temp_file_prefix,conr.simulatedValues_default_registry_value,conr.simulatedValues_computer_ip_address,conr.simulatedValues_timezone,conr.simulatedValues_system_time_since_epoch,conr.simulatedValues_system_uptime_minutes,conr.simulatedValues_clipboard_data,conr.simulatedValues_users,conr.simulatedValues_drive_letter,conr.simulatedValues_start_directory, False]
 
 	listofSyscalls = []
 	for osv in syscallSelection:
@@ -20468,7 +20475,8 @@ def emulationConf(conr):
 
 	emuObj.breakLoop = conr.getboolean('SHAREM EMULATION', 'break_infinite_loops')
 	em.breakOutOfLoops = conr.getboolean('SHAREM EMULATION', 'break_infinite_loops')
-	emuObj.verbose = conr.getboolean('SHAREM EMULATION', 'timeless_debugging')
+	em.verbose = conr.getboolean('SHAREM EMULATION', 'timeless_debugging')
+
 	em.timeless_debugging_stack = conr.getboolean('SHAREM EMULATION','timeless_debugging_stack')
 
 	em.codeCoverage = conr.getboolean('SHAREM EMULATION',"complete_code_coverage")
@@ -20878,14 +20886,14 @@ def discoverStackStrings(max_len=None):
 		print("{:>{x}}{}".format("", red + "[Not Found]"+res, x=15+(max_len-curLen)))
 	
 
-class emulationOptions:
-	def __init__(self):
-		self.verbose = False
-		self.timeless_debugging_stack = False
-		self.maxEmuInstr = 500000
-		self.cpuArch = 32
-		self.breakLoop = True
-		self.numOfIter = 30000
+# class emulationOptions:   = SEE EMU
+# 	def __init__(self):
+# 		self.verbose = False
+# 		self.timeless_debugging_stack = False
+# 		self.maxEmuInstr = 500000
+# 		self.cpuArch = 32
+# 		self.breakLoop = True
+# 		self.numOfIter = 30000
 
 
 class patterns:
@@ -21094,7 +21102,7 @@ def emulationSubmenu():
 		choice = input()
 		if choice == "z":
 			special()
-			# startEmu(m[o].rawData2, emuObj.verbose)
+			# startEmu(m[o].rawData2, em.verbose)
 			# emulation_txt_out(loggedList, logged_syscalls)
 			emuCheckDeobfSuccess()
 		elif choice == "x":
@@ -21110,12 +21118,13 @@ def emulationSubmenu():
 					print(cya + " Emulation verbose mode enabled.\n" + res)
 
 		elif choice == "h":
-			emulatorUI(emuObj, emulation_multiline, emulation_verbose)
+			emulatorUI(emuObj,em, emulation_multiline, emulation_verbose)  
+			# def emulatorUI(emuObj, em1,emulation_multiline, emulation_verbose):
 		elif choice == "wOld":
 			emulationEntryPoint()
 		elif choice == "v":
 			print ("\tVerbosity changed.\n")
-			emuObj.verbose = not emuObj.verbose
+			em.verbose = not em.verbose
 		elif choice == "t":
 			if em.timeless_debugging_stack == False:
 				print ("\tStack timeless debugging enabled.\n")
@@ -21492,10 +21501,12 @@ def ui(): #UI menu loop
 			elif userIN[0:1] == "l":
 				if rawHex:
 					em.arch=shellBit
-					emulatorUI(emuObj, emulation_multiline, emulation_verbose)
+					
+					emulatorUI(emuObj,em, emulation_multiline, emulation_verbose)  
+
 					emulationSubmenu()
 				else:
-					emulatorUI(emuObj, emulation_multiline, emulation_verbose)
+					emulatorUI(emuObj, em,emulation_multiline, emulation_verbose)
 					emulationSubmenu()
 
 
@@ -21633,7 +21644,7 @@ def discoverEmulation(maxLen=None):
 		emuArch = shellBit	
 		# em.arch=shellBit
 		# print ("shellBit", shellBit)									# temporary way of invoking emulator - may change later
-		startEmu(m[o].rawData2, emuObj.verbose)
+		startEmu(m[o].rawData2, em.verbose)
 		emuCheckDeobfSuccess()
 		mBool[o].bEmulationFound=True									# if we run it, it is done - if we have not objective way of quantifying how successful it issues
 																		# depending on shellcode, could miss some, a lot, or be perfect. We just run it.
