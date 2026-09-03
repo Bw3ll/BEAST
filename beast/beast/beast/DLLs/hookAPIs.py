@@ -19437,6 +19437,132 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             pdb.post_mortem()
 
+    def _i64toa(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['long long', 'char*', 'int']
+            pNames = ['value', 'str', 'radix']
+            pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), x64_bit_args={0})
+
+            value = pVals[0]
+            pStr  = pVals[1]
+            radix = pVals[2]
+
+            pVals[1] = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+
+            if radix == 10:
+                value = LONGLONG(value).value
+
+            data = bytes(to_base(value, radix, upper=False)+"\0", encoding="ascii")
+
+            uc.mem_write(pStr, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pStr
+            retValStr = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("_i64toa", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def _i64tow(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['long long', 'wchar_t*', 'int']
+            pNames = ['value', 'str', 'radix']
+            pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), x64_bit_args={0})
+
+            value = pVals[0]
+            pStr  = pVals[1]
+            radix = pVals[2]
+
+            pVals[1] = f'{hex(pStr)} -> {read_unicode(uc, pStr, raw=True)!r}'
+
+            if radix == 10:
+                value = LONGLONG(value).value
+
+            data = bytes(to_base(value, radix, upper=False)+"\0", encoding="utf-16-le")
+
+            uc.mem_write(pStr, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pStr
+            retValStr = f'{hex(pStr)} -> {read_unicode(uc, pStr, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("_i64tow", hex(callAddr), (retValStr), 'wchar_t*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def _ui64toa(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['unsigned long long', 'char*', 'int']
+            pNames = ['value', 'str', 'radix']
+            pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), x64_bit_args={0})
+
+            value = pVals[0]
+            pStr  = pVals[1]
+            radix = pVals[2]
+
+            pVals[1] = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+
+            data = bytes(to_base(value, radix, upper=False)+"\0", encoding="ascii")
+
+            uc.mem_write(pStr, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pStr
+            retValStr = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("_ui64toa", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
+    def _ui64tow(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['unsigned long long', 'wchar_t*', 'int']
+            pNames = ['value', 'str', 'radix']
+            pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), x64_bit_args={0})
+
+            value = pVals[0]
+            pStr  = pVals[1]
+            radix = pVals[2]
+
+            pVals[1] = f'{hex(pStr)} -> {read_unicode(uc, pStr, raw=True)!r}'
+
+            data = bytes(to_base(value, radix, upper=False)+"\0", encoding="utf-16-le")
+
+            uc.mem_write(pStr, data)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+
+            retVal = pStr
+            retValStr = f'{hex(pStr)} -> {read_unicode(uc, pStr, raw=True)!r}'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("_ui64tow", hex(callAddr), (retValStr), 'wchar_t*', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+
 
     def strcpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
@@ -29063,6 +29189,28 @@ def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
     for i in range(len(args)):
         args[i] = getStackVal(uc, em, esp, i + 1)
     return args
+
+def makeArgValsWith64BitSupport(uc: Uc, em: EMU, esp: int, numParams: int, x64_bit_args: Collection[int]) -> list[int]:
+    """Like makeArgVals but it can handle 64 bit arguments on 32-bit architecture.
+    In both __stdcall and __cdecl 64-bit args are split into 2 32-bit words on the stack.
+    NOTE: when using __stdcall make sure to take extra care of stack cleanup"""
+
+    if em.arch == 64:
+        return makeArgVals(uc, em, esp, numParams)
+
+    argVals = []
+
+    valIter = iter(makeArgVals(uc, em, esp, numParams + len(x64_bit_args)))
+
+    i = 0
+    for val in valIter:
+        if i in x64_bit_args:
+            val |= next(valIter) << 32
+        i += 1
+        argVals.append(val)
+    
+    assert(len(argVals) == numParams)
+    return argVals
 
 def stackCleanup(uc: Uc, em: EMU, esp: int, numParams: int):
     if em.arch == 32:
