@@ -5252,6 +5252,70 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+    def CreateDXGIFactory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['Guid*', 'LPVOID*']
+            pNames = ['riid', 'ppFactory']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            riid = int(pVals[0])
+            ppFactory = int(pVals[1])
+            ptrSize = 8 if em.arch == 64 else 4
+            if ppFactory != 0:
+                uc.mem_write(ppFactory, int(0).to_bytes(ptrSize, "little"))
+                retVal = 0x887A0004
+            else:
+                retVal = 0x80004003
+            pVals[0] = hex(riid)
+            pVals[1] = hex(ppFactory)
+            retValStr = hex(retVal)
+            print("[DXGI] CreateDXGIFactory riid:", hex(riid), "ppFactory:", hex(ppFactory), "ret:", retValStr)
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDXGIFactory", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("[DXGI] CreateDXGIFactory exception:", e)
+            print(traceback.format_exc())
+            retVal = 0x80004005
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDXGIFactory", hex(callAddr), hex(retVal), 'HRESULT', [], [], [], False)
+            return logged_calls, stackCleanup(uc, em, esp, 2)
+
+    def CreateDXGIFactory1(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.CreateDXGIFactory(uc, eip, esp, export_dict, callAddr, em)
+
+    def CreateDXGIFactory2(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['UINT', 'Guid*', 'LPVOID*']
+            pNames = ['Flags', 'riid', 'ppFactory']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            flags = int(pVals[0])
+            riid = int(pVals[1])
+            ppFactory = int(pVals[2])
+            ptrSize = 8 if em.arch == 64 else 4
+            if ppFactory != 0:
+                uc.mem_write(ppFactory, int(0).to_bytes(ptrSize, "little"))
+                retVal = 0x887A0004
+            else:
+                retVal = 0x80004003
+            pVals[0] = hex(flags)
+            pVals[1] = hex(riid)
+            pVals[2] = hex(ppFactory)
+            retValStr = hex(retVal)
+            # print("[DXGI] CreateDXGIFactory2 flags:", hex(flags), "riid:", hex(riid), "ppFactory:", hex(ppFactory), "ret:", retValStr)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDXGIFactory2", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("[DXGI] CreateDXGIFactory2 exception:", e)
+            print(traceback.format_exc())
+            retVal = 0x80004005
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDXGIFactory2", hex(callAddr), hex(retVal), 'HRESULT', [], [], [], False)
+            return logged_calls, stackCleanup(uc, em, esp, 3)
+                                
     def VirtualProtect(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL VirtualProtect([in]  LPVOID lpAddress,[in]  SIZE_T dwSize, [in]  DWORD  flNewProtect, [out] PDWORD lpflOldProtect)
         pTypes = ['LPVOID', 'SIZE_T', 'DWORD', 'PDWORD']
@@ -18115,7 +18179,33 @@ class CustomWinAPIs():
             regWriteEax(uc, em, 0)
             logged_calls = ("_controlfp_s", hex(callAddr), hex(0), 'errno_t', [], [], [], False)
             return logged_calls, 0
+            
+    def _get_narrow_winmain_command_line(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
 
+            retVal = getNarrowWinmainCommandLineVa(uc, em)
+
+            try:
+                if crtCommandLineDebug:
+                    print("[CRT CMD] _get_narrow_winmain_command_line ret:", hex(retVal))
+            except Exception:
+                pass
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("_get_narrow_winmain_command_line", hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT CMD] _get_narrow_winmain_command_line exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_get_narrow_winmain_command_line", hex(callAddr), hex(0), 'char *', [], [], [], False)
+            return logged_calls, 0
     def _set_app_type(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['_crt_app_type']
@@ -28980,7 +29070,62 @@ def readCrtDwordState(uc, crtData, field, defaultVal=0):
         return value
     except Exception:
         return int(crtData.get(field, defaultVal) or 0) & 0xFFFFFFFF
+def getNarrowWinmainCommandLineVa(uc, em):
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peDict.get("main")
+    crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
 
+    if int(crtData.get("acmdlnGlobalVa", 0) or 0) == 0:
+        crtData, ptrSize = ensureCrtCommandLineGlobals(uc, em)
+
+    cmdVa = int(crtData.get("acmdlnVa", 0) or 0)
+
+    try:
+        slotVa = int(crtData.get("acmdlnGlobalVa", 0) or 0)
+        if slotVa:
+            slotVal = int(readPointer(uc, slotVa, ptrSize))
+            if slotVal:
+                cmdVa = slotVal
+    except Exception:
+        pass
+
+    if cmdVa == 0:
+        if int(crtData.get("narrowWinmainEmptyVa", 0) or 0) == 0:
+            crtData["narrowWinmainEmptyVa"] = int(storeRuntimeString(uc, crtData, "", False))
+        return int(crtData["narrowWinmainEmptyVa"])
+
+    try:
+        raw = bytearray()
+        i = 0
+        while i < 4096:
+            b = bytes(uc.mem_read(cmdVa + i, 1))[0]
+            if b == 0:
+                break
+            raw.append(b)
+            i += 1
+
+        pos = 0
+        if len(raw) and raw[0] == 0x22:
+            pos = 1
+            while pos < len(raw) and raw[pos] != 0x22:
+                pos += 1
+            if pos < len(raw):
+                pos += 1
+        else:
+            while pos < len(raw) and raw[pos] not in (0x20, 0x09):
+                pos += 1
+
+        while pos < len(raw) and raw[pos] in (0x20, 0x09):
+            pos += 1
+
+        crtData["narrowWinmainCommandLineVa"] = int(cmdVa + pos)
+        return int(crtData["narrowWinmainCommandLineVa"])
+
+    except Exception as e:
+        print("[CRT CMD] _get_narrow_winmain_command_line parse failed:", e)
+        if int(crtData.get("narrowWinmainEmptyVa", 0) or 0) == 0:
+            crtData["narrowWinmainEmptyVa"] = int(storeRuntimeString(uc, crtData, "", False))
+        return int(crtData["narrowWinmainEmptyVa"])
 def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
     # print ("numParams", numParams)
     if type(numParams) != int:

@@ -1137,6 +1137,7 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
                                 mu.mem_map(base, map_size)
 
                         if raw_sz:
+                            # print (red, "datalen", len(data),res, mod_name, name, yel,hex(base),res)
                             mu.mem_write(base, data)
 
                         if zero_fill and eff_vsize > raw_sz:
@@ -1343,11 +1344,20 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
             # Do NOT re-add to maps here; we either used an existing entry
             # or added exactly once above when it was truly needed.
 
+            # print(mu, base, mod_name,64)
+            try:
+            	# checkDllImageForArch(mu, info.emBase, mod_name,64)
+            	pass
+            except Exception as e:
+            	print ("fail",e, traceback.format_exc())
+        #info.emBase
+
         except Exception as e_outer:
             saveForLater += f"[{mod_name}] unexpected error - {e_outer}\n"
             saveForLater += traceback.format_exc() + "\n"
             continue
     buildReverseExportsByName(st.liveExportDict)
+
 
     exeInfo =  peDict.get("main")
     if exeInfo:
@@ -1360,6 +1370,17 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
     # print (st.liveExportDict)
     # testingInfo(mu)
     # exit()		
+
+def checkDllImageForArch(uc, base, name, arch):
+    # print (red,"checkDllImageForArch",res)
+    try:
+        e = int.from_bytes(bytes(uc.mem_read(base + 0x3c, 4)), "little")
+        magic = int.from_bytes(bytes(uc.mem_read(base + e + 0x18, 2)), "little")
+        expected = 0x20b if arch == 64 else 0x10b
+        if magic != expected:
+            print("[DLL ARCH MISMATCH]", name, "base:", hex(base), "magic:", hex(magic), "expected:", hex(expected))
+    except Exception as e:
+        print("[DLL ARCH CHECK FAILED]", name, hex(base), e)
 
 def debugForwardedImportPatch(info, mu, forwardedExports, peDict, dllLower, funcKey):
     print (cya,"debugForwardedImportPatch",res)

@@ -901,7 +901,7 @@ def stringMenu(bAsciiStrings, bWideCharStrings, bPushStackStrings, bAllStrings, 
 # 		self.breakLoop = True
 # 		self.numOfIter = 500000
 
-def emulatorUI(emuObj, emulation_multiline, emulation_verbose):
+def emulatorUI(emuObj, em1,emulation_multiline, emulation_verbose):
 
 	# print(mag+"\tPlease note the setup.py MUST be run first before emulation will work!"+res)
 
@@ -923,7 +923,7 @@ def emulatorUI(emuObj, emulation_multiline, emulation_verbose):
 
 	# text+=cya+	"\tPlease note the"+gre+" em_setup.py"+cya+" MUST be run first before emulation will work!\n\n"+res
 
-	vmode = emuObj.verbose
+	vmode = em1.verbose
 	maxinst = emuObj.maxEmuInstr
 	var = Variables()
 	em = var.emu
