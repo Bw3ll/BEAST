@@ -75,23 +75,23 @@ vars = Variables()
 em = vars.emu
 usesCrtFromDll=False
 
-class EMU():		#### see EMU note below  
-    def __init__(self):
-        self.maxCounter = 500000
-        self.arch = 32
-        self.debug = False
-        self.breakOutOfLoops = True
-        self.maxLoop = 10000  # to break out of loops
-        self.useBreakOutLifetimeLimit = True
-        self.breakLoopLifetimeLimit = 10000
-        self.maxMultiplier =4
-        self.entryOffset = 0
-        self.codeCoverage = True
-        self.beginCoverage = False
-        self.timelessDebugging = False  # todo: bramwell
-        self.timeless_debugging_stack = False
-        self.winVersion = "Windows 10"
-        self.winSP = "2004"
+# class EMU():		#### see EMU note below  
+#     def __init__(self):
+#         self.maxCounter = 500000
+#         self.arch = 32
+#         self.debug = False
+#         self.breakOutOfLoops = True
+#         self.maxLoop = 10000  # to break out of loops
+#         self.useBreakOutLifetimeLimit = True
+#         self.breakLoopLifetimeLimit = 10000
+#         self.maxMultiplier =4
+#         self.entryOffset = 0
+#         self.codeCoverage = True
+#         self.beginCoverage = False
+#         self.timelessDebugging = False  # todo: bramwell
+#         self.timeless_debugging_stack = False
+#         self.winVersion = "Windows 10"
+#         self.winSP = "2004"
 
         ############### NOTE: This is not the class any more - the actual EMU class is now in helper/emu.py - this is left here as a placeholder for anyone that needs to add or modify this and is confused.
 
@@ -242,8 +242,8 @@ class Coverage():
 
         if em.showCCDebugInfo:
             print(yel+"\t[*] Deleting code coverage object:" + res2, coverage_objects[index].coverage_num, gre+ "   Address:", whi+hex(coverage_objects[index].address))
-        if verbose:
-            outFile.write("\nDeleting code coverage object - index value: "  +str(coverage_objects[index].coverage_num) + "   Address:" +hex(coverage_objects[index].address) +"\n")
+        # if em.verbose:
+        outFile.write("\nDeleting code coverage object - index value: "  +str(coverage_objects[index].coverage_num) + "   Address:" +hex(coverage_objects[index].address) +"\n")
 
         deletedCoverageAdds.add(coverage_objects[index].address)
         coverageLiveAdds.discard(coverage_objects[index].address)
@@ -560,18 +560,40 @@ def breakLoop(uc, jmpFlag, jmpType, op_str, addr, size, jumpAddr=-1, maxBkLim=No
             print(cya + "\t[*] " + res2 + "Breaking out of a loop at " + gre + hex(addr) + res2 +
                   " - going to " + red + hex(jmpLoc) + res2 + ". Reached " + hex(maxBkLim)+".")
             print (blu,"jmpType",res,jmpType, blu,"address",res,hex(addr),gre, "jumpAddr",res, hex(jumpAddr))
-            if verbose:
-                outFile.write("***** Breaking out of a loop at " + hex(addr) + " - going to " + hex(jmpLoc) + ".Reached " + hex(maxBkLim)+".\n")
+            # if em.verbose:
+            outFile.write("***** Breaking out of a loop at " + hex(addr) + " - going to " + hex(jmpLoc) + ".Reached " + hex(maxBkLim)+".\n")
         else:
             print(cya + "\t[*] " + res2 + "Breaking out of a loop at " + gre + hex(addr) + yel +
                   "(lifetime limit) " +res+"- going to " + red + hex(jmpLoc) + res2 + ". Reached " + hex(maxBkLim)+".")
             print (blu,"jmpType",res,jmpType, blu,"address",res,hex(addr),gre, "jumpAddr",res, hex(jumpAddr))
-            if verbose:
-                outFile.write("***** Breaking out of a loop at " + hex(addr) + "(lifetime limit) - going to " + hex(jmpLoc) + ".Reached " + hex(maxBkLim)+".\n")
+            # if em.verbose:
+            outFile.write("***** Breaking out of a loop at " + hex(addr) + "(lifetime limit) - going to " + hex(jmpLoc) + ".Reached " + hex(maxBkLim)+".\n")
             
 
     except Exception as e:
         print (e, traceback.format_exc())
+
+def debugIatThunk64(uc, thunkVa, disp):
+    ptrSize = 8
+    iatVa = int(thunkVa) + 6 + int(disp)
+    target = readPointer(uc, iatVa, ptrSize)
+
+    print("[IAT THUNK] thunk:", hex(int(thunkVa)), "iatVa:", hex(int(iatVa)), "target:", hex(int(target)))
+    print("[IAT THUNK] hook64:", hex(int(target) & ~0xFFFF), ((int(target) & ~0xFFFF) in maps.hookPages))
+    print("[IAT THUNK] hook4k:", hex(int(target) & ~0xFFF), ((int(target) & ~0xFFF) in maps.hookPages))
+    print("[IAT THUNK] liveExport:", st.liveExportDict.get(int(target)))
+
+    try:
+        owner = maps.containsAddr(int(target))
+    except Exception as e:
+        owner = None
+
+    print("[IAT THUNK] owner:", owner)
+
+    try:
+        print("[IAT THUNK] bytes:", bytes(uc.mem_read(int(target), 16)).hex())
+    except Exception as e:
+        print("[IAT THUNK] target read failed:", e)
 
 def catchThunk(uc, address, ret, size, thunkAddress, thunkName, em,valInstruction=None):
     global outFile
@@ -1523,7 +1545,25 @@ def emulateRetToAddress(uc, em, target, op_str):
     esp = uc.reg_read(UC_X86_REG_ESP)
     uc.reg_write(UC_X86_REG_ESP, esp + 4 + imm)
     regWriteIP(uc, em, target)
-
+def dumpExportDirQuick(uc, base):
+    try:
+        e = int.from_bytes(bytes(uc.mem_read(base + 0x3c, 4)), "little")
+        magic = int.from_bytes(bytes(uc.mem_read(base + e + 0x18, 2)), "little")
+        dirOff = 0x88 if magic == 0x20b else 0x78
+        expRva = int.from_bytes(bytes(uc.mem_read(base + e + dirOff, 4)), "little")
+        expSize = int.from_bytes(bytes(uc.mem_read(base + e + dirOff + 4, 4)), "little")
+        expVa = base + expRva
+        numNames = int.from_bytes(bytes(uc.mem_read(expVa + 0x18, 4)), "little")
+        addrFuncs = int.from_bytes(bytes(uc.mem_read(expVa + 0x1c, 4)), "little")
+        addrNames = int.from_bytes(bytes(uc.mem_read(expVa + 0x20, 4)), "little")
+        addrOrds = int.from_bytes(bytes(uc.mem_read(expVa + 0x24, 4)), "little")
+        print("[EXPORT DIR]", "base:", hex(base), "e:", hex(e), "magic:", hex(magic), "expRva:", hex(expRva), "expSize:", hex(expSize), "numNames:", hex(numNames), "addrFuncs:", hex(addrFuncs), "addrNames:", hex(addrNames), "addrOrds:", hex(addrOrds))
+        if addrNames:
+            nameTable = base + addrNames
+            print("[EXPORT DIR]", "nameTable:", hex(nameTable), "owner:", maps.containsAddr(nameTable))
+            print("[EXPORT DIR]", "first names rvas:", [hex(int.from_bytes(bytes(uc.mem_read(nameTable + (i * 4), 4)), "little")) for i in range(min(numNames, 8))])
+    except Exception as e:
+        print("[EXPORT DIR] failed", hex(base), e)
 def hook_code(uc, address, size, user_data):
     global cleanBytes, verbose
     global outFile
@@ -1560,7 +1600,30 @@ def hook_code(uc, address, size, user_data):
     #	 ctx = snapshotContext(uc, em.arch)
         # breakpoint()
 
+    #commenting out by making impossible
+    if em.arch == 6433 and int(address) == 0x1400014a0 :
+        rdi = uc.reg_read(UC_X86_REG_RDI)
+        dllBase = readPointer(uc, rdi + 0x30, 8)
+        print("[LDR WALK] rdi:", hex(rdi), "dllBase:", hex(dllBase), "owner:", maps.containsAddr(dllBase))
+        dumpExportDirQuick(uc, dllBase)
+        try:
+            print("[LDR WALK] entry bytes:", bytes(uc.mem_read(rdi, 0x80)).hex())
+            
+        except Exception as e:
+            print("[LDR WALK] entry read failed:", e)
+            
 
+    if em.arch == 6433 and int(address) == 0x1400014e4:
+        r11 = uc.reg_read(UC_X86_REG_R11)
+        rax = uc.reg_read(UC_X86_REG_RAX)
+        va = int(r11) + int(rax)
+        print("[EXPORT WALK] base:", hex(r11), "nameRva:", hex(rax), "nameVa:", hex(va), "owner:", maps.containsAddr(va))
+        try:
+            print("[EXPORT WALK] name bytes:", bytes(uc.mem_read(va, 32)).hex())
+            
+        except Exception as e:
+            print("[EXPORT WALK] name read failed:", e)
+            
     debug=True
     debug=False
     exceptions = exp.exceptionStack
@@ -1694,7 +1757,7 @@ def hook_code(uc, address, size, user_data):
 
     instructLine = ""
     timelessStack= ""
-    if verbose:
+    if em.verbose:
         instructLine += giveRegs(uc, em.arch)
         instructLine += str(programCounter) + ": 0x%x" % address + "\t"
         # timelessStack+=giveStackClass(uc, em.arch,programCounter)
@@ -1708,7 +1771,7 @@ def hook_code(uc, address, size, user_data):
         thunkName = runtimeThunkNames[int(address)]
         instructLine += "runtime-thunk " + str(thunkName) + "\n"
 
-        if verbose:
+        if em.verbose:
             outFile.write(instructLine)
 
         if em.timeless_debugging_stack:
@@ -1725,7 +1788,7 @@ def hook_code(uc, address, size, user_data):
 
             instructLine += "api-entry " + str(apiName) + " " + str(dllName) + "\n"
 
-            if verbose:
+            if em.verbose:
                 outFile.write(instructLine)
 
             if em.timeless_debugging_stack:
@@ -1815,7 +1878,7 @@ def hook_code(uc, address, size, user_data):
         valInstruction = mnemonic + " " + op_str
         if em.debug:
             em = debugger(uc, em)
-        if verbose:
+        if em.verbose:
             instructLine += valInstruction + "\n"
             outFile.write(instructLine)
         if em.timeless_debugging_stack:
@@ -1984,11 +2047,11 @@ def hook_code(uc, address, size, user_data):
                     elif em.StopExecutingAfterTraversed:
                         print(red+"\t[*]"+res+" Complete code coverage: already traversed " + hex(address) + red+ " -  stopping after next instruction."+res2)
 
-                if verbose:
-                    if stopProcessCC:
-                        outFile.write("\n***** Complete code coverage: already traversed " + hex(address) + " -  stopping.\n")
-                    elif em.StopExecutingAfterTraversed:
-                        outFile.write("\n***** Complete code coverage: already traversed " + hex(address) + " -  stopping after next instruction.\n")
+                # if em.verbose:
+                if stopProcessCC:
+                    outFile.write("\n***** Complete code coverage: already traversed " + hex(address) + " -  stopping.\n")
+                elif em.StopExecutingAfterTraversed:
+                    outFile.write("\n***** Complete code coverage: already traversed " + hex(address) + " -  stopping after next instruction.\n")
 
                 if em.timeless_debugging_stack:
                     if stopProcessCC:
@@ -2468,7 +2531,7 @@ def dllNameFromVA(maps, va):
     return entry["name"]
 
 def getParams(uc, esp, apiDict, dictName):
-    print (red,"apiDict",yel, apiDict,res)
+    # print (red,"apiDict",yel, apiDict,res)
     global cleanBytes
 
     paramVals = []
@@ -2514,7 +2577,7 @@ def getParams(uc, esp, apiDict, dictName):
                     pass
 
     cleanBytes = stackCleanup(uc, em, esp, numParams)
-    print (gre,"paramVals final",res, paramVals)
+    # print (gre,"paramVals final",res, paramVals)
 
     return paramVals
 
@@ -2563,9 +2626,9 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
             apiDict, dictName, dll = findDict(funcAddress, funcName, "ws2_32", debug)
             # bprint("", apiDict, dictName, dll)
 
-        print ("dictName",dictName, apiDict)
+        # print ("dictName",dictName, apiDict)
         paramVals = getParams(uc, esp, apiDict, dictName)
-        print (blu,"paramVals", res,paramVals)
+        # print (blu,"paramVals", res,paramVals)
 
         if dictName != 'dict1':
             paramTypes = apiDict[1]
@@ -3480,16 +3543,16 @@ def restartEmu(mu, mode, code):
     try:
         if mode == UC_MODE_32:
             print(gre + "\t[!]"+res2+" Complete code coverage: "+gre+"restarting emulation"+res2+" at " + gre + hex(startLoc) + res2 + "."  , "counter: ", hex(programCounter))
-            if verbose:
-                outFile.write("***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
+            # if em.verbose:
+            outFile.write("***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
             if em.timeless_debugging_stack:
                 stackFile.write("\n***** Complete code coverage: restarting emulation at " + hex(startLoc) + ". " + str(old_num)+ "\n")
             cs = Cs(CS_ARCH_X86, CS_MODE_32)
 
         elif mode == UC_MODE_64:
             print(gre + "\t[!]"+res2+" Complete code coverage: "+gre+"restarting emulation"+res2+" at " + gre + hex(startLoc) + res2 + ".")
-            if verbose:
-                outFile.write("\n***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
+            # if em.verbose:
+            outFile.write("\n***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
             if em.timeless_debugging_stack:
                 stackFile.write("\n***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
 
@@ -3502,14 +3565,14 @@ def restartEmu(mu, mode, code):
     except unicorn.UcError as e:
         print(e)
         restartCovObjects[restartAddress]=restartCoverage(mu,restartAddress,lastAddress, e, None, curCoverageObject)	# def __init__(self, restartAddress,lastAddress,UcError, otherError,covObj):
-        if verbose:
-            outFile.write("***** Unicorn Emulation error around " + hex(lastAddress) + ": " + str(e) + "\n\n")
+        # if em.verbose:
+        outFile.write("***** Unicorn Emulation error around " + hex(lastAddress) + ": " + str(e) + "\n\n")
         return True
     except Exception as e:
         print(e)
         print(traceback.format_exc())
-        if verbose:
-            outFile.write("***** Emulation error around " + hex(lastAddress) +":" + str(traceback.format_exc())  + "\n\n")
+        # if em.verbose:
+        outFile.write("***** Emulation error around " + hex(lastAddress) +":" + str(traceback.format_exc())  + "\n\n")
         return True
 
 n2=None

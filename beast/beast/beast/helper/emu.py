@@ -13,7 +13,7 @@ class EMU(metaclass=Singleton):
         self.arch = 32
         self.debug = False
         self.breakOutOfLoops = True
-        self.maxLoop = 12000
+        self.maxLoop =  50000 #12000
         self.useBreakOutLifetimeLimit = True
         self.breakLoopLifetimeLimit = 10000
         self.maxMultiplier = 3
@@ -28,6 +28,7 @@ class EMU(metaclass=Singleton):
         self.ranSigsLoad=False
         self.runSigsBefore=True
         self.ranSigsBefore=False
+        self.verbose = True #replacing emulation options
 
         self.runSigsAfter=False
         self.ranSigsAfter=False

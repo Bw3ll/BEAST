@@ -489,7 +489,7 @@ class Configuration(metaclass=Singleton):
 		em.winSP = self.emulation_windows_release_osbuild
 		em.timeless_debugging_stack = self.timeless_debugging_stack
 		print ("em.timeless_debugging_stack", em.timeless_debugging_stack)
-		input()
+		# input()
 		
 		#set misc
 		var = Variables()
