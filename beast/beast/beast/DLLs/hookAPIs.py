@@ -27226,9 +27226,44 @@ class CustomWinAPIs():
         logged_calls = ("RtlDecodePointer", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    # NTDLL aliases map directly to the same functions
-    # RtlEncodePointer = EncodePointer
-    # RtlDecodePointer = DecodePointer
+    def SetHandleCount(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["UINT"]
+        pNames = ["uNumber"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        uNumber = pVals[0]
+        retVal = uNumber  # Win32 behavior: simply echoes dwNumber
+        retValStr = f"{retVal}"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("SetHandleCount", hex(callAddr), retValStr, 'UINT', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CoInitialize(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPVOID"]
+        pNames = ["pvReserved"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        S_OK = 0
+
+        retVal = S_OK  # Always returns S_OK (0)
+        retValStr = "0 (S_OK)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CoInitialize", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def HeapSetInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HANDLE", "HEAP_INFORMATION_CLASS", "PVOID", "SIZE_T"]
+        pNames = ["HeapHandle", "HeapInformationClass", "HeapInformation", "HeapInformationLength"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        retVal = 1  # Always returns TRUE (1)
+        retValStr = "1 (TRUE)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("HeapSetInformation", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     # Place Other Function Above Here
 
