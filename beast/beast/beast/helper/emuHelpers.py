@@ -936,7 +936,7 @@ def controlFlowOld(uc, mnemonic, op_str):
     return address
 
 def exitAPI(funcName):
-    return funcName in {"ExitProcess", "TerminateProcess", "FatalExit", "exit", "_exit", "_Exit"}
+    return funcName in {"ExitProcess", "TerminateProcess", "FatalExit", "exit", "_exit", "_Exit", "CorExitProcess"}
 
 def retEnding(uc, mnemonic):
     if mnemonic == 'ret':
