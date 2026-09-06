@@ -27,3 +27,4 @@ exceptionhandler.exe
 *.exe
 beast/beast/beast/restartUnicornErrors.txt
 beast/beast/beast/missingLog.txt
+beast/beast/beast/DLLs/emulationLog.txt
