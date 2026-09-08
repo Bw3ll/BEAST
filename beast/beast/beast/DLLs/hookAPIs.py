@@ -27638,6 +27638,133 @@ class CustomWinAPIs():
         logged_calls = ("IsWow64Process", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def InitializeSecurityDescriptor(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PSECURITY_DESCRIPTOR", "DWORD"]
+        pNames = ["pSecurityDescriptor", "dwRevision"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pSD = pVals[0]
+        dwRevision = pVals[1]
+
+        SECURITY_DESCRIPTOR_REVISION = 1
+
+        if pSD == 0 or dwRevision != SECURITY_DESCRIPTOR_REVISION:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+        else:
+            try:
+                sd_cls = SECURITY_DESCRIPTOR64 if em.arch == 64 else SECURITY_DESCRIPTOR32
+                sd = sd_cls()
+                sd.Revision = SECURITY_DESCRIPTOR_REVISION
+                sd.Control = 0
+
+                uc.mem_write(pSD, bytes(sd))
+                retVal = 1
+                retValStr = "1 (TRUE)"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+                retVal = 0
+                retValStr = "0 (FALSE - Memory Write Fault)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("InitializeSecurityDescriptor", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def SetSecurityDescriptorDacl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PSECURITY_DESCRIPTOR", "BOOL", "PACL", "BOOL"]
+        pNames = ["pSecurityDescriptor", "bDaclPresent", "pDacl", "bDaclDefaulted"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pSD = pVals[0]
+        bDaclPresent = pVals[1]
+        pDacl = pVals[2]
+        bDaclDefaulted = pVals[3]
+
+        if pSD == 0:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+        else:
+            try:
+                sd_cls = SECURITY_DESCRIPTOR64 if em.arch == 64 else SECURITY_DESCRIPTOR32
+                buf = uc.mem_read(pSD, C.sizeof(sd_cls))
+                sd = sd_cls.from_buffer_copy(buf)
+
+                if bDaclPresent:
+                    sd.Control |= SE_DACL_PRESENT
+                    sd.Dacl = pDacl
+                else:
+                    sd.Control &= ~SE_DACL_PRESENT
+                    sd.Dacl = 0
+
+                if bDaclDefaulted:
+                    sd.Control |= SE_DACL_DEFAULTED
+                else:
+                    sd.Control &= ~SE_DACL_DEFAULTED
+
+                uc.mem_write(pSD, bytes(sd))
+                retVal = 1
+                retValStr = "1 (TRUE)"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(87)
+                retVal = 0
+                retValStr = "0 (FALSE - Exception)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("SetSecurityDescriptorDacl", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def SetSecurityDescriptorSacl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PSECURITY_DESCRIPTOR", "BOOL", "PACL", "BOOL"]
+        pNames = ["pSecurityDescriptor", "bSaclPresent", "pSacl", "bSaclDefaulted"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pSD = pVals[0]
+        bSaclPresent = pVals[1]
+        pSacl = pVals[2]
+        bSaclDefaulted = pVals[3]
+
+        if pSD == 0:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+        else:
+            try:
+                sd_cls = SECURITY_DESCRIPTOR64 if em.arch == 64 else SECURITY_DESCRIPTOR32
+                buf = uc.mem_read(pSD, C.sizeof(sd_cls))
+                sd = sd_cls.from_buffer_copy(buf)
+
+                if bSaclPresent:
+                    sd.Control |= SE_SACL_PRESENT
+                    sd.Sacl = pSacl
+                else:
+                    sd.Control &= ~SE_SACL_PRESENT
+                    sd.Sacl = 0
+
+                if bSaclDefaulted:
+                    sd.Control |= SE_SACL_DEFAULTED
+                else:
+                    sd.Control &= ~SE_SACL_DEFAULTED
+
+                uc.mem_write(pSD, bytes(sd))
+                retVal = 1
+                retValStr = "1 (TRUE)"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(87)
+                retVal = 0
+                retValStr = "0 (FALSE - Exception)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("SetSecurityDescriptorSacl", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
