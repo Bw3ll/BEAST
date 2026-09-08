@@ -701,10 +701,28 @@ def debugIatThunk64(uc, thunkVa, disp):
     except Exception as e:
         print("[IAT THUNK] target read failed:", e)
 
-def catchThunk(uc, address, ret, size, thunkAddress, thunkName, em,valInstruction=None):
-    global outFile
-    global cleanBytes
-    cleanBytes=0
+def catchComThunk(uc, address, size, thunkAddress, em, valInstruction=None):
+    global cleanBytes, extraAddrDoCleanup
+    nextAddr = int(address) + int(size)
+
+    if valInstruction and valInstruction.split()[0].lower() == "call":
+        push(uc, em.arch, nextAddr)
+
+    esp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
+    funcInfo, cleanBytes = hookComMethod(uc, esp, thunkAddress, address, em)
+    logCall(funcInfo[0], funcInfo)
+    extraAddrDoCleanup = cleanBytes > 0
+    regWriteIP(uc, em, EXTRA_ADDR)
+    return nextAddr
+
+
+
+def catchThunk(uc, address, ret, size, thunkAddress, thunkName, em, valInstruction=None):
+    global outFile, cleanBytes
+    cleanBytes = 0
+
+    if em.comRuntime is not None and int(thunkAddress) in em.comRuntime.thunks:
+        return catchComThunk(uc, address, size, thunkAddress, em, valInstruction)
 
     ret += size
 
@@ -712,12 +730,11 @@ def catchThunk(uc, address, ret, size, thunkAddress, thunkName, em,valInstructio
     if valInstruction and "call" in valInstruction:
         push(uc, em.arch, ret)
 
-
     eip = uc.reg_read(UC_X86_REG_EIP)
     esp = uc.reg_read(UC_X86_REG_ESP)
 
     print("catchThunk", whi, hex(address), blu, thunkName, yel, hex(int(thunkAddress)), res)
-    # catchOtherRuntimeThunks(jumpAddr,address)
+
     try:
         outFile.write("\n\t^*^*^*^*  CALL TO RUNTIME THUNK:\t" + thunkName + "\t" + hex(int(thunkAddress)))
     except:
@@ -726,24 +743,19 @@ def catchThunk(uc, address, ret, size, thunkAddress, thunkName, em,valInstructio
     handled = False
 
     try:
-        thunkName = thunkName.replace("__", "")  
-        handled, cleanBytes = getattr(SpecialThunk, thunkName)(uc, eip, esp, address, em, valInstruction,size)
-    # def __guard_dispatch_icall_fptr(self, uc: Uc, eip: int, esp:int, callAddr: int, em: EMU):
+        thunkName = thunkName.replace("__", "")
+        handled, cleanBytes = getattr(SpecialThunk, thunkName)(uc, eip, esp, address, em, valInstruction, size)
 
         if not handled:
             regWriteIP(uc, em, EXTRA_ADDR)
 
     except Exception as e:
-        print (e, traceback.format_exc())
-        print ("opps")
-    # Generic no-op: do not execute the thunk, just return to caller
-    # print ("EXTRA_ADDR", hex(EXTRA_ADDR))
-    # if em.arch == 64:
-    #	 uc.reg_write(UC_X86_REG_RIP, EXTRA_ADDR)
-    # else:
-    #	 uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
+        print(e, traceback.format_exc())
+        print("opps")
 
     return ret
+
+
 
 class CustomThunks():
     def _return_only(self, uc: Uc, em: EMU):
@@ -855,14 +867,11 @@ class CustomThunks():
             if not state:
                 return True, 0
 
-            if em.arch == 64:
-                retVal = uc.reg_read(UC_X86_REG_RAX)
-            else:
-                retVal = uc.reg_read(UC_X86_REG_EAX)
-
-            if state.get("kind") == "_initterm_e" and int(retVal) != 0:
-                finishInittermCallbacks(uc, em, int(retVal))
-                return True, 0
+            if state.get("kind") == "_initterm_e":
+                retVal = int(uc.reg_read(UC_X86_REG_EAX)) & 0xFFFFFFFF
+                if retVal != 0:
+                    finishInittermCallbacks(uc, em, retVal)
+                    return True, 0
 
             callbacks = state.get("callbacks", []) or []
             index = int(state.get("index", 0) or 0) + 1
@@ -1119,8 +1128,10 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
 
         except BdbQuit as e: # allow breakpoints to quit for debugging reasons
             raise e
-        except:
+        except Exception as e2:
             try:
+                # print(yel,"[API HOOK ERROR]",res, funcName, gre,repr(e2),res)
+                # print(whi,traceback.format_exc(),res)
                 print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
                 funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
                 if cleanBytes is not None:
@@ -1900,6 +1911,7 @@ def hook_code(uc, address, size, user_data):
             stackFile.write("  runtime-thunk " + str(thunkName))
 
         ret = catchThunk(uc, address, address, 0, int(address), thunkName, em, None)
+
         return
 
     if int(address) != int(EXTRA_ADDR) and (int(address) & ~0xFFFF) in maps.hookPages:
@@ -2239,7 +2251,13 @@ def hook_code(uc, address, size, user_data):
     if loopBroken:
         jumpAddr = -1      
   
-    if (int(jumpAddr) & ~0xFFFF) in maps.hookPages:
+    if jumpAddr in runtimeThunkNames:
+        thunkName = runtimeThunkNames[int(jumpAddr)]
+        if em.comRuntime is not None and int(jumpAddr) in em.comRuntime.thunks:
+            ret = catchThunk(uc, address, address, i_size, int(jumpAddr), thunkName, em, valInstruction)
+        else:
+            ret = catchThunk(uc, address, ret, size, int(jumpAddr), thunkName, em, valInstruction)        
+    elif (int(jumpAddr) & ~0xFFFF) in maps.hookPages:
         ##### need a more precise look up - this could also inflate bigger values
         print ("\t",hex(address),"jumpAddr", hex(jumpAddr), hex(MOD_LOW), hex(MOD_HIGH))
 
@@ -2248,13 +2266,8 @@ def hook_code(uc, address, size, user_data):
         funcAddress = hex(jumpAddr)
 
         ret = catch_windows_api(uc, address, ret, size, int(funcAddress,16), valInstruction)
-    elif jumpAddr > MOD_LOW and jumpAddr < MOD_HIGH:
-        funcAddress = hex(jumpAddr)
-        ret = catch_windows_api(uc, address, ret, size, int(funcAddress,16),valInstruction)
     
-    elif jumpAddr in runtimeThunkNames:
-        thunkName = runtimeThunkNames[int(jumpAddr)]
-        ret = catchThunk(uc, address, ret, size, int(jumpAddr), thunkName, em,valInstruction)
+   
     # else:
     #	 print (33333)
 

@@ -19,6 +19,10 @@ from beast.beast.DLLs.emu_helpers.tool_snapshot import System_SnapShot
 from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
 from beast.beast.DLLs.emu_helpers.fibers import *
 from beast.beast.DLLs.emu_helpers.handles import *
+from beast.beast.DLLs.emu_helpers.comHelper import *
+from beast.beast.DLLs.emu_helpers.dxgiHelper import *
+import inspect
+import sys
 
 
 from beast.beast.helper.printingOutput import PrintingOutput
@@ -171,6 +175,8 @@ def add_alias(alias: str):
         return func
     return alias_wrapper
 
+
+
 def push(uc, arch, val):
     if arch == 64:
         # read and subtract 8 from esp
@@ -205,6 +211,44 @@ def winapi(fun: Callable, /, name=None):
 @winapi.register(str)
 def _(name: str):
     return functools.partial(winapi, name=name)
+
+
+def getComRuntime(uc, em):
+    global runtimeThunkNames
+
+ 
+
+    comModule = sys.modules[ComRuntime.__module__]
+    print("[COM LOAD]", comModule.__file__, hasattr(comModule.ComMethod, "__dataclass_fields__"), inspect.signature(comModule.ComMethod))
+    # print ("runtimeThunkNames", len(runtimeThunkNames))
+
+
+    if em.comRuntime is None:
+        em.comRuntime = ComRuntime(uc, em.arch, maps.allocateRegion, runtimeThunkNames)
+    elif em.comRuntime.uc is not uc or em.comRuntime.arch != em.arch:
+        raise RuntimeError("Reset the COM runtime before changing emulator or architecture")
+    return em.comRuntime    
+
+def hookComMethod(uc, esp, thunkAddress, callAddr, em):
+    record = em.comRuntime.thunks[int(thunkAddress)]
+    method = record["method"]
+    interfaceName = em.comRuntime.interfaces[record["iid"]]["name"]
+    pTypes = [interfaceName + " *"] + list(method.pTypes)
+    pNames = ["this"] + list(method.pNames)
+    pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+    try:
+        retVal = em.comRuntime.dispatch(int(thunkAddress), pVals)
+    except ComMemoryError as error:
+        print("[COM MEMORY]", error)
+        raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION)
+
+    regWriteEax(uc, em, retVal)
+    loggedCalls = (
+        record["label"], hex(callAddr), hex(retVal), method.returnType,
+        [hex(value) for value in pVals], pTypes, pNames, False
+    )
+    return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
 class CustomWinAPIs():
 
@@ -5252,69 +5296,64 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
-    def CreateDXGIFactory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def CreateDXGIFactory(self, uc, eip, esp, export_dict, callAddr, em):
         try:
-            pTypes = ['Guid*', 'LPVOID*']
-            pNames = ['riid', 'ppFactory']
+            pTypes = ["REFIID", "void **"]
+            pNames = ["riid", "ppFactory"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            riid = int(pVals[0])
-            ppFactory = int(pVals[1])
-            ptrSize = 8 if em.arch == 64 else 4
-            if ppFactory != 0:
-                uc.mem_write(ppFactory, int(0).to_bytes(ptrSize, "little"))
-                retVal = 0x887A0004
-            else:
-                retVal = 0x80004003
-            pVals[0] = hex(riid)
-            pVals[1] = hex(ppFactory)
-            retValStr = hex(retVal)
-            print("[DXGI] CreateDXGIFactory riid:", hex(riid), "ppFactory:", hex(ppFactory), "ret:", retValStr)
+            runtime = getComRuntime(uc, em)
+
+            try:
+                retVal = createDxgiFactory(runtime, int(pVals[0]), int(pVals[1]), em.dxgiProfile, 2)
+            except ComMemoryError as error:
+                raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION) from error
 
             regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDXGIFactory", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+            loggedCalls = ("CreateDXGIFactory", hex(callAddr), hex(retVal), "HRESULT", pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print("[DXGI] CreateDXGIFactory exception:", e)
+            print (e, traceback.format_exc())
+
+    def CreateDXGIFactory1(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # print("[DXGI FACTORY1] hook entered")
+        try:
+            pTypes = ["REFIID", "void **"]
+            pNames = ["riid", "ppFactory"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            runtime = getComRuntime(uc, em)
+            retVal = createDxgiFactory(runtime, int(pVals[0]), int(pVals[1]), em.dxgiProfile, 2)
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ("CreateDXGIFactory1",hex(callAddr),hex(retVal),"HRESULT",pVals,pTypes,pNames,False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as error:
+            print("CreateDXGIFactory1 failed:", error)
             print(traceback.format_exc())
             retVal = 0x80004005
             regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDXGIFactory", hex(callAddr), hex(retVal), 'HRESULT', [], [], [], False)
-            return logged_calls, stackCleanup(uc, em, esp, 2)
-
-    def CreateDXGIFactory1(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        return self.CreateDXGIFactory(uc, eip, esp, export_dict, callAddr, em)
+            loggedCalls = ("CreateDXGIFactory1",hex(callAddr),hex(retVal),"HRESULT",[],[],[],False)
+            return loggedCalls, 0
 
     def CreateDXGIFactory2(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes = ['UINT', 'Guid*', 'LPVOID*']
-            pNames = ['Flags', 'riid', 'ppFactory']
+            pTypes = ["UINT", "REFIID", "void **"]
+            pNames = ["flags", "riid", "ppFactory"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            flags = int(pVals[0])
-            riid = int(pVals[1])
-            ppFactory = int(pVals[2])
-            ptrSize = 8 if em.arch == 64 else 4
-            if ppFactory != 0:
-                uc.mem_write(ppFactory, int(0).to_bytes(ptrSize, "little"))
-                retVal = 0x887A0004
-            else:
-                retVal = 0x80004003
-            pVals[0] = hex(flags)
-            pVals[1] = hex(riid)
-            pVals[2] = hex(ppFactory)
-            retValStr = hex(retVal)
-            # print("[DXGI] CreateDXGIFactory2 flags:", hex(flags), "riid:", hex(riid), "ppFactory:", hex(ppFactory), "ret:", retValStr)
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDXGIFactory2", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-        except Exception as e:
-            print("[DXGI] CreateDXGIFactory2 exception:", e)
+            flags = int(pVals[0]) & 0xFFFFFFFF
+            runtime = getComRuntime(uc, em)
+            retVal = createDxgiFactory(runtime, int(pVals[1]), int(pVals[2]), em.dxgiProfile, 2, flags)
+
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ("CreateDXGIFactory2",hex(callAddr),hex(retVal),"HRESULT",pVals,pTypes,pNames,False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as error:
+            print("CreateDXGIFactory2 failed:", error)
             print(traceback.format_exc())
             retVal = 0x80004005
             regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDXGIFactory2", hex(callAddr), hex(retVal), 'HRESULT', [], [], [], False)
-            return logged_calls, stackCleanup(uc, em, esp, 3)
+            loggedCalls = ("CreateDXGIFactory2",hex(callAddr),hex(retVal),"HRESULT",[],[],[],False)
+            return loggedCalls, 0
                                 
     def VirtualProtect(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL VirtualProtect([in]  LPVOID lpAddress,[in]  SIZE_T dwSize, [in]  DWORD  flNewProtect, [out] PDWORD lpflOldProtect)
@@ -18009,9 +18048,10 @@ class CustomWinAPIs():
 
             print("[INITTERM_E] after dispatch IP:", hex(int(nextIp)), "SP:", hex(int(nextSp)))
 
+            
             em.api_control_transferred = True
-
-            logged_calls = ("_initterm_e", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+            logged_calls = ["_initterm_e", hex(callAddr), retValStr, "int", pVals, pTypes, pNames, False]
+            em.inittermState["logRecord"] = logged_calls
             return logged_calls, 0
 
         except Exception as e:
@@ -29607,11 +29647,18 @@ def dispatchInittermCallback(uc, em, target):
     push(uc, em.arch, int(em.inittermContinueVa))
     regWriteIP(uc, em, target)
 
+
 def finishInittermCallbacks(uc, em, retVal):
     state = getattr(em, "inittermState", None)
     if not state:
         regWriteEax(uc, em, int(retVal))
         return
+
+    if state.get("kind") == "_initterm_e":
+        retVal = int(retVal) & 0xFFFFFFFF
+        logRecord = state.get("logRecord")
+        if logRecord is not None:
+            logRecord[2] = hex(retVal)
 
     origRet = int(state.get("returnAddress", 0) or 0)
 
@@ -29638,6 +29685,7 @@ def finishInittermCallbacks(uc, em, retVal):
 
     regWriteIP(uc, em, origRet)
     em.inittermState = None
+
 def findStringsParms(uc: Uc, pTypes: 'list[str]', pVals: 'list', skip: 'list[int]'):
     i = 0
     for each in pTypes:
