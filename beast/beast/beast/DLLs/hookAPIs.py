@@ -15161,6 +15161,39 @@ class CustomWinAPIs():
         #print ("CreateNamedPipeW")
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     
+    def wcstombs(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['char *', 'const wchar_t *', 'size_t']
+        pNames = ['Dest', 'Source', 'MaxCount']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0xFFFFFFFFFFFFFFFF if em.arch == 64 else 0xFFFFFFFF
+
+        try:
+            dest = int(pVals[0])
+            source = int(pVals[1])
+            maxCount = int(pVals[2])
+
+            if source != 0:
+                sourceString = read_unicode(uc, source, raw=True)
+                converted = sourceString.encode(_codepage_to_python_enc(0), errors='strict')
+
+                if dest == 0:
+                    retVal = len(converted)
+                else:
+                    writeLength = min(len(converted), maxCount)
+                    if writeLength > 0:
+                        uc.mem_write(dest, converted[:writeLength])
+                    if writeLength < maxCount:
+                        uc.mem_write(dest + writeLength, b'\x00')
+                    retVal = writeLength
+        except Exception as e:
+            print("wcstombs failed:", e)
+            print(traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        loggedCalls = ("wcstombs",hex(callAddr),hex(retVal),"size_t",pVals,pTypes,pNames,False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+
     def WideCharToMultiByte(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
         
@@ -21308,6 +21341,22 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+
+    def isdigit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['int']
+        pNames = ['C']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        value = int(pVals[0]) & 0xFFFFFFFF
+        if value & 0x80000000:
+            value -= 0x100000000
+
+        retVal = 0x4 if 0x30 <= value <= 0x39 else 0
+        regWriteEax(uc, em, retVal)
+
+        loggedCalls = ("isdigit",hex(callAddr),hex(retVal),"int",pVals,pTypes,pNames,False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        
     def SendMessage(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['HWND', 'UINT', 'WPARAM', 'LPARAM'] 
         pNames = ['hWnd', 'Msg', 'wParam', 'lParam'] 
