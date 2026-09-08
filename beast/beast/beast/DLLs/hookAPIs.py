@@ -27296,6 +27296,52 @@ class CustomWinAPIs():
         logged_calls = ("HeapSetInformation", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def IsWow64Process(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HANDLE", "PBOOL"]
+        pNames = ["hProcess", "Wow64Process"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hProcess = pVals[0]
+        pWow64Process = pVals[1]
+
+        ERROR_INVALID_HANDLE = 6
+        ERROR_INVALID_PARAMETER = 87
+
+        isCurrentProc = (hProcess == 0xFFFFFFFF or hProcess == 0xFFFFFFFFFFFFFFFF or hProcess == -1)
+
+        processList = emuSimVals.getProcessList()
+        pidList = [process.getProcessID() for process in processList]
+
+        isValidHandle = isCurrentProc or (hProcess in pidList)
+
+        if pWow64Process == 0:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+        elif not isValidHandle:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_HANDLE)
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_HANDLE)"
+        else:
+            isWow64 = 1 if em.arch == 32 else 0
+
+            try:
+                uc.mem_write(pWow64Process, isWow64.to_bytes(4, 'little'))
+                retVal = 1
+                retValStr = f"1 (TRUE, *Wow64Process={isWow64})"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                retVal = 0
+                retValStr = "0 (FALSE - Memory Write Fault)"
+
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("IsWow64Process", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
