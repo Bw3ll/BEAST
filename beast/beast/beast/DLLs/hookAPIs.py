@@ -17496,7 +17496,7 @@ class CustomWinAPIs():
         except Exception as e:
             print("GetModuleFileNameExW error:", e)
             print(traceback.format_exc())
-                        
+
     def AppPolicyGetProcessTerminationMethod(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             # LONG AppPolicyGetProcessTerminationMethod(
@@ -19830,38 +19830,35 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             #pdb.post_mortem()
 
+
     def memmove(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # NOTE: __cdecl
+        pDestination = pSource = pNum = 0
+
         try:
-            pTypes = ['void*', 'const void*', 'size_t']
-            pNames = ['destination', 'source', 'num']
+            pTypes = ['void *', 'const void *', 'size_t']
+            pNames = ['dest', 'src', 'count']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
             pDestination = pVals[0]
-            pSource      = pVals[1]
-            pNum         = pVals[2]
+            pSource = pVals[1]
+            pNum = pVals[2]
 
-            data = uc.mem_read(pSource, pNum)
-            uc.mem_write(pDestination, bytes(data))
+            if pNum != 0:
+                data = bytes(uc.mem_read(pSource, pNum))
+                uc.mem_write(pDestination, data)
 
-            MAX_SIZE = 20
+            regWriteEax(uc, em, pDestination)
 
-            pVals[1] = f'{hex(pSource)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-            retVal = pDestination
-            retValStr = f'{hex(pDestination)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
-            regWriteEax(uc,em,retVal)
-
-            logged_calls = ("memmove", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("memmove", hex(callAddr), hex(pDestination), 'void *', pVals, pTypes, pNames, False)
             return logged_calls, 0
 
         except Exception as e:
-            import pdb
+            print("[MEMMOVE FAILED] dest:", hex(pDestination), "destEnd:", hex(pDestination + pNum), "source:", hex(pSource), "sourceEnd:", hex(pSource + pNum), "size:", hex(pNum))
+            print(e)
             print(traceback.format_exc())
-            pdb.post_mortem()
-
+            raise
+            
     def memcmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:    

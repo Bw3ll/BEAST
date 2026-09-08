@@ -800,7 +800,9 @@ def getControlFlowMnemonic(mnemonic):
 _ptr_pattern = re.compile(r"(byte|word|dword|qword) ptr \[.*\]", re.I)
 
 
+from unicorn import x86_const
 
+controlFlowRegisterIds = {name: getattr(x86_const, "UC_X86_REG_" + name.upper()) for name in ("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "rip", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eip")}
 
 def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
     flowMnemonic = mnemonic
@@ -857,15 +859,18 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
         elif re.match(r"dword ptr fs:\[0xc0\]", op_str):
             address = 0x5000
 
-        elif re.match(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", op_str, re.I):
-            regs = re.findall(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", op_str, re.I)
-
-            for i in range(len(regs)):
-                regs[i] = constConvert(uc, regs[i])
-
-            callback.v = iter(regs)
-            address = int(re.sub(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", callback, op_str, flags=re.I))
+        elif (regId := controlFlowRegisterIds.get(op_str.lower())) is not None:
+            address = uc.reg_read(regId)
             which = 2
+        # elif re.match(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", op_str, re.I):
+        #     regs = re.findall(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", op_str, re.I)
+
+        #     for i in range(len(regs)):
+        #         regs[i] = constConvert(uc, regs[i])
+
+        #     callback.v = iter(regs)
+        #     address = int(re.sub(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", callback, op_str, flags=re.I))
+        #     which = 2
 
         elif re.match(r"^0x[0-9a-fA-F]+$", op_str):
             address = int(op_str, 16)
@@ -938,7 +943,7 @@ def controlFlowOld(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
 def exitAPI(funcName):
     return funcName in {"ExitProcess", "TerminateProcess", "FatalExit", "exit", "_exit", "_Exit", "CorExitProcess"}
 
-def retEnding(uc, mnemonic):
+def retEndingOld(uc, mnemonic):
     if mnemonic == 'ret':
         esp = reg_read_simple(uc, UC_X86_REG_ESP)
         retLoc = mem_read_fast(uc, esp, 4)
@@ -947,6 +952,16 @@ def retEnding(uc, mnemonic):
     else:
         return False
 
+def retEnding(uc, mnemonic,em):
+    if mnemonic != "ret":
+        return False
+
+    if em.arch == 64:
+        rsp = uc.reg_read(UC_X86_REG_RSP)
+        return unpack("<Q", mem_read_fast(uc, rsp, 8))[0] == 0x1000
+
+    esp = reg_read_simple(uc, UC_X86_REG_ESP)
+    return unpack("<I", mem_read_fast(uc, esp, 4))[0] == 0x1000
 def boolFollowJump(jmpFlag, jmpType, eflags, uc=None, arch=None):
 # def boolFollowJump(jmpFlag, jmpType, eflags, uc=None):
     # from unicorn import reg_read
