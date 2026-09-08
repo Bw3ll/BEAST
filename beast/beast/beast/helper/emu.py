@@ -32,6 +32,7 @@ class EMU(metaclass=Singleton):
         self.runSigsBefore=True
         self.ranSigsBefore=False
         self.verbose = True #replacing emulation options
+        self.comRuntime = None
 
         self.runSigsAfter=False
         self.ranSigsAfter=False
@@ -84,6 +85,21 @@ class EMU(metaclass=Singleton):
 
         # Store C runtime globals
         self.crt = CRT(self)
+
+        # Our beautiful DXGI profile~!
+        self.dxgiProfile = {
+        "description": "NVIDIA GeForce RTX 3070",
+        "vendorId": 0x10DE,
+        "deviceId": 0x2484,
+        "subSysId": 0,
+        "revision": 0xA1,
+        "dedicatedVideoMemory": 8 * 1024 * 1024 * 1024,
+        "dedicatedSystemMemory": 0,
+        "sharedSystemMemory": 8 * 1024 * 1024 * 1024,
+        "adapterLuidLow": 0x1234,
+        "adapterLuidHigh": 0,
+        "flags": 0
+    }
 
     # timer compatibility shims: em.X still works, em.timer.X is the real storage, can migrate later fully
 
