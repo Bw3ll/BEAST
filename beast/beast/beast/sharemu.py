@@ -703,7 +703,7 @@ def debugIatThunk64(uc, thunkVa, disp):
 
 def catchComThunk(uc, address, size, thunkAddress, em, valInstruction=None):
     global cleanBytes, extraAddrDoCleanup
-    nextAddr = int(address) + int(size)
+    nextAddr = address + int(size)
 
     if valInstruction and valInstruction.split()[0].lower() == "call":
         push(uc, em.arch, nextAddr)
@@ -1499,13 +1499,6 @@ def _single_disasm_fast(code, address) -> tuple[int, str, str]:
         size, mnemonic, op_str = _single_disasm_both(code, address)
     return (size, mnemonic, op_str)
 
-@functools.lru_cache(maxsize=512)
-def _single_disasm_fast(code, address) -> tuple[int, str, str]:
-    size, mnemonic, op_str = _single_disasm_code_only(code)
-    if mnemonic in addressAwareMnemonics:
-        size, mnemonic, op_str = _single_disasm_both(code, address)
-    return size, mnemonic, op_str
-
 def single_disasm(code, address) -> tuple[int, int, str, str]:
     """Cached call returnning (address, size, mnemonic, op_str)."""
     return (address, *_single_disasm_fast(code, address))
@@ -1736,7 +1729,7 @@ def hook_code(uc, address, size, user_data):
         # breakpoint()
 
     #commenting out by making impossible
-    if em.arch == 6433 and int(address) == 0x1400014a0 :
+    if em.arch == 6433 and address == 0x1400014a0 :
         rdi = uc.reg_read(UC_X86_REG_RDI)
         dllBase = readPointer(uc, rdi + 0x30, 8)
         print("[LDR WALK] rdi:", hex(rdi), "dllBase:", hex(dllBase), "owner:", maps.containsAddr(dllBase))
@@ -1748,7 +1741,7 @@ def hook_code(uc, address, size, user_data):
             print("[LDR WALK] entry read failed:", e)
             
 
-    if em.arch == 6433 and int(address) == 0x1400014e4:
+    if em.arch == 6433 and address == 0x1400014e4:
         r11 = uc.reg_read(UC_X86_REG_R11)
         rax = uc.reg_read(UC_X86_REG_RAX)
         va = int(r11) + int(rax)
@@ -1870,9 +1863,7 @@ def hook_code(uc, address, size, user_data):
     # print ("addressF", hex(addressF),addressF)
 
     if stopProcess == True or stopProcessCC == True:
-        rip = uc.reg_read(UC_X86_REG_RIP)
-        rip = uc.reg_read(UC_X86_REG_EIP)
-
+        rip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
         print(f"[STOP] stopProcess triggered at RIP=0x{rip:016X}")
         uc.emu_stop()
         print (red,"uc.emu_stop() 1",res, hex(address), blu, "stopProcess", res, stopProcess, cya,"stopProcessCC",res, stopProcessCC) 
@@ -1902,8 +1893,8 @@ def hook_code(uc, address, size, user_data):
         stackFile.write(timelessStack )
 
 
-    if int(address) != int(EXTRA_ADDR) and int(address) in runtimeThunkNames:
-        thunkName = runtimeThunkNames[int(address)]
+    if address != EXTRA_ADDR and address in runtimeThunkNames:
+        thunkName = runtimeThunkNames[address]
         instructLine += "runtime-thunk " + str(thunkName) + "\n"
 
         if em.verbose:
@@ -1912,13 +1903,13 @@ def hook_code(uc, address, size, user_data):
         if em.timeless_debugging_stack:
             stackFile.write("  runtime-thunk " + str(thunkName))
 
-        ret = catchThunk(uc, address, address, 0, int(address), thunkName, em, None)
+        ret = catchThunk(uc, address, address, 0, address, thunkName, em, None)
 
         return
 
-    if int(address) != int(EXTRA_ADDR) and (int(address) & ~0xFFFF) in maps.hookPages:
-        if int(address) in st.liveExportDict:
-            entry = st.liveExportDict.get(int(address))
+    if address != EXTRA_ADDR and (address & ~0xFFFF) in maps.hookPages:
+        if address in st.liveExportDict:
+            entry = st.liveExportDict.get(address)
             apiName = entry["apiName"] if entry else "unknown"
             dllName = entry["dllName"] if entry else "unknown"
 
@@ -1930,7 +1921,7 @@ def hook_code(uc, address, size, user_data):
             if em.timeless_debugging_stack:
                 stackFile.write("  api-entry " + str(apiName) + " " + str(dllName))
 
-            ret = catch_windows_api(uc, address, address, 0, int(address), "api-entry", False)
+            ret = catch_windows_api(uc, address, address, 0, address, "api-entry", False)
             return
 
     shells = b''
@@ -1977,9 +1968,10 @@ def hook_code(uc, address, size, user_data):
                 print ("outfile.write failed for ", name)
                 print (e, traceback.format_exc())
     
-    shell_hex = shells.hex()
+    # shell_hex = shells.hex()
 
-    if shell_hex.startswith('0f33'):	  # RDPMC - 2 bytes
+    # if shell_hex.startswith('0f33'):	  # RDPMC - 2 bytes
+    if shells.startswith(b"\x0f\x33"):  # more efficient!!        
         tsc = em.currentTimeRDTSC()
         uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
         uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
@@ -1992,7 +1984,7 @@ def hook_code(uc, address, size, user_data):
         mainEnd = mainStart + int(codeLen)
 
         # Only record bytes into fRaw when we are actually inside the main code blob
-        if mainStart <= int(address) < mainEnd:
+        if mainStart <= address < mainEnd:
             fRaw.addBytes(shells, address - mainStart, size)
 
         # Always snapshot from the fixed main code start, not from the current instruction
@@ -2035,7 +2027,7 @@ def hook_code(uc, address, size, user_data):
 
     if em.breakOutOfLoops and mnemonic.startswith("ret"):
         for key, state in list(em.loopStates.items()):
-            if state["start"] <= int(address) <= state["end"]:
+            if state["start"] <= address <= state["end"]:
                 del em.loopStates[key]
 
     jumpAddr = controlFlow(uc, em,mnemonic, op_str, i_addr, i_size)
@@ -2045,37 +2037,12 @@ def hook_code(uc, address, size, user_data):
     if jumpAddr != -1:
         jmpFlag = getJmpFlag(mnemonic)
 
-    ## this is the old version
-    # if jmpFlag != "" or mnemonic in {"jmp", "jecxz", "jcxz", "loop", "loope", "loopz", "loopne", "loopnz"}:
-    #     # em.maxLoop = 30
-    #     if em.breakOutOfLoops:
-    #         if address not in jmpInstructs:
-    #             jmpInstructs[address] = 1
-    #         else:
-    #             jmpInstructs[address] += 1
-            
-    #         if jmpInstructs[address] >= em.maxLoop:
-    #             breakLoop(uc, jmpFlag, mnemonic, op_str, address, size, jumpAddr, jmpInstructs[address])
-    #             jmpInstructs[address] = 0
-
-
     loopBroken = False
    
-
     if jmpFlag != "" or mnemonic in loopJumpMnemonics:
-        # if em.breakOutOfLoops:
         if em.breakOutOfLoops:
             loopBroken = breakLoop2(uc, em, jmpFlag, mnemonic, address, i_size, jumpAddr)
-        # else:               ### old way!
-        #     if address not in jmpInstructs:
-        #         jmpInstructs[address] = 1
-        #     else:
-        #         jmpInstructs[address] += 1
-
-        #     if jmpInstructs[address] >= em.maxLoop:
-        #         breakLoop(uc, jmpFlag, mnemonic, op_str, address, size, jumpAddr, jmpInstructs[address])
-        #         jmpInstructs[address] = 0
-
+    
     ### Code Coverage stuff
 
         ###Code Coverage stuff
@@ -2269,18 +2236,12 @@ def hook_code(uc, address, size, user_data):
 
         ret = catch_windows_api(uc, address, ret, size, int(funcAddress,16), valInstruction)
     
-   
-    # else:
-    #	 print (33333)
-
-
-
 
     # Hook usage of Windows Syscall
     if jumpAddr == 0x5000:
         hook_sysCall(uc, address, size)
 
-    if retEnding(uc, mnemonic):
+    if mnemonic == "ret" and retEnding(uc, mnemonic,em):
         stopProcess = True
         print ("Stop: retEnding", mnemonic)
     if bad_instruct:
@@ -2304,7 +2265,6 @@ def hook_code(uc, address, size, user_data):
             cleanStackFlag = True
         else:
             cleanStackFlag = False
-
         extraAddrDoCleanup = False
 
 
@@ -2779,8 +2739,9 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
             dictR1 = {}
         retVal, retValStr = findRetVal(funcName, dictR1)
         # bprint("returnVal", funcName, retVal)
-        uc.reg_write(UC_X86_REG_EAX, retVal)
-
+        # uc.reg_write(UC_X86_REG_EAX, retVal)
+        regWriteEax(uc, em, retVal)
+        
         # retValStr = getRetVal(retVal)
         if retValStr == 32:
             funcInfo = (funcName, hex(callLoc), hex(retValStr), 'INT', paramVals, paramTypes, paramNames, False)
