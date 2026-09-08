@@ -105,7 +105,8 @@ class CRT_MemoryRegion:
 
 class CRT:
     memory_regions: Annotated[list[CRT_MemoryRegion], "sorted by base_address"]
-    alloc_addr_to_region: WeakValueDictionary[int, CRT_MemoryRegion]
+    # alloc_addr_to_region: WeakValueDictionary[int, CRT_MemoryRegion]
+    alloc_addr_to_region: dict[int, CRT_MemoryRegion]
     randstate: int
     errno: int
 
@@ -120,6 +121,9 @@ class CRT:
 
     def malloc(self, uc: Uc, size: int, maps: MemoryMap, emuSimVals: emulationSimulationValues, label = "malloc") -> int:
         PAGE_EXECUTE_READWRITE = 0x40
+        size = int(size)
+        if size == 0:
+            size = 1
         
         def alignUp(value: int, alignment: int) -> int:
             return (-(value // -alignment)) * alignment
@@ -141,16 +145,30 @@ class CRT:
         
             try:
                 uc.mem_map(allocLoc, sizePageRound)
+
             except Exception as e:
+                em.crt.errno = 12
+                print("malloc failed:", e)
+                print(traceback.format_exc())
                 raise e
             else:
                 maps.perms.addRegion("msvcrt", allocLoc, sizePageRound, PAGE_EXECUTE_READWRITE, label=label, kind="alloc", source=label)
+                # this is not how maps work....... :-( this relates only to permission
         
             target_region = CRT_MemoryRegion(base_address = allocLoc, reserved_size=sizePageRound, largest_free_region=sizePageRound)
         
             import bisect
             import operator
-            bisect.insort(self.memory_regions, target_region, key=operator.attrgetter("base_address"))
+            # bisect.insort(self.memory_regions, target_region, key=operator.attrgetter("base_address"))  ### causes error - not well tested
+            insertLow = 0
+            insertHigh = len(self.memory_regions)
+            while insertLow < insertHigh:
+                insertMiddle = (insertLow + insertHigh) // 2
+                if self.memory_regions[insertMiddle].base_address <= target_region.base_address:
+                    insertLow = insertMiddle + 1
+                else:
+                    insertHigh = insertMiddle
+            self.memory_regions.insert(insertLow, target_region)
 
         address = target_region.allocate(sizeFundRound)
 
@@ -158,9 +176,20 @@ class CRT:
         
         return address
 
+    # def free(self, address: int):
+    #     mem_region = self.alloc_addr_to_region.get(address, None)
+    #     if mem_region is None:
+    #         raise ValueError(f'address was not allocated {address:#x}')
+
+    #     mem_region.free(address)
+
     def free(self, address: int):
-        mem_region = self.alloc_addr_to_region.get(address, None)
+        if address == 0:
+            return
+
+        mem_region = self.alloc_addr_to_region.get(address)
         if mem_region is None:
-            raise ValueError(f'address was not allocated {address:#x}')
+            raise ValueError(f"address was not allocated {address:#x}")
 
         mem_region.free(address)
+        del self.alloc_addr_to_region[address]        

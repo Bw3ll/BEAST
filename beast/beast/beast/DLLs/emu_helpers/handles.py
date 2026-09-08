@@ -937,70 +937,7 @@ def build_process_cmdlineOld():
 
     return exe_full
 
-def resolve_module_path_for_hmodule(hModule):
-    """
-    Best-effort path resolver for GetModuleFileNameW.
-
-    Uses existing globals only:
-        - st.fullPath / st.fullDir / st.peName
-        - peDict (PEInfo.path / peName / modName)
-        - maps.containsAddr
-        - HandlesDict (HandleType.HMODULE, .path / .name)
-    """
-    try:
-        # --- default/fallbacks from global state ---
-        default_name = st.peName
-        default_dir  = st.fullDir
-        default_path = st.fullPath
-
-        try:
-            hv = int(hModule) & 0xFFFFFFFF
-        except Exception:
-            hv = 0
-
-        # --- 1) NULL hModule → current process module (main EXE) ---
-        if hv == 0:
-            fp = getattr(st, "fullPath", "") or ""
-            if fp:
-                return fp.replace("/", "\\")
-            # try main PEInfo entry if present
-            info = peDict.get("main")
-            if info and getattr(info, "path", None):
-                return info.path.replace("/", "\\")
-            # last fallback
-            return default_path.replace("/", "\\")
-
-        # --- 2) If caller is using a Handle object for HMODULE ---
-        h_obj = HandlesDict.get(hv)
-        if h_obj is not None and getattr(h_obj, "type", None) == HandleType.HMODULE:
-            p = getattr(h_obj, "path", "") or getattr(h_obj, "name", "") or ""
-            if p:
-                return str(p).replace("/", "\\")
-
-        # --- 3) Treat hModule as a base address and ask maps/peDict ---
-        entry = maps.containsAddr(hv)
-        if entry:
-            mod_key = entry.get("name") or ""
-            info = (peDict.get(mod_key)
-                    or peDict.get(mod_key.lower())
-                    or peDict.get(mod_key.upper()))
-            if info:
-                # prefer PEInfo.path if you recorded it
-                p = getattr(info, "path", "") or ""
-                if p:
-                    return str(p).replace("/", "\\")
-                # otherwise synthesize from default_dir + peName/modName
-                nm = getattr(info, "peName", "") or getattr(info, "modName", "") or default_name
-                return os.path.join(default_dir, nm).replace("/", "\\")
-
-        # --- 4) Nothing better found → use default_path ---
-        return default_path.replace("/", "\\")
-    except Exception as e:
-        print("_resolve_module_path_for_hmodule error:", e)
-        print(traceback.format_exc())
-        # absolute worst-case fallback
-        return r"C:\Users\Public\Downloads\pe.exe"
-
+    
 
 # print ("Checking STD handles")
 # # A) std handles (should be CHAR)
