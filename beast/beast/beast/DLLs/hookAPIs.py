@@ -4983,52 +4983,56 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
    
     def WriteFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'WriteFile': (5, ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED'], ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped'], 'thunk BOOL'), 
-        pTypes = ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
-        pNames = ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            #'WriteFile': (5, ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED'], ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped'], 'thunk BOOL'), 
+            pTypes = ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
+            pNames = ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        writeAddress = pVals[3]
-        bytesToWrite = pVals[2]
-        handle = pVals[0]
-        if(handle not in HandlesDict):
-            handle = Handle(HandleType.CreateFileA)
-            handle.name = "New File.txt"
-            handle.data = SimFileSystem.currentDir
-            #check for duplicate files within the folder
-            handle.name = SimFileSystem.detectDuplicateFileHandles(SimFileSystem.currentDir,handle)
-            #write to the artifacts the path of the file along with the file itself.
+            writeAddress = pVals[3]
+            bytesToWrite = pVals[2]
+            handle = pVals[0]
+            if(handle not in HandlesDict):
+                handle = Handle(HandleType.CreateFileA)
+                handle.name = "New File.txt"
+                handle.data = SimFileSystem.currentDir
+                #check for duplicate files within the folder
+                handle.name = SimFileSystem.detectDuplicateFileHandles(SimFileSystem.currentDir,handle)
+                #write to the artifacts the path of the file along with the file itself.
+                
+            else:
+                handle = HandlesDict.get(handle)
+
+            data = uc.mem_read(pVals[1], pVals[2])
+            if handle.name == "CONOUT$":
+                print("    stdout:", data)
+                em.conout += data
+            data = data.decode()
             
-        else:
-            handle = HandlesDict.get(handle)
-
-        data = uc.mem_read(pVals[1], pVals[2])
-        if handle.name == "CONOUT$":
-            em.conout += data
-        data = data.decode()
-        
-        SimFileSystem.writeFile(SimFileSystem.currentDirPath,handle.name,data)
-        
-        path_list = []
-        path_list = SimFileSystem.getPath(SimFileSystem.currentDir,path_list)
-        path_list.append(handle.name)
-        art.path_artifacts.append('\\'.join(path_list))
-        art.file_artifacts.append(handle.name)
+            SimFileSystem.writeFile(SimFileSystem.currentDirPath,handle.name,data)
+            
+            path_list = []
+            path_list = SimFileSystem.getPath(SimFileSystem.currentDir,path_list)
+            path_list.append(handle.name)
+            art.path_artifacts.append('\\'.join(path_list))
+            art.file_artifacts.append(handle.name)
 
 
-        ##write the output of bytes written
-        bytes_written = bytes(DWORD(bytesToWrite))
-        uc.mem_write(writeAddress, bytes_written)
+            ##write the output of bytes written
+            bytes_written = bytes(DWORD(bytesToWrite))
+            uc.mem_write(writeAddress, bytes_written)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
-        
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
+            
 
-        retVal = 1
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+            retVal = 1
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
 
-        logged_calls = ("WriteFile", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls = ("WriteFile", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("WriteFile", e,traceback.format_exc())
 
     def WriteFileEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'WriteFileEx': (5, ['HANDLE', 'LPCVOID', 'DWORD', 'LPOVERLAPPED', 'LPOVERLAPPED_COMPLETION_ROUTINE'], ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpOverlapped', 'lpCompletionRoutine'], 'thunk BOOL')
@@ -14670,6 +14674,118 @@ class CustomWinAPIs():
         logged_calls = ("MoveFileExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def MoveFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR', 'LPCSTR']
+            pNames = ['lpExistingFileName', 'lpNewFileName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            origin = pVals[0]
+            destination = pVals[1]
+
+            replace = True
+
+            print(origin, "->", destination)
+
+            #determine if the origin/dest is a folder or not
+            folder = SimFileSystem.fileOrFolder(origin)
+
+            origin = SimFileSystem.convertPath(origin)
+            if ".." in origin or "." in origin:
+                pass
+            elif origin[0][1] == ":": # look for drive letter separator
+                pass
+            else:
+                origin.insert(0, ".")
+
+            destination = SimFileSystem.convertPath(destination)
+            if ".." in destination or "." in destination:
+                pass
+            elif destination[0][1] == ":": # look for drive letter separator
+                pass
+            else:
+                destination.insert(0, ".")
+
+            if(folder):
+                originPath,destinationPath,originFileName,destinationFileName = SimFileSystem.moveFile(origin,destination,replace)
+                art.path_artifacts.append(originPath)
+                art.path_artifacts.append(destinationPath)
+                # art.file_artifacts.append(originFileName)
+                # art.file_artifacts.append(destinationFileName)
+                art.files_move.append((originPath,destinationPath))
+
+            else:
+                originPath, destinationPath = SimFileSystem.moveFolder(origin,destination,replace)
+                art.path_artifacts.append(originPath)
+                art.path_artifacts.append(destinationPath)
+                art.path_move.append((originPath,destinationPath))
+
+            # SimFileSystem.printALL(SimFileSystem.rootDir)
+            retVal = 0x1
+            retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("MoveFileA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("MoveFileA", e,traceback.format_exc())
+
+    def MoveFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCWSTR', 'LPCWSTR']
+            pNames = ['lpExistingFileName', 'lpNewFileName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            origin = pVals[0]
+            destination = pVals[1]
+
+            replace = True
+
+            folder = SimFileSystem.fileOrFolder(origin)
+
+            origin = SimFileSystem.convertPath(origin)
+            if ".." in origin or "." in origin:
+                pass
+            elif origin[0][1] == ":": # look for drive letter separator
+                pass
+            else:
+                origin.insert(0, ".")
+
+            destination = SimFileSystem.convertPath(destination)
+            if ".." in destination or "." in destination:
+                pass
+            elif destination[0][1] == ":": # look for drive letter separator
+                pass
+            else:
+                destination.insert(0, ".")
+
+            if(folder):
+                originPath,destinationPath,originFileName,destinationFileName = SimFileSystem.moveFile(origin,destination,replace)
+                art.path_artifacts.append(originPath)
+                art.path_artifacts.append(destinationPath)
+                # art.file_artifacts.append(originFileName)
+                # art.file_artifacts.append(destinationFileName)
+                art.files_move.append((originPath,destinationPath))
+            else:
+                originPath, destinationPath = SimFileSystem.moveFolder(origin,destination,replace)
+                art.path_artifacts.append(originPath)
+                art.path_artifacts.append(destinationPath)
+                art.path_move.append((originPath,destinationPath))
+
+            retVal = 0x1
+            retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("MoveFileW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("MoveFileW", e,traceback.format_exc())
+    
+
     def CopyFileExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPCSTR', 'LPCSTR', 'LPPROGRESS_ROUTINE', 'LPVOID', 'LPBOOL', 'DWORD']
         pNames = ['lpExistingFileName', 'lpNewFileName', 'lpProgressRoutine', 'lpData', 'pbCancel', 'dwCopyFlags']
@@ -22600,51 +22716,6 @@ class CustomWinAPIs():
         regWriteEax(uc,em,retVal)
 
         logged_calls= ("GetModuleBaseNameA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-
-    def MoveFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['LPCTSTR', 'LPCTSTR'] 
-        pNames = ['lpExistingFileName', 'lpNewFileName'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        origin = pVals[0]
-        destination = pVals[1]
-        originPath,destinationPath,originFileName,destinationFileName = SimFileSystem.moveFile(origin,destination,0x1)
-        art.path_artifacts.append(originPath)
-        art.path_artifacts.append(destinationPath)
-        # art.file_artifacts.append(originFileName)
-        # art.file_artifacts.append(destinationFileName)
-        art.files_move.append((originPath,destinationPath))
-        
-        retVal = 0x1
-        retValStr = "TRUE"
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("MoveFileA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def MoveFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['LPCWSTR', 'LPCWSTR'] 
-        pNames = ['lpExistingFileName', 'lpNewFileName'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        origin = pVals[0]
-        destination = pVals[1]
-        originPath,destinationPath,originFileName,destinationFileName = SimFileSystem.moveFile(origin,destination,0x1)
-        art.path_artifacts.append(originPath)
-        art.path_artifacts.append(destinationPath)
-        # art.file_artifacts.append(originFileName)
-        # art.file_artifacts.append(destinationFileName)
-        art.files_move.append((originPath,destinationPath))
-        
-        retVal = 0x1
-        retValStr = "TRUE"
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("MoveFileW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CopyFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
