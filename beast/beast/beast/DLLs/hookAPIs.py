@@ -26762,6 +26762,60 @@ class CustomWinAPIs():
         logged_calls = ("GetConsoleAliasExesLengthW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetConsoleMode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        from .emu_helpers.reverseLookUps import Bitfield
+
+        pTypes = ["HANDLE", "LPDWORD"]
+        pNames = ["hConsoleHandle", "lpMode"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        class InputMode(Bitfield):
+            ENABLE_PROCESSED_INPUT              = 0x0001
+            ENABLE_LINE_INPUT                   = 0x0002
+            ENABLE_ECHO_INPUT                   = 0x0004
+            ENABLE_WINDOW_INPUT                 = 0x0008
+            ENABLE_MOUSE_INPUT                  = 0x0010
+            ENABLE_INSERT_MODE                  = 0x0020
+            ENABLE_QUICK_EDIT_MODE              = 0x0040
+            ENABLE_EXTENDED_FLAGS               = 0x0080
+            ENABLE_AUTO_POSITION                = 0x0100
+            ENABLE_VIRTUAL_TERMINAL_INPUT       = 0x0200
+
+        class OutputMode(Bitfield):
+            ENABLE_PROCESSED_OUTPUT             = 0x0001
+            ENABLE_WRAP_AT_EOL_OUTPUT           = 0x0002
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING  = 0x0004
+            DISABLE_NEWLINE_AUTO_RETURN         = 0x0008
+            ENABLE_LVB_GRID_WORLDWIDE           = 0x0010
+
+        handle = pVals[0]
+        lpMode = pVals[1]
+
+        if(handle not in HandlesDict):
+            handle = lookupHandle(-10) # STDOUT
+        else:
+            handle = HandlesDict.get(handle)
+
+        defaultOutputMode = OutputMode.ENABLE_PROCESSED_OUTPUT | OutputMode.ENABLE_WRAP_AT_EOL_OUTPUT | OutputMode.ENABLE_VIRTUAL_TERMINAL_PROCESSING | OutputMode.DISABLE_NEWLINE_AUTO_RETURN | OutputMode.ENABLE_LVB_GRID_WORLDWIDE
+        defaultInputMode = (InputMode.ENABLE_VIRTUAL_TERMINAL_INPUT - 1) & ~InputMode.ENABLE_WINDOW_INPUT
+
+        if handle.name == "CONOUT$":
+            uc.mem_write(lpMode, bytes(DWORD(defaultOutputMode)))
+            pVals[1] = getLookUpVal(defaultOutputMode, OutputMode)
+        elif handle.name == "CONIN$":
+            uc.mem_write(lpMode, bytes(DWORD(defaultInputMode)))
+            pVals[1] = getLookUpVal(defaultInputMode, InputMode)
+
+        #print(handle.name, ":", pVals[1])
+
+        retVal = 1
+
+        regWriteEax(uc, em, retVal)
+        retValStr = "TRUE"
+
+        logged_calls = ("GetConsoleMode", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def GetWindowTextLengthA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["HWND"]
         pNames = ["hWnd"]
