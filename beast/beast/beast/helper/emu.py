@@ -9,7 +9,7 @@ KERNEL_STACK_ADDR = 0x89000000
 
 class EMU(metaclass=Singleton):
     def __init__(self):
-        self.maxCounter = 500000
+        self.maxCounter = 500000  # actual max updates this from config, which supercedes this - change config.cfg if you need to change this.
         self.arch = 32
         self.debug = False
         self.breakOutOfLoops = True

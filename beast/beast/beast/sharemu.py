@@ -1087,6 +1087,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
 
         if hookName != funcName:
             print("[API ALIAS]", funcName, "->", hookName)
+        if "GetModuleFileNameA" in funcName:
+            print("[HOOK SOURCE]",inspect.getsourcefile(WinAPI.GetModuleFileNameA),inspect.getsourcelines(WinAPI.GetModuleFileNameA)[1])            
         funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
         if cleanBytes is not None:
             cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
