@@ -11,14 +11,14 @@ class AntiDebugRecord:
 
     def __str__(self):
         return "\n".join(
-            str(value)
-            for value in (
-                self.name,
-                self.address,
-                self.comment,
-                self.technique,
-                self.type,
-                self.extra,
+            f"{label}: {value}"
+            for label, value in (
+                ("Name", self.name),
+                ("Address", self.address),
+                ("Comment", self.comment),
+                ("Technique", self.technique),
+                ("Type", self.type),
+                ("Extra", self.extra),
             )
             if value is not None
         )
