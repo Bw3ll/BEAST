@@ -19,6 +19,10 @@ from beast.beast.DLLs.emu_helpers.tool_snapshot import System_SnapShot
 from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
 from beast.beast.DLLs.emu_helpers.fibers import *
 from beast.beast.DLLs.emu_helpers.handles import *
+from beast.beast.DLLs.emu_helpers.comHelper import *
+from beast.beast.DLLs.emu_helpers.dxgiHelper import *
+import inspect
+import sys
 from ..antidebug_log import AntiDebugLogger
 
 
@@ -172,6 +176,8 @@ def add_alias(alias: str):
         return func
     return alias_wrapper
 
+
+
 def push(uc, arch, val):
     if arch == 64:
         # read and subtract 8 from esp
@@ -206,6 +212,44 @@ def winapi(fun: Callable, /, name=None):
 @winapi.register(str)
 def _(name: str):
     return functools.partial(winapi, name=name)
+
+
+def getComRuntime(uc, em):
+    global runtimeThunkNames
+
+ 
+
+    comModule = sys.modules[ComRuntime.__module__]
+    print("[COM LOAD]", comModule.__file__, hasattr(comModule.ComMethod, "__dataclass_fields__"), inspect.signature(comModule.ComMethod))
+    # print ("runtimeThunkNames", len(runtimeThunkNames))
+
+
+    if em.comRuntime is None:
+        em.comRuntime = ComRuntime(uc, em.arch, maps.allocateRegion, runtimeThunkNames)
+    elif em.comRuntime.uc is not uc or em.comRuntime.arch != em.arch:
+        raise RuntimeError("Reset the COM runtime before changing emulator or architecture")
+    return em.comRuntime    
+
+def hookComMethod(uc, esp, thunkAddress, callAddr, em):
+    record = em.comRuntime.thunks[int(thunkAddress)]
+    method = record["method"]
+    interfaceName = em.comRuntime.interfaces[record["iid"]]["name"]
+    pTypes = [interfaceName + " *"] + list(method.pTypes)
+    pNames = ["this"] + list(method.pNames)
+    pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+    try:
+        retVal = em.comRuntime.dispatch(int(thunkAddress), pVals)
+    except ComMemoryError as error:
+        print("[COM MEMORY]", error)
+        raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION)
+
+    regWriteEax(uc, em, retVal)
+    loggedCalls = (
+        record["label"], hex(callAddr), hex(retVal), method.returnType,
+        [hex(value) for value in pVals], pTypes, pNames, False
+    )
+    return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
 class CustomWinAPIs():
 
@@ -5277,69 +5321,64 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
-    def CreateDXGIFactory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def CreateDXGIFactory(self, uc, eip, esp, export_dict, callAddr, em):
         try:
-            pTypes = ['Guid*', 'LPVOID*']
-            pNames = ['riid', 'ppFactory']
+            pTypes = ["REFIID", "void **"]
+            pNames = ["riid", "ppFactory"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            riid = int(pVals[0])
-            ppFactory = int(pVals[1])
-            ptrSize = 8 if em.arch == 64 else 4
-            if ppFactory != 0:
-                uc.mem_write(ppFactory, int(0).to_bytes(ptrSize, "little"))
-                retVal = 0x887A0004
-            else:
-                retVal = 0x80004003
-            pVals[0] = hex(riid)
-            pVals[1] = hex(ppFactory)
-            retValStr = hex(retVal)
-            print("[DXGI] CreateDXGIFactory riid:", hex(riid), "ppFactory:", hex(ppFactory), "ret:", retValStr)
+            runtime = getComRuntime(uc, em)
+
+            try:
+                retVal = createDxgiFactory(runtime, int(pVals[0]), int(pVals[1]), em.dxgiProfile, 2)
+            except ComMemoryError as error:
+                raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION) from error
 
             regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDXGIFactory", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+            loggedCalls = ("CreateDXGIFactory", hex(callAddr), hex(retVal), "HRESULT", pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print("[DXGI] CreateDXGIFactory exception:", e)
+            print (e, traceback.format_exc())
+
+    def CreateDXGIFactory1(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # print("[DXGI FACTORY1] hook entered")
+        try:
+            pTypes = ["REFIID", "void **"]
+            pNames = ["riid", "ppFactory"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            runtime = getComRuntime(uc, em)
+            retVal = createDxgiFactory(runtime, int(pVals[0]), int(pVals[1]), em.dxgiProfile, 2)
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ("CreateDXGIFactory1",hex(callAddr),hex(retVal),"HRESULT",pVals,pTypes,pNames,False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as error:
+            print("CreateDXGIFactory1 failed:", error)
             print(traceback.format_exc())
             retVal = 0x80004005
             regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDXGIFactory", hex(callAddr), hex(retVal), 'HRESULT', [], [], [], False)
-            return logged_calls, stackCleanup(uc, em, esp, 2)
-
-    def CreateDXGIFactory1(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        return self.CreateDXGIFactory(uc, eip, esp, export_dict, callAddr, em)
+            loggedCalls = ("CreateDXGIFactory1",hex(callAddr),hex(retVal),"HRESULT",[],[],[],False)
+            return loggedCalls, 0
 
     def CreateDXGIFactory2(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes = ['UINT', 'Guid*', 'LPVOID*']
-            pNames = ['Flags', 'riid', 'ppFactory']
+            pTypes = ["UINT", "REFIID", "void **"]
+            pNames = ["flags", "riid", "ppFactory"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            flags = int(pVals[0])
-            riid = int(pVals[1])
-            ppFactory = int(pVals[2])
-            ptrSize = 8 if em.arch == 64 else 4
-            if ppFactory != 0:
-                uc.mem_write(ppFactory, int(0).to_bytes(ptrSize, "little"))
-                retVal = 0x887A0004
-            else:
-                retVal = 0x80004003
-            pVals[0] = hex(flags)
-            pVals[1] = hex(riid)
-            pVals[2] = hex(ppFactory)
-            retValStr = hex(retVal)
-            # print("[DXGI] CreateDXGIFactory2 flags:", hex(flags), "riid:", hex(riid), "ppFactory:", hex(ppFactory), "ret:", retValStr)
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDXGIFactory2", hex(callAddr), retValStr, 'HRESULT', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-        except Exception as e:
-            print("[DXGI] CreateDXGIFactory2 exception:", e)
+            flags = int(pVals[0]) & 0xFFFFFFFF
+            runtime = getComRuntime(uc, em)
+            retVal = createDxgiFactory(runtime, int(pVals[1]), int(pVals[2]), em.dxgiProfile, 2, flags)
+
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ("CreateDXGIFactory2",hex(callAddr),hex(retVal),"HRESULT",pVals,pTypes,pNames,False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as error:
+            print("CreateDXGIFactory2 failed:", error)
             print(traceback.format_exc())
             retVal = 0x80004005
             regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDXGIFactory2", hex(callAddr), hex(retVal), 'HRESULT', [], [], [], False)
-            return logged_calls, stackCleanup(uc, em, esp, 3)
+            loggedCalls = ("CreateDXGIFactory2",hex(callAddr),hex(retVal),"HRESULT",[],[],[],False)
+            return loggedCalls, 0
                                 
     def VirtualProtect(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL VirtualProtect([in]  LPVOID lpAddress,[in]  SIZE_T dwSize, [in]  DWORD  flNewProtect, [out] PDWORD lpflOldProtect)
@@ -15266,6 +15305,39 @@ class CustomWinAPIs():
         #print ("CreateNamedPipeW")
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     
+    def wcstombs(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['char *', 'const wchar_t *', 'size_t']
+        pNames = ['Dest', 'Source', 'MaxCount']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0xFFFFFFFFFFFFFFFF if em.arch == 64 else 0xFFFFFFFF
+
+        try:
+            dest = int(pVals[0])
+            source = int(pVals[1])
+            maxCount = int(pVals[2])
+
+            if source != 0:
+                sourceString = read_unicode(uc, source, raw=True)
+                converted = sourceString.encode(_codepage_to_python_enc(0), errors='strict')
+
+                if dest == 0:
+                    retVal = len(converted)
+                else:
+                    writeLength = min(len(converted), maxCount)
+                    if writeLength > 0:
+                        uc.mem_write(dest, converted[:writeLength])
+                    if writeLength < maxCount:
+                        uc.mem_write(dest + writeLength, b'\x00')
+                    retVal = writeLength
+        except Exception as e:
+            print("wcstombs failed:", e)
+            print(traceback.format_exc())
+
+        regWriteEax(uc, em, retVal)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        loggedCalls = ("wcstombs",hex(callAddr),hex(retVal),"size_t",pVals,pTypes,pNames,False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+
     def WideCharToMultiByte(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
         
@@ -17434,55 +17506,41 @@ class CustomWinAPIs():
 
     def GetModuleFileNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # print ("GetModuleFileNameW")
-            #        DWORD GetModuleFileNameW(
-            #   [in, optional] HMODULE hModule,
-            #   [out]          LPWSTR  lpFilename,
-            #   [in]           DWORD   nSize
-            # );
-            pTypes = ['HMODULE', 'LPWSTR', 'DWORD' ]
-            pNames = ['hModule','lpFilename','nSize']
+            pTypes = ['HMODULE', 'LPWSTR', 'DWORD']
+            pNames = ['hModule', 'lpFilename', 'nSize']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            hModule    = int(pVals[0]) & 0xFFFFFFFF
+
+            hModule = int(pVals[0])
             lpFilename = int(pVals[1])
-            nSize      = int(pVals[2]) & 0xFFFFFFFF
-
-            path = resolve_module_path_for_hmodule(hModule) 
-
+            nSize = int(pVals[2]) & 0xFFFFFFFF
+            path = resolve_module_path_for_hmodule(hModule)
             retVal = 0
 
-            if lpFilename != 0 and nSize != 0:
-                # nSize = number of WCHARs in buffer (including terminator)
-                max_chars = max(nSize - 1, 0)
+            if path is None:
+                emuSimVals.setLastErrorCode(126)
+            elif nSize == 0:
+                emuSimVals.setLastErrorCode(122)
+            elif lpFilename == 0:
+                emuSimVals.setLastErrorCode(87)
+            else:
+                pathBytes = path.encode("utf-16le")
+                pathLength = len(pathBytes) // 2
 
-                if max_chars > 0:
-                    s_to_write = path[:max_chars]
+                if pathLength >= nSize:
+                    uc.mem_write(lpFilename, pathBytes[:(nSize - 1) * 2] + b"\x00\x00")
+                    emuSimVals.setLastErrorCode(122)
+                    retVal = nSize
                 else:
-                    s_to_write = ""
+                    uc.mem_write(lpFilename, pathBytes + b"\x00\x00")
+                    retVal = pathLength
 
-                retVal = len(s_to_write)  # chars, excluding terminating NUL
-
-                try:
-                    data = (s_to_write + "\x00").encode("utf-16le")
-                    uc.mem_write(lpFilename, data)
-                    # debug_read_wide_z(uc,lpFilename)
-                    # debug_hexdump(uc, lpFilename)
-                except Exception as e:
-                    # on failure, behave like API error: no chars written, return 0
-                    print("GetModuleFileNameW mem_write failed:", e)
-                    print(traceback.format_exc())
-                    retVal = 0
-
-            # set return value in EAX
             regWriteEax(uc, em, retVal)
-            retValStr = hex(retVal)
-
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            # print ("GetModuleFileNameW",retValStr)
-            logged_calls = ("GetModuleFileNameW", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            logged_calls = ("GetModuleFileNameW", hex(callAddr), hex(retVal), 'DWORD', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(e,traceback.format_exc())
+            print(e, traceback.format_exc())
+
 
     def GetModuleFileNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -17495,31 +17553,30 @@ class CustomWinAPIs():
             pNames = ['hModule', 'lpFilename', 'nSize']
             pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
-            hModule    = int(pVals[0]) & 0xFFFFFFFF
+            hModule = int(pVals[0])
             lpFilename = int(pVals[1])
             nSize      = int(pVals[2]) & 0xFFFFFFFF
 
+            
             path = resolve_module_path_for_hmodule(hModule)
             retVal = 0
 
-            if lpFilename != 0 and nSize != 0:
-                # nSize = number of ANSI chars in buffer (including terminator)
-                max_chars = max(nSize - 1, 0)
-                if max_chars > 0:
-                    s_to_write = path[:max_chars]
-                else:
-                    s_to_write = ""
-                # number of chars written (excluding terminating NUL)
-                retVal = len(s_to_write)
+            if path is None:
+                emuSimVals.setLastErrorCode(126)
+            elif nSize == 0:
+                emuSimVals.setLastErrorCode(122)
+            elif lpFilename == 0:
+                emuSimVals.setLastErrorCode(87)
+            else:
+                pathBytes = path.encode(_codepage_to_python_enc(0), errors="replace")
 
-                try:
-                    # ANSI-like
-                    data = (s_to_write + "\x00").encode("ascii", errors="replace")
-                    uc.mem_write(lpFilename, data)
-                except Exception as e:
-                    print("GetModuleFileNameA mem_write failed:", e)
-                    print(traceback.format_exc())
-                    retVal = 0  # behave like failure
+                if len(pathBytes) >= nSize:
+                    uc.mem_write(lpFilename, pathBytes[:nSize - 1] + b"\x00")
+                    emuSimVals.setLastErrorCode(122)
+                    retVal = nSize
+                else:
+                    uc.mem_write(lpFilename, pathBytes + b"\x00")
+                    retVal = len(pathBytes)
 
             regWriteEax(uc, em, retVal)
             retValStr = hex(retVal)
@@ -17533,118 +17590,78 @@ class CustomWinAPIs():
 
     def GetModuleFileNameExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # DWORD GetModuleFileNameExA(
-            #   [in]           HANDLE  hProcess,
-            #   [in, optional] HMODULE hModule,
-            #   [out]          LPSTR   lpFilename,
-            #   [in]           DWORD   nSize
-            # );
             pTypes = ['HANDLE', 'HMODULE', 'LPSTR', 'DWORD']
             pNames = ['hProcess', 'hModule', 'lpFilename', 'nSize']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            hProcess   = int(pVals[0]) & 0xFFFFFFFF   # currently unused, we emulate current process
-            hModule    = int(pVals[1]) & 0xFFFFFFFF
+            hProcess = int(pVals[0])
+            hModule = int(pVals[1])
             lpFilename = int(pVals[2])
-            nSize      = int(pVals[3]) & 0xFFFFFFFF
-
-            # Re-use your existing resolver; ignores hProcess and figures out path from hModule/maps/peDict/etc.
+            nSize = int(pVals[3]) & 0xFFFFFFFF
             path = resolve_module_path_for_hmodule(hModule)
-
             retVal = 0
 
-            if lpFilename != 0 and nSize != 0:
-                # nSize is the number of ANSI chars *including* the trailing NUL
-                max_chars = max(nSize - 1, 0)
-                if max_chars > 0:
-                    s_to_write = path[:max_chars]
+            if path is None:
+                emuSimVals.setLastErrorCode(126)
+            elif nSize == 0:
+                emuSimVals.setLastErrorCode(122)
+            elif lpFilename == 0:
+                emuSimVals.setLastErrorCode(87)
+            else:
+                pathBytes = path.encode(_codepage_to_python_enc(0), errors="replace")
+
+                if len(pathBytes) >= nSize:
+                    uc.mem_write(lpFilename, pathBytes[:nSize - 1] + b"\x00")
+                    retVal = nSize - 1
                 else:
-                    s_to_write = ""
+                    uc.mem_write(lpFilename, pathBytes + b"\x00")
+                    retVal = len(pathBytes)
 
-                # Return value is count of chars excluding the terminator
-                retVal = len(s_to_write)
-
-                try:
-                    # ANSI / “system codepage” – ASCII with replacement is fine for malware paths
-                    data = (s_to_write + "\x00").encode("ascii", errors="replace")
-                    uc.mem_write(lpFilename, data)
-                    pVals[2]=lpFilename
-                except Exception as e:
-                    print("GetModuleFileNameExA mem_write failed:", e)
-                    print(traceback.format_exc())
-                    retVal = 0  # emulate failure
-
-            # Set EAX = number of chars written (0 on failure)
             regWriteEax(uc, em, retVal)
-            retValStr = hex(retVal)
-
-            # Don’t try to pretty-print lpFilename (index 2) as an input string, it’s an output buffer
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-            logged_calls = ("GetModuleFileNameExA", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            logged_calls = ("GetModuleFileNameExA", hex(callAddr), hex(retVal), 'DWORD', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
         except Exception as e:
             print("GetModuleFileNameExA error:", e)
             print(traceback.format_exc())
 
     def GetModuleFileNameExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # DWORD GetModuleFileNameExW(
-            #   [in]           HANDLE  hProcess,
-            #   [in, optional] HMODULE hModule,
-            #   [out]          LPWSTR  lpFilename,
-            #   [in]           DWORD   nSize
-            # );
             pTypes = ['HANDLE', 'HMODULE', 'LPWSTR', 'DWORD']
             pNames = ['hProcess', 'hModule', 'lpFilename', 'nSize']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            hProcess   = int(pVals[0]) & 0xFFFFFFFF  # currently unused (single-process emu)
-            hModule    = int(pVals[1]) & 0xFFFFFFFF
+            hProcess = int(pVals[0])
+            hModule = int(pVals[1])
             lpFilename = int(pVals[2])
-            nSize      = int(pVals[3]) & 0xFFFFFFFF
-
-            # Reuse existing resolver; ignores hProcess, figures out path from hModule/maps/peDict/etc.
+            nSize = int(pVals[3]) & 0xFFFFFFFF
             path = resolve_module_path_for_hmodule(hModule)
-
             retVal = 0
 
-            if lpFilename != 0 and nSize != 0:
-                # nSize is number of WCHARs in the buffer, including the terminating NUL
-                max_chars = max(nSize - 1, 0)
-                if max_chars > 0:
-                    s_to_write = path[:max_chars]
+            if path is None:
+                emuSimVals.setLastErrorCode(126)
+            elif nSize == 0:
+                emuSimVals.setLastErrorCode(122)
+            elif lpFilename == 0:
+                emuSimVals.setLastErrorCode(87)
+            else:
+                pathBytes = path.encode("utf-16le")
+                pathLength = len(pathBytes) // 2
+
+                if pathLength >= nSize:
+                    uc.mem_write(lpFilename, pathBytes[:(nSize - 1) * 2] + b"\x00\x00")
+                    retVal = nSize - 1
                 else:
-                    s_to_write = ""
+                    uc.mem_write(lpFilename, pathBytes + b"\x00\x00")
+                    retVal = pathLength
 
-                # Return value is number of characters copied, *not* counting the NUL
-                retVal = len(s_to_write)
-
-                try:
-                    data = (s_to_write + "\x00").encode("utf-16le")
-                    uc.mem_write(lpFilename, data)
-                    pVals[2]=lpFilename
-
-                except Exception as e:
-                    print("GetModuleFileNameExW mem_write failed:", e)
-                    print(traceback.format_exc())
-                    retVal = 0  # emulate failure
-
-            # Set EAX
             regWriteEax(uc, em, retVal)
-            retValStr = hex(retVal)
-
-            # Don’t try to decode lpFilename (index 2) – it’s an OUT buffer
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-
-            logged_calls = ("GetModuleFileNameExW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("GetModuleFileNameExW", hex(callAddr), hex(retVal), 'DWORD', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
         except Exception as e:
             print("GetModuleFileNameExW error:", e)
             print(traceback.format_exc())
-          
 
     def AppPolicyGetProcessTerminationMethod(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -18175,9 +18192,10 @@ class CustomWinAPIs():
 
             print("[INITTERM_E] after dispatch IP:", hex(int(nextIp)), "SP:", hex(int(nextSp)))
 
+            
             em.api_control_transferred = True
-
-            logged_calls = ("_initterm_e", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+            logged_calls = ["_initterm_e", hex(callAddr), retValStr, "int", pVals, pTypes, pNames, False]
+            em.inittermState["logRecord"] = logged_calls
             return logged_calls, 0
 
         except Exception as e:
@@ -19983,38 +20001,35 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             #pdb.post_mortem()
 
+
     def memmove(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # NOTE: __cdecl
+        pDestination = pSource = pNum = 0
+
         try:
-            pTypes = ['void*', 'const void*', 'size_t']
-            pNames = ['destination', 'source', 'num']
+            pTypes = ['void *', 'const void *', 'size_t']
+            pNames = ['dest', 'src', 'count']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
             pDestination = pVals[0]
-            pSource      = pVals[1]
-            pNum         = pVals[2]
+            pSource = pVals[1]
+            pNum = pVals[2]
 
-            data = uc.mem_read(pSource, pNum)
-            uc.mem_write(pDestination, bytes(data))
+            if pNum != 0:
+                data = bytes(uc.mem_read(pSource, pNum))
+                uc.mem_write(pDestination, data)
 
-            MAX_SIZE = 20
+            regWriteEax(uc, em, pDestination)
 
-            pVals[1] = f'{hex(pSource)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-            retVal = pDestination
-            retValStr = f'{hex(pDestination)} -> {data[:MAX_SIZE].hex()}{f"..." if len(data) > MAX_SIZE else ""}'
-            regWriteEax(uc,em,retVal)
-
-            logged_calls = ("memmove", hex(callAddr), (retValStr), 'char*', pVals, pTypes, pNames, False)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ("memmove", hex(callAddr), hex(pDestination), 'void *', pVals, pTypes, pNames, False)
             return logged_calls, 0
 
         except Exception as e:
-            import pdb
+            print("[MEMMOVE FAILED] dest:", hex(pDestination), "destEnd:", hex(pDestination + pNum), "source:", hex(pSource), "sourceEnd:", hex(pSource + pNum), "size:", hex(pNum))
+            print(e)
             print(traceback.format_exc())
-            pdb.post_mortem()
-
+            raise
+            
     def memcmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:    
@@ -21438,6 +21453,22 @@ class CustomWinAPIs():
             print(f"GetPriorityClipboardFormat EXCEPTION: {e}")
             print(traceback.format_exc())
             breakpoint()
+
+
+    def isdigit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['int']
+        pNames = ['C']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        value = int(pVals[0]) & 0xFFFFFFFF
+        if value & 0x80000000:
+            value -= 0x100000000
+
+        retVal = 0x4 if 0x30 <= value <= 0x39 else 0
+        regWriteEax(uc, em, retVal)
+
+        loggedCalls = ("isdigit",hex(callAddr),hex(retVal),"int",pVals,pTypes,pNames,False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
     def SendMessage(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['HWND', 'UINT', 'WPARAM', 'LPARAM'] 
@@ -27472,6 +27503,52 @@ class CustomWinAPIs():
         logged_calls = ("HeapSetInformation", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def IsWow64Process(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HANDLE", "PBOOL"]
+        pNames = ["hProcess", "Wow64Process"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hProcess = pVals[0]
+        pWow64Process = pVals[1]
+
+        ERROR_INVALID_HANDLE = 6
+        ERROR_INVALID_PARAMETER = 87
+
+        isCurrentProc = (hProcess == 0xFFFFFFFF or hProcess == 0xFFFFFFFFFFFFFFFF or hProcess == -1)
+
+        processList = emuSimVals.getProcessList()
+        pidList = [process.getProcessID() for process in processList]
+
+        isValidHandle = isCurrentProc or (hProcess in pidList)
+
+        if pWow64Process == 0:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+        elif not isValidHandle:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_HANDLE)
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_HANDLE)"
+        else:
+            isWow64 = 1 if em.arch == 32 else 0
+
+            try:
+                uc.mem_write(pWow64Process, isWow64.to_bytes(4, 'little'))
+                retVal = 1
+                retValStr = f"1 (TRUE, *Wow64Process={isWow64})"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                retVal = 0
+                retValStr = "0 (FALSE - Memory Write Fault)"
+
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("IsWow64Process", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
@@ -29827,11 +29904,18 @@ def dispatchInittermCallback(uc, em, target):
     push(uc, em.arch, int(em.inittermContinueVa))
     regWriteIP(uc, em, target)
 
+
 def finishInittermCallbacks(uc, em, retVal):
     state = getattr(em, "inittermState", None)
     if not state:
         regWriteEax(uc, em, int(retVal))
         return
+
+    if state.get("kind") == "_initterm_e":
+        retVal = int(retVal) & 0xFFFFFFFF
+        logRecord = state.get("logRecord")
+        if logRecord is not None:
+            logRecord[2] = hex(retVal)
 
     origRet = int(state.get("returnAddress", 0) or 0)
 
@@ -29858,6 +29942,7 @@ def finishInittermCallbacks(uc, em, retVal):
 
     regWriteIP(uc, em, origRet)
     em.inittermState = None
+
 def findStringsParms(uc: Uc, pTypes: 'list[str]', pVals: 'list', skip: 'list[int]'):
     i = 0
     for each in pTypes:
@@ -30643,3 +30728,59 @@ def to_base(number: int, base: int, upper=True) -> str:
         number //= base
 
     return ("-" if negative else "") + "".join(map(lambda num: alphabet[num], reversed(digits)))
+
+
+def resolve_module_path_for_hmodule2(hModule):   # do not move this function
+    try:
+        mainInfo = peDict.get("main")
+
+        if hModule == 0:
+            path = getattr(st, "fullPath", "") or getattr(mainInfo, "path", "")
+            return str(path).replace("/", "\\") if path else None
+
+        for info in peDict.values():
+            if int(getattr(info, "emBase", 0) or 0) == hModule:
+                path = getattr(st, "fullPath", "") if info is mainInfo else ""
+                path = path or getattr(info, "path", "")
+                return str(path).replace("/", "\\") if path else None
+
+        return None    
+    except Exception as e:
+        print (e, traceback.format_exc())
+
+
+def resolve_module_path_for_hmodule(hModule):   # do not move this function
+    try:
+        hModule = int(hModule)
+    except Exception:
+        return None
+
+    mainInfo = peDict.get("main")
+
+    if hModule == 0:
+        path = getattr(st, "fullPath", "")
+        if path:
+            return str(path).replace("/", "\\")
+        info = mainInfo
+    else:
+        info = None
+        for candidate in peDict.values():
+            if int(getattr(candidate, "emBase", 0) or 0) == hModule:
+                info = candidate
+                break
+
+    if info is None:
+        return None
+
+    path = getattr(st, "fullPath", "") if info is mainInfo else ""
+    path = path or getattr(info, "path", "")
+    if not path:
+        return None
+
+    path = str(path).replace("/", "\\")
+    moduleName = getattr(info, "peName", "") or getattr(info, "modName", "")
+
+    if moduleName and path.rsplit("\\", 1)[-1].lower() != moduleName.lower():
+        path = path.rstrip("\\") + "\\" + moduleName
+
+    return path

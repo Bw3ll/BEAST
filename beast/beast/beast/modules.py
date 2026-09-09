@@ -1824,7 +1824,8 @@ def beastLoadDll(name, genPeInfo1, mu ):
         info.setPeName(dllFile)
         info.setModName(dllFile)     # keep exact case
         info.setPe(pe)
-        info.setPath(os.path.dirname(path))
+        # info.setPath(os.path.dirname(path))
+        info.setPath(path)
         info.setIsDLL(True)
         info.setImageBase(int(pe.OPTIONAL_HEADER.ImageBase))
         info.setEntryPoint(int(pe.OPTIONAL_HEADER.AddressOfEntryPoint))
