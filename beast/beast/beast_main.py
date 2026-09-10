@@ -7,6 +7,7 @@ import sys
 import binascii
 import copy
 import os
+import collections
 from collections import OrderedDict
 import random	
 import ctypes
@@ -23865,6 +23866,10 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 
 	txt_output += Variables().emu.conout.decode(errors="ignore")
 
+	txt_output += mag + "\n*** HOOK DEFAULTS ***\n" + res
+
+	txt_output += "\n".join(f"{name}: {count}" for name,count in logged_defaults.most_common())
+
 	no_colors_out = Variables.cleanColors(self = Variables, out = txt_output)
 	# print(txt_output)
 	# sys.exit()
@@ -25931,6 +25936,7 @@ def SharemMainResetGlobals():
 	global loggedList
 	global logged_syscalls
 	global logged_dlls
+	global logged_defaults
 	global paramValues
 	global network_activity
 	global jmpInstructs
@@ -26169,6 +26175,7 @@ def SharemMainResetGlobals():
 	loggedList = []
 	logged_syscalls = []
 	logged_dlls = []
+	logged_defaults = collections.Counter()
 	paramValues = []
 	network_activity = {}
 	jmpInstructs = {}
