@@ -8352,6 +8352,63 @@ def get_console_sim(em: EMU) -> ConsoleSimulation:
         em.console_sim = ConsoleSimulation()
     return em.console_sim
 
+
+# SECURITY_DESCRIPTOR_CONTROL Flags (winnt.h)
+SE_OWNER_DEFAULTED       = 0x0001
+SE_GROUP_DEFAULTED       = 0x0002
+SE_DACL_PRESENT          = 0x0004
+SE_DACL_DEFAULTED        = 0x0008
+SE_SACL_PRESENT          = 0x0010
+SE_SACL_DEFAULTED        = 0x0020
+SE_DACL_AUTO_INHERIT_REQ = 0x0100
+SE_SACL_AUTO_INHERIT_REQ = 0x0200
+SE_DACL_AUTO_INHERITED   = 0x0400
+SE_SACL_AUTO_INHERITED   = 0x0800
+SE_DACL_PROTECTED        = 0x1000
+SE_SACL_PROTECTED        = 0x2000
+SE_RM_CONTROL_VALID      = 0x4000
+SE_SELF_RELATIVE         = 0x8000
+
+# --- Absolute Format Structures ---
+
+class SECURITY_DESCRIPTOR32(C.Structure):
+    """32-bit Absolute SECURITY_DESCRIPTOR (Size: 20 bytes / 0x14)"""
+    _fields_ = [
+        ("Revision", C.c_uint8),    # 0x00: BYTE
+        ("Sbz1",     C.c_uint8),    # 0x01: BYTE (Zero alignment)
+        ("Control",  C.c_uint16),   # 0x02: WORD (SECURITY_DESCRIPTOR_CONTROL)
+        ("Owner",    C.c_uint32),   # 0x04: PSID (4-byte pointer)
+        ("Group",    C.c_uint32),   # 0x08: PSID (4-byte pointer)
+        ("Sacl",     C.c_uint32),   # 0x0C: PACL (4-byte pointer)
+        ("Dacl",     C.c_uint32),   # 0x10: PACL (4-byte pointer)
+    ]
+
+class SECURITY_DESCRIPTOR64(C.Structure):
+    """64-bit Absolute SECURITY_DESCRIPTOR (Size: 40 bytes / 0x28)"""
+    _fields_ = [
+        ("Revision", C.c_uint8),    # 0x00: BYTE
+        ("Sbz1",     C.c_uint8),    # 0x01: BYTE
+        ("Control",  C.c_uint16),   # 0x02: WORD
+        # ctypes inserts 4 bytes implicit padding here for 8-byte pointer alignment
+        ("Owner",    C.c_uint64),   # 0x08: PSID (8-byte pointer)
+        ("Group",    C.c_uint64),   # 0x10: PSID (8-byte pointer)
+        ("Sacl",     C.c_uint64),   # 0x18: PACL (8-byte pointer)
+        ("Dacl",     C.c_uint64),   # 0x20: PACL (8-byte pointer)
+    ]
+
+# --- Self-Relative Format Structure ---
+
+class SECURITY_DESCRIPTOR_RELATIVE(C.Structure):
+    """Self-Relative SECURITY_DESCRIPTOR (Size: 20 bytes / 0x14 for both x86/x64)"""
+    _fields_ = [
+        ("Revision", C.c_uint8),    # 0x00: BYTE
+        ("Sbz1",     C.c_uint8),    # 0x01: BYTE
+        ("Control",  C.c_uint16),   # 0x02: WORD
+        ("Owner",    C.c_uint32),   # 0x04: DWORD (Byte offset from start of struct)
+        ("Group",    C.c_uint32),   # 0x08: DWORD (Byte offset from start of struct)
+        ("Sacl",     C.c_uint32),   # 0x0C: DWORD (Byte offset from start of struct)
+        ("Dacl",     C.c_uint32),   # 0x10: DWORD (Byte offset from start of struct)
+    ]
 #------------------------------------------------------------------------
 
 # Struct DISPLAY_DEVICEA
