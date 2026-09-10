@@ -27765,6 +27765,113 @@ class CustomWinAPIs():
         logged_calls = ("SetSecurityDescriptorSacl", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def ConvertStringSecurityDescriptorToSecurityDescriptorW(self, uc: Uc, eip: int, esp: int, export_dict: dict,
+                                                             callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "DWORD", "PSECURITY_DESCRIPTOR*", "PULONG"]
+        pNames = ["StringSecurityDescriptor", "StringSDRevision", "SecurityDescriptor", "SecurityDescriptorSize"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pStringSD = pVals[0]
+        dwRevision = pVals[1]
+        ppSD = pVals[2]
+        pSDSize = pVals[3]
+
+        SDDL_REVISION_1 = 1
+        ERROR_INVALID_PARAMETER = 87
+        SE_SELF_RELATIVE = 0x8000
+        SE_DACL_PRESENT = 0x0004
+        SE_SACL_PRESENT = 0x0010
+
+        if pStringSD == 0 or ppSD == 0 or dwRevision != SDDL_REVISION_1:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            regWriteEax(uc, em, 0)
+            logged_calls = ("ConvertStringSecurityDescriptorToSecurityDescriptorW", hex(callAddr),
+                            "0 (FALSE - Invalid Parameter)", 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        try:
+            # Read UTF-16LE SDDL string from emulator memory
+            sddl_bytes = uc.mem_read(pStringSD, 512)
+            sddl_str = sddl_bytes.decode('utf-16le', errors='ignore').split('\x00')[0]
+
+            has_dacl = "D:" in sddl_str
+            has_sacl = "S:" in sddl_str
+
+            control_flags = SE_SELF_RELATIVE
+            if has_dacl:
+                control_flags |= SE_DACL_PRESENT
+            if has_sacl:
+                control_flags |= SE_SACL_PRESENT
+
+            # Calculate dynamic offsets for contiguous self-relative layout
+            header_size = 20  # sizeof(SECURITY_DESCRIPTOR_RELATIVE)
+            current_offset = header_size
+
+            dacl_offset = 0
+            sacl_offset = 0
+
+            if has_dacl:
+                dacl_offset = current_offset
+                current_offset += 8  # Add 8-byte empty ACL header
+
+            if has_sacl:
+                sacl_offset = current_offset
+                current_offset += 8  # Add 8-byte empty ACL header
+
+            # Construct a valid minimal binary Self-Relative Security Descriptor (20-byte header)
+            sd_rel = SECURITY_DESCRIPTOR_RELATIVE()
+            sd_rel.Revision = 1
+            sd_rel.Sbz1 = 0
+            sd_rel.Control = control_flags
+            sd_rel.Owner = 0
+            sd_rel.Group = 0
+            sd_rel.Sacl = sacl_offset
+            sd_rel.Dacl = dacl_offset
+
+            # Append a basic empty ACL (8 bytes) if DACL present
+            sd_data = bytearray(bytes(sd_rel))
+            # Append empty ACL headers (AclRevision=2, Sbz1=0, AclSize=8, AceCount=0, Sbz2=0)
+            empty_acl_header = bytearray([0x02, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00])
+
+            if has_dacl:
+                sd_data.extend(empty_acl_header)
+            if has_sacl:
+                sd_data.extend(empty_acl_header)
+
+            sd_size = len(sd_data)
+
+            # Establish a heap at a high address where it should be safe
+            if not hasattr(em, "securityDescriptorWHeap"):
+                # Map a safe 10MB chunk way up at 0x70000000
+                uc.mem_map(0x70000000, 10 * 1024 * 1024)
+                em.securityDescriptorWHeap = EmulatorHeap(uc, base_address=0x70000000)
+
+            # Write generated Security Descriptor to allocated buffer
+            alloc_addr = em.securityDescriptorWHeap.write_bytes(bytes(sd_data), align=8)
+
+            # Write output pointer to *ppSD
+            ptr_size = 8 if em.arch == 64 else 4
+            uc.mem_write(ppSD, alloc_addr.to_bytes(ptr_size, 'little'))
+
+            # Write output size to *pSDSize if pointer is non-NULL
+            if pSDSize != 0:
+                uc.mem_write(pSDSize, sd_size.to_bytes(4, 'little'))
+
+            retVal = 1
+            retValStr = f"1 (TRUE, *ppSD={hex(alloc_addr)}, Size={sd_size})"
+
+        except Exception as e:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            retVal = 0
+            retValStr = "0 (FALSE - Exception)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("ConvertStringSecurityDescriptorToSecurityDescriptorW", hex(callAddr), retValStr, 'BOOL', pVals,
+                        pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
