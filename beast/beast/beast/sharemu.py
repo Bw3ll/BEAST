@@ -1489,12 +1489,12 @@ addressAwareMnemonics = frozenset(jumpFlagByMnemonic) | {"jmp", "ljmp", "call"}
 controlFlowMnemonics = addressAwareMnemonics | {"syscall"}
 
 
-@functools.lru_cache(maxsize=512)
+@functools.lru_cache(maxsize=4096)
 def _single_disasm_code_only(code):
     _, size, mnemonic, op_str = next(cs.disasm_lite(code, 0, count=1), (None, 0, "", ""))
     return (size, mnemonic, op_str)
 
-@functools.lru_cache(maxsize=512)
+@functools.lru_cache(maxsize=4096)
 def _single_disasm_fast(code, address) -> tuple[int, str, str]:
     size, mnemonic, op_str = _single_disasm_code_only(code)
     if getControlFlowMnemonic(mnemonic):
