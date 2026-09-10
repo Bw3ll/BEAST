@@ -2323,8 +2323,18 @@ class MemoryPermMap:
 
     def _findBaseRange(self, va):
         va = int(va)
-        for rec in self.baseRanges:
-            if rec["emu_va_start"] <= va < rec["emu_va_end"]:
+        low = 0
+        high = len(self.baseRanges)
+        while low < high:
+            mid = (low + high) // 2
+            if self.baseRanges[mid]["emu_va_start"] <= va:
+                low = mid + 1
+            else:
+                high = mid
+
+        if low:
+            rec = self.baseRanges[low - 1]
+            if va < rec["emu_va_end"]:
                 return rec
         return None
     def _makePageRec(self, owner, label, page, protect, kind, source, requested_start=None, requested_end=None):
