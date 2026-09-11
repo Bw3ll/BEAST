@@ -27808,6 +27808,45 @@ class CustomWinAPIs():
         regWriteEax(uc, em, retVal)
         logged_calls = ("GetUserDefaultLocaleName", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def StrStrA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "LPCSTR"]
+        pNames = ["pszFirst", "pszSrch"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pFirst = pVals[0]
+        pSrch = pVals[1]
+
+        if pFirst == 0 or pSrch == 0:
+            regWriteEax(uc, em, 0)
+            logged_calls = ("StrStrA", hex(callAddr), "0 (NULL - Invalid Pointer)", 'PCSTR', pVals, pTypes, pNames,
+                            False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        try:
+            # Read null-terminated ANSI strings from emulator memory
+            first_bytes = uc.mem_read(pFirst, 1024)
+            first_str = first_bytes.split(b'\x00')[0].decode('ansi', errors='ignore')
+
+            srch_bytes = uc.mem_read(pSrch, 1024)
+            srch_str = srch_bytes.split(b'\x00')[0].decode('ansi', errors='ignore')
+
+            # Find first byte offset of substring
+            idx = first_str.find(srch_str)
+            if idx != -1:
+                retVal = pFirst + idx
+                retValStr = f"{hex(retVal)} ('{first_str[idx:]}')"
+            else:
+                retVal = 0
+                retValStr = "0 (NULL - Not Found)"
+
+        except Exception:
+            retVal = 0
+            retValStr = "0 (NULL - Exception)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("StrStrA", hex(callAddr), retValStr, 'PCSTR', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     # Place Other Function Above Here
 
 
