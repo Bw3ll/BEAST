@@ -138,7 +138,6 @@ OPENAI_API_KEY=None
 openai_model_4o=True
 openai_model_3_5_turbo=False
 
-logged_defaults = collections.Counter()
 
 VP = 0
 VA=""
