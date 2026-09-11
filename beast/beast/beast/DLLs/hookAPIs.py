@@ -24,6 +24,7 @@ from beast.beast.DLLs.emu_helpers.comHelper import *
 from beast.beast.DLLs.emu_helpers.dxgiHelper import *
 import inspect
 import sys
+from ..antidebug_log import AntiDebugLogger
 
 
 from beast.beast.helper.printingOutput import PrintingOutput
@@ -2335,6 +2336,7 @@ class CustomWinAPIs():
             input() # To pause
 
     def GetLastInputInfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetLastInputInfo", type="API")
         try:
             pTypes = ['PLASTINPUTINFO']
             pNames = ['plii']
@@ -2370,6 +2372,7 @@ class CustomWinAPIs():
             breakpoint()
 
     def GetSystemMetrics(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetSystemMetrics", type="API")
         try:
             pTypes = ['int']
             pNames = ['nIndex']
@@ -2423,6 +2426,7 @@ class CustomWinAPIs():
             input() # To pause
 
     def EnumServicesStatusExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="EnumServicesStatusExA", type="API")
         try:
             pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
             pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
@@ -2467,6 +2471,7 @@ class CustomWinAPIs():
             input() # To pause
 
     def EnumServicesStatusExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="EnumServicesStatusExW", type="API")
         try:
             pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCWSTR']
             pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
@@ -2511,6 +2516,7 @@ class CustomWinAPIs():
             input() # To pause
 
     def GetSystemFirmwareTable(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetSystemFirmwareTable", type="API")
         try:
             pTypes = ['DWORD', 'DWORD', 'PVOID', 'DWORD']
             pNames = ['FirmwareTableProviderSignature', 'FirmwareTableID', 'pFirmwareTableBuffer', 'BufferSize']
@@ -3681,6 +3687,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RtlQueryProcessHeapInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="RtlQueryProcessHeapInformation", type="API")
         try:
             pTypes = ['PRTL_PROCESS_HEAPS']
             pNames = ['HeapInformation']
@@ -3709,6 +3716,7 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
     def RtlGetNtGlobalFlags(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="RtlGetNtGlobalFlags", type="API")
         try:
             pTypes = []
             pNames = []
@@ -3800,6 +3808,7 @@ class CustomWinAPIs():
         logged_calls = ("RtlInitializeSListHead", hex(callAddr), 'VOID', 'VOID', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     def NtQueryObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtQueryObject", type="API")
         try:
             pTypes = ['HANDLE', 'OBJECT_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
             pNames = ['Handle', 'ObjectInformationClass', 'ObjectInformation', 'ObjectInformationLength', 'ReturnLength']
@@ -4119,6 +4128,7 @@ class CustomWinAPIs():
 
 
     def NtDelayExecution(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtDelayExecution", type="API")
         pTypes = ['BOOLEAN', 'PLARGE_INTEGER']
         pNames = ['Alertable', 'DelayInterval']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -4238,6 +4248,7 @@ class CustomWinAPIs():
 
 
     def RtlQueryProcessDebugInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="RtlQueryProcessDebugInformation", type="API")
         try:
             pTypes = ['ULONG', 'ULONG', 'PRTL_DEBUG_INFORMATION']
             pNames = ['ProcessId', 'DebugInfoClassMask', 'DebugBuffer']
@@ -4405,6 +4416,7 @@ class CustomWinAPIs():
 
 
     def CsrGetProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="CsrGetProcessId", type="API")
         try:
             pTypes = []
             pNames = []
@@ -4424,6 +4436,7 @@ class CustomWinAPIs():
 
     
     def OutputDebugStringA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="OutputDebugStringA", type="API")
         #in the modern day, this function does not set an error, but older OS did
         #this is to catch someone targeting those systems and trying to see if they are in a debugger
         try:
@@ -4519,6 +4532,7 @@ class CustomWinAPIs():
             breakpoint()
 
     def OutputDebugStringW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="OutputDebugStringW", type="API")
         #in the modern day, this function does not set an error, but older OS did
         #this is to catch someone targeting those systems and trying to see if they are in a debugger
         #TODO: check for windows version before setting error code
@@ -4548,6 +4562,7 @@ class CustomWinAPIs():
             print(traceback.format_exc()) 
 
     def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtQueryInformationProcess", type="API")
         try:
             pTypes = ['HANDLE', 'PROCESSINFOCLASS', 'PVOID', 'ULONG', 'PULONG']
             pNames = ['ProcessHandle', 'ProcessInformationClass', 'ProcessInformation',
@@ -4714,6 +4729,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def LoadLibraryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="LoadLibraryA", type="API")
         pTypes = ['LPCTSTR']
         pNames = ['lpLibFileName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -4739,6 +4755,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def LoadLibraryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="LoadLibraryW", type="API")
         pTypes = ['LPCWSTR']
         pNames = ['lpLibFileName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -4763,6 +4780,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def LoadLibraryExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="LoadLibraryExA", type="API")
         try:
             pTypes = ['LPCSTR', 'HANDLE', 'DWORD']
             pNames = ['lpLibFileName', 'hFile', 'dwFlags']
@@ -4796,6 +4814,7 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
     def LoadLibraryExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="LoadLibraryExW", type="API")
         try:
             pTypes = ['LPCWSTR', 'HANDLE', 'DWORD']
             pNames = ['lpLibFileName', 'hFile', 'dwFlags']
@@ -5127,52 +5146,56 @@ class CustomWinAPIs():
             print(e, traceback.format_exc())   
 
     def WriteFileOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'WriteFile': (5, ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED'], ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped'], 'thunk BOOL'), 
-        pTypes = ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
-        pNames = ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            #'WriteFile': (5, ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED'], ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped'], 'thunk BOOL'), 
+            pTypes = ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
+            pNames = ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        writeAddress = pVals[3]
-        bytesToWrite = pVals[2]
-        handle = pVals[0]
-        if(handle not in HandlesDict):
-            handle = Handle(HandleType.CreateFileA)
-            handle.name = "New File.txt"
-            handle.data = SimFileSystem.currentDir
-            #check for duplicate files within the folder
-            handle.name = SimFileSystem.detectDuplicateFileHandles(SimFileSystem.currentDir,handle)
-            #write to the artifacts the path of the file along with the file itself.
+            writeAddress = pVals[3]
+            bytesToWrite = pVals[2]
+            handle = pVals[0]
+            if(handle not in HandlesDict):
+                handle = Handle(HandleType.CreateFileA)
+                handle.name = "New File.txt"
+                handle.data = SimFileSystem.currentDir
+                #check for duplicate files within the folder
+                handle.name = SimFileSystem.detectDuplicateFileHandles(SimFileSystem.currentDir,handle)
+                #write to the artifacts the path of the file along with the file itself.
+                
+            else:
+                handle = HandlesDict.get(handle)
+
+            data = uc.mem_read(pVals[1], pVals[2])
+            if handle.name == "CONOUT$":
+                print("    stdout:", data)
+                em.conout += data
+            data = data.decode()
             
-        else:
-            handle = HandlesDict.get(handle)
-
-        data = uc.mem_read(pVals[1], pVals[2])
-        if handle.name == "CONOUT$":
-            em.conout += data
-        data = data.decode()
-        
-        SimFileSystem.writeFile(SimFileSystem.currentDirPath,handle.name,data)
-        
-        path_list = []
-        path_list = SimFileSystem.getPath(SimFileSystem.currentDir,path_list)
-        path_list.append(handle.name)
-        art.path_artifacts.append('\\'.join(path_list))
-        art.file_artifacts.append(handle.name)
+            SimFileSystem.writeFile(SimFileSystem.currentDirPath,handle.name,data)
+            
+            path_list = []
+            path_list = SimFileSystem.getPath(SimFileSystem.currentDir,path_list)
+            path_list.append(handle.name)
+            art.path_artifacts.append('\\'.join(path_list))
+            art.file_artifacts.append(handle.name)
 
 
-        ##write the output of bytes written
-        bytes_written = bytes(DWORD(bytesToWrite))
-        uc.mem_write(writeAddress, bytes_written)
+            ##write the output of bytes written
+            bytes_written = bytes(DWORD(bytesToWrite))
+            uc.mem_write(writeAddress, bytes_written)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
-        
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [])
+            
 
-        retVal = 1
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+            retVal = 1
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
 
-        logged_calls = ("WriteFile", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls = ("WriteFile", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("WriteFile", e,traceback.format_exc())
 
     def WriteFileExOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'WriteFileEx': (5, ['HANDLE', 'LPCVOID', 'DWORD', 'LPOVERLAPPED', 'LPOVERLAPPED_COMPLETION_ROUTINE'], ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpOverlapped', 'lpCompletionRoutine'], 'thunk BOOL')
@@ -5241,6 +5264,7 @@ class CustomWinAPIs():
             print(e, traceback.format_exc())        
 
     def CreateFileAOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="CreateFileA", type="API")
         pTypes = ["LPCSTR", "DWORD", "DWORD", "LPSECURITY_ATTRIBUTES", "DWORD", "DWORD", "HANDLE"]
         pNames = ["lpFileName", "dwDesiredAccess", "dwShareMode", "lpSecurityAttributes", "dwCreationDistribution", "dwFlagsAndAttributes", "hTemplateFile"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -5294,6 +5318,7 @@ class CustomWinAPIs():
         logged_calls = ("CreateFileA", hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def CreateFileWOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
 
     def CreateFileWOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwShareMode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
@@ -5953,6 +5978,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GlobalMemoryStatusEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GlobalMemoryStatusEx", type="API")
         try:
             pTypes = ['LPMEMORYSTATUSEX']
             pNames = ['lpBuffer']
@@ -6011,6 +6037,7 @@ class CustomWinAPIs():
             print("\n\nGLOBAL MEMORY STATUS\n", e,traceback.format_exc(), '\n\n')
 
     def GetPixel(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetPixel", type="API")
         # NOTE: Completely ignores all parameters and just returns a random color
         import random
         try:
@@ -6037,6 +6064,7 @@ class CustomWinAPIs():
             breakpoint()
 
     def GetBitmapBits(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetBitmapBits", type="API")
         # NOTE: Returns random colors
         import random
         try:
@@ -6077,6 +6105,7 @@ class CustomWinAPIs():
             breakpoint()
 
     def GetDIBits(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetDIBits", type="API")
         # NOTE: Returns random colors
         import random
         from .emu_helpers.reverseLookUps import ReverseLookUpEnum
@@ -6777,6 +6806,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetPwrCapabilities(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetPwrCapabilities", type="API")
         try:
             pTypes= ['PSYSTEM_POWER_CAPABILITIES']
             pNames= ['lpspc']
@@ -6835,6 +6865,7 @@ class CustomWinAPIs():
             breakpoint()
 
     def DeviceIoControl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="DeviceIoControl", type="API")
         try:
             pTypes= ['HANDLE', 'DWORD', 'LPVOID', 'DWORD', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
             pNames= ['hDevice', 'dwIoControlCode', 'lpInBuffer', 'nInBufferSize', 'lpOutBuffer', 'nOutBufferSize', 'lpBytesReturned', 'lpOverlapped']
@@ -7899,6 +7930,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def HeapQueryInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="HeapQueryInformation", type="API")
         try:
             pTypes = ['HANDLE', 'HEAP_INFORMATION_CLASS', 'PVOID', 'SIZE_T', 'PSIZE_T']
             pNames = ['HeapHandle', 'HeapInformationClass', 'HeapInformation', 'HeapInformationLength', 'ReturnLength']
@@ -14751,6 +14783,118 @@ class CustomWinAPIs():
         logged_calls = ("MoveFileExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def MoveFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR', 'LPCSTR']
+            pNames = ['lpExistingFileName', 'lpNewFileName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            origin = pVals[0]
+            destination = pVals[1]
+
+            replace = True
+
+            print(origin, "->", destination)
+
+            #determine if the origin/dest is a folder or not
+            folder = SimFileSystem.fileOrFolder(origin)
+
+            origin = SimFileSystem.convertPath(origin)
+            if ".." in origin or "." in origin:
+                pass
+            elif origin[0][1] == ":": # look for drive letter separator
+                pass
+            else:
+                origin.insert(0, ".")
+
+            destination = SimFileSystem.convertPath(destination)
+            if ".." in destination or "." in destination:
+                pass
+            elif destination[0][1] == ":": # look for drive letter separator
+                pass
+            else:
+                destination.insert(0, ".")
+
+            if(folder):
+                originPath,destinationPath,originFileName,destinationFileName = SimFileSystem.moveFile(origin,destination,replace)
+                art.path_artifacts.append(originPath)
+                art.path_artifacts.append(destinationPath)
+                # art.file_artifacts.append(originFileName)
+                # art.file_artifacts.append(destinationFileName)
+                art.files_move.append((originPath,destinationPath))
+
+            else:
+                originPath, destinationPath = SimFileSystem.moveFolder(origin,destination,replace)
+                art.path_artifacts.append(originPath)
+                art.path_artifacts.append(destinationPath)
+                art.path_move.append((originPath,destinationPath))
+
+            # SimFileSystem.printALL(SimFileSystem.rootDir)
+            retVal = 0x1
+            retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("MoveFileA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("MoveFileA", e,traceback.format_exc())
+
+    def MoveFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCWSTR', 'LPCWSTR']
+            pNames = ['lpExistingFileName', 'lpNewFileName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            origin = pVals[0]
+            destination = pVals[1]
+
+            replace = True
+
+            folder = SimFileSystem.fileOrFolder(origin)
+
+            origin = SimFileSystem.convertPath(origin)
+            if ".." in origin or "." in origin:
+                pass
+            elif origin[0][1] == ":": # look for drive letter separator
+                pass
+            else:
+                origin.insert(0, ".")
+
+            destination = SimFileSystem.convertPath(destination)
+            if ".." in destination or "." in destination:
+                pass
+            elif destination[0][1] == ":": # look for drive letter separator
+                pass
+            else:
+                destination.insert(0, ".")
+
+            if(folder):
+                originPath,destinationPath,originFileName,destinationFileName = SimFileSystem.moveFile(origin,destination,replace)
+                art.path_artifacts.append(originPath)
+                art.path_artifacts.append(destinationPath)
+                # art.file_artifacts.append(originFileName)
+                # art.file_artifacts.append(destinationFileName)
+                art.files_move.append((originPath,destinationPath))
+            else:
+                originPath, destinationPath = SimFileSystem.moveFolder(origin,destination,replace)
+                art.path_artifacts.append(originPath)
+                art.path_artifacts.append(destinationPath)
+                art.path_move.append((originPath,destinationPath))
+
+            retVal = 0x1
+            retValStr = 'TRUE'
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("MoveFileW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("MoveFileW", e,traceback.format_exc())
+    
+
     def CopyFileExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPCSTR', 'LPCSTR', 'LPPROGRESS_ROUTINE', 'LPVOID', 'LPBOOL', 'DWORD']
         pNames = ['lpExistingFileName', 'lpNewFileName', 'lpProgressRoutine', 'lpData', 'pbCancel', 'dwCopyFlags']
@@ -15611,6 +15755,7 @@ class CustomWinAPIs():
             print(e,traceback.format_exc())
 
     def GetComputerNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetComputerNameA", type="API")
         try:
             # BOOL GetComputerNameA([out] LPSTR lpBuffer,[in, out] LPDWORD nSize);
             pTypes = ['LPSTR', 'LPDWORD']
@@ -15646,6 +15791,7 @@ class CustomWinAPIs():
 
 
     def GetComputerNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetComputerNameW", type="API")
         # BOOL GetComputerNameW([out] LPWSTR lpBuffer,[in, out] LPDWORD nSize);
         pTypes = ['LPWSTR', 'LPDWORD']
         pNames = ['lpBuffer', 'nSize']
@@ -15676,6 +15822,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetComputerNameExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetComputerNameExA", type="API")
         # BOOL GetComputerNameExA([in] COMPUTER_NAME_FORMAT NameType,[out] LPSTR  lpBuffer,[in, out] LPDWORD nSize);
         pTypes = ['COMPUTER_NAME_FORMAT', 'LPSTR', 'LPDWORD']
         pNames = ['NameType', 'lpBuffer', 'nSize']
@@ -15746,6 +15893,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetComputerNameExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetComputerNameExW", type="API")
         # BOOL GetComputerNameExW([in] COMPUTER_NAME_FORMAT NameType,[out] LPWSTR  lpBuffer,[in, out] LPDWORD nSize);
         pTypes = ['COMPUTER_NAME_FORMAT', 'LPWSTR', 'LPDWORD']
         pNames = ['NameType', 'lpBuffer', 'nSize']
@@ -15816,6 +15964,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetComputerObjectNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetComputerObjectNameA", type="API")
         # BOOLEAN SEC_ENTRY GetComputerObjectNameA([in] EXTENDED_NAME_FORMAT NameFormat, [out] LPSTR lpNameBuffer, [in, out] PULONG nSize);
         try:
             pTypes = ['EXTENDED_NAME_FORMAT', 'LPSTR', 'PULONG']
@@ -15895,6 +16044,7 @@ class CustomWinAPIs():
             print ("GetComputerObjectNameA",e,traceback.format_exc())
 
     def GetComputerObjectNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetComputerObjectNameW", type="API")
         # BOOLEAN SEC_ENTRY GetComputerObjectNameW([in] EXTENDED_NAME_FORMAT NameFormat, [out] LPWSTR lpNameBuffer, [in, out] PULONG nSize);
         try:
             pTypes = ['EXTENDED_NAME_FORMAT', 'LPWSTR', 'PULONG']
@@ -16217,6 +16367,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetSystemTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetSystemTime", type="API")
         # void GetSystemTime([out] LPSYSTEMTIME lpSystemTime);
         pTypes = ['LPSYSTEMTIME']
         pNames = ['lpSystemTime']
@@ -16242,6 +16393,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetLocalTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetLocalTime", type="API")
         # void GetLocalTime([out] LPSYSTEMTIME lpSystemTime);
         pTypes = ['LPSYSTEMTIME']
         pNames = ['lpSystemTime']
@@ -16265,6 +16417,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def timeGetTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="timeGetTime", type="API")
         pTypes = []
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -16279,6 +16432,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     
     def GetTickCount(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetTickCount", type="API")
         pTypes = []
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -16295,6 +16449,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetTickCount64(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetTickCount64", type="API")
         pTypes = []
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -16362,6 +16517,7 @@ class CustomWinAPIs():
             print ("QueryPerformanceFrequency",e,traceback.format_exc())
 
     def GetUserNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetUserNameA", type="API")
         # BOOL GetUserNameA([out] LPSTR lpBuffer,[in, out] LPDWORD pcbBuffer);
         pTypes = ['LPSTR', 'LPDWORD']
         pNames = ['lpBuffer', 'pcbBuffer']
@@ -16392,6 +16548,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetUserNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetUserNameW", type="API")
         # BOOL GetUserNameW([out] LPWSTR lpBuffer,[in, out] LPDWORD pcbBuffer);
         pTypes = ['LPWSTR', 'LPDWORD']
         pNames = ['lpBuffer', 'pcbBuffer']
@@ -16427,6 +16584,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetUserNameExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetUserNameExA", type="API")
         #print("\n\nGetUserNameExA start\n\n")
         # BOOLEAN SEC_ENTRY GetUserNameExA([in] EXTENDED_NAME_FORMAT NameFormat,[out] LPSTR lpNameBuffer,[in, out] PULONG nSize);
         try:
@@ -16515,6 +16673,7 @@ class CustomWinAPIs():
             print ("GetUserNameExA",e,traceback.format_exc())
 
     def GetUserNameExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetUserNameExW", type="API")
         # BOOLEAN SEC_ENTRY GetUserNameExW([in] EXTENDED_NAME_FORMAT NameFormat,[out] LPWSTR lpNameBuffer,[in, out] PULONG nSize);
         pTypes = ['EXTENDED_NAME_FORMAT', 'LPWSTR', 'PULONG']
         pNames = ['NameFormat', 'lpNameBuffer', 'nSize']
@@ -16997,6 +17156,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def WaitForSingleObjectEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="WaitForSingleObjectEx", type="API")
         try:
             # 'WaitForSingleObjectEx': (3, ['HANDLE', 'DWORD', 'BOOL'], ['hHandle', 'dwMilliseconds', 'bAlertable'], 'thunk DWORD')
             pTypes = ['HANDLE', 'DWORD', 'BOOL']
@@ -17024,6 +17184,7 @@ class CustomWinAPIs():
             print(e,traceback.format_exc())
 
     def WaitForSingleObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="WaitForSingleObject", type="API")
         try:
             pTypes = ['HANDLE', 'DWORD']
             pNames = ['hHandle', 'dwMilliseconds']
@@ -17051,6 +17212,7 @@ class CustomWinAPIs():
             print (e,traceback.format_exc())
 
     def NtWaitForSingleObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtWaitForSingleObject", type="API")
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForSingleObject)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
@@ -17103,6 +17265,7 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
     def WaitOnAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="WaitOnAddress", type="API")
         try:
             pTypes = ['volatile VOID', 'PVOID', 'SIZE_T', 'DWORD']
             pNames = ['*Address', 'CompareAddress', 'AddressSize', 'dwMilliseconds']
@@ -17143,6 +17306,7 @@ class CustomWinAPIs():
             print (e,traceback.format_exc())
 
     def RtlWaitOnAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="RtlWaitOnAddress", type="API")
         try:
             pTypes = ['volatile VOID', 'PVOID', 'SIZE_T', 'PLARGE_INTEGER']
             pNames = ['*Address', 'CompareAddress', 'AddressSize', 'Timeout']
@@ -17169,6 +17333,7 @@ class CustomWinAPIs():
             print (e,traceback.format_exc())
 
     def GetPhysicallyInstalledSystemMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetPhysicallyInstalledSystemMemory", type="API")
         pTypes =['PULONGLONG'] 
         pNames = ['TotalMemoryInKilobytes'] 
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -18996,6 +19161,7 @@ class CustomWinAPIs():
             return logged_calls, 0
                                                                   
     def IsDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="IsDebuggerPresent", type="API")
         pTypes = []
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -19020,6 +19186,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def WudfIsAnyDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="WudfIsAnyDebuggerPresent", type="API")
         pTypes = []
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -19044,6 +19211,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def WudfIsUserDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="WudfIsUserDebuggerPresent", type="API")
         pTypes = []
         pNames = []
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -19068,6 +19236,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def WudfIsKernelDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="WudfIsKernelDebuggerPresent", type="API")
         # Going to assume that there is never a kernel debugger present
         pTypes = []
         pNames = []
@@ -19082,6 +19251,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CheckRemoteDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="CheckRemoteDebuggerPresent", type="API")
         try:
             pTypes = ['HANDLE', 'PBOOL']
             pNames = ['hProcess', 'pbDebuggerPresent']
@@ -22356,6 +22526,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def WaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="WaitForMultipleObjects", type="API")
         try:
             pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD']
             pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds']
@@ -22388,6 +22559,7 @@ class CustomWinAPIs():
             breakpoint()
 
     def WaitForMultipleObjectsEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="WaitForMultipleObjectsEx", type="API")
         try:
             pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD', 'BOOL']
             pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds', 'bAlertable']
@@ -22421,6 +22593,7 @@ class CustomWinAPIs():
             breakpoint()
 
     def MsgWaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="MsgWaitForMultipleObjects", type="API")
         try:
             pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD', 'DWORD']
             pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds', 'dwWakeMask']
@@ -22454,6 +22627,7 @@ class CustomWinAPIs():
             breakpoint()
 
     def MsgWaitForMultipleObjectsEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="MsgWaitForMultipleObjectsEx", type="API")
         from .emu_helpers.reverseLookUps import Bitfield
         try:
             pTypes= ['DWORD', 'HANDLE', 'DWORD', 'DWORD', 'DWORD']
@@ -22497,10 +22671,12 @@ class CustomWinAPIs():
             breakpoint()
 
     def NtWaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtWaitForMultipleObjects", type="API")
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForMultipleObjects)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
     def NtWaitForMultipleObjects32(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtWaitForMultipleObjects32", type="API")
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForMultipleObjects32)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
@@ -22690,51 +22866,6 @@ class CustomWinAPIs():
         regWriteEax(uc,em,retVal)
 
         logged_calls= ("GetModuleBaseNameA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-
-    def MoveFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['LPCTSTR', 'LPCTSTR'] 
-        pNames = ['lpExistingFileName', 'lpNewFileName'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        origin = pVals[0]
-        destination = pVals[1]
-        originPath,destinationPath,originFileName,destinationFileName = SimFileSystem.moveFile(origin,destination,0x1)
-        art.path_artifacts.append(originPath)
-        art.path_artifacts.append(destinationPath)
-        # art.file_artifacts.append(originFileName)
-        # art.file_artifacts.append(destinationFileName)
-        art.files_move.append((originPath,destinationPath))
-        
-        retVal = 0x1
-        retValStr = "TRUE"
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("MoveFileA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def MoveFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['LPCWSTR', 'LPCWSTR'] 
-        pNames = ['lpExistingFileName', 'lpNewFileName'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        origin = pVals[0]
-        destination = pVals[1]
-        originPath,destinationPath,originFileName,destinationFileName = SimFileSystem.moveFile(origin,destination,0x1)
-        art.path_artifacts.append(originPath)
-        art.path_artifacts.append(destinationPath)
-        # art.file_artifacts.append(originFileName)
-        # art.file_artifacts.append(destinationFileName)
-        art.files_move.append((originPath,destinationPath))
-        
-        retVal = 0x1
-        retValStr = "TRUE"
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("MoveFileW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CopyFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -23153,6 +23284,41 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
 
+>>>>>>> main
+    def CreateDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR', 'LPSECURITY_ATTRIBUTES']
+            pNames = ['lpPathName', 'lpSecurityAttributes']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            security = get_SECURITY_ATTRIBUTES(uc, pVals[1], em) if pVals[1] else None
+            retVal = runFileOperation(createSimDirectory, uc, pVals[0], False, security)
+
+            pVals[1] = makeStructVals(uc, security, pVals[1]) if security is not None else "NULL"
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDirectoryA", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def CreateDirectoryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCWSTR', 'LPSECURITY_ATTRIBUTES']
+            pNames = ['lpPathName', 'lpSecurityAttributes']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            security = get_SECURITY_ATTRIBUTES(uc, pVals[1], em) if pVals[1] else None
+            retVal = runFileOperation(createSimDirectory, uc, pVals[0], True, security)
+
+            pVals[1] = makeStructVals(uc, security, pVals[1]) if security is not None else "NULL"
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDirectoryW", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
     def RemoveDirectoryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
          #'RemoveDirectoryW': (1, ['LPCWSTR'], ['lpPathName'], 'thunk BOOL')
         pTypes= ['LPCWSTR']
@@ -23199,6 +23365,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def SetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="SetThreadContext", type="API")
         try:
             # BOOL SetThreadContext([in] HANDLE hThread, [in] const CONTEXT *lpContext);
             pTypes= ['HANDLE', 'LPCONTEXT']
@@ -23352,6 +23519,7 @@ class CustomWinAPIs():
             input() # To pause
 
     def GetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetThreadContext", type="API")
         try:
             #'ResumeThread': (1, ['HANDLE'], ['hThread'], 'DWORD')
             pTypes= ['HANDLE', 'LPCONTEXT']
@@ -25482,6 +25650,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def NtSetDebugFilterState(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtSetDebugFilterState", type="API")
         try:
             pTypes = ['ULONG', 'ULONG', 'BOOLEAN']
             pNames = ['ComponentId', 'Level', 'State']
@@ -25500,6 +25669,7 @@ class CustomWinAPIs():
             print("Error: ", e, traceback.format_exc())
 
     def GetLogicalProcessorInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetLogicalProcessorInformation", type="API")
         try:
             pTypes = ['PSYSTEM_LOGICAL_PROCESSOR_INFORMATION', 'PDWORD']
             pNames = ['Buffer', 'ReturnedLength']
@@ -25536,6 +25706,7 @@ class CustomWinAPIs():
             print("Error: ", e, traceback.format_exc())
 
     def GetLogicalProcessorInformationEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetLogicalProcessorInformationEx", type="API")
         try:
             pTypes = ['LOGICAL_PROCESSOR_RELATIONSHIP','PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX', 'PDWORD']
             pNames = ['RelationshipType', 'Buffer', 'ReturnedLength']
@@ -25587,6 +25758,7 @@ class CustomWinAPIs():
             print("Error: ", e, traceback.format_exc())
 
     def FindWindowA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="FindWindowA", type="API")
         try:
             pTypes = ['LPCSTR', 'LPCSTR']
             pNames = ['lpClassName', 'lpWindowName']
@@ -25630,6 +25802,7 @@ class CustomWinAPIs():
             print("Error: ", e, traceback.format_exc())
 
     def FindWindowW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="FindWindowW", type="API")
         try:
             pTypes = ['LPCWSTR', 'LPCWSTR']
             pNames = ['lpClassName', 'lpWindowName']
@@ -25666,6 +25839,7 @@ class CustomWinAPIs():
             print("Error: ", e, traceback.format_exc())
 
     def FindWindowExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="FindWindowExA", type="API")
         try:
             pTypes = ['HWND', 'HWND', 'LPCSTR', 'LPCSTR']
             pNames = ['hWndParent', 'hWndChildAfter', 'lpszClass', 'lpszWindow']
@@ -25704,6 +25878,7 @@ class CustomWinAPIs():
             print("Error: ", e, traceback.format_exc())
 
     def FindWindowExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="FindWindowExW", type="API")
         try:
             pTypes = ['HWND', 'HWND', 'LPCWSTR', 'LPCWSTR']
             pNames = ['hWndParent', 'hWndChildAfter', 'lpszClass', 'lpszWindow']
@@ -25743,6 +25918,7 @@ class CustomWinAPIs():
             print("Error: ", e, traceback.format_exc())
 
     def GetSystemMetrics(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetSystemMetrics", type="API")
         pTypes = ["int"]
         pNames = ["nIndex"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -25856,6 +26032,7 @@ class CustomWinAPIs():
 
 
     def GetDeviceCaps(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetDeviceCaps", type="API")
         pTypes = ["HDC", "int"]
         pNames = ["hdc", "index"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -25957,6 +26134,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetAdaptersAddresses(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetAdaptersAddresses", type="API")
         pTypes = ["ULONG", "ULONG", "PVOID", "PIP_ADAPTER_ADDRESSES", "PULONG"]
         pNames = ["Family", "Flags", "Reserved", "AdapterAddresses", "SizePointer"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26005,6 +26183,7 @@ class CustomWinAPIs():
         return logged_calls, cleanup
 
     def NtQuerySystemInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtQuerySystemInformation", type="API")
         pTypes = ["SYSTEM_INFORMATION_CLASS", "PVOID", "ULONG", "PULONG"]
         pNames = ["SystemInformationClass", "SystemInformation", "SystemInformationLength", "ReturnLength"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26062,6 +26241,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def EnumDisplaySettingsW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="EnumDisplaySettingsW", type="API")
         pTypes = ["LPCWSTR", "DWORD", "DEVMODEW"]
         pNames = ["lpszDeviceName", "iModeNum", "*lpDevMode"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26088,6 +26268,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def NetGetJoinInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NetGetJoinInformation", type="API")
         pTypes = ["LPCWSTR", "LPWSTR", "PNETSETUP_JOIN_STATUS"]
         pNames = ["lpServer", "*lpNameBuffer", "BufferType"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26116,6 +26297,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def EnumDisplayDevicesA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="EnumDisplayDevicesA", type="API")
         pTypes = ["LPCSTR", "DWORD", "PDISPLAY_DEVICEA", "DWORD"]
         pNames = ["lpDevice", "iDevNum", "lpDisplayDevice", "dwFlags"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26150,6 +26332,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def EnumDisplayDevicesW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="EnumDisplayDevicesA", type="API")
         pTypes = ["LPCWSTR", "DWORD", "PDISPLAY_DEVICEW", "DWORD"]
         pNames = ["lpDevice", "iDevNum", "lpDisplayDevice", "dwFlags"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26183,6 +26366,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetDiskFreeSpaceExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetDiskFreeSpaceExA", type="API")
         pTypes = ["LPCSTR", "PULARGE_INTEGER", "PULARGE_INTEGER", "PULARGE_INTEGER"]
         pNames = ["lpDirectoryName", "lpFreeBytesAvailableToCaller", "lpTotalNumberOfBytes", "lpTotalNumberOfFreeBytes"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26215,6 +26399,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetDiskFreeSpaceExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="GetDiskFreeSpaceExW", type="API")
         pTypes = ["LPCWSTR", "PULARGE_INTEGER", "PULARGE_INTEGER", "PULARGE_INTEGER"]
         pNames = ["lpDirectoryName", "lpFreeBytesAvailableToCaller", "lpTotalNumberOfBytes", "lpTotalNumberOfFreeBytes"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26245,6 +26430,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def QueryInterruptTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="QueryInterruptTime", type="API")
         pTypes = ["PULONGLONG"]
         pNames = ["lpInterruptTime"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26264,6 +26450,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def QueryInterruptTimePrecise(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="QueryInterruptTimePrecise", type="API")
         pTypes = ["PULONGLONG"]
         pNames = ["lpInterruptTimePrecise"]
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -26863,6 +27050,60 @@ class CustomWinAPIs():
         logged_calls = ("GetConsoleAliasExesLengthW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetConsoleMode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        from .emu_helpers.reverseLookUps import Bitfield
+
+        pTypes = ["HANDLE", "LPDWORD"]
+        pNames = ["hConsoleHandle", "lpMode"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        class InputMode(Bitfield):
+            ENABLE_PROCESSED_INPUT              = 0x0001
+            ENABLE_LINE_INPUT                   = 0x0002
+            ENABLE_ECHO_INPUT                   = 0x0004
+            ENABLE_WINDOW_INPUT                 = 0x0008
+            ENABLE_MOUSE_INPUT                  = 0x0010
+            ENABLE_INSERT_MODE                  = 0x0020
+            ENABLE_QUICK_EDIT_MODE              = 0x0040
+            ENABLE_EXTENDED_FLAGS               = 0x0080
+            ENABLE_AUTO_POSITION                = 0x0100
+            ENABLE_VIRTUAL_TERMINAL_INPUT       = 0x0200
+
+        class OutputMode(Bitfield):
+            ENABLE_PROCESSED_OUTPUT             = 0x0001
+            ENABLE_WRAP_AT_EOL_OUTPUT           = 0x0002
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING  = 0x0004
+            DISABLE_NEWLINE_AUTO_RETURN         = 0x0008
+            ENABLE_LVB_GRID_WORLDWIDE           = 0x0010
+
+        handle = pVals[0]
+        lpMode = pVals[1]
+
+        if(handle not in HandlesDict):
+            handle = lookupHandle(-10) # STDOUT
+        else:
+            handle = HandlesDict.get(handle)
+
+        defaultOutputMode = OutputMode.ENABLE_PROCESSED_OUTPUT | OutputMode.ENABLE_WRAP_AT_EOL_OUTPUT | OutputMode.ENABLE_VIRTUAL_TERMINAL_PROCESSING | OutputMode.DISABLE_NEWLINE_AUTO_RETURN | OutputMode.ENABLE_LVB_GRID_WORLDWIDE
+        defaultInputMode = (InputMode.ENABLE_VIRTUAL_TERMINAL_INPUT - 1) & ~InputMode.ENABLE_WINDOW_INPUT
+
+        if handle.name == "CONOUT$":
+            uc.mem_write(lpMode, bytes(DWORD(defaultOutputMode)))
+            pVals[1] = getLookUpVal(defaultOutputMode, OutputMode)
+        elif handle.name == "CONIN$":
+            uc.mem_write(lpMode, bytes(DWORD(defaultInputMode)))
+            pVals[1] = getLookUpVal(defaultInputMode, InputMode)
+
+        #print(handle.name, ":", pVals[1])
+
+        retVal = 1
+
+        regWriteEax(uc, em, retVal)
+        retValStr = "TRUE"
+
+        logged_calls = ("GetConsoleMode", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def GetWindowTextLengthA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["HWND"]
         pNames = ["hWnd"]
@@ -27366,6 +27607,366 @@ class CustomWinAPIs():
         logged_calls = ("HeapSetInformation", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def IsWow64Process(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HANDLE", "PBOOL"]
+        pNames = ["hProcess", "Wow64Process"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hProcess = pVals[0]
+        pWow64Process = pVals[1]
+
+        ERROR_INVALID_HANDLE = 6
+        ERROR_INVALID_PARAMETER = 87
+
+        isCurrentProc = (hProcess == 0xFFFFFFFF or hProcess == 0xFFFFFFFFFFFFFFFF or hProcess == -1)
+
+        processList = emuSimVals.getProcessList()
+        pidList = [process.getProcessID() for process in processList]
+
+        isValidHandle = isCurrentProc or (hProcess in pidList)
+
+        if pWow64Process == 0:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+        elif not isValidHandle:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_HANDLE)
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_HANDLE)"
+        else:
+            isWow64 = 1 if em.arch == 32 else 0
+
+            try:
+                uc.mem_write(pWow64Process, isWow64.to_bytes(4, 'little'))
+                retVal = 1
+                retValStr = f"1 (TRUE, *Wow64Process={isWow64})"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                retVal = 0
+                retValStr = "0 (FALSE - Memory Write Fault)"
+
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("IsWow64Process", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def InitializeSecurityDescriptor(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PSECURITY_DESCRIPTOR", "DWORD"]
+        pNames = ["pSecurityDescriptor", "dwRevision"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pSD = pVals[0]
+        dwRevision = pVals[1]
+
+        SECURITY_DESCRIPTOR_REVISION = 1
+
+        if pSD == 0 or dwRevision != SECURITY_DESCRIPTOR_REVISION:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+        else:
+            try:
+                sd_cls = SECURITY_DESCRIPTOR64 if em.arch == 64 else SECURITY_DESCRIPTOR32
+                sd = sd_cls()
+                sd.Revision = SECURITY_DESCRIPTOR_REVISION
+                sd.Control = 0
+
+                uc.mem_write(pSD, bytes(sd))
+                retVal = 1
+                retValStr = "1 (TRUE)"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+                retVal = 0
+                retValStr = "0 (FALSE - Memory Write Fault)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("InitializeSecurityDescriptor", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def SetSecurityDescriptorDacl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PSECURITY_DESCRIPTOR", "BOOL", "PACL", "BOOL"]
+        pNames = ["pSecurityDescriptor", "bDaclPresent", "pDacl", "bDaclDefaulted"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pSD = pVals[0]
+        bDaclPresent = pVals[1]
+        pDacl = pVals[2]
+        bDaclDefaulted = pVals[3]
+
+        if pSD == 0:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+        else:
+            try:
+                sd_cls = SECURITY_DESCRIPTOR64 if em.arch == 64 else SECURITY_DESCRIPTOR32
+                buf = uc.mem_read(pSD, C.sizeof(sd_cls))
+                sd = sd_cls.from_buffer_copy(buf)
+
+                if bDaclPresent:
+                    sd.Control |= SE_DACL_PRESENT
+                    sd.Dacl = pDacl
+                else:
+                    sd.Control &= ~SE_DACL_PRESENT
+                    sd.Dacl = 0
+
+                if bDaclDefaulted:
+                    sd.Control |= SE_DACL_DEFAULTED
+                else:
+                    sd.Control &= ~SE_DACL_DEFAULTED
+
+                uc.mem_write(pSD, bytes(sd))
+                retVal = 1
+                retValStr = "1 (TRUE)"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(87)
+                retVal = 0
+                retValStr = "0 (FALSE - Exception)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("SetSecurityDescriptorDacl", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def SetSecurityDescriptorSacl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PSECURITY_DESCRIPTOR", "BOOL", "PACL", "BOOL"]
+        pNames = ["pSecurityDescriptor", "bSaclPresent", "pSacl", "bSaclDefaulted"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pSD = pVals[0]
+        bSaclPresent = pVals[1]
+        pSacl = pVals[2]
+        bSaclDefaulted = pVals[3]
+
+        if pSD == 0:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
+        else:
+            try:
+                sd_cls = SECURITY_DESCRIPTOR64 if em.arch == 64 else SECURITY_DESCRIPTOR32
+                buf = uc.mem_read(pSD, C.sizeof(sd_cls))
+                sd = sd_cls.from_buffer_copy(buf)
+
+                if bSaclPresent:
+                    sd.Control |= SE_SACL_PRESENT
+                    sd.Sacl = pSacl
+                else:
+                    sd.Control &= ~SE_SACL_PRESENT
+                    sd.Sacl = 0
+
+                if bSaclDefaulted:
+                    sd.Control |= SE_SACL_DEFAULTED
+                else:
+                    sd.Control &= ~SE_SACL_DEFAULTED
+
+                uc.mem_write(pSD, bytes(sd))
+                retVal = 1
+                retValStr = "1 (TRUE)"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(87)
+                retVal = 0
+                retValStr = "0 (FALSE - Exception)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("SetSecurityDescriptorSacl", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ConvertStringSecurityDescriptorToSecurityDescriptorW(self, uc: Uc, eip: int, esp: int, export_dict: dict,
+                                                             callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "DWORD", "PSECURITY_DESCRIPTOR*", "PULONG"]
+        pNames = ["StringSecurityDescriptor", "StringSDRevision", "SecurityDescriptor", "SecurityDescriptorSize"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pStringSD = pVals[0]
+        dwRevision = pVals[1]
+        ppSD = pVals[2]
+        pSDSize = pVals[3]
+
+        SDDL_REVISION_1 = 1
+        ERROR_INVALID_PARAMETER = 87
+        SE_SELF_RELATIVE = 0x8000
+        SE_DACL_PRESENT = 0x0004
+        SE_SACL_PRESENT = 0x0010
+
+        if pStringSD == 0 or ppSD == 0 or dwRevision != SDDL_REVISION_1:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            regWriteEax(uc, em, 0)
+            logged_calls = ("ConvertStringSecurityDescriptorToSecurityDescriptorW", hex(callAddr),
+                            "0 (FALSE - Invalid Parameter)", 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        try:
+            # Read UTF-16LE SDDL string from emulator memory
+            sddl_bytes = uc.mem_read(pStringSD, 512)
+            sddl_str = sddl_bytes.decode('utf-16le', errors='ignore').split('\x00')[0]
+
+            has_dacl = "D:" in sddl_str
+            has_sacl = "S:" in sddl_str
+
+            control_flags = SE_SELF_RELATIVE
+            if has_dacl:
+                control_flags |= SE_DACL_PRESENT
+            if has_sacl:
+                control_flags |= SE_SACL_PRESENT
+
+            # Calculate dynamic offsets for contiguous self-relative layout
+            header_size = 20  # sizeof(SECURITY_DESCRIPTOR_RELATIVE)
+            current_offset = header_size
+
+            dacl_offset = 0
+            sacl_offset = 0
+
+            if has_dacl:
+                dacl_offset = current_offset
+                current_offset += 8  # Add 8-byte empty ACL header
+
+            if has_sacl:
+                sacl_offset = current_offset
+                current_offset += 8  # Add 8-byte empty ACL header
+
+            # Construct a valid minimal binary Self-Relative Security Descriptor (20-byte header)
+            sd_rel = SECURITY_DESCRIPTOR_RELATIVE()
+            sd_rel.Revision = 1
+            sd_rel.Sbz1 = 0
+            sd_rel.Control = control_flags
+            sd_rel.Owner = 0
+            sd_rel.Group = 0
+            sd_rel.Sacl = sacl_offset
+            sd_rel.Dacl = dacl_offset
+
+            # Append a basic empty ACL (8 bytes) if DACL present
+            sd_data = bytearray(bytes(sd_rel))
+            # Append empty ACL headers (AclRevision=2, Sbz1=0, AclSize=8, AceCount=0, Sbz2=0)
+            empty_acl_header = bytearray([0x02, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00])
+
+            if has_dacl:
+                sd_data.extend(empty_acl_header)
+            if has_sacl:
+                sd_data.extend(empty_acl_header)
+
+            sd_size = len(sd_data)
+
+            # Establish a heap at a high address where it should be safe
+            if not hasattr(em, "securityDescriptorWHeap"):
+                # Map a safe 10MB chunk way up at 0x70000000
+                uc.mem_map(0x70000000, 10 * 1024 * 1024)
+                em.securityDescriptorWHeap = EmulatorHeap(uc, base_address=0x70000000)
+
+            # Write generated Security Descriptor to allocated buffer
+            alloc_addr = em.securityDescriptorWHeap.write_bytes(bytes(sd_data), align=8)
+
+            # Write output pointer to *ppSD
+            ptr_size = 8 if em.arch == 64 else 4
+            uc.mem_write(ppSD, alloc_addr.to_bytes(ptr_size, 'little'))
+
+            # Write output size to *pSDSize if pointer is non-NULL
+            if pSDSize != 0:
+                uc.mem_write(pSDSize, sd_size.to_bytes(4, 'little'))
+
+            retVal = 1
+            retValStr = f"1 (TRUE, *ppSD={hex(alloc_addr)}, Size={sd_size})"
+
+        except Exception as e:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            retVal = 0
+            retValStr = "0 (FALSE - Exception)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("ConvertStringSecurityDescriptorToSecurityDescriptorW", hex(callAddr), retValStr, 'BOOL', pVals,
+                        pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def GetUserDefaultLocaleName(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPWSTR", "int"]
+        pNames = ["lpLocaleName", "cchLocaleName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pLocaleName = pVals[0]
+        cchLocaleName = pVals[1]
+
+        LOCALE_NAME_MAX_LENGTH = 85
+        ERROR_INSUFFICIENT_BUFFER = 122
+        ERROR_INVALID_PARAMETER = 87
+
+        default_locale = "en-US"
+        req_chars = len(default_locale) + 1  # 6 WCHARs ('e','n','-','U','S','\0')
+
+        # Query required size when cchLocaleName is 0
+        if cchLocaleName == 0:
+            retVal = req_chars
+            retValStr = f"{retVal} (Required Buffer Length)"
+        elif pLocaleName == 0 or cchLocaleName < req_chars:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INSUFFICIENT_BUFFER)"
+        else:
+            try:
+                # Write null-terminated UTF-16LE string to buffer
+                locale_bytes = (default_locale + "\x00").encode("utf-16-le")
+                uc.mem_write(pLocaleName, locale_bytes)
+                retVal = req_chars
+                retValStr = f"{retVal} (Success: '{default_locale}')"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                retVal = 0
+                retValStr = "0 (FALSE - Memory Write Fault)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("GetUserDefaultLocaleName", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def StrStrA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "LPCSTR"]
+        pNames = ["pszFirst", "pszSrch"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pFirst = pVals[0]
+        pSrch = pVals[1]
+
+        if pFirst == 0 or pSrch == 0:
+            regWriteEax(uc, em, 0)
+            logged_calls = ("StrStrA", hex(callAddr), "0 (NULL - Invalid Pointer)", 'PCSTR', pVals, pTypes, pNames,
+                            False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        try:
+            # Read null-terminated ANSI strings from emulator memory
+            first_bytes = uc.mem_read(pFirst, 1024)
+            first_str = first_bytes.split(b'\x00')[0].decode('ansi', errors='ignore')
+
+            srch_bytes = uc.mem_read(pSrch, 1024)
+            srch_str = srch_bytes.split(b'\x00')[0].decode('ansi', errors='ignore')
+
+            # Find first byte offset of substring
+            idx = first_str.find(srch_str)
+            if idx != -1:
+                retVal = pFirst + idx
+                retValStr = f"{hex(retVal)} ('{first_str[idx:]}')"
+            else:
+                retVal = 0
+                retValStr = "0 (NULL - Not Found)"
+
+        except Exception:
+            retVal = 0
+            retValStr = "0 (NULL - Exception)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("StrStrA", hex(callAddr), retValStr, 'PCSTR', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     # Place Other Function Above Here
 
 
@@ -27412,6 +28013,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
     def NtQueryLicenseValue(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtQueryLicenseValue", type="API")
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueryLicenseValue)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
     
@@ -27448,10 +28050,12 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
     
     def NtEnumerateKey(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtEnumerateKey", type="API")
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtEnumerateKey)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
     def NtQueryValueKey(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtQueryValueKey", type="API")
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueryValueKey)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
     
@@ -27488,10 +28092,12 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
     def NtQueryPerformanceCounter(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtQueryPerformanceCounter", type="API")
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueryPerformanceCounter)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
     def NtSystemDebugControl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtSystemDebugControl", type="API")
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtSystemDebugControl)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
@@ -27587,6 +28193,7 @@ class CustomWinSysCalls():
         return arg
 
     def NtWaitForSingleObject(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtWaitForSingleObject", type="API")
         try:
             pTypes = ['HANDLE', 'BOOLEAN', 'PLARGE_INTEGER']
             pNames = ['Handle', 'Alertable', 'Timeout']
@@ -27627,6 +28234,7 @@ class CustomWinSysCalls():
             breakpoint()
 
     def NtWaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtWaitForMultipleObjects", type="API")
         from .emu_helpers.reverseLookUps import ReverseLookUpEnum
         try:
             pTypes= ['ULONG', 'HANDLE', 'WAIT_TYPE', 'BOOLEAN', 'PLARGE_INTEGER']
@@ -27689,6 +28297,7 @@ class CustomWinSysCalls():
             breakpoint()
 
     def NtWaitForMultipleObjects32(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtWaitForMultipleObjects32", type="API")
         from .emu_helpers.reverseLookUps import ReverseLookUpEnum
         try:
             pTypes= ['ULONG', 'LONG', 'WAIT_TYPE', 'BOOLEAN', 'PLARGE_INTEGER']
@@ -27751,6 +28360,7 @@ class CustomWinSysCalls():
             breakpoint()
 
     def NtQueryLicenseValue(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtQueryLicenseValue", type="API")
         pTypes = ['PUNICODE_STRING', 'PULONG', 'PVOID', 'ULONG', 'PULONG']
         pNames = ['ValueName', 'Type', 'Data', 'DataSize', 'ResultDataSize']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
@@ -27808,6 +28418,7 @@ class CustomWinSysCalls():
         return logged_calls
 
     def NtSystemDebugControl(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtSystemDebugControl", type="API")
         pTypes = ['SYSDBG_COMMAND', 'PVOID', 'ULONG', 'PVOID', 'ULONG', 'PULONG']
         pNames = ['Command', 'InputBuffer', 'InputBufferLength', 'OutputBuffer', 'OutputBufferLength', 'ReturnLength']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
@@ -28646,6 +29257,7 @@ class CustomWinSysCalls():
         return logged_calls
 
     def NtEnumerateKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtEnumerateKey", type="API")
         pTypes = ['HANDLE', 'ULONG', 'KEY_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
         pNames = ['KeyHandle', 'Index', 'KeyInformationClass', 'KeyInformation', 'Length', 'ResultLength']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
@@ -28761,6 +29373,7 @@ class CustomWinSysCalls():
         return logged_calls
 
     def NtQueryValueKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtQueryValueKey", type="API")
         pTypes = ['HANDLE', 'PUNICODE_STRING', 'KEY_VALUE_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
         pNames = ['KeyHandle', 'ValueName', 'KeyValueInformationClass', 'KeyValueInformation', 'Length', 'ResultLength']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
@@ -29162,6 +29775,7 @@ class CustomWinSysCalls():
             print(traceback.format_exc())
 
     def NtQueryPerformanceCounter(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtQueryPerformanceCounter", type="API")
         pTypes = ['PLARGE_INTEGER', 'PLARGE_INTEGER']
         pNames = ['PerformanceCounter', 'PerformanceFrequency']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))

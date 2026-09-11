@@ -9,6 +9,7 @@ from unicorn.x86_const import *
 from capstone import *
 from struct import pack, unpack
 from collections import defaultdict
+import collections
 from .modules import *
 from .DLLs.dict_signatures import *
 from .DLLs.dict3_w32 import *
@@ -1486,12 +1487,12 @@ addressAwareMnemonics = frozenset(jumpFlagByMnemonic) | {"jmp", "ljmp", "call"}
 controlFlowMnemonics = addressAwareMnemonics | {"syscall"}
 
 
-@functools.lru_cache(maxsize=512)
+@functools.lru_cache(maxsize=4096)
 def _single_disasm_code_only(code):
     _, size, mnemonic, op_str = next(cs.disasm_lite(code, 0, count=1), (None, 0, "", ""))
     return (size, mnemonic, op_str)
 
-@functools.lru_cache(maxsize=512)
+@functools.lru_cache(maxsize=4096)
 def _single_disasm_fast(code, address) -> tuple[int, str, str]:
     size, mnemonic, op_str = _single_disasm_code_only(code)
     if getControlFlowMnemonic(mnemonic):
@@ -2678,6 +2679,8 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
     global usesCrtFromDll
     print (mag,"hook_default",blu,funcName,res)
 
+    logDefault(funcName)
+
     try:
         dictName = apiDict = ""
         # print ("funcName1",funcName)
@@ -2760,6 +2763,10 @@ def logSysCall(syscallName, syscallInfo):
     var.logged_syscalls.append(syscallInfo)
     logged_syscalls.append(syscallInfo)
     paramValues += syscallInfo[4]
+
+def logDefault(funcName: str):
+    global logged_defaults
+    logged_defaults[funcName] += 1
 
 
 def findArtifacts():
