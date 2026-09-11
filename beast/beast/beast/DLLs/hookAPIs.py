@@ -27767,6 +27767,47 @@ class CustomWinAPIs():
                         pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
+    def GetUserDefaultLocaleName(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPWSTR", "int"]
+        pNames = ["lpLocaleName", "cchLocaleName"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pLocaleName = pVals[0]
+        cchLocaleName = pVals[1]
+
+        LOCALE_NAME_MAX_LENGTH = 85
+        ERROR_INSUFFICIENT_BUFFER = 122
+        ERROR_INVALID_PARAMETER = 87
+
+        default_locale = "en-US"
+        req_chars = len(default_locale) + 1  # 6 WCHARs ('e','n','-','U','S','\0')
+
+        # Query required size when cchLocaleName is 0
+        if cchLocaleName == 0:
+            retVal = req_chars
+            retValStr = f"{retVal} (Required Buffer Length)"
+        elif pLocaleName == 0 or cchLocaleName < req_chars:
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+            retVal = 0
+            retValStr = "0 (FALSE - ERROR_INSUFFICIENT_BUFFER)"
+        else:
+            try:
+                # Write null-terminated UTF-16LE string to buffer
+                locale_bytes = (default_locale + "\x00").encode("utf-16-le")
+                uc.mem_write(pLocaleName, locale_bytes)
+                retVal = req_chars
+                retValStr = f"{retVal} (Success: '{default_locale}')"
+            except Exception:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+                retVal = 0
+                retValStr = "0 (FALSE - Memory Write Fault)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("GetUserDefaultLocaleName", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     # Place Other Function Above Here
 
 
