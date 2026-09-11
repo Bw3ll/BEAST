@@ -138,6 +138,8 @@ OPENAI_API_KEY=None
 openai_model_4o=True
 openai_model_3_5_turbo=False
 
+logged_defaults = collections.Counter()
+
 VP = 0
 VA=""
 MA=""
@@ -23689,7 +23691,7 @@ def build_emu_results(apiList):
 
 def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 	
-
+	global logged_defaults
 	#test printing the set of commandline values found inthe hook apis
 
 	# for each in apiList:
@@ -26175,7 +26177,7 @@ def SharemMainResetGlobals():
 	loggedList = []
 	logged_syscalls = []
 	logged_dlls = []
-	logged_defaults = collections.Counter()
+	# logged_defaults = collections.Counter()
 	paramValues = []
 	network_activity = {}
 	jmpInstructs = {}
