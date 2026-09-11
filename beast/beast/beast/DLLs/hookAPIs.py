@@ -5319,8 +5319,6 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateFileWOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-
-    def CreateFileWOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwShareMode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
         pTypes=['LPCWSTR', 'DWORD', 'DWORD', 'LPSECURITY_ATTRIBUTES', 'DWORD', 'DWORD', 'HANDLE']
         pNames= ["lpFileName", "dwDesiredAccess", "dwShareMode","lpSecurityAttributes", "dwCreationDistribution","dwFlagsAndAttributes", "hTemplateFile"]
@@ -23284,41 +23282,7 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
 
->>>>>>> main
-    def CreateDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = ['LPCSTR', 'LPSECURITY_ATTRIBUTES']
-            pNames = ['lpPathName', 'lpSecurityAttributes']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-            security = get_SECURITY_ATTRIBUTES(uc, pVals[1], em) if pVals[1] else None
-            retVal = runFileOperation(createSimDirectory, uc, pVals[0], False, security)
-
-            pVals[1] = makeStructVals(uc, security, pVals[1]) if security is not None else "NULL"
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDirectoryA", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(e, traceback.format_exc())
-
-    def CreateDirectoryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = ['LPCWSTR', 'LPSECURITY_ATTRIBUTES']
-            pNames = ['lpPathName', 'lpSecurityAttributes']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-            security = get_SECURITY_ATTRIBUTES(uc, pVals[1], em) if pVals[1] else None
-            retVal = runFileOperation(createSimDirectory, uc, pVals[0], True, security)
-
-            pVals[1] = makeStructVals(uc, security, pVals[1]) if security is not None else "NULL"
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateDirectoryW", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(e, traceback.format_exc())
-
+ 
     def RemoveDirectoryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
          #'RemoveDirectoryW': (1, ['LPCWSTR'], ['lpPathName'], 'thunk BOOL')
         pTypes= ['LPCWSTR']
