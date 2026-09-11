@@ -20,6 +20,7 @@ from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
 from beast.beast.DLLs.emu_helpers.fibers import *
 from beast.beast.DLLs.emu_helpers.handles import *
 from beast.beast.DLLs.emu_helpers.comHelper import *
+
 from beast.beast.DLLs.emu_helpers.dxgiHelper import *
 import inspect
 import sys
@@ -54,7 +55,25 @@ import beast.beast.DLLs.emu_helpers.structures as structs
 from .. import state as s
 from ..peInfo import *
 
+# for internet connectivity support
+import http.client
+import http.cookiejar
+import re
+import socket
+import ssl
+import time
+import ftplib
+import http.client
+import http.cookiejar
+import urllib.error
+import urllib.parse
+import urllib.request
+import codecs
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from ctypes import sizeof
 
+internetLogLimit = 256
 EXTRA_ADDR = 0x20000000
 stopProcess = False
 
@@ -130,6 +149,21 @@ crtDllOnExitDebug = True
 crtStartupStateDebug = True
 crtArgvEnvDebug = True
 crtCommandLineDebug = True
+
+
+
+internetMaxUpload = 64 * 1024 * 1024  
+internetMaxDownload = 640 * 1024 * 1024  # 640 MB per response
+
+internetDefaultOptions = {2: 10000, 5: 10000, 6: 10000, 7: 10000, 8: 10000}
+internetVersion = (11, 0)
+internetDefaultAgent = ""
+internetOptionNames = {2: "INTERNET_OPTION_CONNECT_TIMEOUT", 5: "INTERNET_OPTION_SEND_TIMEOUT", 6: "INTERNET_OPTION_RECEIVE_TIMEOUT", 7: "INTERNET_OPTION_DATA_SEND_TIMEOUT", 8: "INTERNET_OPTION_DATA_RECEIVE_TIMEOUT", 9: "INTERNET_OPTION_HANDLE_TYPE", 21: "INTERNET_OPTION_PARENT_HANDLE", 23: "INTERNET_OPTION_REQUEST_FLAGS", 31: "INTERNET_OPTION_SECURITY_FLAGS", 33: "INTERNET_OPTION_DATAFILE_NAME", 34: "INTERNET_OPTION_URL", 36: "INTERNET_OPTION_SECURITY_KEY_BITNESS", 38: "INTERNET_OPTION_PROXY", 40: "INTERNET_OPTION_VERSION", 41: "INTERNET_OPTION_USER_AGENT", 45: "INTERNET_OPTION_CONTEXT_VALUE", 59: "INTERNET_OPTION_HTTP_VERSION"}
+internetRequestFlagNames = {0x1000: "INTERNET_FLAG_IGNORE_CERT_CN_INVALID", 0x2000: "INTERNET_FLAG_IGNORE_CERT_DATE_INVALID", 0x4000: "INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTPS", 0x8000: "INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP", 0x40000: "INTERNET_FLAG_NO_AUTH", 0x80000: "INTERNET_FLAG_NO_COOKIES", 0x200000: "INTERNET_FLAG_NO_AUTO_REDIRECT", 0x400000: "INTERNET_FLAG_KEEP_CONNECTION", 0x800000: "INTERNET_FLAG_SECURE", 0x1000000: "INTERNET_FLAG_FROM_CACHE", 0x4000000: "INTERNET_FLAG_NO_CACHE_WRITE", 0x80000000: "INTERNET_FLAG_RELOAD", 0x100: "INTERNET_FLAG_PRAGMA_NOCACHE", 0x200: "INTERNET_FLAG_NO_UI", 0x400: "INTERNET_FLAG_HYPERLINK", 0x800: "INTERNET_FLAG_RESYNCHRONIZE", 0x10000: "INTERNET_FLAG_CACHE_IF_NET_FAIL", 0x10: "INTERNET_FLAG_NEED_FILE"}
+internetHeaderModifierNames = {0x10000000: "HTTP_ADDREQ_FLAG_ADD_IF_NEW", 0x20000000: "HTTP_ADDREQ_FLAG_ADD", 0x40000000: "HTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA", 0x01000000: "HTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON", 0x80000000: "HTTP_ADDREQ_FLAG_REPLACE"}
+internetIoTimeout = 10.0
+internetDownloadTimeout = 30.0
+
 
 #Artifacts class initialization
 art = var.art
@@ -250,6 +284,8 @@ def hookComMethod(uc, esp, thunkAddress, callAddr, em):
         [hex(value) for value in pVals], pTypes, pNames, False
     )
     return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+
+
 
 class CustomWinAPIs():
 
@@ -9272,106 +9308,48 @@ class CustomWinAPIs():
         logged_calls = ("_wsystem", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
     def InternetOpenA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPCSTR', 'DWORD', 'LPCSTR', 'LPCSTR', 'DWORD']
-        pNames = ['lpszAgent', 'dwAccessType', 'lpszProxy', 'lpszProxyBypass', 'dwFlags']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPCSTR', 'DWORD', 'LPCSTR', 'LPCSTR', 'DWORD']
+            pNames = ['lpszAgent', 'dwAccessType', 'lpszProxy', 'lpszProxyBypass', 'dwFlags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        dwAccessTypeReverseLookUp = {0: 'INTERNET_OPEN_TYPE_PRECONFIG', 1: 'INTERNET_OPEN_TYPE_DIRECT',
-                                     3: 'INTERNET_OPEN_TYPE_PROXY', 4: 'INTERNET_OPEN_TYPE_PRECONFIG_WITH_NO_AUTOPROXY'}
-        dwFlagsReverseLookUp = {268435456: 'INTERNET_FLAG_ASYNC', 16777216: 'INTERNET_FLAG_FROM_CACHE'}
+            retVal = createInternetSession(uc, pVals, False)
 
-        pVals[1] = getLookUpVal(pVals[1], dwAccessTypeReverseLookUp)
-        pVals[4] = getLookUpVal(pVals[4], dwFlagsReverseLookUp)
+            dwAccessTypeReverseLookUp = {0: 'INTERNET_OPEN_TYPE_PRECONFIG', 1: 'INTERNET_OPEN_TYPE_DIRECT', 3: 'INTERNET_OPEN_TYPE_PROXY', 4: 'INTERNET_OPEN_TYPE_PRECONFIG_WITH_NO_AUTOPROXY'}
+            dwFlagsReverseLookUp = {268435456: 'INTERNET_FLAG_ASYNC', 16777216: 'INTERNET_FLAG_FROM_CACHE'}
+            pVals[1] = getLookUpVal(pVals[1] & 0xFFFFFFFF, dwAccessTypeReverseLookUp)
+            pVals[4] = getLookUpVal(pVals[4] & 0xFFFFFFFF, dwFlagsReverseLookUp)
 
-        handle = Handle(HandleType.HINTERNET)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 4])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("InternetOpenA", hex(callAddr), hex(retVal), 'HINTERNET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,4])
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetOpenA", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def InternetOpenW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPCWSTR', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'DWORD']
-        pNames = ['lpszAgent', 'dwAccessType', 'lpszProxy', 'lpszProxyBypass', 'dwFlags']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPCWSTR', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'DWORD']
+            pNames = ['lpszAgent', 'dwAccessType', 'lpszProxy', 'lpszProxyBypass', 'dwFlags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        dwAccessTypeReverseLookUp = {0: 'INTERNET_OPEN_TYPE_PRECONFIG', 1: 'INTERNET_OPEN_TYPE_DIRECT',
-                                     3: 'INTERNET_OPEN_TYPE_PROXY', 4: 'INTERNET_OPEN_TYPE_PRECONFIG_WITH_NO_AUTOPROXY'}
-        dwFlagsReverseLookUp = {268435456: 'INTERNET_FLAG_ASYNC', 16777216: 'INTERNET_FLAG_FROM_CACHE'}
+            retVal = createInternetSession(uc, pVals, True)
 
-        pVals[1] = getLookUpVal(pVals[1], dwAccessTypeReverseLookUp)
-        pVals[4] = getLookUpVal(pVals[4], dwFlagsReverseLookUp)
+            dwAccessTypeReverseLookUp = {0: 'INTERNET_OPEN_TYPE_PRECONFIG', 1: 'INTERNET_OPEN_TYPE_DIRECT', 3: 'INTERNET_OPEN_TYPE_PROXY', 4: 'INTERNET_OPEN_TYPE_PRECONFIG_WITH_NO_AUTOPROXY'}
+            dwFlagsReverseLookUp = {268435456: 'INTERNET_FLAG_ASYNC', 16777216: 'INTERNET_FLAG_FROM_CACHE'}
+            pVals[1] = getLookUpVal(pVals[1] & 0xFFFFFFFF, dwAccessTypeReverseLookUp)
+            pVals[4] = getLookUpVal(pVals[4] & 0xFFFFFFFF, dwFlagsReverseLookUp)
 
-        handle = Handle(HandleType.HINTERNET)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,4])
-        
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetOpenW", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def InternetConnectA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCSTR', 'INTERNET_PORT', 'LPCSTR', 'LPCSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
-        pNames = ['hInternet', 'lpszServerName', 'nServerPort', 'lpszUserName', 'lpszPassword', 'dwService', 'dwFlags','dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        nServerPortReverseLookUp = {0: 'INTERNET_INVALID_PORT_NUMBER', 33: 'INTERNET_DEFAULT_FTP_PORT',
-                                    112: 'INTERNET_DEFAULT_GOPHER_PORT', 128: 'INTERNET_DEFAULT_HTTP_PORT',
-                                    1091: 'INTERNET_DEFAULT_HTTPS_PORT', 4224: 'INTERNET_DEFAULT_SOCKS_PORT'}
-        dwServiceReverseLookUp = {1: 'INTERNET_SERVICE_FTP', 2: 'INTERNET_SERVICE_GOPHER', 3: 'INTERNET_SERVICE_HTTP'}
-        dwFlagsReverseLookUp = {536870912: 'INTERNET_FLAG_EXISTING_CONNECT', 134217728: 'INTERNET_FLAG_PASSIVE',
-                                1: 'WININET_API_FLAG_ASYNC', 4: 'WININET_API_FLAG_SYNC'}
-
-        pVals[2] = getLookUpVal(pVals[2], nServerPortReverseLookUp)
-        pVals[5] = getLookUpVal(pVals[5], dwServiceReverseLookUp)
-        pVals[6] = getLookUpVal(pVals[6], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [2, 5, 6])
-
-        handle = Handle(HandleType.HINTERNET,name=pVals[1])
-        
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetConnectA", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def InternetConnectW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCWSTR', 'INTERNET_PORT', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
-        pNames = ['hInternet', 'lpszServerName', 'nServerPort', 'lpszUserName', 'lpszPassword', 'dwService', 'dwFlags','dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        nServerPortReverseLookUp = {0: 'INTERNET_INVALID_PORT_NUMBER', 33: 'INTERNET_DEFAULT_FTP_PORT',
-                                    112: 'INTERNET_DEFAULT_GOPHER_PORT', 128: 'INTERNET_DEFAULT_HTTP_PORT',
-                                    1091: 'INTERNET_DEFAULT_HTTPS_PORT', 4224: 'INTERNET_DEFAULT_SOCKS_PORT'}
-        dwServiceReverseLookUp = {1: 'INTERNET_SERVICE_FTP', 2: 'INTERNET_SERVICE_GOPHER', 3: 'INTERNET_SERVICE_HTTP'}
-        dwFlagsReverseLookUp = {536870912: 'INTERNET_FLAG_EXISTING_CONNECT', 134217728: 'INTERNET_FLAG_PASSIVE',
-                                1: 'WININET_API_FLAG_ASYNC', 4: 'WININET_API_FLAG_SYNC'}
-
-        pVals[2] = getLookUpVal(pVals[2], nServerPortReverseLookUp)
-        pVals[5] = getLookUpVal(pVals[5], dwServiceReverseLookUp)
-        pVals[6] = getLookUpVal(pVals[6], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [2, 5, 6])
-        
-        handle = Handle(HandleType.HINTERNET,name=pVals[1])
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetConnectW", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 4])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("InternetOpenW", hex(callAddr), hex(retVal), 'HINTERNET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+    
     def RegCreateKeyExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'DWORD', 'LPSTR', 'DWORD', 'REGSAM', 'LPSECURITY_ATTRIBUTES', 'PHKEY', 'LPDWORD']
         pNames = ['hKey', 'lpSubKey', 'Reserved', 'lpClass', 'dwOptions', 'samDesired', 'lpSecurityAttributes','phkResult','lpdwDisposition']
@@ -13914,49 +13892,8 @@ class CustomWinAPIs():
         logged_calls = ("OpenSCManagerW", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def FtpPutFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCSTR', 'LPCSTR', 'DWORD', 'DWORD_PTR']
-        pNames = ['hConnect', 'lpszLocalFile', 'lpszNewRemoteFile', 'dwFlags', 'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        dwFlagsReverseLookUp = {0: 'FTP_TRANSFER_TYPE_UNKNOWN', 1: 'FTP_TRANSFER_TYPE_ASCII',
-                                2: 'FTP_TRANSFER_TYPE_BINARY',
-                                1024: 'INTERNET_FLAG_HYPERLINK', 16: 'INTERNET_FLAG_NEED_FILE',
-                                2147483648: 'INTERNET_FLAG_RELOAD', 2048: 'INTERNET_FLAG_RESYNCHRONIZE'}
-
-        pVals[3] = getLookUpVal(pVals[3], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("FtpPutFileA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def FtpPutFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD_PTR']
-        pNames = ['hConnect', 'lpszLocalFile', 'lpszNewRemoteFile', 'dwFlags', 'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwFlagsReverseLookUp = {0: 'FTP_TRANSFER_TYPE_UNKNOWN', 1: 'FTP_TRANSFER_TYPE_ASCII',
-                                2: 'FTP_TRANSFER_TYPE_BINARY',
-                                1024: 'INTERNET_FLAG_HYPERLINK', 16: 'INTERNET_FLAG_NEED_FILE',
-                                2147483648: 'INTERNET_FLAG_RELOAD', 2048: 'INTERNET_FLAG_RESYNCHRONIZE'}
-
-        pVals[3] = getLookUpVal(pVals[3], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("FtpPutFileW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def InternetQueryOptionA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def InternetQueryOptionAOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'LPDWORD']
         pNames = ['hInternet', 'dwOption', 'lpBuffer', 'lpdwBufferLength']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14013,310 +13950,354 @@ class CustomWinAPIs():
         logged_calls = ("InternetQueryOptionA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def InternetQueryOptionW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'LPDWORD']
-        pNames = ['hInternet', 'dwOption', 'lpBuffer', 'lpdwBufferLength']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwOptionReverseLookUp = {128: 'INTERNET_OPTION_ALTER_IDENTITY', 48: 'INTERNET_OPTION_ASYNC',
-                                 21: 'INTERNET_OPTION_ASYNC_ID', 22: 'INTERNET_OPTION_ASYNC_PRIORITY',
-                                 100: 'INTERNET_OPTION_BYPASS_EDITED_ENTRY', 39: 'INTERNET_OPTION_CACHE_STREAM_HANDLE',
-                                 105: 'INTERNET_OPTION_CACHE_TIMESTAMPS', 1: 'INTERNET_OPTION_CALLBACK',
-                                 84: 'INTERNET_OPTION_CALLBACK_FILTER',
-                                 327: 'INTERNET_OPTION_COMPRESSED_CONTENT_LENGTH',
-                                 4: 'INTERNET_OPTION_CONNECT_BACKOFF', 3: 'INTERNET_OPTION_CONNECT_RETRIES',
-                                 85: 'INTERNET_OPTION_CONNECT_TIME', 2: 'INTERNET_OPTION_CONNECT_TIMEOUT',
-                                 80: 'INTERNET_OPTION_CONNECTED_STATE', 69: 'INTERNET_OPTION_CONTEXT_VALUE',
-                                 6: 'INTERNET_OPTION_RECEIVE_TIMEOUT', 5: 'INTERNET_OPTION_SEND_TIMEOUT',
-                                 8: 'INTERNET_OPTION_DATA_RECEIVE_TIMEOUT', 7: 'INTERNET_OPTION_DATA_SEND_TIMEOUT',
-                                 51: 'INTERNET_OPTION_DATAFILE_NAME', 103: 'INTERNET_OPTION_DIAGNOSTIC_SOCKET_INFO',
-                                 112: 'INTERNET_OPTION_DISABLE_AUTODIAL', 73: 'INTERNET_OPTION_DISCONNECTED_TIMEOUT',
-                                 328: 'INTERNET_OPTION_ENABLE_HTTP_PROTOCOL',
-                                 290: 'INTERNET_OPTION_ENABLE_REDIRECT_CACHE_READ', 341: 'INTERNET_OPTION_ENCODE_EXTRA',
-                                 98: 'INTERNET_OPTION_ERROR_MASK', 345: 'INTERNET_OPTION_ENTERPRISE_CONTEXT',
-                                 36: 'INTERNET_OPTION_EXTENDED_ERROR', 99: 'INTERNET_OPTION_FROM_CACHE_TIMEOUT',
-                                 9: 'INTERNET_OPTION_HANDLE_TYPE', 343: 'INTERNET_OPTION_HSTS',
-                                 101: 'INTERNET_OPTION_HTTP_DECODING', 329: 'INTERNET_OPTION_HTTP_PROTOCOL_USED',
-                                 89: 'INTERNET_OPTION_HTTP_VERSION', 120: 'INTERNET_OPTION_IDENTITY',
-                                 81: 'INTERNET_OPTION_IDLE_STATE', 119: 'INTERNET_OPTION_IGNORE_OFFLINE',
-                                 34: 'INTERNET_OPTION_KEEP_CONNECTION', 17: 'INTERNET_OPTION_LISTEN_TIMEOUT',
-                                 116: 'INTERNET_OPTION_MAX_CONNS_PER_1_0_SERVER',
-                                 115: 'INTERNET_OPTION_MAX_CONNS_PER_SERVER', 38: 'INTERNET_OPTION_OFFLINE_MODE',
-                                 82: 'INTERNET_OPTION_OFFLINE_SEMANTICS', 374: 'INTERNET_OPTION_OPT_IN_WEAK_SIGNATURE',
-                                 33: 'INTERNET_OPTION_PARENT_HANDLE', 41: 'INTERNET_OPTION_PASSWORD',
-                                 117: 'INTERNET_OPTION_PER_CONNECTION_OPTION', 72: 'INTERNET_OPTION_POLICY',
-                                 56: 'INTERNET_OPTION_PROXY', 68: 'INTERNET_OPTION_PROXY_PASSWORD',
-                                 67: 'INTERNET_OPTION_PROXY_USERNAME', 18: 'INTERNET_OPTION_READ_BUFFER_SIZE',
-                                 87: 'INTERNET_OPTION_RECEIVE_THROUGHPUT', 121: 'INTERNET_OPTION_REMOVE_IDENTITY',
-                                 35: 'INTERNET_OPTION_REQUEST_FLAGS', 88: 'INTERNET_OPTION_REQUEST_PRIORITY',
-                                 83: 'INTERNET_OPTION_SECONDARY_CACHE_KEY', 53: 'INTERNET_OPTION_SECURITY_CERTIFICATE',
-                                 50: 'INTERNET_OPTION_SECURITY_CERTIFICATE_STRUCT',
-                                 49: 'INTERNET_OPTION_SECURITY_FLAGS',
-                                 54: 'INTERNET_OPTION_SECURITY_KEY_BITNESS', 86: 'INTERNET_OPTION_SEND_THROUGHPUT',
-                                 261: 'INTERNET_OPTION_SERVER_CERT_CHAIN_CONTEXT',
-                                 129: 'INTERNET_OPTION_SUPPRESS_BEHAVIOR',
-                                 52: 'INTERNET_OPTION_URL', 65: 'INTERNET_OPTION_USER_AGENT',
-                                 40: 'INTERNET_OPTION_USERNAME', 64: 'INTERNET_OPTION_VERSION',
-                                 19: 'INTERNET_OPTION_WRITE_BUFFER_SIZE'}
-
-        pVals[1] = getLookUpVal(pVals[1], dwOptionReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetQueryOptionW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def InternetSetOptionA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'DWORD']
-        pNames = ['hInternet', 'dwOption', 'lpBuffer', 'dwBufferLength']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Internet.SetOption_dwOption)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetSetOptionA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def InternetSetOptionW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'DWORD']
-        pNames = ['hInternet', 'dwOption', 'lpBuffer', 'dwBufferLength']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-
-        pVals[1] = getLookUpVal(pVals[1],  ReverseLookUps.Internet.SetOption_dwOption)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetSetOptionW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def HttpOpenRequestA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCSTR', 'LPCSTR', 'LPCSTR', 'LPCSTR', 'LPCSTR', 'DWORD', 'DWORD_PTR']
-        pNames = ['hConnect', 'lpszVerb', 'lpszObjectName', 'lpszVersion', 'lpszReferrer', 'lplpszAcceptTypes',
-                  'dwFlags',
-                  'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwFlagsReverseLookUp = {65536: 'INTERNET_FLAG_CACHE_IF_NET_FAIL', 1024: 'INTERNET_FLAG_HYPERLINK',
-                                4096: 'INTERNET_FLAG_IGNORE_CERT_CN_INVALID',
-                                8192: 'INTERNET_FLAG_IGNORE_CERT_DATE_INVALID',
-                                32768: 'INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP',
-                                16384: 'INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTPS',
-                                4194304: 'INTERNET_FLAG_KEEP_CONNECTION',
-                                16: 'INTERNET_FLAG_NEED_FILE', 262144: 'INTERNET_FLAG_NO_AUTH',
-                                2097152: 'INTERNET_FLAG_NO_AUTO_REDIRECT', 67108864: 'INTERNET_FLAG_NO_CACHE_WRITE',
-                                524288: 'INTERNET_FLAG_NO_COOKIES', 512: 'INTERNET_FLAG_NO_UI',
-                                256: 'INTERNET_FLAG_PRAGMA_NOCACHE', 2147483648: 'INTERNET_FLAG_RELOAD',
-                                2048: 'INTERNET_FLAG_RESYNCHRONIZE', 8388608: 'INTERNET_FLAG_SECURE'}
-
-        pVals[6] = getLookUpVal(pVals[6], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[6])
-
-        if pVals[3] == '[NULL]':
-            pVals[3] = 'HTTP/1.1'
-
-        handle = Handle(HandleType.HINTERNET)
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HttpOpenRequestA", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def HttpOpenRequestW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD_PTR']
-        pNames = ['hConnect', 'lpszVerb', 'lpszObjectName', 'lpszVersion', 'lpszReferrer', 'lplpszAcceptTypes',
-                  'dwFlags',
-                  'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwFlagsReverseLookUp = {65536: 'INTERNET_FLAG_CACHE_IF_NET_FAIL', 1024: 'INTERNET_FLAG_HYPERLINK',
-                                4096: 'INTERNET_FLAG_IGNORE_CERT_CN_INVALID',
-                                8192: 'INTERNET_FLAG_IGNORE_CERT_DATE_INVALID',
-                                32768: 'INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP',
-                                16384: 'INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTPS',
-                                4194304: 'INTERNET_FLAG_KEEP_CONNECTION',
-                                16: 'INTERNET_FLAG_NEED_FILE', 262144: 'INTERNET_FLAG_NO_AUTH',
-                                2097152: 'INTERNET_FLAG_NO_AUTO_REDIRECT', 67108864: 'INTERNET_FLAG_NO_CACHE_WRITE',
-                                524288: 'INTERNET_FLAG_NO_COOKIES', 512: 'INTERNET_FLAG_NO_UI',
-                                256: 'INTERNET_FLAG_PRAGMA_NOCACHE', 2147483648: 'INTERNET_FLAG_RELOAD',
-                                2048: 'INTERNET_FLAG_RESYNCHRONIZE', 8388608: 'INTERNET_FLAG_SECURE'}
-
-        pVals[6] = getLookUpVal(pVals[6], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[6])
-
-        if pVals[3] == '[NULL]':
-            pVals[3] = 'HTTP/1.1'
-  
-        handle = Handle(HandleType.HINTERNET)
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HttpOpenRequestW", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def HttpAddRequestHeadersA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCSTR', 'DWORD', 'DWORD']
-        pNames = ['hRequest', 'lpszHeaders', 'dwHeadersLength', 'dwModifiers']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwModifiersReverseLookUp = {536870912: 'HTTP_ADDREQ_FLAG_ADD', 268435456: 'HTTP_ADDREQ_FLAG_ADD_IF_NEW',
-                                    1073741824: 'HTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA',
-                                    16777216: 'HTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON',
-                                    2147483648: 'HTTP_ADDREQ_FLAG_REPLACE'}
-
-        pVals[3] = getLookUpVal(pVals[3], dwModifiersReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HttpAddRequestHeadersA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def HttpSendRequestA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCSTR', 'DWORD', 'LPVOID', 'DWORD']
-        pNames = ['hRequest', 'lpszHeaders', 'dwHeadersLength', 'lpOptional', 'dwOptionalLength']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HttpSendRequestA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def HttpSendRequestExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPINTERNET_BUFFERSA', 'LPINTERNET_BUFFERSA', 'DWORD', 'DWORD_PTR']
-        pNames = ['hRequest', 'lpBuffersIn', 'lpBuffersOut', 'dwFlags', 'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[1] != 0x0:
-            bufferIn = get_INTERNET_BUFFERSA(uc, pVals[1], em)
-            pVals[1] = makeStructVals(uc, bufferIn, pVals[1])
-        else:
-            pVals[1] = hex(pVals[1])
-
-        # Need to add out struct
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HttpSendRequestExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def InternetCloseHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET']
-        pNames = ['hInternet']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetCloseHandle", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def InternetReadFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPVOID', 'DWORD', 'LPDWORD']
-        pNames = ['hFile', 'lpBuffer', 'dwNumberOfBytesToRead', 'lpdwNumberOfBytesToRead']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HINTERNET', 'LPVOID', 'DWORD', 'LPDWORD']
+            pNames = ['hFile', 'lpBuffer', 'dwNumberOfBytesToRead', 'lpdwNumberOfBytesRead']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
+            retVal = readInternetData(uc, pVals[0], pVals[1], pVals[2] & 0xFFFFFFFF, pVals[3])
 
-        logged_calls = ("InternetReadFile", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("InternetReadFile", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-    def InternetReadFileExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPINTERNET_BUFFERSA', 'DWORD', 'DWORD_PTR']
-        pNames = ['hFile', 'lpBuffersOut', 'dwFlags', 'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        if pVals[1] != 0x0:
-            bufferIn = get_INTERNET_BUFFERSA(uc, pVals[1], em)
-            pVals[1] = makeStructVals(uc, bufferIn, pVals[1])
-        else:
+    def InternetCloseHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HINTERNET']
+            pNames = ['hInternet']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            hInternet = pVals[0]
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = closeInternetHandle(hInternet)
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("InternetCloseHandle", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetConnectA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCSTR","INTERNET_PORT","LPCSTR","LPCSTR","DWORD","DWORD","DWORD_PTR"]
+            pNames = ["hInternet","lpszServerName","nServerPort","lpszUserName","lpszPassword","dwService","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(createInternetConnection, uc, pVals, False)
+            pVals[2] = getLookUpVal(pVals[2] & 0xFFFF, {0: "INTERNET_INVALID_PORT_NUMBER", 21: "INTERNET_DEFAULT_FTP_PORT", 70: "INTERNET_DEFAULT_GOPHER_PORT", 80: "INTERNET_DEFAULT_HTTP_PORT", 443: "INTERNET_DEFAULT_HTTPS_PORT", 1080: "INTERNET_DEFAULT_SOCKS_PORT"})
+            pVals[5] = getLookUpVal(pVals[5] & 0xFFFFFFFF, {1: "INTERNET_SERVICE_FTP", 2: "INTERNET_SERVICE_GOPHER", 3: "INTERNET_SERVICE_HTTP"})
+            pVals[6] = formatInternetFlags(pVals[6] & 0xFFFFFFFF, {0x08000000: "INTERNET_FLAG_PASSIVE"})
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,5,6])
+            logged_calls = ("InternetConnectA", hex(callAddr), hex(retVal), "HINTERNET", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetConnectW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCWSTR","INTERNET_PORT","LPCWSTR","LPCWSTR","DWORD","DWORD","DWORD_PTR"]
+            pNames = ["hInternet","lpszServerName","nServerPort","lpszUserName","lpszPassword","dwService","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(createInternetConnection, uc, pVals, True)
+            pVals[2] = getLookUpVal(pVals[2] & 0xFFFF, {0: "INTERNET_INVALID_PORT_NUMBER", 21: "INTERNET_DEFAULT_FTP_PORT", 70: "INTERNET_DEFAULT_GOPHER_PORT", 80: "INTERNET_DEFAULT_HTTP_PORT", 443: "INTERNET_DEFAULT_HTTPS_PORT", 1080: "INTERNET_DEFAULT_SOCKS_PORT"})
+            pVals[5] = getLookUpVal(pVals[5] & 0xFFFFFFFF, {1: "INTERNET_SERVICE_FTP", 2: "INTERNET_SERVICE_GOPHER", 3: "INTERNET_SERVICE_HTTP"})
+            pVals[6] = formatInternetFlags(pVals[6] & 0xFFFFFFFF, {0x08000000: "INTERNET_FLAG_PASSIVE"})
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,5,6])
+            logged_calls = ("InternetConnectW", hex(callAddr), hex(retVal), "HINTERNET", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def HttpOpenRequestA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCSTR","LPCSTR","LPCSTR","LPCSTR","LPCSTR *","DWORD","DWORD_PTR"]
+            pNames = ["hConnect","lpszVerb","lpszObjectName","lpszVersion","lpszReferrer","lplpszAcceptTypes","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(createHttpRequest, uc, em, pVals, False)
+            pVals[5] = hex(pVals[5]) + (" -> " + repr(HandlesDict[retVal].data["acceptTypes"]) if retVal else "")
+            pVals[6] = formatInternetFlags(pVals[6] & 0xFFFFFFFF, internetRequestFlagNames)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[5,6])
+            logged_calls = ("HttpOpenRequestA", hex(callAddr), hex(retVal), "HINTERNET", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def HttpOpenRequestW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCWSTR","LPCWSTR","LPCWSTR","LPCWSTR","LPCWSTR *","DWORD","DWORD_PTR"]
+            pNames = ["hConnect","lpszVerb","lpszObjectName","lpszVersion","lpszReferrer","lplpszAcceptTypes","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(createHttpRequest, uc, em, pVals, True)
+            pVals[5] = hex(pVals[5]) + (" -> " + repr(HandlesDict[retVal].data["acceptTypes"]) if retVal else "")
+            pVals[6] = formatInternetFlags(pVals[6] & 0xFFFFFFFF, internetRequestFlagNames)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[5,6])
+            logged_calls = ("HttpOpenRequestW", hex(callAddr), hex(retVal), "HINTERNET", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def HttpAddRequestHeadersA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCSTR","DWORD","DWORD"]
+            pNames = ["hRequest","lpszHeaders","dwHeadersLength","dwModifiers"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(addHttpRequestHeaders, uc, pVals, False)
+            pVals[1] = describeInternetHeaders(uc, pVals[1], pVals[2] & 0xFFFFFFFF, False) if retVal else hex(pVals[1])
+            pVals[3] = formatInternetFlags(pVals[3] & 0xFFFFFFFF, internetHeaderModifierNames)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,3])
+            logged_calls = ("HttpAddRequestHeadersA", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def HttpAddRequestHeadersW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCWSTR","DWORD","DWORD"]
+            pNames = ["hRequest","lpszHeaders","dwHeadersLength","dwModifiers"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(addHttpRequestHeaders, uc, pVals, True)
+            pVals[1] = describeInternetHeaders(uc, pVals[1], pVals[2] & 0xFFFFFFFF, True) if retVal else hex(pVals[1])
+            pVals[3] = formatInternetFlags(pVals[3] & 0xFFFFFFFF, internetHeaderModifierNames)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,3])
+            logged_calls = ("HttpAddRequestHeadersW", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def HttpSendRequestA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCSTR","DWORD","LPVOID","DWORD"]
+            pNames = ["hRequest","lpszHeaders","dwHeadersLength","lpOptional","dwOptionalLength"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(sendHttpRequest, uc, pVals, False)
+            pVals[1] = describeInternetHeaders(uc, pVals[1], pVals[2] & 0xFFFFFFFF, False) if retVal else hex(pVals[1])
+            pVals[3] = describeInternetPayload(uc, pVals[3], pVals[4] & 0xFFFFFFFF) if retVal and pVals[3] and pVals[4] else hex(pVals[3])
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,3])
+            logged_calls = ("HttpSendRequestA", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def HttpSendRequestW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCWSTR","DWORD","LPVOID","DWORD"]
+            pNames = ["hRequest","lpszHeaders","dwHeadersLength","lpOptional","dwOptionalLength"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(sendHttpRequest, uc, pVals, True)
+            pVals[1] = describeInternetHeaders(uc, pVals[1], pVals[2] & 0xFFFFFFFF, True) if retVal else hex(pVals[1])
+            pVals[3] = describeInternetPayload(uc, pVals[3], pVals[4] & 0xFFFFFFFF) if retVal and pVals[3] and pVals[4] else hex(pVals[3])
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,3])
+            logged_calls = ("HttpSendRequestW", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def HttpSendRequestExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPINTERNET_BUFFERSA","LPINTERNET_BUFFERSA","DWORD","DWORD_PTR"]
+            pNames = ["hRequest","lpBuffersIn","lpBuffersOut","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            buffers = get_INTERNET_BUFFERSA(uc, pVals[1], em) if pVals[1] else None
+            retVal = runInternetOperation(beginHttpRequest, uc, pVals, buffers, False)
+            pVals[1] = describeInternetBuffers(uc, buffers, pVals[1], False) if retVal and buffers is not None else hex(pVals[1])
+            pVals[2] = hex(pVals[2])
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
+            logged_calls = ("HttpSendRequestExA", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def HttpSendRequestExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPINTERNET_BUFFERSW","LPINTERNET_BUFFERSW","DWORD","DWORD_PTR"]
+            pNames = ["hRequest","lpBuffersIn","lpBuffersOut","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            buffers = get_INTERNET_BUFFERSW(uc, pVals[1], em) if pVals[1] else None
+            retVal = runInternetOperation(beginHttpRequest, uc, pVals, buffers, True)
+            pVals[1] = describeInternetBuffers(uc, buffers, pVals[1], True) if retVal and buffers is not None else hex(pVals[1])
+            pVals[2] = hex(pVals[2])
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
+            logged_calls = ("HttpSendRequestExW", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def HttpEndRequestA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPINTERNET_BUFFERSA","DWORD","DWORD_PTR"]
+            pNames = ["hRequest","lpBuffersOut","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(endHttpRequest, pVals)
             pVals[1] = hex(pVals[1])
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            logged_calls = ("HttpEndRequestA", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        dwFlagsReverseLookUp = {1: 'IRF_ASYNC', 4: 'IRF_SYNC', 8: 'IRF_USE_CONTEXT', 0: 'IRF_NO_WAIT'}
-        pVals[2] = getLookUpVal(pVals[2], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetReadFileExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def InternetReadFileExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPINTERNET_BUFFERSW', 'DWORD', 'DWORD_PTR']
-        pNames = ['hFile', 'lpBuffersOut', 'dwFlags', 'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[1] != 0x0:
-            bufferIn = get_INTERNET_BUFFERSW(uc, pVals[1], em)
-            pVals[1] = makeStructVals(uc, bufferIn, pVals[1])
-        else:
+    def HttpEndRequestW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPINTERNET_BUFFERSW","DWORD","DWORD_PTR"]
+            pNames = ["hRequest","lpBuffersOut","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(endHttpRequest, pVals)
             pVals[1] = hex(pVals[1])
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            logged_calls = ("HttpEndRequestW", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        dwFlagsReverseLookUp = {1: 'IRF_ASYNC', 4: 'IRF_SYNC', 8: 'IRF_USE_CONTEXT', 0: 'IRF_NO_WAIT'}
-        pVals[2] = getLookUpVal(pVals[2], dwFlagsReverseLookUp)
+    def FtpPutFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCSTR","LPCSTR","DWORD","DWORD_PTR"]
+            pNames = ["hConnect","lpszLocalFile","lpszNewRemoteFile","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(putInternetFile, uc, pVals, False)
+            flags = pVals[3] & 0xFFFFFFFF
+            pVals[3] = getLookUpVal(flags & 3, {0: "FTP_TRANSFER_TYPE_UNKNOWN", 1: "FTP_TRANSFER_TYPE_ASCII", 2: "FTP_TRANSFER_TYPE_BINARY"}) + (" | " + formatInternetFlags(flags & ~3, internetRequestFlagNames) if flags & ~3 else "")
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
+            logged_calls = ("FtpPutFileA", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
+    def FtpPutFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCWSTR","LPCWSTR","DWORD","DWORD_PTR"]
+            pNames = ["hConnect","lpszLocalFile","lpszNewRemoteFile","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(putInternetFile, uc, pVals, True)
+            flags = pVals[3] & 0xFFFFFFFF
+            pVals[3] = getLookUpVal(flags & 3, {0: "FTP_TRANSFER_TYPE_UNKNOWN", 1: "FTP_TRANSFER_TYPE_ASCII", 2: "FTP_TRANSFER_TYPE_BINARY"}) + (" | " + formatInternetFlags(flags & ~3, internetRequestFlagNames) if flags & ~3 else "")
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
+            logged_calls = ("FtpPutFileW", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        logged_calls = ("InternetReadFileExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    def InternetQueryOptionA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","DWORD","LPVOID","LPDWORD"]
+            pNames = ["hInternet","dwOption","lpBuffer","lpdwBufferLength"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal, display = queryInternetOption(uc, em, pVals, False)
+            pVals[1] = getLookUpVal(pVals[1] & 0xFFFFFFFF, internetOptionNames)
+            pVals[2] = display
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
+            logged_calls = ("InternetQueryOptionA", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetQueryOptionW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","DWORD","LPVOID","LPDWORD"]
+            pNames = ["hInternet","dwOption","lpBuffer","lpdwBufferLength"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal, display = queryInternetOption(uc, em, pVals, True)
+            pVals[1] = getLookUpVal(pVals[1] & 0xFFFFFFFF, internetOptionNames)
+            pVals[2] = display
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
+            logged_calls = ("InternetQueryOptionW", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetSetOptionA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","DWORD","LPVOID","DWORD"]
+            pNames = ["hInternet","dwOption","lpBuffer","dwBufferLength"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(setInternetOption, uc, em, pVals, False)
+            pVals[2] = describeInternetOption(uc, em, pVals, False) if retVal else hex(pVals[2])
+            pVals[1] = getLookUpVal(pVals[1] & 0xFFFFFFFF, internetOptionNames)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
+            logged_calls = ("InternetSetOptionA", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetSetOptionW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","DWORD","LPVOID","DWORD"]
+            pNames = ["hInternet","dwOption","lpBuffer","dwBufferLength"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(setInternetOption, uc, em, pVals, True)
+            pVals[2] = describeInternetOption(uc, em, pVals, True) if retVal else hex(pVals[2])
+            pVals[1] = getLookUpVal(pVals[1] & 0xFFFFFFFF, internetOptionNames)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
+            logged_calls = ("InternetSetOptionW", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetOpenUrlA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCSTR","LPCSTR","DWORD","DWORD","DWORD_PTR"]
+            pNames = ["hInternet","lpszUrl","lpszHeaders","dwHeadersLength","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = openInternetUrl(uc, pVals[0], pVals[1], pVals[2], pVals[3] & 0xFFFFFFFF, pVals[4] & 0xFFFFFFFF, False, pVals[5])
+            pVals[2] = describeInternetHeaders(uc, pVals[2], pVals[3] & 0xFFFFFFFF, False) if retVal else hex(pVals[2])
+            pVals[4] = formatInternetFlags(pVals[4] & 0xFFFFFFFF, internetRequestFlagNames)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,4])
+            logged_calls = ("InternetOpenUrlA", hex(callAddr), hex(retVal), "HINTERNET", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetOpenUrlW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET","LPCWSTR","LPCWSTR","DWORD","DWORD","DWORD_PTR"]
+            pNames = ["hInternet","lpszUrl","lpszHeaders","dwHeadersLength","dwFlags","dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = openInternetUrl(uc, pVals[0], pVals[1], pVals[2], pVals[3] & 0xFFFFFFFF, pVals[4] & 0xFFFFFFFF, True, pVals[5])
+            pVals[2] = describeInternetHeaders(uc, pVals[2], pVals[3] & 0xFFFFFFFF, True) if retVal else hex(pVals[2])
+            pVals[4] = formatInternetFlags(pVals[4] & 0xFFFFFFFF, internetRequestFlagNames)
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,4])
+            logged_calls = ("InternetOpenUrlW", hex(callAddr), hex(retVal), "HINTERNET", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def InternetWriteFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCVOID', 'DWORD', 'LPDWORD']
-        pNames = ['hFile', 'lpBuffer', 'dwNumberOfBytesToWrite', 'lpdwNumberOfBytesWritten']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetWriteFile", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ["HINTERNET","LPCVOID","DWORD","LPDWORD"]
+            pNames = ["hFile","lpBuffer","dwNumberOfBytesToWrite","lpdwNumberOfBytesWritten"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(writeHttpRequest, uc, pVals)
+            pVals[1] = describeInternetPayload(uc, pVals[1], pVals[2] & 0xFFFFFFFF) if retVal and pVals[1] and pVals[2] else hex(pVals[1])
+            regWriteEax(uc, em, retVal)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            logged_calls = ("InternetWriteFile", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def URLOpenBlockingStreamA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPUNKNOWN', 'LPCSTR', 'LPSTREAM', 'DWORD', 'LPBINDSTATUSCALLBACK']
@@ -14374,136 +14355,110 @@ class CustomWinAPIs():
         logged_calls = ("URLOpenStreamW", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def HttpAddRequestHeadersW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCWSTR', 'DWORD', 'DWORD']
-        pNames = ['hRequest', 'lpszHeaders', 'dwHeadersLength', 'dwModifiers']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        dwModifiersReverseLookUp = {536870912: 'HTTP_ADDREQ_FLAG_ADD', 268435456: 'HTTP_ADDREQ_FLAG_ADD_IF_NEW',
-                                    1073741824: 'HTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA',
-                                    16777216: 'HTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON',
-                                    2147483648: 'HTTP_ADDREQ_FLAG_REPLACE'}
+    def InternetReadFileExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HINTERNET', 'LPINTERNET_BUFFERSA', 'DWORD', 'DWORD_PTR']
+            pNames = ['hFile', 'lpBuffersOut', 'dwFlags', 'dwContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        pVals[3] = getLookUpVal(pVals[3], dwModifiersReverseLookUp)
+            hFile = pVals[0]
+            buffersVa = pVals[1]
+            flags = pVals[2] & 0xFFFFFFFF
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
+            if not buffersVa:
+                retVal = internetFailure(87, "NULL INTERNET_BUFFERSA pointer")
+                pVals[1] = hex(0)
+            else:
+                buffers = get_INTERNET_BUFFERSA(uc, buffersVa, em)
+                retVal = readInternetBuffers(uc, hFile, buffersVa, buffers, flags)
+                loggedStruct = makeStructVals(uc, buffers, buffersVa)
+                if retVal and buffers.dwBufferLength:
+                    loggedStruct[2][loggedStruct[1].index("lpvBuffer")] = internetDataPreview(uc, buffers.lpvBuffer, buffers.dwBufferLength)
+                pVals[1] = loggedStruct
 
-        logged_calls = ("HttpAddRequestHeadersW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            names = [name for bit, name in ((1, "IRF_ASYNC"), (4, "IRF_SYNC"), (8, "IRF_USE_CONTEXT / IRF_NO_WAIT")) if flags & bit]
+            if flags & ~0x0D:
+                names.append(hex(flags & ~0x0D))
+            pVals[2] = " | ".join(names) if names else "0"
 
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("InternetReadFileExA", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+
+    def InternetReadFileExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HINTERNET', 'LPINTERNET_BUFFERSW', 'DWORD', 'DWORD_PTR']
+            pNames = ['hFile', 'lpBuffersOut', 'dwFlags', 'dwContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            hFile = pVals[0]
+            buffersVa = pVals[1]
+            flags = pVals[2] & 0xFFFFFFFF
+
+            if not buffersVa:
+                retVal = internetFailure(87, "NULL INTERNET_BUFFERSW pointer")
+                pVals[1] = hex(0)
+            else:
+                buffers = get_INTERNET_BUFFERSW(uc, buffersVa, em)
+                retVal = readInternetBuffers(uc, hFile, buffersVa, buffers, flags)
+                loggedStruct = makeStructVals(uc, buffers, buffersVa)
+                if retVal and buffers.dwBufferLength:
+                    loggedStruct[2][loggedStruct[1].index("lpvBuffer")] = internetDataPreview(uc, buffers.lpvBuffer, buffers.dwBufferLength)
+                pVals[1] = loggedStruct
+
+            names = [name for bit, name in ((1, "IRF_ASYNC"), (4, "IRF_SYNC"), (8, "IRF_USE_CONTEXT / IRF_NO_WAIT")) if flags & bit]
+            if flags & ~0x0D:
+                names.append(hex(flags & ~0x0D))
+            pVals[2] = " | ".join(names) if names else "0"
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("InternetReadFileExW", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    
     def HttpQueryInfoA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'LPDWORD', 'LPDWORD']
-        pNames = ['hRequest', 'dwInfoLevel', 'lpBuffer', 'lpdwBufferLength', 'lpdwIndex']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'LPDWORD', 'LPDWORD']
+            pNames = ['hRequest', 'dwInfoLevel', 'lpBuffer', 'lpdwBufferLength', 'lpdwIndex']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        dwInfoLevelReverseLookUp = {36: 'HTTP_QUERY_ACCEPT', 37: 'HTTP_QUERY_ACCEPT_CHARSET',
-                                    38: 'HTTP_QUERY_ACCEPT_ENCODING', 39: 'HTTP_QUERY_ACCEPT_LANGUAGE',
-                                    66: 'HTTP_QUERY_ACCEPT_RANGES', 72: 'HTTP_QUERY_AGE', 7: 'HTTP_QUERY_ALLOW',
-                                    40: 'HTTP_QUERY_AUTHORIZATION', 73: 'HTTP_QUERY_CACHE_CONTROL',
-                                    35: 'HTTP_QUERY_CONNECTION', 80: 'HTTP_QUERY_CONTENT_BASE',
-                                    4: 'HTTP_QUERY_CONTENT_DESCRIPTION', 71: 'HTTP_QUERY_CONTENT_DISPOSITION',
-                                    41: 'HTTP_QUERY_CONTENT_ENCODING', 3: 'HTTP_QUERY_CONTENT_ID',
-                                    6: 'HTTP_QUERY_CONTENT_LANGUAGE', 5: 'HTTP_QUERY_CONTENT_LENGTH',
-                                    81: 'HTTP_QUERY_CONTENT_LOCATION', 82: 'HTTP_QUERY_CONTENT_MD5',
-                                    83: 'HTTP_QUERY_CONTENT_RANGE', 2: 'HTTP_QUERY_CONTENT_TRANSFER_ENCODING',
-                                    1: 'HTTP_QUERY_CONTENT_TYPE', 68: 'HTTP_QUERY_COOKIE', 21: 'HTTP_QUERY_COST',
-                                    415029: 'HTTP_QUERY_CUSTOM', 9: 'HTTP_QUERY_DATE', 20: 'HTTP_QUERY_DERIVED_FROM',
-                                    115: 'HTTP_QUERY_ECHO_HEADERS', 116: 'HTTP_QUERY_ECHO_HEADERS_CRLF',
-                                    114: 'HTTP_QUERY_ECHO_REPLY', 113: 'HTTP_QUERY_ECHO_REQUEST', 84: 'HTTP_QUERY_ETAG',
-                                    104: 'HTTP_QUERY_EXPECT', 16: 'HTTP_QUERY_EXPIRES', 48: 'HTTP_QUERY_FORWARDED',
-                                    49: 'HTTP_QUERY_FROM', 85: 'HTTP_QUERY_HOST', 86: 'HTTP_QUERY_IF_MATCH',
-                                    50: 'HTTP_QUERY_IF_MODIFIED_SINCE', 87: 'HTTP_QUERY_IF_NONE_MATCH',
-                                    88: 'HTTP_QUERY_IF_RANGE', 89: 'HTTP_QUERY_IF_UNMODIFIED_SINCE',
-                                    17: 'HTTP_QUERY_LAST_MODIFIED', 22: 'HTTP_QUERY_LINK', 51: 'HTTP_QUERY_LOCATION',
-                                    120: 'HTTP_QUERY_MAX', 96: 'HTTP_QUERY_MAX_FORWARDS', 18: 'HTTP_QUERY_MESSAGE_ID',
-                                    0: 'HTTP_QUERY_MIME_VERSION', 52: 'HTTP_QUERY_ORIG_URI', 23: 'HTTP_QUERY_PRAGMA',
-                                    65: 'HTTP_QUERY_PROXY_AUTHENTICATE', 97: 'HTTP_QUERY_PROXY_AUTHORIZATION',
-                                    105: 'HTTP_QUERY_PROXY_CONNECTION', 8: 'HTTP_QUERY_PUBLIC', 98: 'HTTP_QUERY_RANGE',
-                                    33: 'HTTP_QUERY_RAW_HEADERS', 34: 'HTTP_QUERY_RAW_HEADERS_CRLF',
-                                    53: 'HTTP_QUERY_REFERER', 70: 'HTTP_QUERY_REFRESH', 69: 'HTTP_QUERY_REQUEST_METHOD',
-                                    54: 'HTTP_QUERY_RETRY_AFTER', 55: 'HTTP_QUERY_SERVER', 67: 'HTTP_QUERY_SET_COOKIE',
-                                    25: 'HTTP_QUERY_STATUS_CODE', 32: 'HTTP_QUERY_STATUS_TEXT', 56: 'HTTP_QUERY_TITLE',
-                                    99: 'HTTP_QUERY_TRANSFER_ENCODING', 112: 'HTTP_QUERY_UNLESS_MODIFIED_SINCE',
-                                    100: 'HTTP_QUERY_UPGRADE', 19: 'HTTP_QUERY_URI', 57: 'HTTP_QUERY_USER_AGENT',
-                                    101: 'HTTP_QUERY_VARY', 24: 'HTTP_QUERY_VERSION', 102: 'HTTP_QUERY_VIA',
-                                    103: 'HTTP_QUERY_WARNING', 64: 'HTTP_QUERY_WWW_AUTHENTICATE',
-                                    121: 'HTTP_QUERY_X_CONTENT_TYPE_OPTIONS', 128: 'HTTP_QUERY_P3P',
-                                    129: 'HTTP_QUERY_X_P2P_PEERDIST', 130: 'HTTP_QUERY_TRANSLATE',
-                                    131: 'HTTP_QUERY_X_UA_COMPATIBLE', 132: 'HTTP_QUERY_DEFAULT_STYLE',
-                                    133: 'HTTP_QUERY_X_FRAME_OPTIONS', 134: 'HTTP_QUERY_X_XSS_PROTECTION',
-                                    268435456: 'HTTP_QUERY_FLAG_COALESCE', 536870912: 'HTTP_QUERY_FLAG_NUMBER',
-                                    2147483648: 'HTTP_QUERY_FLAG_REQUEST_HEADERS',
-                                    1073741824: 'HTTP_QUERY_FLAG_SYSTEMTIME'}
+            retVal, output = queryInternetInfo(uc, pVals, False)
+            pVals[1] = formatHttpQueryLevel(pVals[1])
+            pVals[2] = output
 
-        pVals[1] = getLookUpVal(pVals[1], dwInfoLevelReverseLookUp)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("HttpQueryInfoA", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HttpQueryInfoA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def HttpQueryInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'LPDWORD', 'LPDWORD']
-        pNames = ['hRequest', 'dwInfoLevel', 'lpBuffer', 'lpdwBufferLength', 'lpdwIndex']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'LPDWORD', 'LPDWORD']
+            pNames = ['hRequest', 'dwInfoLevel', 'lpBuffer', 'lpdwBufferLength', 'lpdwIndex']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        dwInfoLevelReverseLookUp = {36: 'HTTP_QUERY_ACCEPT', 37: 'HTTP_QUERY_ACCEPT_CHARSET',
-                                    38: 'HTTP_QUERY_ACCEPT_ENCODING', 39: 'HTTP_QUERY_ACCEPT_LANGUAGE',
-                                    66: 'HTTP_QUERY_ACCEPT_RANGES', 72: 'HTTP_QUERY_AGE', 7: 'HTTP_QUERY_ALLOW',
-                                    40: 'HTTP_QUERY_AUTHORIZATION', 73: 'HTTP_QUERY_CACHE_CONTROL',
-                                    35: 'HTTP_QUERY_CONNECTION', 80: 'HTTP_QUERY_CONTENT_BASE',
-                                    4: 'HTTP_QUERY_CONTENT_DESCRIPTION', 71: 'HTTP_QUERY_CONTENT_DISPOSITION',
-                                    41: 'HTTP_QUERY_CONTENT_ENCODING', 3: 'HTTP_QUERY_CONTENT_ID',
-                                    6: 'HTTP_QUERY_CONTENT_LANGUAGE', 5: 'HTTP_QUERY_CONTENT_LENGTH',
-                                    81: 'HTTP_QUERY_CONTENT_LOCATION', 82: 'HTTP_QUERY_CONTENT_MD5',
-                                    83: 'HTTP_QUERY_CONTENT_RANGE', 2: 'HTTP_QUERY_CONTENT_TRANSFER_ENCODING',
-                                    1: 'HTTP_QUERY_CONTENT_TYPE', 68: 'HTTP_QUERY_COOKIE', 21: 'HTTP_QUERY_COST',
-                                    415029: 'HTTP_QUERY_CUSTOM', 9: 'HTTP_QUERY_DATE', 20: 'HTTP_QUERY_DERIVED_FROM',
-                                    115: 'HTTP_QUERY_ECHO_HEADERS', 116: 'HTTP_QUERY_ECHO_HEADERS_CRLF',
-                                    114: 'HTTP_QUERY_ECHO_REPLY', 113: 'HTTP_QUERY_ECHO_REQUEST', 84: 'HTTP_QUERY_ETAG',
-                                    104: 'HTTP_QUERY_EXPECT', 16: 'HTTP_QUERY_EXPIRES', 48: 'HTTP_QUERY_FORWARDED',
-                                    49: 'HTTP_QUERY_FROM', 85: 'HTTP_QUERY_HOST', 86: 'HTTP_QUERY_IF_MATCH',
-                                    50: 'HTTP_QUERY_IF_MODIFIED_SINCE', 87: 'HTTP_QUERY_IF_NONE_MATCH',
-                                    88: 'HTTP_QUERY_IF_RANGE', 89: 'HTTP_QUERY_IF_UNMODIFIED_SINCE',
-                                    17: 'HTTP_QUERY_LAST_MODIFIED', 22: 'HTTP_QUERY_LINK', 51: 'HTTP_QUERY_LOCATION',
-                                    120: 'HTTP_QUERY_MAX', 96: 'HTTP_QUERY_MAX_FORWARDS', 18: 'HTTP_QUERY_MESSAGE_ID',
-                                    0: 'HTTP_QUERY_MIME_VERSION', 52: 'HTTP_QUERY_ORIG_URI', 23: 'HTTP_QUERY_PRAGMA',
-                                    65: 'HTTP_QUERY_PROXY_AUTHENTICATE', 97: 'HTTP_QUERY_PROXY_AUTHORIZATION',
-                                    105: 'HTTP_QUERY_PROXY_CONNECTION', 8: 'HTTP_QUERY_PUBLIC', 98: 'HTTP_QUERY_RANGE',
-                                    33: 'HTTP_QUERY_RAW_HEADERS', 34: 'HTTP_QUERY_RAW_HEADERS_CRLF',
-                                    53: 'HTTP_QUERY_REFERER', 70: 'HTTP_QUERY_REFRESH', 69: 'HTTP_QUERY_REQUEST_METHOD',
-                                    54: 'HTTP_QUERY_RETRY_AFTER', 55: 'HTTP_QUERY_SERVER', 67: 'HTTP_QUERY_SET_COOKIE',
-                                    25: 'HTTP_QUERY_STATUS_CODE', 32: 'HTTP_QUERY_STATUS_TEXT', 56: 'HTTP_QUERY_TITLE',
-                                    99: 'HTTP_QUERY_TRANSFER_ENCODING', 112: 'HTTP_QUERY_UNLESS_MODIFIED_SINCE',
-                                    100: 'HTTP_QUERY_UPGRADE', 19: 'HTTP_QUERY_URI', 57: 'HTTP_QUERY_USER_AGENT',
-                                    101: 'HTTP_QUERY_VARY', 24: 'HTTP_QUERY_VERSION', 102: 'HTTP_QUERY_VIA',
-                                    103: 'HTTP_QUERY_WARNING', 64: 'HTTP_QUERY_WWW_AUTHENTICATE',
-                                    121: 'HTTP_QUERY_X_CONTENT_TYPE_OPTIONS', 128: 'HTTP_QUERY_P3P',
-                                    129: 'HTTP_QUERY_X_P2P_PEERDIST', 130: 'HTTP_QUERY_TRANSLATE',
-                                    131: 'HTTP_QUERY_X_UA_COMPATIBLE', 132: 'HTTP_QUERY_DEFAULT_STYLE',
-                                    133: 'HTTP_QUERY_X_FRAME_OPTIONS', 134: 'HTTP_QUERY_X_XSS_PROTECTION',
-                                    268435456: 'HTTP_QUERY_FLAG_COALESCE', 536870912: 'HTTP_QUERY_FLAG_NUMBER',
-                                    2147483648: 'HTTP_QUERY_FLAG_REQUEST_HEADERS',
-                                    1073741824: 'HTTP_QUERY_FLAG_SYSTEMTIME'}
+            retVal, output = queryInternetInfo(uc, pVals, True)
+            pVals[1] = formatHttpQueryLevel(pVals[1])
+            pVals[2] = output
 
-        pVals[1] = getLookUpVal(pVals[1], dwInfoLevelReverseLookUp)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("HttpQueryInfoW", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HttpQueryInfoW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def FtpGetFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HINTERNET', 'LPCSTR', 'LPCSTR', 'BOOL', 'DWORD', 'DWORD', 'DWORD_PTR']
@@ -14601,68 +14556,8 @@ class CustomWinAPIs():
         logged_calls = ("FtpOpenFileW", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def InternetOpenUrlA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCSTR', 'LPCSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
-        pNames = ['hInternet', 'lpszUrl', 'lpszHeaders', 'dwHeadersLength', 'dwFlags', 'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        dwFlagsReverseLookUp = {536870912: 'INTERNET_FLAG_EXISTING_CONNECT', 1024: 'INTERNET_FLAG_HYPERLINK',
-                                4096: 'INTERNET_FLAG_IGNORE_CERT_CN_INVALID',
-                                8192: 'INTERNET_FLAG_IGNORE_CERT_DATE_INVALID',
-                                32768: 'INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP',
-                                16384: 'INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTPS',
-                                4194304: 'INTERNET_FLAG_KEEP_CONNECTION',
-                                16: 'INTERNET_FLAG_NEED_FILE', 262144: 'INTERNET_FLAG_NO_AUTH',
-                                2097152: 'INTERNET_FLAG_NO_AUTO_REDIRECT', 67108864: 'INTERNET_FLAG_NO_CACHE_WRITE',
-                                524288: 'INTERNET_FLAG_NO_COOKIES', 512: 'INTERNET_FLAG_NO_UI',
-                                134217728: 'INTERNET_FLAG_PASSIVE', 256: 'INTERNET_FLAG_PRAGMA_NOCACHE',
-                                1073741824: 'INTERNET_FLAG_RAW_DATA', 2147483648: 'INTERNET_FLAG_RELOAD',
-                                2048: 'INTERNET_FLAG_RESYNCHRONIZE', 8388608: 'INTERNET_FLAG_SECURE'}
-
-        pVals[4] = getLookUpVal(pVals[4], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4])
-        
-        handle = Handle(HandleType.HINTERNET, name=pVals[1])
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetOpenUrlA", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def InternetOpenUrlW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
-        pNames = ['hInternet', 'lpszUrl', 'lpszHeaders', 'dwHeadersLength', 'dwFlags', 'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwFlagsReverseLookUp = {536870912: 'INTERNET_FLAG_EXISTING_CONNECT', 1024: 'INTERNET_FLAG_HYPERLINK',
-                                4096: 'INTERNET_FLAG_IGNORE_CERT_CN_INVALID',
-                                8192: 'INTERNET_FLAG_IGNORE_CERT_DATE_INVALID',
-                                32768: 'INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP',
-                                16384: 'INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTPS',
-                                4194304: 'INTERNET_FLAG_KEEP_CONNECTION',
-                                16: 'INTERNET_FLAG_NEED_FILE', 262144: 'INTERNET_FLAG_NO_AUTH',
-                                2097152: 'INTERNET_FLAG_NO_AUTO_REDIRECT', 67108864: 'INTERNET_FLAG_NO_CACHE_WRITE',
-                                524288: 'INTERNET_FLAG_NO_COOKIES', 512: 'INTERNET_FLAG_NO_UI',
-                                134217728: 'INTERNET_FLAG_PASSIVE', 256: 'INTERNET_FLAG_PRAGMA_NOCACHE',
-                                1073741824: 'INTERNET_FLAG_RAW_DATA', 2147483648: 'INTERNET_FLAG_RELOAD',
-                                2048: 'INTERNET_FLAG_RESYNCHRONIZE', 8388608: 'INTERNET_FLAG_SECURE'}
-
-        pVals[4] = getLookUpVal(pVals[4], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4])
-
-        handle = Handle(HandleType.HINTERNET, name=pVals[1])
-        
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetOpenUrlW", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+    
     def MoveFileExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPCSTR', 'LPCSTR', 'DWORD']
         pNames = ['lpExistingFileName', 'lpNewFileName', 'dwFlags']
@@ -20029,7 +19924,7 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
             raise
-            
+
     def memcmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:    
@@ -30382,7 +30277,7 @@ def read_string(uc: Uc, address: int, raw = False):
         read_bytes += 1
     return ret
 
-def read_unicode(uc: Uc, address: int, raw = False):
+def read_unicodeOld(uc: Uc, address: int, raw = False):
     ret = ""
     c = uc.mem_read(address, 2)
     read_bytes = 0
@@ -30396,6 +30291,15 @@ def read_unicode(uc: Uc, address: int, raw = False):
 
     ret = ret.rstrip('\x00')
     return ret
+
+def read_unicode(uc: Uc, address: int):
+    data = bytearray()
+    while True:
+        value = bytes(uc.mem_read(address + len(data), 2))
+        if value == b"\x00\x00":
+            break
+        data.extend(value)
+    return data.decode("utf-16le", errors="replace") if data else "[NULL]"
 
 def read_null_separated_string_array(uc: Uc, address: int) -> list[str]:
     '''Read a null separated string array that is terminated by a double null'''
@@ -31025,6 +30929,1078 @@ def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
 
     return mem_info
 
+def internetFailure(code, message):
+    emuSimVals.setLastErrorCode(code)
+    print("[WININET FAILED]", code, message)
+    return 0
+
+def readInternetText(uc, address, wide, length=None, ansiEncoding=None):
+    if not address:
+        return ""
+    if wide:
+        data = read_utf16le_bytes_z(uc, address) if length is None else bytes(uc.mem_read(address, length * 2))
+        return data.decode("utf-16le", errors="replace")
+    data = read_ansi_bytes_z(uc, address) if length is None else bytes(uc.mem_read(address, length))
+    return data.decode(ansiEncoding or _codepage_to_python_enc(0), errors="replace")
+
+def normalizeInternetUrl(url):
+    if any(ord(char) < 32 or ord(char) == 127 for char in url):
+        internetFailure(12005, "control characters in URL")
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https"):
+            internetFailure(12006, "only HTTP and HTTPS are implemented")
+            return None
+        if not parts.hostname:
+            internetFailure(12005, "URL has no hostname")
+            return None
+        if parts.username is not None or parts.password is not None:
+            internetFailure(50, "credentials embedded in URLs are not implemented")
+            return None
+        host = parts.hostname.encode("idna").decode("ascii")
+        port = parts.port
+        authority = "[" + host + "]" if ":" in host else host
+        if port is not None:
+            authority += ":" + str(port)
+        path = urllib.parse.quote(parts.path or "/", safe="/:@!$&'()*+,;=-._~%")
+        query = urllib.parse.quote(parts.query, safe="/?:@!$&'()*+,;=-._~%")
+        return urllib.parse.urlunsplit((parts.scheme, authority, path, query, "")), (parts.scheme, host, port if port is not None else (443 if parts.scheme == "https" else 80))
+    except (ValueError, UnicodeError) as error:
+        internetFailure(12005, str(error))
+        return None
+
+
+def internetNetworkError(error):
+    if isinstance(error, urllib.error.URLError):
+        error = error.reason
+    if isinstance(error, socket.gaierror):
+        return 12007
+    if isinstance(error, (socket.timeout, TimeoutError)):
+        return 12002
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return 12037 if error.verify_code in (9, 10) else (12038 if error.verify_code == 62 else 12045)
+    if isinstance(error, ssl.SSLError):
+        return 12157
+    if isinstance(error, ConnectionResetError):
+        return 12031
+    if isinstance(error, (ConnectionAbortedError, BrokenPipeError, http.client.IncompleteRead)):
+        return 12030
+    if isinstance(error, http.client.HTTPException):
+        return 12152
+    return 12029
+
+
+
+def readInternetData(uc, value, bufferVa, requested, countVa):
+    if not countVa:
+        return internetFailure(87, "NULL bytes-read pointer")
+    uc.mem_write(countVa, pack("<I", 0))
+    data = getInternetData(value, "internetResponse")
+    if data is None:
+        return 0
+    if requested and not bufferVa:
+        return internetFailure(87, "NULL read buffer")
+    end = min(data["position"] + requested, len(data["body"]))
+    chunk = data["body"][data["position"]:end]
+    if chunk:
+        uc.mem_write(bufferVa, chunk)
+    uc.mem_write(countVa, pack("<I", len(chunk)))
+    data["position"] = end
+    print("[WININET READ]", hex(value), "requested:", requested, "read:", len(chunk), "position:", end)
+    return 1
+
+
+httpQueryInfoNames = {
+    0: 'HTTP_QUERY_MIME_VERSION', 1: 'HTTP_QUERY_CONTENT_TYPE', 2: 'HTTP_QUERY_CONTENT_TRANSFER_ENCODING', 3: 'HTTP_QUERY_CONTENT_ID',
+    4: 'HTTP_QUERY_CONTENT_DESCRIPTION', 5: 'HTTP_QUERY_CONTENT_LENGTH', 6: 'HTTP_QUERY_CONTENT_LANGUAGE', 7: 'HTTP_QUERY_ALLOW',
+    8: 'HTTP_QUERY_PUBLIC', 9: 'HTTP_QUERY_DATE', 10: 'HTTP_QUERY_EXPIRES', 11: 'HTTP_QUERY_LAST_MODIFIED',
+    12: 'HTTP_QUERY_MESSAGE_ID', 13: 'HTTP_QUERY_URI', 14: 'HTTP_QUERY_DERIVED_FROM', 15: 'HTTP_QUERY_COST',
+    16: 'HTTP_QUERY_LINK', 17: 'HTTP_QUERY_PRAGMA', 18: 'HTTP_QUERY_VERSION', 19: 'HTTP_QUERY_STATUS_CODE',
+    20: 'HTTP_QUERY_STATUS_TEXT', 21: 'HTTP_QUERY_RAW_HEADERS', 22: 'HTTP_QUERY_RAW_HEADERS_CRLF', 23: 'HTTP_QUERY_CONNECTION',
+    24: 'HTTP_QUERY_ACCEPT', 25: 'HTTP_QUERY_ACCEPT_CHARSET', 26: 'HTTP_QUERY_ACCEPT_ENCODING', 27: 'HTTP_QUERY_ACCEPT_LANGUAGE',
+    28: 'HTTP_QUERY_AUTHORIZATION', 29: 'HTTP_QUERY_CONTENT_ENCODING', 30: 'HTTP_QUERY_FORWARDED', 31: 'HTTP_QUERY_FROM',
+    32: 'HTTP_QUERY_IF_MODIFIED_SINCE', 33: 'HTTP_QUERY_LOCATION', 34: 'HTTP_QUERY_ORIG_URI', 35: 'HTTP_QUERY_REFERER',
+    36: 'HTTP_QUERY_RETRY_AFTER', 37: 'HTTP_QUERY_SERVER', 38: 'HTTP_QUERY_TITLE', 39: 'HTTP_QUERY_USER_AGENT',
+    40: 'HTTP_QUERY_WWW_AUTHENTICATE', 41: 'HTTP_QUERY_PROXY_AUTHENTICATE', 42: 'HTTP_QUERY_ACCEPT_RANGES', 43: 'HTTP_QUERY_SET_COOKIE',
+    44: 'HTTP_QUERY_COOKIE', 45: 'HTTP_QUERY_REQUEST_METHOD', 46: 'HTTP_QUERY_REFRESH', 47: 'HTTP_QUERY_CONTENT_DISPOSITION',
+    48: 'HTTP_QUERY_AGE', 49: 'HTTP_QUERY_CACHE_CONTROL', 50: 'HTTP_QUERY_CONTENT_BASE', 51: 'HTTP_QUERY_CONTENT_LOCATION',
+    52: 'HTTP_QUERY_CONTENT_MD5', 53: 'HTTP_QUERY_CONTENT_RANGE', 54: 'HTTP_QUERY_ETAG', 55: 'HTTP_QUERY_HOST',
+    56: 'HTTP_QUERY_IF_MATCH', 57: 'HTTP_QUERY_IF_NONE_MATCH', 58: 'HTTP_QUERY_IF_RANGE', 59: 'HTTP_QUERY_IF_UNMODIFIED_SINCE',
+    60: 'HTTP_QUERY_MAX_FORWARDS', 61: 'HTTP_QUERY_PROXY_AUTHORIZATION', 62: 'HTTP_QUERY_RANGE', 63: 'HTTP_QUERY_TRANSFER_ENCODING',
+    64: 'HTTP_QUERY_UPGRADE', 65: 'HTTP_QUERY_VARY', 66: 'HTTP_QUERY_VIA', 67: 'HTTP_QUERY_WARNING',
+    68: 'HTTP_QUERY_EXPECT', 69: 'HTTP_QUERY_PROXY_CONNECTION', 70: 'HTTP_QUERY_UNLESS_MODIFIED_SINCE',
+    71: 'HTTP_QUERY_ECHO_REQUEST', 72: 'HTTP_QUERY_ECHO_REPLY', 73: 'HTTP_QUERY_ECHO_HEADERS', 74: 'HTTP_QUERY_ECHO_HEADERS_CRLF',
+    79: 'HTTP_QUERY_X_CONTENT_TYPE_OPTIONS', 80: 'HTTP_QUERY_P3P', 81: 'HTTP_QUERY_X_P2P_PEERDIST', 82: 'HTTP_QUERY_TRANSLATE',
+    83: 'HTTP_QUERY_X_UA_COMPATIBLE', 84: 'HTTP_QUERY_DEFAULT_STYLE', 85: 'HTTP_QUERY_X_FRAME_OPTIONS', 86: 'HTTP_QUERY_X_XSS_PROTECTION',
+    95: 'HTTP_QUERY_MAX', 65535: 'HTTP_QUERY_CUSTOM'
+}
+
+httpQueryFlagNames = {
+    0x04000000: 'HTTP_QUERY_FLAG_COALESCE_WITH_COMMA', 0x08000000: 'HTTP_QUERY_FLAG_NUMBER64',
+    0x10000000: 'HTTP_QUERY_FLAG_COALESCE', 0x20000000: 'HTTP_QUERY_FLAG_NUMBER',
+    0x40000000: 'HTTP_QUERY_FLAG_SYSTEMTIME', 0x80000000: 'HTTP_QUERY_FLAG_REQUEST_HEADERS'
+}
+
+
+def formatHttpQueryLevel(infoLevel):
+    names = [getLookUpVal(infoLevel & 0xFFFF, httpQueryInfoNames)]
+    flags = infoLevel & 0xFFFF0000
+    for bit, name in httpQueryFlagNames.items():
+        if flags & bit:
+            names.append(name)
+            flags &= ~bit
+    if flags:
+        names.append(hex(flags))
+    return " | ".join(names)
+
+
+def internetDataPreview(uc, address, length):
+    raw = bytes(uc.mem_read(address, min(length, internetLogLimit)))
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    try:
+        text = codecs.getincrementaldecoder(encoding)().decode(raw, final=len(raw) == length)
+        readable = all(char.isprintable() or char in "\r\n\t" for char in text)
+    except UnicodeError:
+        readable = False
+    preview = repr(text) if readable else "hex: " + raw.hex(" ")
+    return hex(address) + " -> " + preview + (" [preview truncated]" if length > len(raw) else "")
+
+
+def readInternetBuffers(uc, hFile, address, buffers, flags):
+    if buffers.dwStructSize != sizeof(buffers):
+        return internetFailure(87, "incorrect INTERNET_BUFFERS size")
+    requested = buffers.dwBufferLength
+    countVa = address + type(buffers).dwBufferLength.offset
+    buffers.dwBufferLength = 0
+    uc.mem_write(countVa, pack("<I", 0))
+    if flags & ~0x0C or buffers.Next:
+        return internetFailure(50, "async/unknown read flags or chained INTERNET_BUFFERS")
+    retVal = readInternetData(uc, hFile, buffers.lpvBuffer, requested, countVa)
+    buffers.dwBufferLength = unpack("<I", uc.mem_read(countVa, 4))[0]
+    return retVal
+
+
+def readHttpHeaderName(uc, address, capacity, wide):
+    width = 2 if wide else 1
+    raw = bytearray()
+    for offset in range(0, capacity - width + 1, width):
+        part = bytes(uc.mem_read(address + offset, width))
+        if part == bytes(width):
+            return raw.decode("utf-16le" if wide else "latin-1")
+        raw.extend(part)
+    return None
+
+
+class InternetOperationError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class InternetVersionInfo(C.LittleEndianStructure):
+    _fields_ = [("dwMajorVersion", C.c_uint32), ("dwMinorVersion", C.c_uint32)]
+    types = ["DWORD", "DWORD"]
+    names = ["dwMajorVersion", "dwMinorVersion"]
+    lookUps = {}
+
+
+class InternetProxyInfo32(C.LittleEndianStructure):
+    _fields_ = [("dwAccessType", C.c_uint32), ("lpszProxy", C.c_uint32), ("lpszProxyBypass", C.c_uint32)]
+    types = ["DWORD", "LPSTR", "LPSTR"]
+    names = ["dwAccessType", "lpszProxy", "lpszProxyBypass"]
+    lookUps = {0: {1: "INTERNET_OPEN_TYPE_DIRECT"}}
+
+
+class InternetProxyInfo64(C.LittleEndianStructure):
+    _fields_ = [("dwAccessType", C.c_uint32), ("lpszProxy", C.c_uint64), ("lpszProxyBypass", C.c_uint64)]
+    types = ["DWORD", "LPSTR", "LPSTR"]
+    names = ["dwAccessType", "lpszProxy", "lpszProxyBypass"]
+    lookUps = {0: {1: "INTERNET_OPEN_TYPE_DIRECT"}}
+
+
+def runInternetOperation(operation, *args):
+    try:
+        return operation(*args)
+    except InternetOperationError as error:
+        return internetFailure(error.code, str(error))
+
+
+def formatInternetFlags(value, names):
+    parts = [name for flag, name in names.items() if value & flag]
+    known = 0
+    for flag in names:
+        known |= flag
+    if value & ~known:
+        parts.append(hex(value & ~known))
+    return " | ".join(parts) if parts else "0x0"
+
+
+def getInternetData(value, kind=None):
+    handle = HandlesDict.get(value)
+    if handle is None or handle.type != HandleType.HINTERNET:
+        internetFailure(6, "invalid handle " + hex(value))
+        return None
+    if not isinstance(handle.data, dict) or handle.data.get("kind") not in ("internetSession", "internetConnection", "internetRequest", "internetResponse"):
+        raise RuntimeError("HINTERNET has no implemented internet state: " + hex(value))
+    if kind is not None and handle.data["kind"] != kind:
+        code = 12019 if kind == "internetResponse" and handle.data["kind"] == "internetRequest" else 12018
+        internetFailure(code, "incorrect handle type/state " + hex(value))
+        return None
+    return handle.data
+
+
+def createInternetSession(uc, pVals, wide):
+    accessType = pVals[1] & 0xFFFFFFFF
+    flags = pVals[4] & 0xFFFFFFFF
+    if accessType not in (0, 1, 3, 4) or flags & ~0x11000000:
+        return internetFailure(87, "invalid InternetOpen access type or flags")
+    if accessType == 3 or flags & 0x10000000:
+        return internetFailure(50, "explicit proxies and asynchronous sessions are not implemented")
+    agent = readInternetText(uc, pVals[0], wide) if pVals[0] else internetDefaultAgent
+    data = {"kind": "internetSession", "agent": agent, "offline": bool(flags & 0x01000000), "children": set(), "cookies": http.cookiejar.CookieJar(), "options": dict(internetDefaultOptions), "context": 0, "parent": 0}
+    return Handle(HandleType.HINTERNET, data=data, name=agent or "WinINet session", path="").value
+
+
+def internetTimeout(options, option, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise InternetOperationError(12002, "internet operation deadline reached")
+    milliseconds = options.get(option, internetDefaultOptions[option])
+    return remaining if milliseconds in (0, 0xFFFFFFFF) else min(milliseconds / 1000.0, remaining)
+
+
+def parseInternetHeaders(uc, address, length, wide):
+    if not address:
+        if length not in (0, 0xFFFFFFFF):
+            raise InternetOperationError(87, "NULL header pointer with nonzero length")
+        return []
+    if length != 0xFFFFFFFF and length > 65536:
+        raise InternetOperationError(87, "request headers exceed BEAST's header limit")
+    text = readInternetText(uc, address, wide, None if length == 0xFFFFFFFF else length, "latin-1")
+    if len(text) > 65536 or "\x00" in text:
+        raise InternetOperationError(12153, "invalid request header text")
+    headers = []
+    for line in text.split("\r\n"):
+        if not line:
+            continue
+        name, separator, value = line.partition(":")
+        if not separator or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
+            raise InternetOperationError(12153, "malformed request header")
+        value = value.strip(" \t")
+        if any((ord(char) < 32 and char != "\t") or ord(char) == 127 or ord(char) > 255 for char in value):
+            raise InternetOperationError(12153, "invalid HTTP header value")
+        headers.append((name, value))
+    return headers
+
+
+def mergeInternetHeaders(existing, additions, modifiers):
+    if modifiers & ~0xF1000000 or modifiers & 0x41000000 == 0x41000000:
+        raise InternetOperationError(87, "unsupported header modifiers")
+    replace = bool(modifiers & 0x80000000)
+    add = bool(modifiers & 0x20000000)
+    onlyNew = bool(modifiers & 0x10000000)
+    coalesce = modifiers & 0x41000000
+    if (replace and len(additions) != 1) or (replace and (onlyNew or coalesce)) or (onlyNew and coalesce):
+        raise InternetOperationError(87, "invalid header modifier combination")
+    result = list(existing)
+    for name, value in additions:
+        index = next((i for i, entry in enumerate(result) if entry[0].lower() == name.lower()), None)
+        if onlyNew and index is not None:
+            raise InternetOperationError(12155, "HTTP header already exists: " + name)
+        if replace:
+            if index is None:
+                if not add:
+                    raise InternetOperationError(12150, "HTTP header not found: " + name)
+                if value:
+                    result.append((name, value))
+            elif value:
+                result[index] = (name, value)
+            else:
+                del result[index]
+        elif coalesce and index is not None:
+            result[index] = (result[index][0], result[index][1] + ("; " if coalesce & 0x01000000 else ", ") + value)
+        else:
+            result.append((name, value))
+    if sum(len(name) + len(value) + 4 for name, value in result) > 65536:
+        raise InternetOperationError(87, "request headers exceed BEAST's header limit")
+    return result
+
+
+def openInternetTransport(session, url, headers, flags, method, total, options, deadline):
+    parsed = normalizeInternetUrl(url)
+    if parsed is None:
+        raise InternetOperationError(12005, "invalid HTTP URL")
+    url, origin = parsed
+    parsedUrl = urllib.parse.urlsplit(url)
+    if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", method):
+        raise InternetOperationError(87, "invalid HTTP method")
+    if method.upper() == "CONNECT":
+        raise InternetOperationError(50, "HTTP tunnels are not implemented")
+    if session["offline"] or flags & 0x01000000:
+        raise InternetOperationError(2, "offline request: no persistent internet cache is implemented")
+    if flags & (0x10000000 | 0x10):
+        raise InternetOperationError(50, "async and NEED_FILE are not implemented")
+    sourceHeaders = list(headers)
+    headers = list(headers)
+    names = [name.lower() for name, value in headers]
+    if "transfer-encoding" in names:
+        raise InternetOperationError(50, "chunked request uploads are not implemented")
+    if names.count("host") > 1 or names.count("content-length") > 1:
+        raise InternetOperationError(87, "duplicate Host or Content-Length header")
+    if "content-length" in names:
+        value = headers[names.index("content-length")][1]
+        if not value.isascii() or not value.isdecimal() or int(value) != (total or 0):
+            raise InternetOperationError(87, "Content-Length does not match upload size")
+    elif total is not None or method.upper() in ("POST", "PUT", "PATCH"):
+        headers.append(("Content-Length", str(total or 0)))
+    if "host" not in names:
+        headers.append(("Host", parsedUrl.netloc))
+    if "accept-encoding" not in names:
+        headers.append(("Accept-Encoding", "identity"))
+    if "user-agent" not in names and session["agent"]:
+        headers.append(("User-Agent", session["agent"]))
+    if flags & 0x100 and "pragma" not in names:
+        headers.append(("Pragma", "no-cache"))
+    headers = [(name, value) for name, value in headers if name.lower() != "connection"]
+    headers.append(("Connection", "close"))
+    for name, value in headers:
+        if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name) or any((ord(char) < 32 and char != "\t") or ord(char) == 127 or ord(char) > 255 for char in value):
+            raise InternetOperationError(12153, "invalid HTTP header")
+    cookieRequest = urllib.request.Request(url, headers=dict(headers), method=method)
+    if not flags & 0x80000:
+        session["cookies"].add_cookie_header(cookieRequest)
+        for name in ("Cookie", "Cookie2"):
+            value = cookieRequest.get_header(name)
+            if value is not None and name.lower() not in [header.lower() for header, value in headers]:
+                headers.append((name, value))
+    connection = None
+    security = flags | options.get(31, 0)
+    try:
+        timeout = internetTimeout(options, 2, deadline)
+        if origin[0] == "https":
+            context = ssl.create_default_context()
+            if security & 0x1000:
+                context.check_hostname = False
+            connection = http.client.HTTPSConnection(parsedUrl.hostname, parsedUrl.port or 443, timeout=timeout, context=context)
+        else:
+            connection = http.client.HTTPConnection(parsedUrl.hostname, parsedUrl.port or 80, timeout=timeout)
+        connection.connect()
+        transportSocket = connection.sock
+        cipher = transportSocket.cipher() if origin[0] == "https" else None
+        target = urllib.parse.urlunsplit(("", "", parsedUrl.path or "/", parsedUrl.query, ""))
+        transportSocket.settimeout(internetTimeout(options, 5, deadline))
+        connection.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
+        for name, value in headers:
+            connection.putheader(name, value)
+        connection.endheaders()
+        return {"connection": connection, "socket": transportSocket, "session": session, "url": url, "origin": origin, "headers": list(headers), "sourceHeaders": sourceHeaders, "flags": flags, "method": method, "total": total or 0, "sent": 0, "options": options, "deadline": deadline, "cookieRequest": cookieRequest, "target": target, "tlsBits": cipher[2] if cipher else 0}
+    except (OSError, http.client.HTTPException) as error:
+        if connection is not None:
+            connection.close()
+        code = 50 if isinstance(error, ssl.SSLCertVerificationError) and error.verify_code in (9, 10) and security & 0x2000 else internetNetworkError(error)
+        raise InternetOperationError(code, str(error)) from error
+    except Exception:
+        if connection is not None:
+            connection.close()
+        raise
+
+
+def writeInternetTransport(transport, data):
+    if transport["sent"] + len(data) > transport["total"]:
+        raise InternetOperationError(87, "write exceeds declared upload length")
+    try:
+        transport["socket"].settimeout(internetTimeout(transport["options"], 5, transport["deadline"]))
+        if data:
+            transport["connection"].send(data)
+        transport["sent"] += len(data)
+    except OSError as error:
+        transport["connection"].close()
+        raise InternetOperationError(internetNetworkError(error), str(error)) from error
+
+
+def receiveInternetResponse(transport):
+    response = None
+    try:
+        transport["socket"].settimeout(internetTimeout(transport["options"], 6, transport["deadline"]))
+        response = transport["connection"].getresponse()
+        if not transport["flags"] & 0x80000:
+            transport["session"]["cookies"].extract_cookies(response, transport["cookieRequest"])
+        expected = response.length
+        location = response.headers.get("Location")
+        follow = response.status in (301, 302, 303, 307, 308) and location and not transport["flags"] & 0x200000
+        body = bytearray()
+        if not follow:
+            if expected is not None and expected > internetMaxDownload:
+                raise InternetOperationError(223, "response exceeds BEAST's download limit")
+            while not response.isclosed():
+                transport["socket"].settimeout(internetTimeout(transport["options"], 6, transport["deadline"]))
+                chunk = response.read1(min(65536, internetMaxDownload - len(body) + 1))
+                if not chunk:
+                    break
+                body.extend(chunk)
+                if len(body) > internetMaxDownload:
+                    raise InternetOperationError(223, "response exceeds BEAST's download limit")
+            if expected is not None and len(body) != expected:
+                raise InternetOperationError(12030, "response ended before its declared Content-Length")
+        return {"kind": "internetResponse", "body": bytes(body), "position": 0, "url": transport["url"], "status": response.status, "headers": tuple(response.getheaders()), "version": "HTTP/%d.%d" % (response.version // 10, response.version % 10), "statusText": response.reason or "", "requestHeaders": tuple(transport["headers"]), "requestMethod": transport["method"], "requestTarget": transport["target"], "requestVersion": "HTTP/1.1", "tlsBits": transport["tlsBits"], "phase": "ready"}
+    except (OSError, http.client.HTTPException) as error:
+        raise InternetOperationError(internetNetworkError(error), str(error)) from error
+    finally:
+        if response is not None:
+            response.close()
+        transport["connection"].close()
+
+
+def completeInternetTransfer(transport, upload):
+    for redirectIndex in range(11):
+        result = receiveInternetResponse(transport)
+        location = next((value for name, value in result["headers"] if name.lower() == "location"), None)
+        if result["status"] not in (301, 302, 303, 307, 308) or not location or transport["flags"] & 0x200000:
+            return result
+        if redirectIndex == 10:
+            raise InternetOperationError(12156, "redirect limit reached")
+        redirected = normalizeInternetUrl(urllib.parse.urljoin(transport["url"], location))
+        if redirected is None:
+            raise InternetOperationError(12005, "invalid redirect URL")
+        security = transport["flags"] | transport["options"].get(31, 0)
+        if transport["origin"][0] == "https" and redirected[1][0] == "http" and not security & 0x8000:
+            raise InternetOperationError(12040, "HTTPS to HTTP redirect refused")
+        headers = [(name, value) for name, value in transport["sourceHeaders"] if name.lower() not in ("host", "content-length", "connection")]
+        if transport["origin"] != redirected[1]:
+            headers = [(name, value) for name, value in headers if name.lower() not in ("authorization", "proxy-authorization", "cookie", "cookie2")]
+        method = transport["method"]
+        if (result["status"] == 303 and method != "HEAD") or (result["status"] in (301, 302) and method == "POST"):
+            method = "GET"
+            upload = b""
+            headers = [(name, value) for name, value in headers if name.lower() not in ("content-type", "expect")]
+        transport = openInternetTransport(transport["session"], redirected[0], headers, transport["flags"], method, len(upload) if upload or method not in ("GET", "HEAD") else None, transport["options"], transport["deadline"])
+        try:
+            writeInternetTransport(transport, upload)
+        except Exception:
+            transport["connection"].close()
+            raise
+
+
+def downloadInternetResponse(session, url, headers, flags):
+    transport = None
+    try:
+        parsed = normalizeInternetUrl(url)
+        if parsed is None:
+            return None
+        if parsed[1][0] == "http" and flags & 0x800000:
+            raise InternetOperationError(50, "use an https URL with INTERNET_FLAG_SECURE")
+        transport = openInternetTransport(session, parsed[0], list(headers.items()), flags, "GET", None, session["options"], time.monotonic() + internetDownloadTimeout)
+        return completeInternetTransfer(transport, b"")
+    except InternetOperationError as error:
+        internetFailure(error.code, str(error))
+        return None
+    finally:
+        if transport is not None:
+            transport["connection"].close()
+
+
+def createInternetConnection(uc, pVals, wide):
+    session = getInternetData(pVals[0], "internetSession")
+    if session is None:
+        return 0
+    if not pVals[1]:
+        raise InternetOperationError(87, "NULL server name")
+    host = readInternetText(uc, pVals[1], wide).strip("[]")
+    port = pVals[2] & 0xFFFF
+    service = pVals[5] & 0xFFFFFFFF
+    flags = pVals[6] & 0xFFFFFFFF
+    username = readInternetText(uc, pVals[3], wide)
+    password = readInternetText(uc, pVals[4], wide)
+    if not host or any(char in host for char in "/\\@?# \r\n\x00"):
+        raise InternetOperationError(87, "invalid InternetConnect server name")
+    if service not in (1, 3):
+        raise InternetOperationError(50, "only HTTP and FTP connections are implemented")
+    if flags & ~0x08000000 or (service == 3 and flags):
+        raise InternetOperationError(50, "unsupported InternetConnect flags")
+    if service == 3 and (username or password):
+        raise InternetOperationError(50, "automatic HTTP credential authentication is not implemented")
+    data = {"kind": "internetConnection", "parent": pVals[0], "children": set(), "context": pVals[7], "host": host, "port": port, "service": service, "flags": flags, "options": dict(session["options"]), "ftp": None}
+    if service == 1:
+        if session["offline"]:
+            raise InternetOperationError(2, "FTP is unavailable in an offline session")
+        deadline = time.monotonic() + internetDownloadTimeout
+        ftp = ftplib.FTP()
+        try:
+            ftp.connect(host, port or 21, timeout=internetTimeout(data["options"], 2, deadline))
+            ftp.sock.settimeout(min(internetTimeout(data["options"], 5, deadline), internetTimeout(data["options"], 6, deadline)))
+            ftp.login(username or "anonymous", password if pVals[3] else password or "anonymous@")
+            ftp.set_pasv(bool(flags & 0x08000000))
+        except ftplib.all_errors as error:
+            ftp.close()
+            code = 12015 if str(error).startswith("530") else 12003 if isinstance(error, ftplib.Error) else internetNetworkError(error)
+            raise InternetOperationError(code, str(error)) from error
+        except Exception:
+            ftp.close()
+            raise
+        data["ftp"] = ftp
+    handle = Handle(HandleType.HINTERNET, data=data, name=host, path="")
+    session["children"].add(handle.value)
+    return handle.value
+
+
+def createHttpRequest(uc, em, pVals, wide):
+    connection = getInternetData(pVals[0], "internetConnection")
+    if connection is None:
+        return 0
+    if connection["service"] != 3:
+        raise InternetOperationError(12018, "HttpOpenRequest requires an HTTP connection")
+    method = readInternetText(uc, pVals[1], wide) or "GET"
+    objectName = readInternetText(uc, pVals[2], wide) or "/"
+    version = readInternetText(uc, pVals[3], wide)
+    referrer = readInternetText(uc, pVals[4], wide)
+    flags = pVals[6] & 0xFFFFFFFF
+    knownFlags = 0
+    for flag in internetRequestFlagNames:
+        knownFlags |= flag
+    if flags & ~knownFlags or flags & 0x10:
+        raise InternetOperationError(50, "unsupported HttpOpenRequest flags")
+    if version and version not in ("HTTP/1.0", "HTTP/1.1"):
+        raise InternetOperationError(50, "only HTTP/1.x requests are implemented")
+    if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", method):
+        raise InternetOperationError(87, "invalid HTTP method")
+    if not objectName.startswith("/"):
+        objectName = "/" + objectName
+    scheme = "https" if flags & 0x800000 else "http"
+    host = "[" + connection["host"] + "]" if ":" in connection["host"] else connection["host"]
+    port = connection["port"] or (443 if scheme == "https" else 80)
+    parsed = normalizeInternetUrl(scheme + "://" + host + ":" + str(port) + objectName)
+    if parsed is None:
+        return 0
+    url = parsed[0]
+    parsedUrl = urllib.parse.urlsplit(url)
+    acceptTypes = []
+    if pVals[5]:
+        ptrSize = 8 if em.arch == 64 else 4
+        for index in range(64):
+            address = int.from_bytes(uc.mem_read(pVals[5] + index * ptrSize, ptrSize), "little")
+            if not address:
+                break
+            acceptTypes.append(readInternetText(uc, address, wide))
+        else:
+            raise InternetOperationError(87, "accept-type pointer array is not terminated")
+    headers = []
+    if acceptTypes:
+        headers.append(("Accept", ", ".join(acceptTypes)))
+    if referrer:
+        headers.append(("Referer", referrer))
+    data = {"kind": "internetRequest", "httpRequest": True, "phase": "created", "parent": pVals[0], "session": connection["parent"], "children": set(), "context": pVals[7], "flags": flags, "options": dict(connection["options"]), "originalUrl": url, "method": method, "url": url, "pendingHeaders": headers, "requestHeaders": tuple(headers), "requestMethod": method, "requestTarget": urllib.parse.urlunsplit(("", "", parsedUrl.path or "/", parsedUrl.query, "")), "requestVersion": "HTTP/1.1", "acceptTypes": acceptTypes, "body": b"", "position": 0}
+    handle = Handle(HandleType.HINTERNET, data=data, name=method + " " + url, path=url)
+    connection["children"].add(handle.value)
+    return handle.value
+
+
+def getHttpRequestData(value):
+    state = getInternetData(value)
+    if state is not None and not state.get("httpRequest"):
+        internetFailure(12018, "handle was not created by HttpOpenRequest: " + hex(value))
+        return None
+    return state
+
+
+def addHttpRequestHeaders(uc, pVals, wide):
+    state = getHttpRequestData(pVals[0])
+    if state is None:
+        return 0
+    if state["phase"] == "uploading":
+        raise InternetOperationError(12019, "request headers have already been sent")
+    additions = parseInternetHeaders(uc, pVals[1], pVals[2] & 0xFFFFFFFF, wide)
+    headers = mergeInternetHeaders(state["pendingHeaders"], additions, pVals[3] & 0xFFFFFFFF)
+    state["pendingHeaders"] = headers
+    state["requestHeaders"] = tuple(headers)
+    return 1
+
+
+def checkHttpRequestReady(state):
+    if state["phase"] == "uploading" or (state["kind"] == "internetResponse" and state["position"] < len(state["body"])):
+        raise InternetOperationError(12019, "finish the current upload or consume the previous response first")
+
+
+def startHttpUpload(state, headers, total):
+    checkHttpRequestReady(state)
+    if total > internetMaxUpload:
+        raise InternetOperationError(223, "upload exceeds BEAST's upload limit")
+    session = getInternetData(state["session"], "internetSession")
+    if session is None:
+        raise InternetOperationError(6, "request session is closed")
+    state["kind"] = "internetRequest"
+    state["phase"] = "failed"
+    state["body"] = b""
+    state["position"] = 0
+    transport = openInternetTransport(session, state["originalUrl"], headers, state["flags"], state["method"], total, state["options"], time.monotonic() + internetDownloadTimeout)
+    state["transport"] = transport
+    state["upload"] = bytearray()
+    state["phase"] = "uploading"
+    state["pendingHeaders"] = headers
+    state["requestHeaders"] = tuple(transport["headers"])
+
+
+def finishHttpUpload(state):
+    transport = state["transport"]
+    if transport["sent"] != transport["total"]:
+        raise InternetOperationError(12019, "upload is incomplete")
+    try:
+        result = completeInternetTransfer(transport, bytes(state["upload"]))
+        state.update(result)
+        return 1
+    except Exception:
+        state["kind"] = "internetRequest"
+        state["phase"] = "failed"
+        raise
+    finally:
+        transport["connection"].close()
+        state.pop("transport", None)
+        state.pop("upload", None)
+
+
+def sendHttpRequest(uc, pVals, wide):
+    state = getHttpRequestData(pVals[0])
+    if state is None:
+        return 0
+    checkHttpRequestReady(state)
+    length = pVals[2] & 0xFFFFFFFF
+    size = pVals[4] & 0xFFFFFFFF
+    if wide and pVals[1] and length == 0xFFFFFFFF:
+        raise InternetOperationError(87, "HttpSendRequestW requires an explicit header length")
+    if size > internetMaxUpload or (size and not pVals[3]):
+        raise InternetOperationError(87 if not pVals[3] else 223, "invalid optional upload buffer")
+    additions = parseInternetHeaders(uc, pVals[1], length, wide)
+    headers = list(state["pendingHeaders"])
+    for addition in additions:
+        headers = mergeInternetHeaders(headers, [addition], 0xA0000000)
+    body = bytes(uc.mem_read(pVals[3], size)) if size else b""
+    startHttpUpload(state, headers, size)
+    try:
+        writeInternetTransport(state["transport"], body)
+        state["upload"].extend(body)
+        return finishHttpUpload(state)
+    except Exception:
+        if state.get("transport") is not None:
+            state["transport"]["connection"].close()
+            state.pop("transport", None)
+            state.pop("upload", None)
+        state["kind"] = "internetRequest"
+        state["phase"] = "failed"
+        raise
+
+
+def beginHttpRequest(uc, pVals, buffers, wide):
+    state = getHttpRequestData(pVals[0])
+    if state is None:
+        return 0
+    checkHttpRequestReady(state)
+    if pVals[2] or pVals[3] & 0xFFFFFFFF:
+        raise InternetOperationError(87, "HttpSendRequestEx output buffer and flags must be zero")
+    total = 0
+    size = 0
+    body = b""
+    headers = list(state["pendingHeaders"])
+    if buffers is not None:
+        if buffers.dwStructSize != sizeof(buffers):
+            raise InternetOperationError(87, "invalid INTERNET_BUFFERS size")
+        if buffers.Next or buffers.dwOffsetLow or buffers.dwOffsetHigh:
+            raise InternetOperationError(50, "chained/offset INTERNET_BUFFERS uploads are not implemented")
+        total = buffers.dwBufferTotal
+        size = buffers.dwBufferLength
+        if size > total or total > internetMaxUpload or (size and not buffers.lpvBuffer):
+            raise InternetOperationError(87, "invalid INTERNET_BUFFERS upload length or pointer")
+        additions = parseInternetHeaders(uc, buffers.lpcszHeader, buffers.dwHeadersLength, wide)
+        for addition in additions:
+            headers = mergeInternetHeaders(headers, [addition], 0xA0000000)
+        body = bytes(uc.mem_read(buffers.lpvBuffer, size)) if size else b""
+    startHttpUpload(state, headers, total)
+    try:
+        writeInternetTransport(state["transport"], body)
+        state["upload"].extend(body)
+        return 1
+    except Exception:
+        state["transport"]["connection"].close()
+        state.pop("transport", None)
+        state.pop("upload", None)
+        state["phase"] = "failed"
+        raise
+
+
+def writeHttpRequest(uc, pVals):
+    if not pVals[3]:
+        raise InternetOperationError(87, "NULL bytes-written pointer")
+    uc.mem_write(pVals[3], pack("<I", 0))
+    state = getInternetData(pVals[0])
+    if state is None:
+        return 0
+    if not state.get("httpRequest"):
+        raise InternetOperationError(12016, "this internet handle is not writable")
+    if state["phase"] != "uploading":
+        raise InternetOperationError(12019, "InternetWriteFile requires HttpSendRequestEx")
+    size = pVals[2] & 0xFFFFFFFF
+    if size and not pVals[1]:
+        raise InternetOperationError(87, "NULL upload buffer")
+    if state["transport"]["sent"] + size > state["transport"]["total"]:
+        raise InternetOperationError(87, "write exceeds declared upload length")
+    body = bytes(uc.mem_read(pVals[1], size)) if size else b""
+    try:
+        writeInternetTransport(state["transport"], body)
+        state["upload"].extend(body)
+    except Exception:
+        state["transport"]["connection"].close()
+        state.pop("transport", None)
+        state.pop("upload", None)
+        state["phase"] = "failed"
+        raise
+    uc.mem_write(pVals[3], pack("<I", size))
+    print("[WININET WRITE]", hex(pVals[0]), "bytes:", size)
+    return 1
+
+
+def endHttpRequest(pVals):
+    state = getHttpRequestData(pVals[0])
+    if state is None:
+        return 0
+    if pVals[1] or pVals[2] & 0xFFFFFFFF or pVals[3]:
+        raise InternetOperationError(87, "HttpEndRequest reserved arguments must be zero")
+    if state["phase"] != "uploading":
+        raise InternetOperationError(12019, "HttpEndRequest requires an active extended send")
+    return finishHttpUpload(state)
+
+
+def putInternetFile(uc, pVals, wide):
+    state = getInternetData(pVals[0], "internetConnection")
+    if state is None:
+        return 0
+    if state["service"] != 1:
+        raise InternetOperationError(12018, "FtpPutFile requires an FTP connection")
+    if state["ftp"] is None:
+        raise InternetOperationError(12030, "FTP connection is no longer usable")
+    if not pVals[1] or not pVals[2]:
+        raise InternetOperationError(87, "NULL FTP file name")
+    localName = readInternetText(uc, pVals[1], wide)
+    remoteName = readInternetText(uc, pVals[2], wide)
+    flags = pVals[3] & 0xFFFFFFFF
+    if flags & ~0x80000C13 or flags & 3 == 3 or flags & 0x10:
+        raise InternetOperationError(50, "unsupported FTP transfer flags")
+    if not remoteName or any(char in remoteName for char in "\r\n\x00"):
+        raise InternetOperationError(87, "invalid remote file name")
+    try:
+        fullPath, body = SimFileSystem.readFileBytes(localName)
+    except FileNotFoundError:
+        raise InternetOperationError(2, "simulated source file not found: " + localName)
+    except ValueError as error:
+        raise InternetOperationError(13, str(error)) from error
+    if len(body) > internetMaxUpload:
+        raise InternetOperationError(223, "FTP upload exceeds BEAST's upload limit")
+    if flags & 3 == 1:
+        body = body.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    if len(body) > internetMaxUpload:
+        raise InternetOperationError(223, "converted FTP upload exceeds BEAST's upload limit")
+    art.path_artifacts.append(fullPath)
+    art.files_access.append(localName)
+    ftp = state["ftp"]
+    deadline = time.monotonic() + internetDownloadTimeout
+    try:
+        ftp.timeout = internetTimeout(state["options"], 2, deadline)
+        ftp.sock.settimeout(min(internetTimeout(state["options"], 5, deadline), internetTimeout(state["options"], 6, deadline)))
+        ftp.voidcmd("TYPE A" if flags & 3 == 1 else "TYPE I")
+        with ftp.transfercmd("STOR " + remoteName) as connection:
+            for offset in range(0, len(body), 65536):
+                connection.settimeout(internetTimeout(state["options"], 7, deadline))
+                connection.sendall(body[offset:offset + 65536])
+        ftp.sock.settimeout(internetTimeout(state["options"], 6, deadline))
+        reply = ftp.voidresp()
+    except ftplib.all_errors as error:
+        ftp.close()
+        state["ftp"] = None
+        code = 12003 if isinstance(error, ftplib.Error) else internetNetworkError(error)
+        raise InternetOperationError(code, str(error)) from error
+    except InternetOperationError:
+        ftp.close()
+        state["ftp"] = None
+        raise
+    print("[WININET FTP PUT]", hex(pVals[0]), fullPath, "->", remoteName, "bytes:", len(body), reply)
+    return 1
+
+
+def closeInternetHandle(value):
+    data = getInternetData(value)
+    if data is None:
+        return 0
+    for child in tuple(data.get("children", ())):
+        if not closeInternetHandle(child):
+            return 0
+    if data.get("transport") is not None:
+        data["transport"]["connection"].close()
+    if data.get("ftp") is not None:
+        data["ftp"].close()
+    parent = HandlesDict.get(data.get("parent", 0))
+    if parent is not None:
+        parent.data["children"].discard(value)
+    handle = HandlesDict[value]
+    data.clear()
+    handle.forceHandleRelease()
+    return 1
+
+
+def queryInternetOption(uc, em, pVals, wide):
+    value, option, bufferVa, lengthVa = pVals
+    option &= 0xFFFFFFFF
+    display = hex(bufferVa)
+    if not lengthVa:
+        return internetFailure(87, "NULL option-length pointer"), display
+    capacity = unpack("<I", uc.mem_read(lengthVa, 4))[0]
+    state = getInternetData(value) if value else None
+    if value and state is None:
+        return 0, display
+    ptrSize = 8 if em.arch == 64 else 4
+    structure = None
+    textValue = None
+    number = None
+    if option in internetDefaultOptions:
+        number = state["options"].get(option, internetDefaultOptions[option]) if state is not None else internetDefaultOptions[option]
+        payload = pack("<I", number)
+    elif option in (40, 59) and not value:
+        structure = InternetVersionInfo(*(internetVersion if option == 40 else (1, 1)))
+        payload = bytes(structure)
+    elif option == 38 and (state is None or state["kind"] == "internetSession"):
+        structure = (InternetProxyInfo64 if em.arch == 64 else InternetProxyInfo32)(1, 0, 0)
+        payload = bytes(structure)
+    elif option == 41 and (state is None or state["kind"] == "internetSession"):
+        textValue = state["agent"] if state is not None else internetDefaultAgent
+        payload = textValue.encode("utf-16le" if wide else _codepage_to_python_enc(0), errors="replace") + (b"\x00\x00" if wide else b"\x00")
+    elif state is None:
+        return internetFailure(87, "option requires an appropriate internet handle"), display
+    elif option == 9:
+        number = 1 if state["kind"] == "internetSession" else (2 if state["service"] == 1 else 4) if state["kind"] == "internetConnection" else 13
+        payload = pack("<I", number)
+    elif option in (21, 45):
+        number = state.get("parent", 0) if option == 21 else state.get("context", 0)
+        payload = number.to_bytes(ptrSize, "little")
+    elif option == 34 and state["kind"] in ("internetRequest", "internetResponse"):
+        textValue = state["url"]
+        payload = textValue.encode("utf-16le" if wide else _codepage_to_python_enc(0), errors="replace") + (b"\x00\x00" if wide else b"\x00")
+    elif option in (23, 31, 36) and state["kind"] in ("internetRequest", "internetResponse"):
+        bits = state.get("tlsBits", 0)
+        number = 0x40 if option == 23 else bits if option == 36 else (state["flags"] & 0xF000) | state["options"].get(31, 0) | (1 | (0x20000000 if bits >= 128 else 0x40000000 if bits >= 56 else 0x10000000) if bits else 0)
+        payload = pack("<I", number)
+    elif option == 33:
+        return internetFailure(2, "this response has no backing file; downloads remain in memory"), display
+    else:
+        return internetFailure(50, "option is not implemented for this handle: " + hex(option)), display
+    if not bufferVa or capacity < len(payload):
+        uc.mem_write(lengthVa, pack("<I", len(payload)))
+        return internetFailure(122, "option buffer needs " + str(len(payload)) + " bytes"), display
+    uc.mem_write(bufferVa, payload)
+    written = len(payload) - (2 if wide else 1) if textValue is not None else len(payload)
+    uc.mem_write(lengthVa, pack("<I", written))
+    if structure is not None:
+        display = makeStructVals(uc, structure, bufferVa)
+    elif textValue is not None:
+        display += " -> " + repr(textValue[:internetLogLimit])
+    else:
+        display += " -> " + hex(number)
+    return 1, display
+
+
+def setInternetOption(uc, em, pVals, wide):
+    global internetDefaultAgent
+    value, option, bufferVa, length = pVals
+    option &= 0xFFFFFFFF
+    length &= 0xFFFFFFFF
+    state = getInternetData(value) if value else None
+    if value and state is None:
+        return 0
+    ptrSize = 8 if em.arch == 64 else 4
+    if option in internetDefaultOptions:
+        if not bufferVa or length != 4:
+            raise InternetOperationError(87, "timeout option requires a DWORD")
+        number = unpack("<I", uc.mem_read(bufferVa, 4))[0]
+        (state["options"] if state is not None else internetDefaultOptions)[option] = number
+    elif option == 45 and state is not None:
+        if not bufferVa or length != ptrSize:
+            raise InternetOperationError(87, "context option requires a DWORD_PTR")
+        state["context"] = int.from_bytes(uc.mem_read(bufferVa, ptrSize), "little")
+    elif option == 41 and (state is None or state["kind"] == "internetSession"):
+        if not bufferVa or length > 65536:
+            raise InternetOperationError(87, "invalid user-agent buffer")
+        agent = readInternetText(uc, bufferVa, wide, length).split("\x00", 1)[0]
+        if any(ord(char) < 32 or ord(char) > 255 or ord(char) == 127 for char in agent):
+            raise InternetOperationError(87, "invalid user-agent characters")
+        if state is None:
+            internetDefaultAgent = agent
+        else:
+            state["agent"] = agent
+    elif option == 31 and state is not None and state.get("httpRequest"):
+        if not bufferVa or length != 4 or state["phase"] == "uploading":
+            raise InternetOperationError(87, "invalid security-option buffer or active upload")
+        security = unpack("<I", uc.mem_read(bufferVa, 4))[0]
+        if security & ~(0xD000 | 0xF800003F):
+            raise InternetOperationError(50, "requested certificate-bypass behavior is not implemented")
+        state["options"][31] = security & 0xD000
+    elif option == 38 and (state is None or state["kind"] == "internetSession"):
+        structureType = InternetProxyInfo64 if em.arch == 64 else InternetProxyInfo32
+        if not bufferVa or length != sizeof(structureType):
+            raise InternetOperationError(87, "invalid INTERNET_PROXY_INFO buffer")
+        proxy = structureType.from_buffer_copy(uc.mem_read(bufferVa, length))
+        if proxy.dwAccessType != 1:
+            raise InternetOperationError(50, "only direct connections are implemented")
+    elif option in (9, 21, 23, 33, 34, 36, 40, 59):
+        raise InternetOperationError(87, "this internet option is read-only")
+    else:
+        raise InternetOperationError(50, "setting this option is not implemented: " + hex(option))
+    return 1
+
+
+def openInternetUrl(uc, hInternet, urlVa, headersVa, headersLength, flags, wide, context=0):
+    session = getInternetData(hInternet, "internetSession")
+    if session is None:
+        return 0
+    if not urlVa:
+        return internetFailure(87, "NULL URL pointer")
+    try:
+        headers = parseInternetHeaders(uc, headersVa, headersLength, wide)
+        if len({name.lower() for name, value in headers}) != len(headers):
+            raise InternetOperationError(50, "use HttpOpenRequest for duplicate request headers")
+        url = readInternetText(uc, urlVa, wide)
+        data = downloadInternetResponse(session, url, dict(headers), flags)
+        if data is None:
+            return 0
+        data.update({"parent": hInternet, "context": context, "flags": flags, "options": dict(session["options"]), "children": set()})
+        handle = Handle(HandleType.HINTERNET, data=data, name=url, path=url)
+        session["children"].add(handle.value)
+        print("[WININET OPEN]", hex(handle.value), "HTTP", data["status"], "bytes:", len(data["body"]), data["url"])
+        return handle.value
+    except InternetOperationError as error:
+        return internetFailure(error.code, str(error))
+
+
+def queryInternetInfo(uc, pVals, wide):
+    hRequest, infoLevel, bufferVa, lengthVa, indexVa = pVals
+    display = hex(bufferVa)
+    if not lengthVa:
+        return internetFailure(87, "NULL query-length pointer"), display
+    capacity = unpack("<I", uc.mem_read(lengthVa, 4))[0]
+    state = getInternetData(hRequest)
+    if state is None:
+        return 0, display
+    if state["kind"] not in ("internetRequest", "internetResponse"):
+        return internetFailure(12018, "HttpQueryInfo requires an HTTP request/response"), display
+    infoLevel &= 0xFFFFFFFF
+    level = infoLevel & 0xFFFF
+    flags = infoLevel & 0xFFFF0000
+    formats = flags & 0x68000000
+    coalesce = bool(flags & 0x14000000)
+    if flags & ~0xFC000000 or formats & (formats - 1) or (formats and coalesce):
+        return internetFailure(12154, "unsupported query flag combination"), display
+    requestHeaders = bool(flags & 0x80000000)
+    if not requestHeaders and state["kind"] != "internetResponse":
+        return internetFailure(12019, "HTTP response is not available yet"), display
+    headers = state["requestHeaders"] if requestHeaders else state["headers"]
+    index = unpack("<I", uc.mem_read(indexVa, 4))[0] if indexVa else 0
+    if level in (21, 22):
+        if formats:
+            return internetFailure(12154, "raw headers require string output"), display
+        first = state["requestMethod"] + " " + state["requestTarget"] + " " + state["requestVersion"] if requestHeaders else state["version"] + " " + str(state["status"]) + " " + state["statusText"]
+        lines = [first] + [name + ": " + value for name, value in headers]
+        values = ["\0".join(lines) + "\0" if level == 21 else "\r\n".join(lines) + "\r\n\r\n"]
+    elif level == 18:
+        values = [state["requestVersion"] if requestHeaders else state["version"]]
+    elif level in (19, 20):
+        values = [] if requestHeaders else [str(state["status"]) if level == 19 else state["statusText"]]
+    elif level == 45:
+        values = [state["requestMethod"]]
+    else:
+        if level == 65535:
+            if not bufferVa:
+                return internetFailure(87, "CUSTOM requires a header name in lpBuffer"), display
+            name = readHttpHeaderName(uc, bufferVa, capacity, wide)
+            if not name:
+                return internetFailure(87, "CUSTOM header name is empty or unterminated"), display
+            display += " -> " + repr(name)
+        elif level in httpQueryInfoNames and (level <= 70 or 79 <= level <= 86):
+            name = httpQueryInfoNames[level][11:].replace("_", "-")
+        else:
+            return internetFailure(50, "query attribute is not implemented: " + hex(level)), display
+        values = [value for header, value in headers if header.lower() == name.lower()]
+    if index >= len(values):
+        return internetFailure(12150, "HTTP header/index not found"), display
+    value = ", ".join(values[index:]) if coalesce else values[index]
+    nextIndex = len(values) if coalesce else index + 1
+    systemTime = None
+    number = None
+    if formats & (0x20000000 | 0x08000000):
+        numberText = value.strip()
+        if not numberText or any(char not in "0123456789" for char in numberText):
+            return internetFailure(12153, "header is not an unsigned decimal number"), display
+        number = int(numberText)
+        width = 8 if formats & 0x08000000 else 4
+        if number >= 1 << (width * 8):
+            return internetFailure(534, "numeric header exceeds requested integer size"), display
+        payload = number.to_bytes(width, "little")
+        written = len(payload)
+    elif formats & 0x40000000:
+        try:
+            date = parsedate_to_datetime(value)
+            date = date.replace(tzinfo=timezone.utc) if date.tzinfo is None else date.astimezone(timezone.utc)
+        except (ValueError, TypeError, OverflowError) as error:
+            return internetFailure(12153, "invalid HTTP date: " + str(error)), display
+        systemTime = SYSTEMTIME()
+        systemTime.wYear, systemTime.wMonth, systemTime.wDayOfWeek, systemTime.wDay = date.year, date.month, (date.weekday() + 1) % 7, date.day
+        systemTime.wHour, systemTime.wMinute, systemTime.wSecond, systemTime.wMilliseconds = date.hour, date.minute, date.second, 0
+        payload = bytes(systemTime)
+        written = len(payload)
+    else:
+        encoded = value.encode("utf-16le" if wide else "latin-1")
+        payload = encoded + (b"\0\0" if wide else b"\0")
+        written = len(encoded)
+    if capacity < len(payload) or not bufferVa:
+        uc.mem_write(lengthVa, pack("<I", len(payload)))
+        return internetFailure(122, "query buffer needs " + str(len(payload)) + " bytes"), display
+    uc.mem_write(bufferVa, payload)
+    uc.mem_write(lengthVa, pack("<I", written))
+    if indexVa:
+        uc.mem_write(indexVa, pack("<I", nextIndex))
+    if systemTime is not None:
+        display = makeStructVals(uc, systemTime, bufferVa)
+    elif number is not None:
+        display = hex(bufferVa) + " -> " + str(number) + " (" + hex(number) + ")"
+    else:
+        display = hex(bufferVa) + " -> " + repr(value[:internetLogLimit]) + (" [preview truncated]" if len(value) > internetLogLimit else "")
+    return 1, display
+
+
+def describeInternetPayload(uc, address, length):
+    data = bytes(uc.mem_read(address, min(length, internetLogLimit)))
+    return hex(address) + " -> " + repr(data) + (" [preview truncated]" if length > internetLogLimit else "")
+
+
+def describeInternetOption(uc, em, pVals, wide):
+    option = pVals[1] & 0xFFFFFFFF
+    address = pVals[2]
+    if option == 38:
+        structureType = InternetProxyInfo64 if em.arch == 64 else InternetProxyInfo32
+        return makeStructVals(uc, structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType))), address)
+    if option == 41:
+        return hex(address) + " -> " + repr(readInternetText(uc, address, wide, pVals[3] & 0xFFFFFFFF).split("\x00", 1)[0][:internetLogLimit])
+    width = (8 if em.arch == 64 else 4) if option == 45 else 4
+    return hex(address) + " -> " + hex(int.from_bytes(uc.mem_read(address, width), "little"))
+
+
+def describeInternetHeaders(uc, address, length, wide):
+    if not address:
+        return "0x0"
+    text = readInternetText(uc, address, wide, None if length == 0xFFFFFFFF else length, "latin-1")
+    return hex(address) + " -> " + repr(text[:internetLogLimit]) + (" [preview truncated]" if len(text) > internetLogLimit else "")
+
+
+def describeInternetBuffers(uc, buffers, address, wide):
+    display = makeStructVals(uc, buffers, address)
+    display[2][display[1].index("lpcszHeader")] = describeInternetHeaders(uc, buffers.lpcszHeader, buffers.dwHeadersLength, wide)
+    display[2][display[1].index("lpvBuffer")] = describeInternetPayload(uc, buffers.lpvBuffer, buffers.dwBufferLength) if buffers.lpvBuffer and buffers.dwBufferLength else hex(buffers.lpvBuffer)
+    return display
+
 # Modified from: https://mathspp.com/blog/base-conversion-in-python
 def to_base(number: int, base: int, upper=True) -> str:
     """Converts a non-negative number to a list of digits in the given base.
@@ -31107,3 +32083,14 @@ def resolve_module_path_for_hmodule(hModule):   # do not move this function
         path = path.rstrip("\\") + "\\" + moduleName
 
     return path
+
+
+def convertPvalsInts(vals):
+    vals = [convertStrToInt(value) for value in vals]
+    return vals
+
+def convertStrToInt(value):
+    if isinstance(value, str):
+        value = value.strip()
+        return int(value, 16) if value.lower().startswith(("0x", "+0x", "-0x")) else int(value, 10)
+    return int(value)    
