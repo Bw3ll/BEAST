@@ -1401,7 +1401,8 @@ class SYSTEMTIME(C.Structure):
         ("wSecond",       C.c_uint16),  # 0x0C
         ("wMilliseconds", C.c_uint16),  # 0x0E
     ]                                   # 0x10 total
-
+    types = ["WORD"] * 8
+    lookUps = {}
 
 def systemTimeFromNs(timeNs: int) -> SYSTEMTIME:
     """

@@ -63,8 +63,8 @@ class Directory_system:
 		#userName derived from config
 		usersFolder.update(self.CreateNewFolder('Administrator',usersDir))
 		for username in self.users:
-		#    username =details_dict.get(each)
-		#    username = str(username)
+		#	username =details_dict.get(each)
+		#	username = str(username)
 			usersFolder.update(self.CreateNewFolder(username,usersDir))
 		for each in usersFolder:
 			uFolder = usersFolder.get(each)
@@ -97,6 +97,38 @@ class Directory_system:
 	################################
 	## Api Functions
 	################################
+	def readFileBytes(self, path):
+		import ntpath
+
+		if not path or "\x00" in path:
+			raise FileNotFoundError(path)
+		path = path.replace("/", "\\")
+		if path.startswith("\\\\?\\"):
+			path = path[4:]
+		fullPath = ntpath.normpath(ntpath.join(self.currentDirPath, path))
+		drive, tail = ntpath.splitdrive(fullPath)
+		if drive.casefold() != self.rootDir.name.rstrip("\\").casefold():
+			raise FileNotFoundError(fullPath)
+		parts = [part for part in tail.split("\\") if part]
+		if not parts:
+			raise FileNotFoundError(fullPath)
+		node = self.rootDir
+		for part in parts[:-1]:
+			node = next((child for name, child in node.childrenDir.items() if name.casefold() == part.casefold()), None)
+			if node is None:
+				raise FileNotFoundError(fullPath)
+		name = next((name for name in node.files if name.casefold() == parts[-1].casefold()), None)
+		if name is None:
+			raise FileNotFoundError(fullPath)
+		_, _, data = self.readFile(node, name)
+		if isinstance(data, str):
+			if data == "EMPTY":
+				raise ValueError("SimFileSystem has placeholder data, not file contents: " + fullPath)
+			data = data.encode("utf-8", errors="surrogateescape")
+		elif not isinstance(data, (bytes, bytearray, memoryview)):
+			raise TypeError("unsupported SimFileSystem file-data type: " + type(data).__name__)
+		return fullPath, bytes(data)
+
 	def setCurrentDir(self, dirSTR: str, typePath) -> str:
 		dirSTR = self.convertPath(dirSTR)
 
@@ -132,15 +164,15 @@ class Directory_system:
 			return path_list
 
 	def createFile(self, path, fileName, fileData='EMPTY'):
-	    path = self.convertPath(path)
-	    folderNode = self.findAndCreateFolder(path)
-	    print(f"[createFile] key={fileName!r} len={len(fileData)} type={type(fileData).__name__}")
-	    try:
-	        folderNode.files.update({fileName: fileData})
-	    except:
-	        hashedData = hashlib.md5(fileData)
-	        hashedData = hashedData.hexdigest()
-	        folderNode.files.update({fileName: hashedData})
+		path = self.convertPath(path)
+		folderNode = self.findAndCreateFolder(path)
+		print(f"[createFile] key={fileName!r} len={len(fileData)} type={type(fileData).__name__}")
+		try:
+			folderNode.files.update({fileName: fileData})
+		except:
+			hashedData = hashlib.md5(fileData)
+			hashedData = hashedData.hexdigest()
+			folderNode.files.update({fileName: hashedData})
 		
 	def writeFile(self,path,fileName,fileData = 'EMPTY'):
 		path = self.convertPath(path)
@@ -497,28 +529,28 @@ class Directory_system:
 			return 0
 	
 	def countDuplicateFiles(self, node, filename):
-	    count = 1
-	    for each in node.files:
-	        if(each == filename):
-	            count = count + 1
-	    return count
+		count = 1
+		for each in node.files:
+			if(each == filename):
+				count = count + 1
+		return count
 
 	def altFileName(self, filename, node):
-	    n = self.countDuplicateFiles(node, filename)
-	    filenameUpper = filename.upper()
-	    filenamestr = filenameUpper.split('.')
-	    baseFilename = filenamestr[0]
-	    fileExt = filenamestr[1] if len(filenamestr) > 1 else ''
-	    if len(baseFilename) > 8:
-	        if n > 9:
-	            hex_n = format(n, "04X")
-	            n = 1
-	            newName = baseFilename[0:2] + str(hex_n) + "~" + str(n) + "." + fileExt
-	            return newName
-	        else:
-	            newName = baseFilename[0:6] + "~" + str(n) + "." + fileExt
-	            return newName
-	    return filenameUpper
+		n = self.countDuplicateFiles(node, filename)
+		filenameUpper = filename.upper()
+		filenamestr = filenameUpper.split('.')
+		baseFilename = filenamestr[0]
+		fileExt = filenamestr[1] if len(filenamestr) > 1 else ''
+		if len(baseFilename) > 8:
+			if n > 9:
+				hex_n = format(n, "04X")
+				n = 1
+				newName = baseFilename[0:2] + str(hex_n) + "~" + str(n) + "." + fileExt
+				return newName
+			else:
+				newName = baseFilename[0:6] + "~" + str(n) + "." + fileExt
+				return newName
+		return filenameUpper
 
 	################################
 	## Output Functions
