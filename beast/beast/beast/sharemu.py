@@ -59,15 +59,7 @@ finalAddress=0
 #		 # self.winSP = "SP1" # "2004"
 #		 self.winVersion = "Windows 10"
 #		 self.winSP = "2004"
-_NOISY_SYNC_APIS = {
-    "EnterCriticalSection",
-    "LeaveCriticalSection",
-    "InitializeCriticalSectionEx",
-    "InitializeSListHead",
-    "DeleteCriticalSection",
-}
-noisyCounts = {}
-noisyLimit=5
+
 lastAddress=0
 restartAddress=0
 restartCount=0
@@ -296,11 +288,7 @@ with open(os.path.join(os.path.dirname(__file__), 'skipAddressesCCC.json'), 'r')
     skipJmpCCC = json.load(jsonCCC)
 
 export_dict = {}
-loggedList = []
-logged_syscalls = []
-logged_dlls = []
-logged_defaults: collections.Counter[str] = collections.Counter()
-paramValues = []
+
 network_activity = {}
 jmpInstructs = {}
 JmpInstructLast = {}
@@ -927,6 +915,16 @@ class CustomThunks():
             return True, 0
             finishInittermCallbacks(uc, em, 0)
             return True, 0
+    def urlmon_continue(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        global stopProcess
+        try:
+            continueUrlMonCallbacks(uc, em)
+            return True, 0
+        except Exception as e:
+            print("[URLMON CALLBACK ERROR]", e, traceback.format_exc())
+            stopProcess = True
+            uc.emu_stop()
+            return True, 0            
     
 
 def handleGuardDispatchLike(uc, callAddr, size, em, valInstruction):
@@ -2757,17 +2755,6 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
     except Exception as e:
         print("Error!", e)
         print(traceback.format_exc())
-
-def logCall(funcName, funcInfo):
-    global paramValues, loggedList, noisyCounts, noisyLimit
-    if funcName in _NOISY_SYNC_APIS:
-        count = noisyCounts.get(funcName, 0)
-        noisyCounts[funcName] = count + 1
-        if count > noisyLimit:   
-            paramValues += funcInfo[4]
-            return
-    loggedList.append(funcInfo)
-    paramValues += funcInfo[4]
 
 
 def logSysCall(syscallName, syscallInfo):

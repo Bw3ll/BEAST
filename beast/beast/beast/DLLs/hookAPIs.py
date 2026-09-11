@@ -72,6 +72,8 @@ import codecs
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from ctypes import sizeof
+import ntpath
+
 
 internetLogLimit = 256
 EXTRA_ADDR = 0x20000000
@@ -163,6 +165,47 @@ internetRequestFlagNames = {0x1000: "INTERNET_FLAG_IGNORE_CERT_CN_INVALID", 0x20
 internetHeaderModifierNames = {0x10000000: "HTTP_ADDREQ_FLAG_ADD_IF_NEW", 0x20000000: "HTTP_ADDREQ_FLAG_ADD", 0x40000000: "HTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA", 0x01000000: "HTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON", 0x80000000: "HTTP_ADDREQ_FLAG_REPLACE"}
 internetIoTimeout = 10.0
 internetDownloadTimeout = 30.0
+urlStreamSequentialIid = "0c733a30-2a1c-11ce-ade5-00aa0044773d"
+urlStreamIid = "0000000c-0000-0000-c000-000000000046"
+urlStreamResultNames = {0: "S_OK", 1: "S_FALSE", 0x80004001: "E_NOTIMPL", 0x80004003: "E_POINTER", 0x80070057: "E_INVALIDARG", 0x80070005: "E_ACCESSDENIED", 0x800C0005: "INET_E_RESOURCE_NOT_FOUND", 0x800C0008: "INET_E_DOWNLOAD_FAILURE"}
+ftpTransferTypeNames = {0: "FTP_TRANSFER_TYPE_UNKNOWN", 1: "FTP_TRANSFER_TYPE_ASCII", 2: "FTP_TRANSFER_TYPE_BINARY"}
+ftpTransferFlagNames = {0x400: "INTERNET_FLAG_HYPERLINK", 0x10: "INTERNET_FLAG_NEED_FILE", 0x80000000: "INTERNET_FLAG_RELOAD", 0x800: "INTERNET_FLAG_RESYNCHRONIZE"}
+urlStreamResultNames = {0: "S_OK", 1: "S_FALSE", 0x80004001: "E_NOTIMPL", 0x80004003: "E_POINTER", 0x80070057: "E_INVALIDARG", 0x80070005: "E_ACCESSDENIED", 0x800C0005: "INET_E_RESOURCE_NOT_FOUND", 0x800C0008: "INET_E_DOWNLOAD_FAILURE"}
+ftpTransferTypeNames = {0: "FTP_TRANSFER_TYPE_UNKNOWN", 1: "FTP_TRANSFER_TYPE_ASCII", 2: "FTP_TRANSFER_TYPE_BINARY"}
+ftpTransferFlagNames = {0x400: "INTERNET_FLAG_HYPERLINK", 0x10: "INTERNET_FLAG_NEED_FILE", 0x80000000: "INTERNET_FLAG_RELOAD", 0x800: "INTERNET_FLAG_RESYNCHRONIZE"}
+
+urlMonBindingIid = "79eac9c0-baf9-11ce-8c82-00aa004ba90b"
+urlMonResultNames = {0: "S_OK", 1: "S_FALSE", 0x80004001: "E_NOTIMPL", 0x80004003: "E_POINTER", 0x80004004: "E_ABORT", 0x80004005: "E_FAIL", 0x80070002: "HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)", 0x80070003: "HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)", 0x80070005: "E_ACCESSDENIED", 0x80070057: "E_INVALIDARG", 0x8007007A: "HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)", 0x800C0005: "INET_E_RESOURCE_NOT_FOUND", 0x800C0008: "INET_E_DOWNLOAD_FAILURE"}
+
+
+
+
+loggedList = []
+logged_syscalls = []
+logged_dlls = []
+paramValues = []
+_NOISY_SYNC_APIS = {
+    "EnterCriticalSection",
+    "LeaveCriticalSection",
+    "InitializeCriticalSectionEx",
+    "InitializeSListHead",
+    "DeleteCriticalSection",
+}
+noisyCounts = {}
+noisyLimit=5
+
+def logCall(funcName, funcInfo):
+    global paramValues, loggedList, noisyCounts, noisyLimit
+    if funcName in _NOISY_SYNC_APIS:
+        count = noisyCounts.get(funcName, 0)
+        noisyCounts[funcName] = count + 1
+        if count > noisyLimit:   
+            paramValues += funcInfo[4]
+            return
+    loggedList.append(funcInfo)
+    paramValues += funcInfo[4]
+
+
 
 
 #Artifacts class initialization
@@ -5083,6 +5126,27 @@ class CustomWinAPIs():
    
     def WriteFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            pTypes = ["HANDLE", "LPCVOID", "DWORD", "LPDWORD", "LPOVERLAPPED"]
+            pNames = ["hFile", "lpBuffer", "nNumberOfBytesToWrite", "lpNumberOfBytesWritten", "lpOverlapped"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pVals[2] &= 0xFFFFFFFF
+            retVal = runFileOperation(writeSimFile, uc, em, *pVals)
+            if pVals[3]:
+                actual = unpack("<I", uc.mem_read(pVals[3], 4))[0]
+                pVals[3] = hex(pVals[3]) + " -> " + str(actual)
+            else:
+                actual = 0
+                pVals[3] = "NULL"
+            pVals[1] = hex(pVals[1]) + (" -> " + repr(bytes(uc.mem_read(pVals[1], min(actual, 64)))) + (" [preview truncated]" if actual > 64 else "") if retVal and actual else "")
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 3])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("WriteFile", hex(callAddr), "TRUE" if retVal else "FALSE", "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())   
+
+    def WriteFileOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
             #'WriteFile': (5, ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED'], ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped'], 'thunk BOOL'), 
             pTypes = ['HANDLE', 'LPCVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
             pNames = ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpNumberOfBytesWritten', 'lpOverlapped']
@@ -5133,7 +5197,7 @@ class CustomWinAPIs():
         except Exception as e:
             print("WriteFile", e,traceback.format_exc())
 
-    def WriteFileEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def WriteFileExOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'WriteFileEx': (5, ['HANDLE', 'LPCVOID', 'DWORD', 'LPOVERLAPPED', 'LPOVERLAPPED_COMPLETION_ROUTINE'], ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpOverlapped', 'lpCompletionRoutine'], 'thunk BOOL')
         pTypes = ['HANDLE', 'LPCVOID', 'DWORD', 'LPOVERLAPPED', 'LPOVERLAPPED_COMPLETION_ROUTINE']
         pNames =  ['hFile', 'lpBuffer', 'nNumberOfBytesToWrite', 'lpOverlapped', 'lpCompletionRoutine']
@@ -5179,7 +5243,27 @@ class CustomWinAPIs():
         logged_calls = ("WriteFileEx", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def CreateFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def WriteFileEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HANDLE", "LPCVOID", "DWORD", "LPOVERLAPPED", "LPOVERLAPPED_COMPLETION_ROUTINE"]
+            pNames = ["hFile", "lpBuffer", "nNumberOfBytesToWrite", "lpOverlapped", "lpCompletionRoutine"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pVals[2] &= 0xFFFFFFFF
+            result = runFileOperation(getSimIoHandle, pVals[0], failure=None)
+            if result is not None:
+                if not pVals[3] or not pVals[4] or pVals[2] and not pVals[1]:
+                    emuSimVals.setLastErrorCode(87)
+                else:
+                    emuSimVals.setLastErrorCode(50)
+                    print("[FILE UNSUPPORTED] WriteFileEx requires alertable-wait completion callback delivery")
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            regWriteEax(uc, em, 0)
+            logged_calls = ("WriteFileEx", hex(callAddr), "FALSE", "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())        
+
+    def CreateFileAOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="CreateFileA", type="API")
         pTypes = ["LPCSTR", "DWORD", "DWORD", "LPSECURITY_ATTRIBUTES", "DWORD", "DWORD", "HANDLE"]
         pNames = ["lpFileName", "dwDesiredAccess", "dwShareMode", "lpSecurityAttributes", "dwCreationDistribution", "dwFlagsAndAttributes", "hTemplateFile"]
@@ -5234,9 +5318,9 @@ class CustomWinAPIs():
         logged_calls = ("CreateFileA", hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def CreateFileWOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
 
-    def CreateFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="CreateFileW", type="API")
+    def CreateFileWOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # HANDLE CreateFileW([in] LPCWSTR lpFileName,[in] DWORD dwDesiredAccess,[in] DWORD dwShareMode,[in, optional] LPSECURITY_ATTRIBUTES lpSecurityAttributes,[in] DWORD dwCreationDisposition,[in] DWORD dwFlagsAndAttributes,[in, optional] HANDLE hTemplateFile);
         pTypes=['LPCWSTR', 'DWORD', 'DWORD', 'LPSECURITY_ATTRIBUTES', 'DWORD', 'DWORD', 'HANDLE']
         pNames= ["lpFileName", "dwDesiredAccess", "dwShareMode","lpSecurityAttributes", "dwCreationDistribution","dwFlagsAndAttributes", "hTemplateFile"]
@@ -5303,8 +5387,78 @@ class CustomWinAPIs():
         logged_calls = ("CreateFileW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def CreateFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["LPCSTR", "DWORD", "DWORD", "LPSECURITY_ATTRIBUTES", "DWORD", "DWORD", "HANDLE"]
+            pNames = ["lpFileName", "dwDesiredAccess", "dwShareMode", "lpSecurityAttributes", "dwCreationDisposition", "dwFlagsAndAttributes", "hTemplateFile"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            for index in (1, 2, 4, 5):
+                pVals[index] &= 0xFFFFFFFF
+            security = get_SECURITY_ATTRIBUTES(uc, pVals[3], em) if pVals[3] else None
+            retVal = runFileOperation(createSimFile, uc, em, pVals, False, security, failure=-1)
+            pVals[1] = describeFileFlags(pVals[1], ReverseLookUps.File.DesiredAccess)
+            pVals[2] = describeFileFlags(pVals[2], ReverseLookUps.File.ShareMode) if pVals[2] else "0 (no sharing)"
+            pVals[3] = makeStructVals(uc, security, pVals[3]) if security is not None else "NULL"
+            pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.CreationDistribution)
+            pVals[5] = describeFileFlags(pVals[5], ReverseLookUps.File.FlagsAndAttribute)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 5])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateFileA", hex(callAddr), "INVALID_HANDLE_VALUE" if retVal == -1 else hex(retVal), "HANDLE", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-    def SetFilePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def CreateFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["LPCWSTR", "DWORD", "DWORD", "LPSECURITY_ATTRIBUTES", "DWORD", "DWORD", "HANDLE"]
+            pNames = ["lpFileName", "dwDesiredAccess", "dwShareMode", "lpSecurityAttributes", "dwCreationDisposition", "dwFlagsAndAttributes", "hTemplateFile"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            for index in (1, 2, 4, 5):
+                pVals[index] &= 0xFFFFFFFF
+            security = get_SECURITY_ATTRIBUTES(uc, pVals[3], em) if pVals[3] else None
+            retVal = runFileOperation(createSimFile, uc, em, pVals, True, security, failure=-1)
+            pVals[1] = describeFileFlags(pVals[1], ReverseLookUps.File.DesiredAccess)
+            pVals[2] = describeFileFlags(pVals[2], ReverseLookUps.File.ShareMode) if pVals[2] else "0 (no sharing)"
+            pVals[3] = makeStructVals(uc, security, pVals[3]) if security is not None else "NULL"
+            pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.CreationDistribution)
+            pVals[5] = describeFileFlags(pVals[5], ReverseLookUps.File.FlagsAndAttribute)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 5])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateFileW", hex(callAddr), "INVALID_HANDLE_VALUE" if retVal == -1 else hex(retVal), "HANDLE", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def SetFilePointerEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HANDLE", "LARGE_INTEGER", "PLARGE_INTEGER", "DWORD"]
+            pNames = ["hFile", "liDistanceToMove", "lpNewFilePointer", "dwMoveMethod"]
+            if em.arch == 32:
+                slots = makeArgVals(uc, em, esp, 5)
+                pVals = [slots[0], (slots[1] & 0xFFFFFFFF) | ((slots[2] & 0xFFFFFFFF) << 32), slots[3], slots[4] & 0xFFFFFFFF]
+            else:
+                pVals = makeArgVals(uc, em, esp, 4)
+                pVals[1] &= 0xFFFFFFFFFFFFFFFF
+                pVals[3] &= 0xFFFFFFFF
+            value, bits, positionVa, method = pVals
+            distance = bits - 0x10000000000000000 if method != 0 and bits & 0x8000000000000000 else bits
+            result = runFileOperation(simFileSeek, value, distance, method, 0x7FFFFFFFFFFFFFFF, failure=None)
+            if result is not None:
+                handle, position = result
+                if positionVa:
+                    uc.mem_write(positionVa, pack("<Q", position))
+                handle.filePos = position
+            pVals[1] = str(distance)
+            pVals[2] = hex(positionVa) + " -> " + str(position) if positionVa and result is not None else hex(positionVa)
+            pVals[3] = getLookUpVal(method, {0: "FILE_BEGIN", 1: "FILE_CURRENT", 2: "FILE_END"})
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+            retVal = 1 if result is not None else 0
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("SetFilePointerEx", hex(callAddr), "TRUE" if retVal else "FALSE", "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, 5 if em.arch == 32 else 4)
+        except Exception as e:
+            print(e, traceback.format_exc())
+    def SetFilePointerOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'LONG', 'PLONG', 'DWORD']
             pNames = ['hFile', 'lDistanceToMove', 'lpDistanceToMoveHigh', 'dwMoveMethod']
@@ -5356,6 +5510,35 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
             breakpoint()
+
+    def SetFilePointer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HANDLE", "LONG", "PLONG", "DWORD"]
+            pNames = ["hFile", "lDistanceToMove", "lpDistanceToMoveHigh", "dwMoveMethod"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            value, low, highVa, method = pVals
+            low &= 0xFFFFFFFF
+            method &= 0xFFFFFFFF
+            distance = (unpack("<i", uc.mem_read(highVa, 4))[0] << 32) | low if highVa else low - 0x100000000 if low & 0x80000000 else low
+            result = runFileOperation(simFileSeek, value, distance, method, 0x7FFFFFFFFFFFFFFF if highVa else 0xFFFFFFFF, failure=None)
+            retVal = 0xFFFFFFFF
+            if result is not None:
+                handle, position = result
+                if highVa:
+                    uc.mem_write(highVa, pack("<I", position >> 32))
+                handle.filePos = position
+                retVal = position & 0xFFFFFFFF
+                if retVal == 0xFFFFFFFF:
+                    emuSimVals.setLastErrorCode(0)
+            pVals[1] = str(low - 0x100000000 if low & 0x80000000 else low)
+            pVals[2] = hex(highVa) + " -> " + str(unpack("<i", uc.mem_read(highVa, 4))[0]) if highVa else "NULL"
+            pVals[3] = getLookUpVal(method, {0: "FILE_BEGIN", 1: "FILE_CURRENT", 2: "FILE_END"})
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("SetFilePointer", hex(callAddr), hex(retVal), "DWORD", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())            
 
     def CreateDXGIFactory(self, uc, eip, esp, export_dict, callAddr, em):
         try:
@@ -9058,83 +9241,71 @@ class CustomWinAPIs():
         logged_calls = ("CreateProcessAsUserW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    
     def URLDownloadToFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # function to get values for parameters - count as specified at the end - returned as a list
-        pTypes = ['LPUNKNOWN', 'LPCSTR', 'LPCSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
-        pNames = ['pCaller', 'szURL', 'szFileName', 'dwReserved', 'lpfnCB']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        origin = pVals[1]
-        destination = pVals[2]
-        filePath, fileName,datahash,statusCode = SimFileSystem.internetDownload(origin,destination)
-        art.files_create.append(fileName)
-        art.path_artifacts.append(filePath)
-        
-        if(datahash != ''):
-            originFileName = origin.split('/')
-            orgName = originFileName[-1]
-            # art.files_hashes.append((orgName,datahash))
-            art.correlation.append((orgName,fileName))
-            art.file_artifacts.append((orgName,datahash))
-        if(statusCode != ''):
-            art.web_artifacts.append((origin,statusCode))
-
-        
-        retVal = 0x0
-        retValStr = 'S_OK'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("URLDownloadToFileA", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPUNKNOWN', 'LPCSTR', 'LPCSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
+            pNames = ['pCaller', 'szURL', 'szFileName', 'dwReserved', 'lpfnCB']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ["URLDownloadToFileA", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
+            retVal = runUrlMonApi(uc, em, args, False, "file", logged_calls)
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, retVal)
+                logged_calls[2] = getLookUpVal(retVal, urlMonResultNames)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def URLDownloadToCacheFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPUNKNOWN', 'LPCSTR', 'LPTSTR', 'DWORD', 'DWORD', 'IBindStatusCallback']
-        pNames = ['lpUnkCaller', 'szURL', 'szFileName', 'cchFileName', 'dwReserved', '*pBSC']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        origin = pVals[1]
-        destination = pVals[2]
-        SimFileSystem.internetDownload(destination)
-        
-        retVal = 0x0
-        retValStr = 'S_OK'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("URLDownloadToCacheFileA", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+        try:
+            pTypes = ['LPUNKNOWN', 'LPCSTR', 'LPSTR', 'DWORD', 'DWORD', 'LPBINDSTATUSCALLBACK']
+            pNames = ['lpUnkCaller', 'szURL', 'szFileName', 'cchFileName', 'dwReserved', 'pBSC']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            pVals[2] = hex(args[2])
+            logged_calls = ["URLDownloadToCacheFileA", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
+            retVal = runUrlMonApi(uc, em, args, False, "cache", logged_calls)
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, retVal)
+                logged_calls[2] = getLookUpVal(retVal, urlMonResultNames)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
     def URLDownloadToCacheFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPUNKNOWN', 'LPCWSTR', 'LPWSTR', 'DWORD', 'DWORD', 'IBindStatusCallback']
-        pNames = ['lpUnkCaller', 'szURL', 'szFileName', 'cchFileName', 'dwReserved', '*pBSC']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x0
-        retValStr = 'S_OK'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("URLDownloadToCacheFileW", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPUNKNOWN', 'LPCWSTR', 'LPWSTR', 'DWORD', 'DWORD', 'LPBINDSTATUSCALLBACK']
+            pNames = ['lpUnkCaller', 'szURL', 'szFileName', 'cchFileName', 'dwReserved', 'pBSC']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            pVals[2] = hex(args[2])
+            logged_calls = ["URLDownloadToCacheFileW", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
+            retVal = runUrlMonApi(uc, em, args, True, "cache", logged_calls)
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, retVal)
+                logged_calls[2] = getLookUpVal(retVal, urlMonResultNames)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())            
 
     def URLDownloadToFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPUNKNOWN', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
-        pNames = ['pCaller', 'szURL', 'szFileName', 'dwReserved', 'lpfnCB']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        origin = pVals[1]
-        destination = pVals[2]
-        SimFileSystem.internetDownload(destination)
-        
-        retVal = 0x0
-        retValStr = 'S_OK'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("URLDownloadToFileW", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPUNKNOWN', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
+            pNames = ['pCaller', 'szURL', 'szFileName', 'dwReserved', 'lpfnCB']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ["URLDownloadToFileW", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
+            retVal = runUrlMonApi(uc, em, args, True, "file", logged_calls)
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, retVal)
+                logged_calls[2] = getLookUpVal(retVal, urlMonResultNames)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
 
     def IsOS(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -13951,14 +14122,14 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
+
     def InternetReadFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HINTERNET', 'LPVOID', 'DWORD', 'LPDWORD']
             pNames = ['hFile', 'lpBuffer', 'dwNumberOfBytesToRead', 'lpdwNumberOfBytesRead']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-            retVal = readInternetData(uc, pVals[0], pVals[1], pVals[2] & 0xFFFFFFFF, pVals[3])
-
+            state = getInternetData(pVals[0])
+            retVal = runInternetOperation(readInternetFtpData, uc, pVals, state) if state is not None and state["kind"] == "internetFtpFile" else readInternetData(uc, pVals[0], pVals[1], pVals[2] & 0xFFFFFFFF, pVals[3])
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             regWriteEax(uc, em, retVal)
             logged_calls = ("InternetReadFile", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
@@ -14287,73 +14458,83 @@ class CustomWinAPIs():
 
     def InternetWriteFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes = ["HINTERNET","LPCVOID","DWORD","LPDWORD"]
-            pNames = ["hFile","lpBuffer","dwNumberOfBytesToWrite","lpdwNumberOfBytesWritten"]
+            pTypes = ['HINTERNET', 'LPCVOID', 'DWORD', 'LPDWORD']
+            pNames = ['hFile', 'lpBuffer', 'dwNumberOfBytesToWrite', 'lpdwNumberOfBytesWritten']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            retVal = runInternetOperation(writeHttpRequest, uc, pVals)
+            state = getInternetData(pVals[0])
+            retVal = runInternetOperation(writeInternetFtpData, uc, pVals, state) if state is not None and state["kind"] == "internetFtpFile" else runInternetOperation(writeHttpRequest, uc, pVals)
             pVals[1] = describeInternetPayload(uc, pVals[1], pVals[2] & 0xFFFFFFFF) if retVal and pVals[1] and pVals[2] else hex(pVals[1])
             regWriteEax(uc, em, retVal)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-            logged_calls = ("InternetWriteFile", hex(callAddr), 'TRUE' if retVal else 'FALSE', "BOOL", pVals, pTypes, pNames, False)
+            logged_calls = ("InternetWriteFile", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print(e, traceback.format_exc())
 
     def URLOpenBlockingStreamA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPUNKNOWN', 'LPCSTR', 'LPSTREAM', 'DWORD', 'LPBINDSTATUSCALLBACK']
-        pNames = ['pCaller', 'szURL', '*ppStream', 'dwReserved', 'lpfnCB']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'S_OK'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("URLOpenBlockingStreamA", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPUNKNOWN', 'LPCSTR', 'IStream **', 'DWORD', 'LPBINDSTATUSCALLBACK']
+            pNames = ['pCaller', 'szURL', 'ppStream', 'dwReserved', 'lpfnCB']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = openBlockingUrlStream(uc, em, pVals, False)
+            streamVa = pVals[2]
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            pVals[2] = hex(streamVa) + " -> " + hex(int.from_bytes(uc.mem_read(streamVa, 8 if em.arch == 64 else 4), "little")) if streamVa else "NULL"
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("URLOpenBlockingStreamA", hex(callAddr), getLookUpVal(retVal, urlStreamResultNames), 'HRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def URLOpenBlockingStreamW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPUNKNOWN', 'LPCWSTR', 'LPSTREAM', 'DWORD', 'LPBINDSTATUSCALLBACK']
-        pNames = ['pCaller', 'szURL', '*ppStream', 'dwReserved', 'lpfnCB']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPUNKNOWN', 'LPCWSTR', 'IStream **', 'DWORD', 'LPBINDSTATUSCALLBACK']
+            pNames = ['pCaller', 'szURL', 'ppStream', 'dwReserved', 'lpfnCB']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = openBlockingUrlStream(uc, em, pVals, True)
+            streamVa = pVals[2]
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+            pVals[2] = hex(streamVa) + " -> " + hex(int.from_bytes(uc.mem_read(streamVa, 8 if em.arch == 64 else 4), "little")) if streamVa else "NULL"
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("URLOpenBlockingStreamW", hex(callAddr), getLookUpVal(retVal, urlStreamResultNames), 'HRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'S_OK'
-        regWriteEax(uc,em,retVal)
 
-        logged_calls = ("URLOpenBlockingStreamW", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    
     def URLOpenStreamA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPUNKNOWN', 'LPCSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
-        pNames = ['pCaller', 'szURL', 'dwReserved', 'lpfnCB']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'S_OK'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("URLOpenStreamA", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPUNKNOWN', 'LPCSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
+            pNames = ['pCaller', 'szURL', 'dwReserved', 'lpfnCB']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ["URLOpenStreamA", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
+            retVal = runUrlMonApi(uc, em, args, False, "stream", logged_calls)
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, retVal)
+                logged_calls[2] = getLookUpVal(retVal, urlMonResultNames)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def URLOpenStreamW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPUNKNOWN', 'LPCWSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
-        pNames = ['pCaller', 'szURL', 'dwReserved', 'lpfnCB']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'S_OK'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("URLOpenStreamW", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPUNKNOWN', 'LPCWSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
+            pNames = ['pCaller', 'szURL', 'dwReserved', 'lpfnCB']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            logged_calls = ["URLOpenStreamW", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
+            retVal = runUrlMonApi(uc, em, args, True, "stream", logged_calls)
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, retVal)
+                logged_calls[2] = getLookUpVal(retVal, urlMonResultNames)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
 
     def InternetReadFileExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -14460,101 +14641,67 @@ class CustomWinAPIs():
             print(e, traceback.format_exc())
 
 
+    def FtpOpenFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HINTERNET', 'LPCSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
+            pNames = ['hConnect', 'lpszFileName', 'dwAccess', 'dwFlags', 'dwContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(openInternetFtpFile, uc, pVals, False)
+            pVals[2] = getLookUpVal(pVals[2] & 0xFFFFFFFF, {0x80000000: "GENERIC_READ", 0x40000000: "GENERIC_WRITE"})
+            pVals[3] = formatFtpTransferFlags(pVals[3] & 0xFFFFFFFF)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 3])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("FtpOpenFileA", hex(callAddr), hex(retVal) if retVal else 'NULL', 'HINTERNET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+    
+
     def FtpGetFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCSTR', 'LPCSTR', 'BOOL', 'DWORD', 'DWORD', 'DWORD_PTR']
-        pNames = ['hConnect', 'lpszRemoteFile', 'lpszNewFile', 'fFailIfExists', 'dwFlagsAndAttributes', 'dwFlags',
-                  'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwFlagsReverseLookUp = {0: 'FTP_TRANSFER_TYPE_UNKNOWN', 1: 'FTP_TRANSFER_TYPE_ASCII',
-                                2: 'FTP_TRANSFER_TYPE_BINARY',
-                                1024: 'INTERNET_FLAG_HYPERLINK', 16: 'INTERNET_FLAG_NEED_FILE',
-                                2147483648: 'INTERNET_FLAG_RELOAD', 2048: 'INTERNET_FLAG_RESYNCHRONIZE'}
-
-        pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.FlagsAndAttribute)
-        pVals[5] = getLookUpVal(pVals[5], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4,5])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("FtpGetFileA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HINTERNET', 'LPCSTR', 'LPCSTR', 'BOOL', 'DWORD', 'DWORD', 'DWORD_PTR']
+            pNames = ['hConnect', 'lpszRemoteFile', 'lpszNewFile', 'fFailIfExists', 'dwFlagsAndAttributes', 'dwFlags', 'dwContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(getInternetFtpFile, uc, pVals, False)
+            pVals[4] = formatInternetFlags(pVals[4] & 0xFFFFFFFF, ReverseLookUps.File.FlagsAndAttribute)
+            pVals[5] = formatFtpTransferFlags(pVals[5] & 0xFFFFFFFF)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4, 5])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("FtpGetFileA", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def FtpGetFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCWSTR', 'LPCWSTR', 'BOOL', 'DWORD', 'DWORD', 'DWORD_PTR']
-        pNames = ['hConnect', 'lpszRemoteFile', 'lpszNewFile', 'fFailIfExists', 'dwFlagsAndAttributes', 'dwFlags',
-                  'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HINTERNET', 'LPCWSTR', 'LPCWSTR', 'BOOL', 'DWORD', 'DWORD', 'DWORD_PTR']
+            pNames = ['hConnect', 'lpszRemoteFile', 'lpszNewFile', 'fFailIfExists', 'dwFlagsAndAttributes', 'dwFlags', 'dwContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(getInternetFtpFile, uc, pVals, True)
+            pVals[4] = formatInternetFlags(pVals[4] & 0xFFFFFFFF, ReverseLookUps.File.FlagsAndAttribute)
+            pVals[5] = formatFtpTransferFlags(pVals[5] & 0xFFFFFFFF)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4, 5])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("FtpGetFileW", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        dwFlagsReverseLookUp = {0: 'FTP_TRANSFER_TYPE_UNKNOWN', 1: 'FTP_TRANSFER_TYPE_ASCII',
-                                2: 'FTP_TRANSFER_TYPE_BINARY',
-                                1024: 'INTERNET_FLAG_HYPERLINK', 16: 'INTERNET_FLAG_NEED_FILE',
-                                2147483648: 'INTERNET_FLAG_RELOAD', 2048: 'INTERNET_FLAG_RESYNCHRONIZE'}
-
-        pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.File.FlagsAndAttribute)
-        pVals[5] = getLookUpVal(pVals[5], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4,5])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("FtpGetFileW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def FtpOpenFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
-        pNames = ['hConnect', 'lpszFileName', 'dwAccess', 'dwFlags', 'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwAccessReverseLookUp = {2147483648: 'GENERIC_READ', 1073741824: 'GENERIC_WRITE'}
-        dwFlagsReverseLookUp = {0: 'FTP_TRANSFER_TYPE_UNKNOWN', 1: 'FTP_TRANSFER_TYPE_ASCII',
-                                2: 'FTP_TRANSFER_TYPE_BINARY',
-                                1024: 'INTERNET_FLAG_HYPERLINK', 16: 'INTERNET_FLAG_NEED_FILE',
-                                2147483648: 'INTERNET_FLAG_RELOAD', 2048: 'INTERNET_FLAG_RESYNCHRONIZE'}
-
-        pVals[2] = getLookUpVal(pVals[2], dwAccessReverseLookUp)
-        pVals[3] = getLookUpVal(pVals[3], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
-        
-        handle = Handle(HandleType.HINTERNET, name=pVals[1])
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("FtpOpenFileA", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def FtpOpenFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HINTERNET', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
-        pNames = ['hConnect', 'lpszFileName', 'dwAccess', 'dwFlags', 'dwContext']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwAccessReverseLookUp = {2147483648: 'GENERIC_READ', 1073741824: 'GENERIC_WRITE'}
-        dwFlagsReverseLookUp = {0: 'FTP_TRANSFER_TYPE_UNKNOWN', 1: 'FTP_TRANSFER_TYPE_ASCII',
-                                2: 'FTP_TRANSFER_TYPE_BINARY',
-                                1024: 'INTERNET_FLAG_HYPERLINK', 16: 'INTERNET_FLAG_NEED_FILE',
-                                2147483648: 'INTERNET_FLAG_RELOAD', 2048: 'INTERNET_FLAG_RESYNCHRONIZE'}
-
-        pVals[2] = getLookUpVal(pVals[2], dwAccessReverseLookUp)
-        pVals[3] = getLookUpVal(pVals[3], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
-        
-        handle = Handle(HandleType.HINTERNET, name=pVals[1])
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("FtpOpenFileW", hex(callAddr), (retValStr), 'HINTERNET', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HINTERNET', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
+            pNames = ['hConnect', 'lpszFileName', 'dwAccess', 'dwFlags', 'dwContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runInternetOperation(openInternetFtpFile, uc, pVals, True)
+            pVals[2] = getLookUpVal(pVals[2] & 0xFFFFFFFF, {0x80000000: "GENERIC_READ", 0x40000000: "GENERIC_WRITE"})
+            pVals[3] = formatFtpTransferFlags(pVals[3] & 0xFFFFFFFF)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 3])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("FtpOpenFileW", hex(callAddr), hex(retVal) if retVal else 'NULL', 'HINTERNET', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
 
     
@@ -16680,8 +16827,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
-    def CloseHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="CloseHandle", type="API")
+    def CloseHandleOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL CloseHandle( [in] HANDLE hObject);
         pTypes = ['HANDLE']
         pNames = ['hObject']
@@ -16705,6 +16851,23 @@ class CustomWinAPIs():
         logged_calls = ("CloseHandle", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def CloseHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HANDLE"]
+            pNames = ["hObject"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            handle = HandlesDict.get(pVals[0])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retVal = 0
+            if handle is not None and handle.type not in (HandleType.HINTERNET, HandleType.HKEY, HandleType.Socket):
+                retVal = 1 if handle.relinquishHandle() else 0
+            if not retVal:
+                emuSimVals.setLastErrorCode(6)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CloseHandle", hex(callAddr), "TRUE" if retVal else "FALSE", "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
     def GetFileSizeEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'PLARGE_INTEGER']
         pNames = ['hFile', 'lpFileSize']
@@ -22764,8 +22927,27 @@ class CustomWinAPIs():
 
     #     logged_calls= ("ReadFile", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
     #     return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
     def ReadFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HANDLE", "LPVOID", "DWORD", "LPDWORD", "LPOVERLAPPED"]
+            pNames = ["hFile", "lpBuffer", "nNumberOfBytesToRead", "lpNumberOfBytesRead", "lpOverlapped"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pVals[2] &= 0xFFFFFFFF
+            retVal = runFileOperation(readSimFile, uc, *pVals)
+            if pVals[3]:
+                actual = unpack("<I", uc.mem_read(pVals[3], 4))[0]
+                pVals[3] = hex(pVals[3]) + " -> " + str(actual)
+            else:
+                actual = 0
+                pVals[3] = "NULL"
+            pVals[1] = hex(pVals[1]) + (" -> " + repr(bytes(uc.mem_read(pVals[1], min(actual, 64)))) + (" [preview truncated]" if actual > 64 else "") if retVal and actual else "")
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 3])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("ReadFile", hex(callAddr), "TRUE" if retVal else "FALSE", "BOOL", pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+    def ReadFileOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
             pNames = ['hFile', 'lpBuffer', 'nNumberOfBytesToRead', 'lpNumberOfBytesRead', 'lpOverlapped']
@@ -23067,137 +23249,75 @@ class CustomWinAPIs():
 
         logged_calls = ("GlobalAlloc", hex(callAddr), (retValStr), 'HGLOBAL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def LocalLock(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        
+    def CreateDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # 'FlushFileBuffers': (1, ['HANDLE'], ['hFile'], 'BOOL')
-            pTypes = ['HLOCAL']
-            pNames = ['hMem']
-            pVals = makeArgVals(uc, em, esp, len(pTypes)) # Needs Reworked A little
+            pTypes = ['LPCSTR', 'LPSECURITY_ATTRIBUTES']
+            pNames = ['lpPathName', 'lpSecurityAttributes']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            if (pVals[0] in HandlesDict):
-                # return pointer
-                handle = HandlesDict[pVals[0]]
-                # retValStr = hex(retVal)
+            security = get_SECURITY_ATTRIBUTES(uc, pVals[1], em) if pVals[1] else None
+            retVal = runFileOperation(createSimDirectory, uc, pVals[0], False, security)
 
-                if handle.data is not None:
-                    retVal = handle.data
-                else:
-                    allocMemoryVal = emuSimVals.availMem
-                    uc.mem_map(emuSimVals.availMem, 4096)
-                    emuSimVals.availMem += 4096
-                    handle.data = allocMemoryVal
-                    retVal = allocMemoryVal
-                # print(handle.data)
-                # retHandle = Handle(HandleType.HGLOBAL, allocMemoryVal, pVals[0])
-                # uc.mem_write(allocMemoryVal, pack(f'<{len(handle.data)}s', handle.data.encode('ascii')))
-                retValStr = hex(retVal)
-            else:
-                # return pointer
-                #print('test03')
-                allocMemoryVal = emuSimVals.availMem
-                uc.mem_map(emuSimVals.availMem, 4096)
-                emuSimVals.availMem += 4096
-                # retHandle = Handle(HandleType.HGLOBAL, allocMemoryVal, pVals[0])
-                # uc.mem_write(allocMemoryVal, pack(f'<{len()}'))
-                retVal = allocMemoryVal
-                retValStr = hex(retVal)
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            
-            regWriteEax(uc,em,retVal)
-
-            logged_calls = ("LocalLock", hex(callAddr), (retValStr), 'LPVOID', pVals, pTypes, pNames, False)
+            pVals[1] = makeStructVals(uc, security, pVals[1]) if security is not None else "NULL"
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDirectoryA", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(f"LocalLock EXCEPTION: {e}")
-            print(traceback.format_exc())
-            breakpoint() # To pause
-
-    def LocalAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['UINT', 'SIZE_T']
-        pNames = ['uFlags', 'dwBytes']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        uFlags_ReverseLookUp = {0x42: 'LHND', 0x0: 'LMEM_FIXED', 0x2: 'LMEM_MOVEABLE', 0x40: 'LMEM_ZEROINIT'}
-
-        if (pVals[0] == 0 or pVals[0] == 0x0040):
-            # LMEM_FIXED
-            # LMEM_ZEROINIT
-            try:
-                retVal = emuSimVals.availMem
-                pVals[1] = ((pVals[1] // 4096) + 1) * 4096
-                uc.mem_map(emuSimVals.availMem, pVals[1])
-                emuSimVals.availMem += pVals[1]
-                retValStr = hex(retVal)
-            except:
-                pass
-        elif (pVals[0] == 0x0002 or pVals[0] == 0x0042):
-            # LMEM_MOVEABLE
-            # LHND
-            try:
-                allocMemoryVal = emuSimVals.availMem
-                pVals[1] = ((pVals[1] // 4096) + 1) * 4096
-                uc.mem_map(emuSimVals.availMem, pVals[1])
-                emuSimVals.availMem += pVals[1]
-                retHandle = Handle(HandleType.HGLOBAL, data=allocMemoryVal)
-                retVal = retHandle.value
-                retValStr = hex(retVal)
-            except:
-                pass
-        else:
-            retVal = 0
-            retValStr = 'NULL'
-
-        pVals[0] = getLookUpVal(pVals[0], uFlags_ReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-
-        regWriteEax(uc,em,retVal)  ## The return value can be of 4 differnt things, what do i do in this situation?
-
-        logged_calls = ("LocalAlloc", hex(callAddr), (retValStr), 'HLOCAL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def CreateDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'CreateDirectoryA': (2, ['LPCSTR', 'LPSECURITY_ATTRIBUTES'], ['lpPathName', 'lpSecurityAttributes'], 'thunk BOOL')
-        pTypes= ['LPCSTR', 'LPSECURITY_ATTRIBUTES']
-        pNames= ['lpPathName', 'lpSecurityAttributes']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[1] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[1], em)
-            pVals[1] = makeStructVals(uc, sa, pVals[1])
-        else:
-            hex(pVals[1])
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-
-        retVal = 0x1
-        retValStr='TRUE'
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("CreateDirectoryA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
     def CreateDirectoryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'CreateDirectoryA': (2, ['LPCSTR', 'LPSECURITY_ATTRIBUTES'], ['lpPathName', 'lpSecurityAttributes'], 'thunk BOOL')
-        pTypes= ['LPCWSTR', 'LPSECURITY_ATTRIBUTES']
-        pNames= ['lpPathName', 'lpSecurityAttributes']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPCWSTR', 'LPSECURITY_ATTRIBUTES']
+            pNames = ['lpPathName', 'lpSecurityAttributes']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        if pVals[1] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[1], em)
-            pVals[1] = makeStructVals(uc, sa, pVals[1])
-        else:
-            hex(pVals[1])
+            security = get_SECURITY_ATTRIBUTES(uc, pVals[1], em) if pVals[1] else None
+            retVal = runFileOperation(createSimDirectory, uc, pVals[0], True, security)
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+            pVals[1] = makeStructVals(uc, security, pVals[1]) if security is not None else "NULL"
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDirectoryW", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        retVal = 0x1
-        retValStr='TRUE'
-        regWriteEax(uc,em,retVal)     
+>>>>>>> main
+    def CreateDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR', 'LPSECURITY_ATTRIBUTES']
+            pNames = ['lpPathName', 'lpSecurityAttributes']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        logged_calls= ("CreateDirectoryW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            security = get_SECURITY_ATTRIBUTES(uc, pVals[1], em) if pVals[1] else None
+            retVal = runFileOperation(createSimDirectory, uc, pVals[0], False, security)
+
+            pVals[1] = makeStructVals(uc, security, pVals[1]) if security is not None else "NULL"
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDirectoryA", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def CreateDirectoryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCWSTR', 'LPSECURITY_ATTRIBUTES']
+            pNames = ['lpPathName', 'lpSecurityAttributes']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            security = get_SECURITY_ATTRIBUTES(uc, pVals[1], em) if pVals[1] else None
+            retVal = runFileOperation(createSimDirectory, uc, pVals[0], True, security)
+
+            pVals[1] = makeStructVals(uc, security, pVals[1]) if security is not None else "NULL"
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CreateDirectoryW", hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def RemoveDirectoryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
          #'RemoveDirectoryW': (1, ['LPCWSTR'], ['lpPathName'], 'thunk BOOL')
@@ -31215,19 +31335,233 @@ def formatInternetFlags(value, names):
         parts.append(hex(value & ~known))
     return " | ".join(parts) if parts else "0x0"
 
-
 def getInternetData(value, kind=None):
     handle = HandlesDict.get(value)
     if handle is None or handle.type != HandleType.HINTERNET:
         internetFailure(6, "invalid handle " + hex(value))
         return None
-    if not isinstance(handle.data, dict) or handle.data.get("kind") not in ("internetSession", "internetConnection", "internetRequest", "internetResponse"):
+    if not isinstance(handle.data, dict) or handle.data.get("kind") not in ("internetSession", "internetConnection", "internetRequest", "internetResponse", "internetFtpFile"):
         raise RuntimeError("HINTERNET has no implemented internet state: " + hex(value))
     if kind is not None and handle.data["kind"] != kind:
         code = 12019 if kind == "internetResponse" and handle.data["kind"] == "internetRequest" else 12018
         internetFailure(code, "incorrect handle type/state " + hex(value))
         return None
     return handle.data
+
+
+def failInternetFtpFile(state):
+    if state["socket"] is not None:
+        state["socket"].close()
+        state["socket"] = None
+    parent = HandlesDict.get(state["parent"])
+    if parent is not None and parent.data.get("ftp") is not None:
+        parent.data["ftp"].close()
+        parent.data["ftp"] = None
+    state["failed"] = True
+
+
+def openInternetFtpFile(uc, pVals, wide):
+    parent = getInternetData(pVals[0], "internetConnection")
+    if parent is None:
+        return 0
+    if parent["service"] != 1:
+        raise InternetOperationError(12018, "FtpOpenFile requires an FTP connection")
+    if parent["ftp"] is None:
+        raise InternetOperationError(12030, "FTP connection is no longer usable")
+    if parent["children"]:
+        raise InternetOperationError(12110, "another FTP file is open on this connection")
+    name = readInternetText(uc, pVals[1], wide)
+    access = pVals[2] & 0xFFFFFFFF
+    flags = pVals[3] & 0xFFFFFFFF
+    if not name or any(char in name for char in "\r\n\x00"):
+        raise InternetOperationError(87, "invalid FTP file name")
+    if access not in (0x80000000, 0x40000000):
+        raise InternetOperationError(87, "FtpOpenFile requires GENERIC_READ or GENERIC_WRITE")
+    if flags & ~0x80000C03 or flags & 3 == 3:
+        raise InternetOperationError(50, "unsupported FTP file flags, including NEED_FILE")
+    ftp = parent["ftp"]
+    deadline = time.monotonic() + internetDownloadTimeout
+    connection = None
+    try:
+        ftp.timeout = internetTimeout(parent["options"], 2, deadline)
+        ftp.sock.settimeout(min(internetTimeout(parent["options"], 5, deadline), internetTimeout(parent["options"], 6, deadline)))
+        ftp.voidcmd("TYPE A" if flags & 3 == 1 else "TYPE I")
+        connection = ftp.transfercmd(("RETR " if access == 0x80000000 else "STOR ") + name)
+        state = {"kind": "internetFtpFile", "parent": pVals[0], "children": set(), "options": dict(parent["options"]), "context": pVals[4], "flags": flags, "access": access, "name": name, "url": "ftp://" + parent["host"] + ":" + str(parent["port"] or 21) + "/" + urllib.parse.quote(name.lstrip("/"), safe="/"), "socket": connection, "deadline": deadline, "wireBytes": 0, "position": 0, "pending": bytearray(), "readCarry": b"", "writeCarry": b"", "done": False, "failed": False}
+        handle = Handle(HandleType.HINTERNET, data=state, name=name, path=state["url"])
+        parent["children"].add(handle.value)
+        print("[WININET FTP OPEN]", hex(handle.value), "GENERIC_READ" if access == 0x80000000 else "GENERIC_WRITE", name, formatFtpTransferFlags(flags))
+        return handle.value
+    except ftplib.all_errors as error:
+        if connection is not None or not isinstance(error, ftplib.Error):
+            if connection is not None:
+                connection.close()
+            ftp.close()
+            parent["ftp"] = None
+        raise InternetOperationError(12003 if isinstance(error, ftplib.Error) else internetNetworkError(error), str(error)) from error
+    except Exception:
+        if connection is not None:
+            connection.close()
+            ftp.close()
+            parent["ftp"] = None
+        raise
+
+
+def finishInternetFtpReply(state):
+    if state["socket"] is not None:
+        state["socket"].close()
+        state["socket"] = None
+    parent = getInternetData(state["parent"], "internetConnection")
+    if parent is None or parent["ftp"] is None:
+        raise InternetOperationError(12030, "FTP parent connection is closed")
+    parent["ftp"].sock.settimeout(internetTimeout(state["options"], 6, state["deadline"]))
+    reply = parent["ftp"].voidresp()
+    state["done"] = True
+    print("[WININET FTP COMPLETE]", state["name"], "wire bytes:", state["wireBytes"], reply)
+
+
+def receiveInternetFtpChunk(state):
+    state["socket"].settimeout(internetTimeout(state["options"], 8, state["deadline"]))
+    chunk = state["socket"].recv(min(65536, internetMaxDownload - state["wireBytes"] + 1))
+    state["wireBytes"] += len(chunk)
+    if state["wireBytes"] > internetMaxDownload:
+        raise InternetOperationError(223, "FTP file exceeds BEAST's download limit")
+    if state["flags"] & 3 == 1:
+        data = state["readCarry"] + chunk
+        state["readCarry"] = b"\r" if chunk and data.endswith(b"\r") else b""
+        if state["readCarry"]:
+            data = data[:-1]
+        state["pending"].extend(data.replace(b"\r\x00", b"\r"))
+    else:
+        state["pending"].extend(chunk)
+    if not chunk:
+        finishInternetFtpReply(state)
+
+
+def readInternetFtpData(uc, pVals, state):
+    bufferVa, count, readVa = pVals[1], pVals[2] & 0xFFFFFFFF, pVals[3]
+    if not readVa:
+        raise InternetOperationError(87, "NULL bytes-read pointer")
+    uc.mem_write(readVa, pack("<I", 0))
+    if state["access"] != 0x80000000:
+        raise InternetOperationError(12016, "FTP file was opened for writing")
+    if state["failed"]:
+        raise InternetOperationError(12030, "FTP transfer has failed")
+    if count and not bufferVa:
+        raise InternetOperationError(87, "NULL FTP read buffer")
+    if not count:
+        return 1
+    try:
+        while not state["pending"] and not state["done"]:
+            receiveInternetFtpChunk(state)
+    except ftplib.all_errors as error:
+        failInternetFtpFile(state)
+        raise InternetOperationError(12003 if isinstance(error, ftplib.Error) else internetNetworkError(error), str(error)) from error
+    except InternetOperationError:
+        failInternetFtpFile(state)
+        raise
+    amount = min(count, len(state["pending"]))
+    if amount:
+        uc.mem_write(bufferVa, bytes(state["pending"][:amount]))
+    uc.mem_write(readVa, pack("<I", amount))
+    del state["pending"][:amount]
+    state["position"] += amount
+    print("[WININET FTP READ]", hex(pVals[0]), "bytes:", amount, "position:", state["position"])
+    return 1
+
+
+def encodeInternetFtpAscii(state, data, final=False):
+    data = state["writeCarry"] + data
+    state["writeCarry"] = b"\r" if not final and data.endswith(b"\r") else b""
+    if state["writeCarry"]:
+        data = data[:-1]
+    return data.replace(b"\r\n", b"\n").replace(b"\r", b"\r\x00").replace(b"\n", b"\r\n")
+
+
+def sendInternetFtpData(state, data):
+    if state["wireBytes"] + len(data) > internetMaxUpload:
+        raise InternetOperationError(223, "FTP file exceeds BEAST's upload limit")
+    for offset in range(0, len(data), 65536):
+        state["socket"].settimeout(internetTimeout(state["options"], 7, state["deadline"]))
+        state["socket"].sendall(data[offset:offset + 65536])
+    state["wireBytes"] += len(data)
+
+
+def writeInternetFtpData(uc, pVals, state):
+    if not pVals[3]:
+        raise InternetOperationError(87, "NULL bytes-written pointer")
+    uc.mem_write(pVals[3], pack("<I", 0))
+    if state["access"] != 0x40000000:
+        raise InternetOperationError(12016, "FTP file was opened for reading")
+    if state["failed"] or state["done"]:
+        raise InternetOperationError(12030, "FTP transfer is no longer writable")
+    size = pVals[2] & 0xFFFFFFFF
+    if size and not pVals[1]:
+        raise InternetOperationError(87, "NULL FTP write buffer")
+    if size > internetMaxUpload - state["position"]:
+        raise InternetOperationError(223, "FTP upload exceeds BEAST's byte limit")
+    data = bytes(uc.mem_read(pVals[1], size)) if size else b""
+    try:
+        sendInternetFtpData(state, encodeInternetFtpAscii(state, data) if state["flags"] & 3 == 1 else data)
+    except ftplib.all_errors as error:
+        failInternetFtpFile(state)
+        raise InternetOperationError(12003 if isinstance(error, ftplib.Error) else internetNetworkError(error), str(error)) from error
+    except InternetOperationError:
+        failInternetFtpFile(state)
+        raise
+    state["position"] += size
+    uc.mem_write(pVals[3], pack("<I", size))
+    print("[WININET FTP WRITE]", hex(pVals[0]), "bytes:", size)
+    return 1
+
+
+def finishInternetFtpFile(state):
+    if state["failed"] or state["done"]:
+        return 1
+    try:
+        if state["access"] == 0x40000000:
+            if state["flags"] & 3 == 1:
+                sendInternetFtpData(state, encodeInternetFtpAscii(state, b"", True))
+            finishInternetFtpReply(state)
+        else:
+            while not state["done"]:
+                state["pending"].clear()
+                receiveInternetFtpChunk(state)
+        return 1
+    except ftplib.all_errors as error:
+        failInternetFtpFile(state)
+        raise InternetOperationError(12003 if isinstance(error, ftplib.Error) else internetNetworkError(error), str(error)) from error
+    except InternetOperationError:
+        failInternetFtpFile(state)
+        raise
+
+
+def closeInternetHandle(value):
+    data = getInternetData(value)
+    if data is None:
+        return 0
+    result = 1
+    for child in tuple(data.get("children", ())):
+        if not closeInternetHandle(child):
+            result = 0
+    try:
+        if data["kind"] == "internetFtpFile":
+            if not runInternetOperation(finishInternetFtpFile, data):
+                result = 0
+        if data.get("transport") is not None:
+            data["transport"]["connection"].close()
+        if data.get("ftp") is not None:
+            data["ftp"].close()
+    finally:
+        if data.get("socket") is not None:
+            data["socket"].close()
+        parent = HandlesDict.get(data.get("parent", 0))
+        if parent is not None:
+            parent.data["children"].discard(value)
+        handle = HandlesDict[value]
+        data.clear()
+        handle.forceHandleRelease()
+    return result
 
 
 def createInternetSession(uc, pVals, wide):
@@ -31754,6 +32088,8 @@ def putInternetFile(uc, pVals, wide):
         return 0
     if state["service"] != 1:
         raise InternetOperationError(12018, "FtpPutFile requires an FTP connection")
+    if state["children"]:
+        raise InternetOperationError(12110, "another FTP file is open on this connection")
     if state["ftp"] is None:
         raise InternetOperationError(12030, "FTP connection is no longer usable")
     if not pVals[1] or not pVals[2]:
@@ -31804,26 +32140,6 @@ def putInternetFile(uc, pVals, wide):
     return 1
 
 
-def closeInternetHandle(value):
-    data = getInternetData(value)
-    if data is None:
-        return 0
-    for child in tuple(data.get("children", ())):
-        if not closeInternetHandle(child):
-            return 0
-    if data.get("transport") is not None:
-        data["transport"]["connection"].close()
-    if data.get("ftp") is not None:
-        data["ftp"].close()
-    parent = HandlesDict.get(data.get("parent", 0))
-    if parent is not None:
-        parent.data["children"].discard(value)
-    handle = HandlesDict[value]
-    data.clear()
-    handle.forceHandleRelease()
-    return 1
-
-
 def queryInternetOption(uc, em, pVals, wide):
     value, option, bufferVa, lengthVa = pVals
     option &= 0xFFFFFFFF
@@ -31853,12 +32169,12 @@ def queryInternetOption(uc, em, pVals, wide):
     elif state is None:
         return internetFailure(87, "option requires an appropriate internet handle"), display
     elif option == 9:
-        number = 1 if state["kind"] == "internetSession" else (2 if state["service"] == 1 else 4) if state["kind"] == "internetConnection" else 13
+        number = 1 if state["kind"] == "internetSession" else (2 if state["service"] == 1 else 4) if state["kind"] == "internetConnection" else 7 if state["kind"] == "internetFtpFile" else 13
         payload = pack("<I", number)
     elif option in (21, 45):
         number = state.get("parent", 0) if option == 21 else state.get("context", 0)
         payload = number.to_bytes(ptrSize, "little")
-    elif option == 34 and state["kind"] in ("internetRequest", "internetResponse"):
+    elif option == 34 and state["kind"] in ("internetRequest", "internetResponse", "internetFtpFile"):
         textValue = state["url"]
         payload = textValue.encode("utf-16le" if wide else _codepage_to_python_enc(0), errors="replace") + (b"\x00\x00" if wide else b"\x00")
     elif option in (23, 31, 36) and state["kind"] in ("internetRequest", "internetResponse"):
@@ -31882,7 +32198,6 @@ def queryInternetOption(uc, em, pVals, wide):
     else:
         display += " -> " + hex(number)
     return 1, display
-
 
 def setInternetOption(uc, em, pVals, wide):
     global internetDefaultAgent
@@ -31955,6 +32270,271 @@ def openInternetUrl(uc, hInternet, urlVa, headersVa, headersLength, flags, wide,
     except InternetOperationError as error:
         return internetFailure(error.code, str(error))
 
+class UrlStreamStat32(C.LittleEndianStructure):
+    _fields_ = [("pwcsName", C.c_uint32), ("type", C.c_uint32), ("cbSize", C.c_uint64), ("mtime", C.c_uint64), ("ctime", C.c_uint64), ("atime", C.c_uint64), ("grfMode", C.c_uint32), ("grfLocksSupported", C.c_uint32), ("clsid", C.c_ubyte * 16), ("grfStateBits", C.c_uint32), ("reserved", C.c_uint32)]
+    types = ["LPOLESTR", "DWORD", "ULARGE_INTEGER", "FILETIME", "FILETIME", "FILETIME", "DWORD", "DWORD", "CLSID", "DWORD", "DWORD"]
+    names = [field[0] for field in _fields_]
+    lookUps = {0: {0: "NULL"}, 1: {2: "STGTY_STREAM"}, 6: {0: "STGM_READ"}}
+
+
+class UrlStreamStat64(C.LittleEndianStructure):
+    _fields_ = [("pwcsName", C.c_uint64), ("type", C.c_uint32), ("cbSize", C.c_uint64), ("mtime", C.c_uint64), ("ctime", C.c_uint64), ("atime", C.c_uint64), ("grfMode", C.c_uint32), ("grfLocksSupported", C.c_uint32), ("clsid", C.c_ubyte * 16), ("grfStateBits", C.c_uint32), ("reserved", C.c_uint32)]
+    types = UrlStreamStat32.types
+    names = UrlStreamStat32.names
+    lookUps = UrlStreamStat32.lookUps
+
+
+def urlStreamRead(runtime, objectState, args):
+    bufferVa, count, readVa = args
+    count &= 0xFFFFFFFF
+    if readVa:
+        runtime.writeMemory(readVa, pack("<I", 0))
+    if count and not bufferVa:
+        return 0x80030009
+    state = objectState["data"]
+    position = state["position"]
+    payload = state["body"][position:position + count]
+    if payload:
+        runtime.writeMemory(bufferVa, payload)
+    if readVa:
+        runtime.writeMemory(readVa, pack("<I", len(payload)))
+    state["position"] += len(payload)
+    print("[URL STREAM READ]", "requested:", count, "read:", len(payload), "position:", state["position"])
+    return 0 if len(payload) == count else 1
+
+
+def urlStreamWrite(runtime, objectState, args):
+    if args[2]:
+        runtime.writeMemory(args[2], pack("<I", 0))
+    return 0x80030005
+
+
+def urlStreamSeek(runtime, objectState, args):
+    if runtime.arch == 32:
+        move = (args[0] & 0xFFFFFFFF) | ((args[1] & 0xFFFFFFFF) << 32)
+        origin, positionVa = args[2:]
+    else:
+        move, origin, positionVa = args
+        move &= 0xFFFFFFFFFFFFFFFF
+    if move & 0x8000000000000000:
+        move -= 0x10000000000000000
+    origin &= 0xFFFFFFFF
+    state = objectState["data"]
+    if origin not in (0, 1, 2):
+        return 0x80030001
+    position = (0 if origin == 0 else state["position"] if origin == 1 else len(state["body"])) + move
+    if position < 0 or position > 0xFFFFFFFFFFFFFFFF:
+        return 0x80030001
+    if positionVa:
+        runtime.writeMemory(positionVa, pack("<Q", position))
+    state["position"] = position
+    print("[URL STREAM SEEK]", ("STREAM_SEEK_SET", "STREAM_SEEK_CUR", "STREAM_SEEK_END")[origin], "move:", move, "position:", position)
+    return 0
+
+
+def urlStreamReadOnly(runtime, objectState, args):
+    return 0x80030005
+
+
+def urlStreamUnsupported(runtime, objectState, args):
+    return 0x80030001
+
+
+def urlStreamCopyTo(runtime, objectState, args):
+    if runtime.arch == 32:
+        targetVa, low, high, readVa, writtenVa = args
+        count = (low & 0xFFFFFFFF) | ((high & 0xFFFFFFFF) << 32)
+    else:
+        targetVa, count, readVa, writtenVa = args
+    if readVa:
+        runtime.writeMemory(readVa, pack("<Q", 0))
+    if writtenVa:
+        runtime.writeMemory(writtenVa, pack("<Q", 0))
+    if not targetVa:
+        return 0x80030009
+    return 0x80004001 if count else 0
+
+
+def urlStreamStat(runtime, objectState, args):
+    statVa, flags = args
+    flags &= 0xFFFFFFFF
+    if not statVa:
+        return 0x80030009
+    if flags not in (0, 1, 2):
+        return 0x800300FF
+    stat = UrlStreamStat64() if runtime.arch == 64 else UrlStreamStat32()
+    stat.type = 2
+    stat.cbSize = len(objectState["data"]["body"])
+    runtime.writeMemory(statVa, bytes(stat))
+    print("[URL STREAM STAT]", makeStructVals(runtime.uc, stat, statVa))
+    return 0
+
+
+def urlStreamClone(runtime, objectState, args):
+    cloneVa = args[0]
+    if not cloneVa:
+        return 0x80030009
+    runtime.writePointer(cloneVa, 0)
+    value = runtime.createObject(urlStreamIid, data=objectState["data"], onDestroy=urlStreamDestroyed)
+    try:
+        runtime.writePointer(cloneVa, value)
+    except Exception:
+        runtime.release(runtime.getObject(value), [])
+        raise
+    return 0
+
+
+def urlStreamDestroyed(runtime, objectState):
+    objectState["data"]["body"] = b""
+
+
+def registerUrlStreamInterfaces(runtime):
+    methodClass = sys.modules[type(runtime).__module__].ComMethod
+    if runtime.iidBytes(urlStreamSequentialIid) not in runtime.interfaces:
+        runtime.registerInterface(urlStreamSequentialIid, "ISequentialStream", (methodClass("Read", ("void *", "ULONG", "ULONG *"), ("pv", "cb", "pcbRead"), urlStreamRead), methodClass("Write", ("const void *", "ULONG", "ULONG *"), ("pv", "cb", "pcbWritten"), urlStreamWrite)))
+    if runtime.iidBytes(urlStreamIid) in runtime.interfaces:
+        return
+    seekTypes = ("DWORD", "LONG", "DWORD", "ULARGE_INTEGER *") if runtime.arch == 32 else ("LARGE_INTEGER", "DWORD", "ULARGE_INTEGER *")
+    seekNames = ("dlibMoveLow", "dlibMoveHigh", "dwOrigin", "plibNewPosition") if runtime.arch == 32 else ("dlibMove", "dwOrigin", "plibNewPosition")
+    sizeTypes = ("DWORD", "DWORD") if runtime.arch == 32 else ("ULARGE_INTEGER",)
+    sizeNames = ("libNewSizeLow", "libNewSizeHigh") if runtime.arch == 32 else ("libNewSize",)
+    copyTypes = ("IStream *", "DWORD", "DWORD", "ULARGE_INTEGER *", "ULARGE_INTEGER *") if runtime.arch == 32 else ("IStream *", "ULARGE_INTEGER", "ULARGE_INTEGER *", "ULARGE_INTEGER *")
+    copyNames = ("pstm", "cbLow", "cbHigh", "pcbRead", "pcbWritten") if runtime.arch == 32 else ("pstm", "cb", "pcbRead", "pcbWritten")
+    regionTypes = ("DWORD", "DWORD", "DWORD", "DWORD", "DWORD") if runtime.arch == 32 else ("ULARGE_INTEGER", "ULARGE_INTEGER", "DWORD")
+    regionNames = ("libOffsetLow", "libOffsetHigh", "cbLow", "cbHigh", "dwLockType") if runtime.arch == 32 else ("libOffset", "cb", "dwLockType")
+    runtime.registerInterface(urlStreamIid, "IStream", (methodClass("Seek", seekTypes, seekNames, urlStreamSeek), methodClass("SetSize", sizeTypes, sizeNames, urlStreamReadOnly), methodClass("CopyTo", copyTypes, copyNames, urlStreamCopyTo), methodClass("Commit", ("DWORD",), ("grfCommitFlags",), urlStreamUnsupported), methodClass("Revert", (), (), urlStreamUnsupported), methodClass("LockRegion", regionTypes, regionNames, urlStreamUnsupported), methodClass("UnlockRegion", regionTypes, regionNames, urlStreamUnsupported), methodClass("Stat", ("STATSTG *", "DWORD"), ("pstatstg", "grfStatFlag"), urlStreamStat), methodClass("Clone", ("IStream **",), ("ppstm",), urlStreamClone)), baseIid=urlStreamSequentialIid)
+
+
+def openBlockingUrlStream(uc, em, pVals, wide):
+    callerVa, urlVa, streamVa, reserved, callbackVa = pVals
+    if not streamVa:
+        return 0x80004003
+    ptrSize = 8 if em.arch == 64 else 4
+    uc.mem_write(streamVa, bytes(ptrSize))
+    if not urlVa or reserved & 0xFFFFFFFF:
+        return 0x80070057
+    if callerVa or callbackVa:
+        print("[URL STREAM UNSUPPORTED]", "IBindHost/progress callbacks require guest COM callout support")
+        return 0x80004001
+    url = readInternetText(uc, urlVa, wide)
+    sessionHandle = createInternetSession(uc, [0, 1, 0, 0, 0], False)
+    if not sessionHandle:
+        return 0x800C0008
+    try:
+        session = getInternetData(sessionHandle, "internetSession")
+        response = downloadInternetResponse(session, url, {}, 0)
+    finally:
+        closeInternetHandle(sessionHandle)
+    if response is None:
+        return 0x800C0008
+    if response["status"] in (404, 410):
+        return 0x800C0005
+    if response["status"] in (401, 403):
+        return 0x80070005
+    if not 200 <= response["status"] < 300:
+        return 0x800C0008
+    runtime = getComRuntime(uc, em)
+    registerUrlStreamInterfaces(runtime)
+    value = runtime.createObject(urlStreamIid, data={"body": response["body"], "position": 0, "url": response["url"]}, onDestroy=urlStreamDestroyed)
+    try:
+        runtime.writePointer(streamVa, value)
+    except Exception:
+        runtime.release(runtime.getObject(value), [])
+        raise
+    print("[URL STREAM OPEN]", hex(value), "HTTP", response["status"], "bytes:", len(response["body"]), response["url"])
+    return 0
+
+
+def formatFtpTransferFlags(value):
+    text = getLookUpVal(value & 3, ftpTransferTypeNames)
+    return text + " | " + formatInternetFlags(value & ~3, ftpTransferFlagNames) if value & ~3 else text
+
+
+def getInternetFtpFile(uc, pVals, wide):
+    state = getInternetData(pVals[0], "internetConnection")
+    if state is None:
+        return 0
+    if state["service"] != 1:
+        raise InternetOperationError(12018, "FtpGetFile requires an FTP connection")
+    ftp = state["ftp"]
+    if ftp is None:
+        raise InternetOperationError(12030, "FTP connection is no longer usable")
+    if state["children"]:
+        raise InternetOperationError(12110, "another FTP transfer is in progress")
+    if not pVals[1] or not pVals[2]:
+        raise InternetOperationError(87, "NULL FTP file name")
+    remoteName = readInternetText(uc, pVals[1], wide)
+    localName = readInternetText(uc, pVals[2], wide)
+    attributes = pVals[4] & 0xFFFFFFFF
+    flags = pVals[5] & 0xFFFFFFFF
+    if not remoteName or any(char in remoteName for char in "\r\n\x00"):
+        raise InternetOperationError(87, "invalid remote file name")
+    if flags & ~0x80000C03 or flags & 3 == 3:
+        raise InternetOperationError(50, "unsupported FTP transfer flags, including NEED_FILE")
+    if attributes not in (0, 0x80):
+        raise InternetOperationError(50, "FtpGetFile currently supports FILE_ATTRIBUTE_NORMAL only")
+    try:
+        fullPath = SimFileSystem.writeFileBytes(localName, b"", bool(pVals[3]), True)
+    except FileExistsError as error:
+        raise InternetOperationError(80, str(error)) from error
+    except FileNotFoundError as error:
+        raise InternetOperationError(3, str(error)) from error
+    except IsADirectoryError as error:
+        raise InternetOperationError(5, str(error)) from error
+    except ValueError as error:
+        raise InternetOperationError(123, str(error)) from error
+    body = bytearray()
+    deadline = time.monotonic() + internetDownloadTimeout
+    started = False
+    try:
+        ftp.timeout = internetTimeout(state["options"], 2, deadline)
+        ftp.sock.settimeout(min(internetTimeout(state["options"], 5, deadline), internetTimeout(state["options"], 6, deadline)))
+        ftp.voidcmd("TYPE A" if flags & 3 == 1 else "TYPE I")
+        connection = ftp.transfercmd("RETR " + remoteName)
+        started = True
+        with connection:
+            while True:
+                connection.settimeout(internetTimeout(state["options"], 8, deadline))
+                chunk = connection.recv(min(65536, internetMaxDownload - len(body) + 1))
+                if not chunk:
+                    break
+                body.extend(chunk)
+                if len(body) > internetMaxDownload:
+                    raise InternetOperationError(223, "FTP download exceeds BEAST's download limit")
+        ftp.sock.settimeout(internetTimeout(state["options"], 6, deadline))
+        reply = ftp.voidresp()
+    except ftplib.all_errors as error:
+        if started or not isinstance(error, ftplib.Error):
+            ftp.close()
+            state["ftp"] = None
+        code = 12003 if isinstance(error, ftplib.Error) else internetNetworkError(error)
+        raise InternetOperationError(code, str(error)) from error
+    except Exception:
+        if started:
+            ftp.close()
+            state["ftp"] = None
+        raise
+    if flags & 3 == 1:
+        body = body.replace(b"\r\x00", b"\r")
+    try:
+        SimFileSystem.writeFileBytes(fullPath, bytes(body), bool(pVals[3]))
+    except FileExistsError as error:
+        raise InternetOperationError(80, str(error)) from error
+    except FileNotFoundError as error:
+        raise InternetOperationError(3, str(error)) from error
+    except IsADirectoryError as error:
+        raise InternetOperationError(5, str(error)) from error
+    except ValueError as error:
+        raise InternetOperationError(123, str(error)) from error
+    fileName = ntpath.basename(fullPath)
+    remoteFileName = remoteName.rsplit("/", 1)[-1]
+    digest = hashlib.md5(body).hexdigest()
+    art.files_create.append(fileName)
+    art.path_artifacts.append(fullPath)
+    art.correlation.append((remoteFileName, fileName))
+    art.file_artifacts.append((remoteFileName, digest))
+    print("[WININET FTP GET]", hex(pVals[0]), remoteName, "->", fullPath, "bytes:", len(body), reply)
+    return 1
 
 def queryInternetInfo(uc, pVals, wide):
     hRequest, infoLevel, bufferVa, lengthVa, indexVa = pVals
@@ -32081,6 +32661,346 @@ def describeInternetBuffers(uc, buffers, address, wide):
     display[2][display[1].index("lpvBuffer")] = describeInternetPayload(uc, buffers.lpvBuffer, buffers.dwBufferLength) if buffers.lpvBuffer and buffers.dwBufferLength else hex(buffers.lpvBuffer)
     return display
 
+
+
+class UrlMonFormat32(C.LittleEndianStructure):
+    _fields_ = [("cfFormat", C.c_uint16), ("ptd", C.c_uint32), ("dwAspect", C.c_uint32), ("lindex", C.c_int32), ("tymed", C.c_uint32)]
+    types = ["CLIPFORMAT", "DVTARGETDEVICE *", "DWORD", "LONG", "DWORD"]
+    names = [field[0] for field in _fields_]
+    lookUps = {0: {0: "CF_NULL"}, 1: {0: "NULL"}, 2: {1: "DVASPECT_CONTENT"}, 3: {-1: "-1"}, 4: {4: "TYMED_ISTREAM"}}
+
+
+class UrlMonFormat64(C.LittleEndianStructure):
+    _fields_ = [("cfFormat", C.c_uint16), ("ptd", C.c_uint64), ("dwAspect", C.c_uint32), ("lindex", C.c_int32), ("tymed", C.c_uint32)]
+    types = UrlMonFormat32.types
+    names = UrlMonFormat32.names
+    lookUps = UrlMonFormat32.lookUps
+
+
+class UrlMonMedium32(C.LittleEndianStructure):
+    _fields_ = [("tymed", C.c_uint32), ("pstm", C.c_uint32), ("pUnkForRelease", C.c_uint32)]
+    types = ["DWORD", "IStream *", "IUnknown *"]
+    names = [field[0] for field in _fields_]
+    lookUps = {0: {4: "TYMED_ISTREAM"}, 2: {0: "NULL"}}
+
+
+class UrlMonMedium64(C.LittleEndianStructure):
+    _fields_ = [("tymed", C.c_uint32), ("pstm", C.c_uint64), ("pUnkForRelease", C.c_uint64)]
+    types = UrlMonMedium32.types
+    names = UrlMonMedium32.names
+    lookUps = UrlMonMedium32.lookUps
+
+
+def urlMonFileError(error):
+    code = 3 if isinstance(error, (FileNotFoundError, NotADirectoryError)) else 80 if isinstance(error, FileExistsError) else 5 if isinstance(error, (IsADirectoryError, PermissionError)) else 1113 if isinstance(error, UnicodeError) else 123
+    print("[URLMON FILE ERROR]", code, error)
+    return 0x80070000 | code
+
+
+def fetchUrlMonResponse(uc, url):
+    value = createInternetSession(uc, [0, 1, 0, 0, 0], False)
+    if not value:
+        return 0x800C0008, None
+    try:
+        response = downloadInternetResponse(getInternetData(value, "internetSession"), url, {}, 0)
+    finally:
+        closeInternetHandle(value)
+    if response is None:
+        return 0x800C0008, None
+    art.web_artifacts.append((url, response["status"]))
+    if response["status"] in (404, 410):
+        return 0x800C0005, response
+    if response["status"] in (401, 403):
+        return 0x80070005, response
+    return (0 if 200 <= response["status"] < 300 else 0x800C0008), response
+
+
+def commitUrlMonFile(uc, operation):
+    if operation["kind"] == "stream":
+        return 0
+    directory, fileName, digest, status = SimFileSystem.internetDownload(operation["url"], operation["destination"], operation["response"])
+    if not digest:
+        code = SimFileSystem.internetDownloadError or 12030
+        print("[URLMON DOWNLOAD FAILED]", code, SimFileSystem.internetDownloadMessage)
+        return 0x80070000 | (code & 0xFFFF)
+    fullPath = ntpath.join(directory, fileName)
+    originName = urllib.parse.urlsplit(operation["url"]).path.rsplit("/", 1)[-1]
+    art.files_create.append(fileName)
+    art.path_artifacts.append(directory)
+    art.correlation.append((originName, fileName))
+    art.file_artifacts.append((originName, digest))
+    if operation["kind"] == "cache":
+        uc.mem_write(operation["outputVa"], operation["encodedPath"])
+        operation["logRecord"][4][2] = hex(operation["outputVa"]) + " -> " + repr(fullPath)
+    print("[URLMON FILE]", operation["url"], "->", fullPath, "bytes:", len(operation["response"]["body"]), "MD5:", digest)
+    return 0
+
+
+def urlMonBindingAbort(runtime, objectState, args):
+    objectState["data"]["aborted"] = True
+    return 0
+
+
+def urlMonBindingUnsupported(runtime, objectState, args):
+    return 0x80004001
+
+
+def urlMonBindingSetPriority(runtime, objectState, args):
+    objectState["data"]["priority"] = args[0] & 0xFFFFFFFF
+    return 0
+
+
+def urlMonBindingGetPriority(runtime, objectState, args):
+    if not args[0]:
+        return 0x80004003
+    runtime.writeMemory(args[0], pack("<I", objectState["data"]["priority"]))
+    return 0
+
+
+def registerUrlMonBinding(runtime):
+    if runtime.iidBytes(urlMonBindingIid) in runtime.interfaces:
+        return
+    methodClass = sys.modules[type(runtime).__module__].ComMethod
+    runtime.registerInterface(urlMonBindingIid, "IBinding", (methodClass("Abort", (), (), urlMonBindingAbort), methodClass("Suspend", (), (), urlMonBindingUnsupported), methodClass("Resume", (), (), urlMonBindingUnsupported), methodClass("SetPriority", ("LONG",), ("nPriority",), urlMonBindingSetPriority), methodClass("GetPriority", ("LONG *",), ("pnPriority",), urlMonBindingGetPriority), methodClass("GetBindResult", ("CLSID *", "DWORD *", "LPOLESTR *", "DWORD *"), ("pclsidProtocol", "pdwResult", "pszResult", "pdwReserved"), urlMonBindingUnsupported)))
+
+
+def getUrlMonCallbacks(uc, em):
+    runtime = getComRuntime(uc, em)
+    support = getattr(runtime, "urlMonCallbacks", None)
+    if support is None:
+        base = maps.allocateRegion("__urlmon_callbacks", 0x10000)
+        uc.mem_map(base, 0x10000)
+        uc.mem_write(base, b"\xCC")
+        runtimeThunkNames[base] = "__urlmon_continue"
+        support = {"base": base, "frames": [], "free": [base + offset for offset in range(0x1000, 0x10000, 0x1000)]}
+        runtime.urlMonCallbacks = support
+    return runtime, support
+
+
+def dispatchUrlMonCallback(uc, em, operation, slot, args, stage, nextStage):
+    runtime = getComRuntime(uc, em)
+    support = runtime.urlMonCallbacks
+    ptrSize = runtime.ptrSize
+    callback = operation["callback"]
+    vtable = int.from_bytes(runtime.readMemory(callback, ptrSize), "little")
+    target = int.from_bytes(runtime.readMemory(vtable + slot * ptrSize, ptrSize), "little")
+    if not target:
+        raise RuntimeError("NULL IBindStatusCallback method: " + str(slot))
+    values = [callback] + list(args)
+    displays = [hex(value) for value in values]
+    if stage in ("retain", "release"):
+        name = "AddRef" if stage == "retain" else "Release"
+        types = ["IBindStatusCallback *"]
+        names = ["this"]
+    elif stage == "start":
+        name, types, names = "OnStartBinding", ["IBindStatusCallback *", "DWORD", "IBinding *"], ["this", "dwReserved", "pib"]
+    elif stage in ("beginProgress", "endProgress"):
+        name, types, names = "OnProgress", ["IBindStatusCallback *", "ULONG", "ULONG", "ULONG", "LPCWSTR"], ["this", "ulProgress", "ulProgressMax", "ulStatusCode", "szStatusText"]
+        displays[3] = "BINDSTATUS_BEGINDOWNLOADDATA" if args[2] == 4 else "BINDSTATUS_ENDDOWNLOADDATA"
+        displays[4] = operation["url"]
+    elif stage == "data":
+        name, types, names = "OnDataAvailable", ["IBindStatusCallback *", "DWORD", "DWORD", "FORMATETC *", "STGMEDIUM *"], ["this", "grfBSCF", "dwSize", "pformatetc", "pstgmed"]
+        displays[1] = "BSCF_FIRSTDATANOTIFICATION | BSCF_LASTDATANOTIFICATION | BSCF_DATAFULLYAVAILABLE"
+        displays[3] = makeStructVals(uc, operation["format"], args[2])
+        displays[4] = makeStructVals(uc, operation["medium"], args[3])
+    else:
+        name, types, names = "OnStopBinding", ["IBindStatusCallback *", "HRESULT", "LPCWSTR"], ["this", "hresult", "szError"]
+        displays[1] = getLookUpVal(args[0], urlMonResultNames)
+    logRecord = ["IBindStatusCallback::" + name, operation["logRecord"][1], "CALLBACK_PENDING", "ULONG" if stage in ("retain", "release") else "HRESULT", displays, types, names, False]
+    logCall(logRecord[0], logRecord)
+    if em.arch == 64:
+        required = 40 + 8 * max(0, len(values) - 4)
+        stack = ((operation["apiSp"] - required - 8) & ~15) + 8
+        frame = pack("<Q", support["base"]) + bytes(32) + b"".join(pack("<Q", value & runtime.ptrMax) for value in values[4:])
+        uc.mem_write(stack, frame)
+        for index, register in enumerate((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9)):
+            uc.reg_write(register, values[index] & runtime.ptrMax if index < len(values) else 0)
+        uc.reg_write(UC_X86_REG_RSP, stack)
+        operation["expectedSp"] = stack + 8
+    else:
+        required = 4 * (len(values) + 1)
+        stack = ((operation["apiSp"] - required - 12) & ~15) + 12
+        uc.mem_write(stack, b"".join(pack("<I", value & runtime.ptrMax) for value in [support["base"]] + values))
+        uc.reg_write(UC_X86_REG_ESP, stack)
+        operation["expectedSp"] = stack + required
+    operation["callbackLog"] = logRecord
+    operation["waiting"] = stage
+    operation["next"] = nextStage
+    regWriteIP(uc, em, target)
+
+
+def finishUrlMonCallbacks(uc, em, operation):
+    global cleanBytes, extraAddrDoCleanup, cleanStackFlag
+    runtime = getComRuntime(uc, em)
+    support = runtime.urlMonCallbacks
+    if not support["frames"] or support["frames"][-1] is not operation:
+        raise RuntimeError("URLMON callback frames are out of order")
+    for pointer in (operation["stream"], operation["binding"]):
+        if pointer:
+            runtime.release(runtime.getObject(pointer), [])
+    operation["logRecord"][2] = getLookUpVal(operation["result"], urlMonResultNames)
+    support["frames"].pop()
+    support["free"].append(operation["scratch"])
+    uc.mem_write(operation["scratch"], bytes(0x1000))
+    cleanBytes = 0
+    extraAddrDoCleanup = False
+    cleanStackFlag = False
+    uc.reg_write(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP, operation["apiSp"] + runtime.ptrSize + (operation["paramCount"] * 4 if em.arch == 32 else 0))
+    regWriteEax(uc, em, operation["result"])
+    regWriteIP(uc, em, operation["returnAddress"])
+
+
+def advanceUrlMonCallbacks(uc, em, operation):
+    runtime = getComRuntime(uc, em)
+    while True:
+        stage = operation["next"]
+        if stage == "start":
+            dispatchUrlMonCallback(uc, em, operation, 3, [0, operation["binding"]], "start", "begin")
+            return
+        if stage == "begin":
+            dispatchUrlMonCallback(uc, em, operation, 6, [0, 0, 4, operation["scratch"] + 0x100], "beginProgress", "download")
+            return
+        if stage == "download":
+            operation["result"], operation["response"] = fetchUrlMonResponse(uc, operation["url"])
+            if operation["result"]:
+                operation["next"] = "stop"
+                continue
+            response = operation["response"]
+            operation["stream"] = runtime.createObject(urlStreamIid, data={"body": response["body"], "position": 0, "url": response["url"]}, onDestroy=urlStreamDestroyed)
+            formatValue = UrlMonFormat64() if em.arch == 64 else UrlMonFormat32()
+            formatValue.dwAspect, formatValue.lindex, formatValue.tymed = 1, -1, 4
+            medium = UrlMonMedium64() if em.arch == 64 else UrlMonMedium32()
+            medium.tymed, medium.pstm = 4, operation["stream"]
+            operation["format"], operation["medium"] = formatValue, medium
+            runtime.writeMemory(operation["scratch"], bytes(formatValue))
+            runtime.writeMemory(operation["scratch"] + 0x40, bytes(medium))
+            operation["next"] = "end"
+        elif stage == "end":
+            length = len(operation["response"]["body"])
+            dispatchUrlMonCallback(uc, em, operation, 6, [length, length, 6, operation["scratch"] + 0x100], "endProgress", "data")
+            return
+        elif stage == "data":
+            dispatchUrlMonCallback(uc, em, operation, 9, [0x0D, len(operation["response"]["body"]), operation["scratch"], operation["scratch"] + 0x40], "data", "commit")
+            return
+        elif stage == "commit":
+            operation["result"] = commitUrlMonFile(uc, operation)
+            operation["next"] = "stop"
+        elif stage == "stop":
+            runtime.getObject(operation["binding"])["data"]["result"] = operation["result"]
+            dispatchUrlMonCallback(uc, em, operation, 7, [operation["result"], 0], "stop", "release")
+            return
+        elif stage == "release":
+            dispatchUrlMonCallback(uc, em, operation, 2, [], "release", "finish")
+            return
+        elif stage == "finish":
+            finishUrlMonCallbacks(uc, em, operation)
+            return
+        else:
+            raise RuntimeError("unknown URLMON callback stage: " + str(stage))
+
+
+def continueUrlMonCallbacks(uc, em):
+    runtime = getComRuntime(uc, em)
+    support = runtime.urlMonCallbacks
+    if not support["frames"]:
+        raise RuntimeError("URLMON continuation has no pending operation")
+    operation = support["frames"][-1]
+    stack = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
+    if stack != operation["expectedSp"]:
+        raise RuntimeError("IBindStatusCallback stack mismatch: expected " + hex(operation["expectedSp"]) + ", got " + hex(stack))
+    result = uc.reg_read(UC_X86_REG_EAX) & 0xFFFFFFFF
+    stage = operation["waiting"]
+    operation["callbackLog"][2] = hex(result) if stage in ("retain", "release") else getLookUpVal(result, urlMonResultNames)
+    uc.reg_write(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP, operation["apiSp"])
+    if stage not in ("retain", "release", "stop"):
+        ignored = result == 0x80004001 and stage in ("start", "beginProgress", "endProgress")
+        if result & 0x80000000 and not ignored:
+            operation["result"] = result
+        elif runtime.getObject(operation["binding"])["data"]["aborted"]:
+            operation["result"] = 0x80004004
+        if operation["result"] & 0x80000000:
+            operation["next"] = "stop"
+    advanceUrlMonCallbacks(uc, em, operation)
+
+
+def beginUrlMonCallbacks(uc, em, operation):
+    runtime, support = getUrlMonCallbacks(uc, em)
+    if not support["free"]:
+        return 0x8007000E
+    registerUrlStreamInterfaces(runtime)
+    registerUrlMonBinding(runtime)
+    stack = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
+    operation["apiSp"] = stack
+    operation["returnAddress"] = int.from_bytes(runtime.readMemory(stack, runtime.ptrSize), "little")
+    operation["scratch"] = support["free"].pop()
+    operation["binding"] = 0
+    operation["stream"] = 0
+    context = uc.context_save()
+    try:
+        operation["binding"] = runtime.createObject(urlMonBindingIid, data={"aborted": False, "priority": 0, "result": 0x8000000A})
+        runtime.writeMemory(operation["scratch"] + 0x100, operation["url"][:512].encode("utf-16le") + b"\x00\x00")
+        support["frames"].append(operation)
+        operation["logRecord"][2] = "CALLBACK_PENDING"
+        dispatchUrlMonCallback(uc, em, operation, 1, [], "retain", "start")
+    except Exception:
+        uc.context_restore(context)
+        if support["frames"] and support["frames"][-1] is operation:
+            support["frames"].pop()
+        support["free"].append(operation["scratch"])
+        if operation["binding"]:
+            runtime.release(runtime.getObject(operation["binding"]), [])
+        raise
+    em.api_control_transferred = True
+    return 0
+
+
+def runUrlMonApi(uc, em, pVals, wide, kind, logRecord):
+    caller, urlVa = pVals[:2]
+    reserved = pVals[2] if kind == "stream" else pVals[4] if kind == "cache" else pVals[3]
+    callback = pVals[-1]
+    if caller:
+        print("[URLMON UNSUPPORTED]", "ActiveX caller/IBindHost lookup is not implemented")
+        return 0x80004001
+    if not urlVa or reserved & 0xFFFFFFFF or (kind == "stream" and not callback):
+        return 0x80070057
+    url = readInternetText(uc, urlVa, wide)
+    if not url:
+        return 0x80070057
+    operation = {"kind": kind, "url": url, "callback": callback, "logRecord": logRecord, "paramCount": len(pVals), "result": 0, "response": None}
+    if kind != "stream":
+        conf = Configuration()
+        if not conf.simulatedValues_download_files:
+            print("[URLMON DOWNLOAD DISABLED]", "Configuration.simulatedValues_download_files is False")
+            input()
+            exit()
+            return 0x80070005
+        try:
+            if kind == "cache":
+                outputVa, capacity = pVals[2], pVals[3] & 0xFFFFFFFF
+                if not outputVa:
+                    return 0x80004003
+                if not capacity:
+                    return 0x8007007A
+                uc.mem_write(outputVa, bytes(2 if wide else 1))
+                destination = SimFileSystem.createInternetCachePath()
+                encoded = destination.encode("utf-16le" if wide else _codepage_to_python_enc(0)) + (b"\x00\x00" if wide else b"\x00")
+                if len(encoded) > capacity * (2 if wide else 1):
+                    return 0x8007007A
+                operation.update({"outputVa": outputVa, "encodedPath": encoded})
+            else:
+                if not pVals[2]:
+                    return 0x80004003
+                destination = readInternetText(uc, pVals[2], wide)
+            SimFileSystem.writeFileBytes(destination, b"", False, True)
+            operation["destination"] = destination
+        except (FileNotFoundError, FileExistsError, IsADirectoryError, NotADirectoryError, PermissionError, ValueError) as error:
+            return urlMonFileError(error)
+    if callback:
+        return beginUrlMonCallbacks(uc, em, operation)
+    operation["result"], operation["response"] = fetchUrlMonResponse(uc, url)
+    return operation["result"] if operation["result"] else commitUrlMonFile(uc, operation)
+
+
 # Modified from: https://mathspp.com/blog/base-conversion-in-python
 def to_base(number: int, base: int, upper=True) -> str:
     """Converts a non-negative number to a list of digits in the given base.
@@ -32108,6 +33028,277 @@ def to_base(number: int, base: int, upper=True) -> str:
 
     return ("-" if negative else "") + "".join(map(lambda num: alphabet[num], reversed(digits)))
 
+
+import ntpath
+
+fileMaxBytes = 256 * 1024 * 1024
+
+
+class FileOperationError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def runFileOperation(operation, *args, failure=0):
+    try:
+        return operation(*args)
+    except FileOperationError as error:
+        emuSimVals.setLastErrorCode(error.code)
+        print("[FILE ERROR]", error.code, str(error))
+        return failure
+
+
+def describeFileFlags(value, names):
+    if value in names:
+        return names[value]
+    remaining = value
+    labels = []
+    for bit, label in names.items():
+        if bit and not bit & (bit - 1) and remaining & bit:
+            labels.append(label)
+            remaining &= ~bit
+    if remaining:
+        labels.append(hex(remaining))
+    return " | ".join(labels) if labels else "0"
+
+
+def fileAccessBits(access):
+    return bool(access & 0x90000001), bool(access & 0x50000006), bool(access & 0x10010000)
+
+def createSimDirectory(uc, pathVa, wide, security):
+    if not pathVa:
+        raise FileOperationError(87, "NULL directory pathname")
+    path = readSimFilePath(uc, pathVa, wide)
+    if not path:
+        raise FileOperationError(123, "empty directory pathname")
+
+    path = path.replace("/", "\\")
+    if path.startswith("\\\\?\\"):
+        path = path[4:]
+        if any(part in (".", "..") for part in path.split("\\")):
+            raise FileOperationError(50, "extended directory paths with dot components are not implemented")
+    if path.startswith("\\\\") or path.upper().startswith("UNC\\"):
+        raise FileOperationError(50, "UNC directory paths are not implemented")
+
+    currentPath = SimFileSystem.currentDirPath
+    if currentPath.endswith(":"):
+        currentPath += "\\"
+    fullPath = ntpath.normpath(ntpath.join(currentPath, path))
+    drive, tail = ntpath.splitdrive(fullPath)
+    if drive.casefold() != SimFileSystem.rootDir.name.rstrip("\\").casefold():
+        raise FileOperationError(3, "directory drive is not present: " + fullPath)
+
+    parts = [part for part in tail.split("\\") if part]
+    if any(part.endswith((".", " ")) or any(ord(char) < 32 or char in '<>:"|?*' for char in part) for part in parts):
+        raise FileOperationError(123, "invalid directory pathname: " + fullPath)
+    if not parts:
+        raise FileOperationError(183, "directory already exists: " + fullPath)
+
+    node = SimFileSystem.rootDir
+    for part in parts[:-1]:
+        node = next((child for name, child in node.childrenDir.items() if name.casefold() == part.casefold()), None)
+        if node is None:
+            raise FileOperationError(3, "parent directory does not exist: " + fullPath)
+
+    directoryName = parts[-1]
+    if any(name.casefold() == directoryName.casefold() for name in node.childrenDir) or any(name.casefold() == directoryName.casefold() for name in node.files):
+        raise FileOperationError(183, "directory target already exists: " + fullPath)
+    if security is not None and security.lpSecurityDescriptor:
+        raise FileOperationError(50, "security-descriptor enforcement is not implemented")
+
+    node.childrenDir.update(SimFileSystem.CreateNewFolder(directoryName, node))
+    art.path_artifacts.append(fullPath)
+    return 1
+
+
+def readSimFilePath(uc, address, wide):
+    unit = 2 if wide else 1
+    data = bytearray()
+    for index in range(32768):
+        part = bytes(uc.mem_read(address + index * unit, unit))
+        if part == bytes(unit):
+            return data.decode("utf-16le" if wide else _codepage_to_python_enc(0), errors="surrogatepass" if wide else "replace")
+        data.extend(part)
+    raise FileOperationError(206, "filename is too long or unterminated")
+
+
+def createSimFile(uc, em, pVals, wide, security):
+    pathVa, access, share, securityVa, disposition, flags, template = pVals
+    if not pathVa:
+        raise FileOperationError(87, "NULL filename pointer")
+    if disposition not in (1, 2, 3, 4, 5) or share & ~7:
+        raise FileOperationError(87, "invalid creation disposition or sharing mode")
+    if flags & (0x20000000 | 0x04000000):
+        raise FileOperationError(50, "NO_BUFFERING and DELETE_ON_CLOSE are not implemented")
+    if template or (security is not None and security.lpSecurityDescriptor):
+        raise FileOperationError(50, "template files and security-descriptor enforcement are not implemented")
+    path = readSimFilePath(uc, pathVa, wide)
+    handleType = HandleType.CreateFileW if wide else HandleType.CreateFileA
+    device = ntpath.basename(path.replace("/", "\\")).upper()
+    if device in ("CONIN$", "CONOUT$", "NUL"):
+        if disposition != 3:
+            raise FileOperationError(87, "console/NUL handles require OPEN_EXISTING")
+        handle = Handle(handleType, data={"device": device, "fileType": 2}, name=device, path=device)
+        handle.fileDevice = device
+    else:
+        fullPath, node, fileName, error = SimFileSystem.resolveFileEntry(path)
+        mainPath = getattr(st, "fullPath", "")
+        isMainImage = bool(mainPath) and ntpath.normcase(fullPath) == ntpath.normcase(ntpath.normpath(mainPath))
+        if isMainImage and (error == 3 or not error and (fileName not in node.files or node.files[fileName] == "EMPTY")):
+            with open(mainPath, "rb") as imageFile:
+                imageBytes = imageFile.read(fileMaxBytes + 1)
+            if len(imageBytes) > fileMaxBytes:
+                raise FileOperationError(8, "main image exceeds fileMaxBytes")
+            if error == 3:
+                SimFileSystem.findAndCreateFolder(ntpath.dirname(fullPath))
+            SimFileSystem.writeFileBytes(fullPath, imageBytes)
+            fullPath, node, fileName, error = SimFileSystem.resolveFileEntry(path)
+        if error:
+            raise FileOperationError(error, "cannot resolve file: " + path)
+        if emuSimVals.doesProcessNameExist(path):
+            process = emuSimVals.getProcessByName(path)
+            debugged, debugger = process.getDebugState()
+            if debugged:
+                raise FileOperationError(32, "existing simulated debugger-sharing restriction: " + path)
+        exists = fileName in node.files
+        if disposition == 1 and exists:
+            raise FileOperationError(80, "CREATE_NEW target already exists: " + fullPath)
+        if disposition in (3, 5) and not exists:
+            raise FileOperationError(2, "file not found: " + fullPath)
+        if disposition == 5 and not access & 0x50000002:
+            raise FileOperationError(5, "TRUNCATE_EXISTING requires write access")
+        attributes = getattr(node, "fileAttributes", {})
+        if exists and attributes.get(fileName, 0) & 1 and (fileAccessBits(access)[1] or disposition in (2, 5)):
+            raise FileOperationError(5, "file is read-only: " + fullPath)
+        requested = fileAccessBits(access)
+        for other in HandlesDict.values():
+            if other.data is not node or other.name.casefold() != fileName.casefold():
+                continue
+            existing = fileAccessBits(getattr(other, "fileAccess", 0xC0000000))
+            otherShare = getattr(other, "fileShare", 7)
+            if any((requested[index] and not otherShare & bit) or (existing[index] and not share & bit) for index, bit in enumerate((1, 2, 4))):
+                raise FileOperationError(32, "incompatible sharing mode: " + fullPath)
+        handle = Handle(handleType, data=node, name=fileName, path=fullPath)
+        if not exists or disposition in (2, 5):
+            node.files[fileName] = b""
+            if not hasattr(node, "fileAttributes"):
+                node.fileAttributes = {}
+            if not exists or disposition == 2:
+                node.fileAttributes[fileName] = flags & 0xFFFF or 0x80
+        if not exists:
+            art.files_create.append(fileName)
+        art.path_artifacts.append(fullPath)
+        if disposition in (2, 4):
+            emuSimVals.setLastErrorCode(183 if exists else 0)
+    handle.fileAccess = access
+    handle.fileShare = share
+    handle.fileFlags = flags
+    handle.filePos = 0
+    handle.inherit = bool(security.bInheritHandle) if security is not None else False
+    return handle.value
+
+
+def getSimIoHandle(value):
+    handle = HandlesDict.get(value)
+    if handle is None:
+        raise FileOperationError(6, "invalid file handle: " + hex(value))
+    if handle.type in (HandleType.StdOutput, HandleType.StdError):
+        return handle, "CONOUT$"
+    if handle.type == HandleType.StdInput:
+        return handle, "CONIN$"
+    if handle.type not in (HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2, HandleType.charName):
+        raise FileOperationError(6, "handle is not a supported file/console handle: " + hex(value))
+    device = getattr(handle, "fileDevice", "") or (handle.name.upper() if handle.name.upper() in ("CONIN$", "CONOUT$", "NUL") else "")
+    if device:
+        return handle, device
+    if not hasattr(handle.data, "files") or handle.name not in handle.data.files:
+        raise FileOperationError(6, "file handle has no backing file: " + hex(value))
+    return handle, ""
+
+
+def simFileContents(handle):
+    data = handle.data.files[handle.name]
+    if isinstance(data, str):
+        if data == "EMPTY":
+            raise FileOperationError(30, "legacy placeholder has no known contents: " + handle.name)
+        return data.encode("utf-8", errors="surrogateescape")
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("unsupported file-data type: " + type(data).__name__)
+    return bytes(data)
+
+
+def readSimFile(uc, hFile, bufferVa, count, countVa, overlappedVa):
+    if countVa:
+        uc.mem_write(countVa, pack("<I", 0))
+    handle, device = getSimIoHandle(hFile)
+    if overlappedVa or getattr(handle, "fileFlags", 0) & 0x40000000:
+        raise FileOperationError(50, "overlapped ReadFile is not implemented")
+    if not countVa or count and not bufferVa:
+        raise FileOperationError(87, "invalid synchronous read buffer/count pointer")
+    if not fileAccessBits(getattr(handle, "fileAccess", 0xC0000000))[0] or handle.type in (HandleType.StdOutput, HandleType.StdError):
+        raise FileOperationError(5, "handle was not opened for reading")
+    if device and device != "NUL":
+        raise FileOperationError(50, "console input is not implemented")
+    position = getattr(handle, "filePos", 0)
+    data = b"" if device else simFileContents(handle)
+    chunk = data[position:position + count]
+    if chunk:
+        uc.mem_write(bufferVa, chunk)
+    uc.mem_write(countVa, pack("<I", len(chunk)))
+    if not device:
+        handle.filePos = position + len(chunk)
+        art.path_artifacts.append(handle.path)
+        art.files_access.append(handle.name)
+    return 1
+
+
+def writeSimFile(uc, em, hFile, bufferVa, count, countVa, overlappedVa):
+    if countVa:
+        uc.mem_write(countVa, pack("<I", 0))
+    handle, device = getSimIoHandle(hFile)
+    if overlappedVa or getattr(handle, "fileFlags", 0) & 0x40000000:
+        raise FileOperationError(50, "overlapped WriteFile is not implemented")
+    if not countVa or count and not bufferVa:
+        raise FileOperationError(87, "invalid synchronous write buffer/count pointer")
+    access = getattr(handle, "fileAccess", 0xC0000000)
+    if not fileAccessBits(access)[1] or handle.type == HandleType.StdInput or device == "CONIN$":
+        raise FileOperationError(5, "handle was not opened for writing")
+    if count > fileMaxBytes:
+        raise FileOperationError(112, "write exceeds BEAST fileMaxBytes")
+    if not device and count:
+        oldData = simFileContents(handle)
+        position = len(oldData) if access & 4 and not access & 0x50000002 else getattr(handle, "filePos", 0)
+        end = position + count
+        if end > fileMaxBytes:
+            raise FileOperationError(112, "resulting file exceeds BEAST fileMaxBytes")
+    data = bytes(uc.mem_read(bufferVa, count)) if count else b""
+    if device == "CONOUT$":
+        em.conout += data
+    elif not device and count:
+        handle.data.files[handle.name] = oldData[:position] + bytes(max(0, position - len(oldData))) + data + oldData[end:]
+        handle.filePos = end
+        art.path_artifacts.append(handle.path)
+        art.file_artifacts.append(handle.name)
+    uc.mem_write(countVa, pack("<I", count))
+    return 1
+
+
+def simFileSeek(value, distance, method, maxPosition):
+    handle, device = getSimIoHandle(value)
+    if device:
+        raise FileOperationError(1, "device is not seekable")
+    if not any(fileAccessBits(getattr(handle, "fileAccess", 0xC0000000))[:2]):
+        raise FileOperationError(5, "seeking requires read or write access")
+    if method not in (0, 1, 2):
+        raise FileOperationError(87, "invalid seek origin")
+    base = 0 if method == 0 else getattr(handle, "filePos", 0) if method == 1 else len(simFileContents(handle))
+    position = base + distance
+    if position < 0:
+        raise FileOperationError(131, "seek would precede the start of the file")
+    if position > maxPosition:
+        raise FileOperationError(87, "file position is outside the supported integer range")
+    return handle, position
 
 def resolve_module_path_for_hmodule2(hModule):   # do not move this function
     try:
