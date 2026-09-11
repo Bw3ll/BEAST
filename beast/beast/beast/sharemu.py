@@ -32,6 +32,9 @@ from dataclasses import dataclass
 from typing import Iterable, Iterator, Sequence
 from . import exceptions as exp
 
+import collections
+from collections import OrderedDict
+
 from . import beastSigPats4 as bsp
 import json
 import re
@@ -87,6 +90,7 @@ usesCrtFromDll=False
 #         self.winSP = "2004"
 
         ############### NOTE: This is not the class any more - the actual EMU class is now in helper/emu.py - this is left here as a placeholder for anyone that needs to add or modify this and is confused.
+logged_defaults = collections.Counter()
 
 
 # genPeInfo=generalPeInfo()
