@@ -37,8 +37,6 @@ from beast.beast.helper.structHelpers import *
 import os
 import pathlib
 
-
-
 # from beast.beast.DLLs.emu_helpers.structures import *
 from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
@@ -85,9 +83,7 @@ import http.cookies
 import io
 import posixpath
 import time
-
-
-
+import hashlib
 
 
 internetLogLimit = 256
@@ -97,7 +93,6 @@ stopProcess = False
 networkMode = "offline"
 networkMode = "simulated"
 networkMode = "live"
-
 
 networkLocalAddresses = ["192.0.2.10", "2001:db8::10"]
 networkDnsServers = []
@@ -233,6 +228,15 @@ wininetFtpServers = {("beast.test", 21): {"files": {"/fixture.bin": b"BEAST\x00\
 wininetResponses.update({("GET", "http://127.0.0.1:18089/nreg/nreg_payload.bin"): {"status": 200, "body": b"BEAST\x00\xff\r\n", "headers": [("X-Beast-Mode", "simulated"), ("Content-Type", "application/octet-stream")]}, ("GET", "http://127.0.0.1:18089/nreg/nreg_empty.bin"): {"status": 200, "body": b"", "headers": [("X-Beast-Mode", "simulated")]}, ("GET", "http://127.0.0.1:18089/nreg/nreg_missing.bin"): {"status": 404, "body": b"missing", "headers": [("X-Beast-Mode", "simulated")]}, ("GET", "http://127.0.0.1:18089/nreg/nreg_denied.bin"): {"status": 403, "body": b"denied", "headers": [("X-Beast-Mode", "simulated")]}, ("GET", "http://127.0.0.1:18089/nreg/nreg_redirect"): {"status": 302, "body": b"", "headers": [("Location", "/nreg/nreg_payload.bin"), ("X-Beast-Mode", "simulated")]}, ("POST", "http://127.0.0.1:18089/nreg/echo"): {"status": 200, "echo": True, "headers": [("X-Beast-Mode", "simulated")]}, ("PUT", "http://127.0.0.1:18089/nreg/echo"): {"status": 200, "echo": True, "headers": [("X-Beast-Mode", "simulated")]}})
 wininetFtpServers.setdefault(("127.0.0.1", 18221), {"files": {}})["files"].update({"/nreg_payload.bin": b"BEAST\x00\xff\r\n"})
 
+winsockIpv4SpecialNames = {0: "INADDR_ANY", 0xFFFFFFFF: "INADDR_BROADCAST"}
+
+simulatedSocketDefaults = {"recv": b"BEAST-RECV"}
+simulatedDnsTtl = 60
+simulatedDnsNameLimit = 65536
+simulatedSocketHeaderLimit = 1024 * 1024
+simulatedSocketQueueLimit = 128
+simulatedHttpMethods = (b"GET ", b"HEAD ", b"POST ", b"PUT ", b"PATCH ", b"DELETE ", b"OPTIONS ", b"TRACE ", b"CONNECT ")
+
 
 simulatedFilesRoot = r"C:\beast\beast\beast\simulatedFiles"
 simulatedFileAliases = {".jpeg": ".jpg", ".jpe": ".jpg", ".htm": ".html", ".tiff": ".tif", ".text": ".txt", ".tgz": ".tar.gz"}
@@ -273,7 +277,6 @@ def simulatedFileType(name):
         raise
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 def simulatedRequestName(address, isUrl=True):
@@ -295,7 +298,6 @@ def simulatedRequestName(address, isUrl=True):
         raise SimulatedFileError(87, "invalid simulated file URL: " + str(e)) from e
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 def simulatedFileIndex(folder, byType, bundled=False):
@@ -333,7 +335,6 @@ def simulatedFileIndex(folder, byType, bundled=False):
         raise SimulatedFileError(5, "cannot scan simulated sample folder: " + str(e)) from e
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 def simulatedFileState(network):
@@ -356,7 +357,6 @@ def simulatedFileState(network):
         raise
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 def simulatedReadSample(state, entry):
@@ -385,7 +385,6 @@ def simulatedReadSample(state, entry):
         raise SimulatedFileError(5, "cannot read simulated sample: " + str(e)) from e
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 def simulatedFileContent(network, address, isUrl=True):
@@ -413,7 +412,6 @@ def simulatedFileContent(network, address, isUrl=True):
         raise
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 def simulatedFileResponse(network, url):
@@ -425,7 +423,6 @@ def simulatedFileResponse(network, url):
         raise
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 loggedList = []
@@ -6183,6 +6180,34 @@ class CustomWinAPIs():
             return finishWinsockHook(uc, em, esp, callAddr, "socket", pTypes, pNames, pVals, retVal, [0, 1, 2], "SOCKET")
         except Exception as e:
             print(e, traceback.format_exc())
+            
+    def inet_addr(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes, pNames, pVals = ["LPCSTR"], ["cp"], ["unavailable"]
+        retVal, retValStr, addressText = 0xFFFFFFFF, "0xffffffff (INADDR_NONE)", None
+        try:
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            addressVa = pVals[0]
+            pVals[0] = hex(addressVa) if addressVa else "NULL"
+            if addressVa:
+                addressText = read_string(uc, addressVa)
+                pVals[0] = addressText
+                parsed = parseWinsockIpv4(addressText)
+                if parsed is not None:
+                    retVal = parsed
+                    dotted = ".".join(str(value) for value in retVal.to_bytes(4, "little"))
+                    special = winsockIpv4SpecialNames.get(retVal)
+                    retValStr = hex(retVal) + " (" + dotted + (", " + special if special else "") + ")"
+        except Exception as e:
+            print(e, traceback.format_exc())
+            retVal, retValStr = 0xFFFFFFFF, "0xffffffff (INADDR_NONE)"
+        try:
+            if addressText:
+                logUrl(addressText, "inet_addr")
+        except Exception as e:
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("inet_addr", hex(callAddr), retValStr, "u_long", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def htonl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -32220,7 +32245,7 @@ class WininetSimulatedHttp:
             raise InternetOperationError(e.code, str(e)) from e
         except Exception as e:
             print(e, traceback.format_exc())
-            raise
+
     def connect(self):
         pass
 
@@ -34001,7 +34026,6 @@ def urlStreamClone(runtime, objectState, args):
         return 0
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 
@@ -34056,7 +34080,6 @@ def openBlockingUrlStream(uc, em, pVals, wide):
         return 0
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 def formatFtpTransferFlags(value):
@@ -34339,7 +34362,6 @@ def fetchUrlMonResponse(uc, url, apiName=""):
         return (0 if 200 <= response["status"] < 300 else 0x800C0008), response
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 def commitUrlMonFile(uc, operation):
@@ -34371,7 +34393,6 @@ def commitUrlMonFile(uc, operation):
         return 0
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 
@@ -34643,7 +34664,6 @@ def runUrlMonApi(uc, em, pVals, wide, kind, logRecord):
         return operation["result"] if operation["result"] else commitUrlMonFile(uc, operation)
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 ### socket fun
@@ -34693,6 +34713,47 @@ def winsockFailure(code, message):
     print("[WINSOCK ERROR]", code, message)
     return -1
 
+
+def parseWinsockIpv4(text):
+    try:
+        if text is None or text == "":
+            return None
+        text = text.split("\0", 1)[0]
+        if not text:
+            return None
+        text = text.rstrip(" \t\r\n\v\f")
+        if not text:
+            return 0
+        parts = text.split(".")
+        if not 1 <= len(parts) <= 4:
+            return None
+        values = []
+        for part in parts:
+            if not part:
+                return None
+            base = 16 if part[:2].lower() == "0x" else 8 if part.startswith("0") else 10
+            digits = part[2:] if base == 16 else part
+            if not digits:
+                return None
+            value = 0
+            for char in digits.lower():
+                digit = "0123456789abcdef".find(char)
+                if digit < 0 or digit >= base:
+                    return None
+                value = value * base + digit
+                if value > 0xFFFFFFFF:
+                    return None
+            values.append(value)
+        lastBits = 8 * (5 - len(values))
+        if any(value > 255 for value in values[:-1]) or values[-1] >= (1 << lastBits):
+            return None
+        address = values[-1]
+        for index, value in enumerate(values[:-1]):
+            address |= value << (24 - index * 8)
+        return int.from_bytes(address.to_bytes(4, "big"), "little")
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
 
 
 def runWinsockOperation(operation, *args):
@@ -34932,8 +34993,10 @@ def addressWinsock(uc, value, address, length, bindOperation, display):
                 listener["pending"].append(childValue)
             elif fixture is not None:
                 state["fixture"] = fixture
-            else:
+            elif targets:
                 code = 10061
+            else:
+                code = simulatedConnectFallback(state, endpoint)
         state.update({"connected": code == 0, "failed": code, "error": code})
         if state["nonblocking"] and state["type"] == 1:
             state.update({"connecting": True, "connected": False})
@@ -34973,6 +35036,8 @@ def listenWinsock(value, backlog):
 
 
 def winsockSimReady(state, writing):
+    if state.get("simulatedService") is not None:
+        return simulatedServiceReady(state, writing)
     if not writing:
         return bool(state["pending"] or state["datagrams"] or state["rx"] or state["eof"] or state["failed"])
     if state["writeShutdown"] or state["listening"] or state["failed"]:
@@ -35048,6 +35113,8 @@ def acceptWinsock(uc, value, address, lengthVa, display):
 
 
 def winsockSimSend(state, payload, endpoint):
+    if state.get("simulatedService") is not None:
+        return simulatedServiceSend(state, payload)
     if state["type"] == 1:
         target = state if state["fixture"] is not None else state["network"]["winsockStates"].get(state["other"])
         if target is None or target["readShutdown"]:
@@ -35077,6 +35144,8 @@ def winsockSimSend(state, payload, endpoint):
         if not isinstance(reply, bytes):
             raise TypeError("simulated socket reply must be bytes")
         messages.append((state, reply, endpoint))
+    if not targets and fixture is None:
+        messages.append((state, simulatedDatagramReply(state, payload, endpoint), endpoint))        
     for target, data, sender in messages:
         if target["readShutdown"] or (target["connected"] and target["peer"][:2] != sender[:2]):
             continue
@@ -35088,6 +35157,8 @@ def winsockSimSend(state, payload, endpoint):
 
 
 def winsockSimReceive(state, capacity, flags):
+    if state.get("simulatedService") is not None:
+        return simulatedServiceReceive(state, capacity, flags)
     if state["type"] == 2:
         if not state["datagrams"]:
             raise WinsockOperationError(10035, "no datagram is available")
@@ -35162,6 +35233,8 @@ def winsockSendBytes(state, payload, flags, endpoint, allBytes=False):
 ###
 def winsockReceiveBytes(state, capacity, flags):
     winsockCheckTransfer(state, capacity, flags, False)
+    if state["type"] == 1 and not capacity:
+        return b"", state["peer"], False
     deadline, chunks, count = winsockDeadline(state, False), [], 0
     while True:
         try:
@@ -35193,6 +35266,8 @@ def winsockReceiveBytes(state, capacity, flags):
 
 def transferWinsock(uc, value, bufferVa, length, flags, sending):
     state = getWinsockState(value)
+    noteSimulatedSocketApi(value, "send" if sending else "recv")
+
     length, flags = winsockInt(length), flags & 0xFFFFFFFF
     if length < 0 or (not sending and state["type"] == 1 and not length):
         raise WinsockOperationError(10022, "invalid transfer length")
@@ -35231,6 +35306,8 @@ def shutdownWinsock(value, how):
             other["eof"] = True
         elif state["fixture"] is not None:
             state["eof"] = True
+    if state.get("simulatedService") is not None:
+        simulatedServiceShutdown(state, how)            
     return 0
 
 
@@ -35248,6 +35325,8 @@ def closeWinsock(value):
             other["rx"].clear()
             other["failed"], other["error"] = 10054, 10054
     state["network"]["winsockStates"].pop(value)
+    state.pop("simulatedService", None)
+
     state["rx"].clear()
     state["datagrams"].clear()
     HandlesDict[value].forceHandleRelease()
@@ -35287,6 +35366,8 @@ def nameWinsock(uc, value, address, lengthVa, peer, display):
 
 
 def availableWinsockBytes(state):
+    if state.get("simulatedService") is not None:
+        return simulatedServiceAvailable(state)
     native = state["socket"]
     if native is None:
         return state["queuedBytes"] if state["type"] == 2 else len(state["rx"])
@@ -35432,6 +35513,8 @@ def transferWinsockAddress(uc, value, bufferVa, length, flags, address, addressL
     if length and not bufferVa:
         raise WinsockOperationError(10014, "NULL data buffer")
     apiName = "sendto" if sending else "recvfrom"
+    noteSimulatedSocketApi(value, apiName)
+
     endpoint = winsockDestination(uc, state, address, addressLength, apiName, display) if sending else None
     if not sending:
         logWinsockEndpoint(value, apiName)
@@ -35508,6 +35591,8 @@ def transferWinsockBuffers(uc, em, args, sending, addressed, display):
     display[1] = describeWinsockBuffers(uc, buffers)
     endpointDisplay = [hex(address)]
     apiName = ("WSASendTo" if addressed else "WSASend") if sending else ("WSARecvFrom" if addressed else "WSARecv")
+    noteSimulatedSocketApi(value, apiName)
+
     endpoint = winsockDestination(uc, state, address, addressLength, apiName, endpointDisplay) if sending else None
     if addressed:
         display[5] = endpointDisplay[0]
@@ -36131,7 +36216,8 @@ def resolverSimulatedRecords(em, name, queryType):
         visited.add(name)
         entry = state["dnsProfile"].get(name)
         if entry is None:
-            raise ResolverFailure(9003, "name is absent from simulated DNS profile")
+            records.extend(simulatedDnsFallback(state, name, queryType))
+            return records            
         if "error" in entry:
             raise ResolverFailure(entry["error"], "configured simulated DNS failure")
         ttl = entry.get("ttl", 60)
@@ -36906,7 +36992,6 @@ def winHttpFixture(state, method, url):
         raise WinHttpError(e.code, str(e)) from e
     except Exception as e:
         print(e, traceback.format_exc())
-        raise
 
 
 def winHttpAbort(state):
@@ -37340,6 +37425,563 @@ def winHttpQueryOption(uc, em, args, display):
     winHttpCopyResult(uc, bufferVa, lengthVa, payload, len(payload), display, 3)
     display[2] = makeStructVals(uc, structure, bufferVa) if structure is not None else hex(bufferVa) + ": " + shown
     return 1
+
+
+def simulatedNetworkEnvironment(network):
+    try:
+        if network["mode"] != "simulated" or networkMode != "simulated":
+            raise RuntimeError("simulated network fallback requires simulated mode")
+        environment = network.get("simulatedNetwork")
+        if environment is None:
+            environment = {"names": {}, "addresses": {}, "reserved": set(), "recvLoaded": False, "recvBody": None, "recvRoot": os.path.abspath(os.fspath(simulatedFilesRoot)), "responses": copy.deepcopy(wininetResponses)}
+            for entry in network["dnsProfile"].values():
+                for kind in ("A", "AAAA"):
+                    for address in entry.get(kind, ()):
+                        environment["reserved"].add(str(ipaddress.ip_address(address)))
+            environment["reserved"].update(str(ipaddress.ip_address(address)) for address in network["localAddresses"])
+            network["simulatedNetwork"] = environment
+        return environment
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedDnsAddress(network, name, queryType):
+    try:
+        environment = simulatedNetworkEnvironment(network)
+        name = resolverNormalizeName(name)
+        key = (name, queryType)
+        if key in environment["names"]:
+            return environment["names"][key]
+        if len(environment["names"]) >= simulatedDnsNameLimit:
+            raise ResolverFailure(8, "simulated DNS mapping limit reached")
+        digest = hashlib.sha256(name.encode("ascii")).digest()
+        if queryType == 1:
+            base, slots = int(ipaddress.IPv4Address("198.18.0.0")), 131070
+            start = int.from_bytes(digest[:8], "big") % slots
+        elif queryType == 28:
+            base, slots = int(ipaddress.IPv6Address("2001:db8:be:a57::")), (1 << 64) - 1
+            start = int.from_bytes(digest[8:16], "big") % slots
+        else:
+            raise ResolverFailure(9501, "fallback address requires A or AAAA")
+        for attempt in range(min(slots, simulatedDnsNameLimit + len(environment["reserved"]) + 1)):
+            address = str(ipaddress.ip_address(base + 1 + ((start + attempt) % slots)))
+            if address not in environment["reserved"] and address not in environment["addresses"]:
+                environment["names"][key] = address
+                environment["addresses"][address] = name
+                return address
+        raise ResolverFailure(8, "simulated DNS address pool exhausted")
+    except ResolverFailure:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedDnsFallback(network, name, queryType):
+    try:
+        name = resolverNormalizeName(name)
+        environment = simulatedNetworkEnvironment(network)
+        if queryType == 12:
+            if name.endswith(".in-addr.arpa"):
+                address = str(ipaddress.IPv4Address(".".join(reversed(name[:-13].split(".")))))
+            elif name.endswith(".ip6.arpa"):
+                digits = name[:-9].split(".")
+                if len(digits) != 32 or any(len(digit) != 1 or digit not in "0123456789abcdef" for digit in digits):
+                    raise ResolverFailure(9003, "unknown simulated reverse name")
+                address = str(ipaddress.IPv6Address(int("".join(reversed(digits)), 16)))
+            else:
+                raise ResolverFailure(9003, "unknown simulated reverse name")
+            target = environment["addresses"].get(address)
+            if target is None:
+                raise ResolverFailure(9003, "address has no generated simulated DNS mapping")
+            return [(name, 12, simulatedDnsTtl, target)]
+        if queryType not in (1, 28) or name.endswith((".in-addr.arpa", ".ip6.arpa")):
+            raise ResolverFailure(9501, "no configured record of the requested type")
+        address = simulatedDnsAddress(network, name, queryType)
+        return [(name, queryType, simulatedDnsTtl, ipaddress.ip_address(address).packed)]
+    except ValueError as e:
+        raise ResolverFailure(9003, "invalid simulated reverse name") from e
+    except ResolverFailure:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedRecvContent(network):
+    try:
+        environment = simulatedNetworkEnvironment(network)
+        root = os.path.abspath(os.fspath(simulatedFilesRoot))
+        if root != environment["recvRoot"]:
+            raise RuntimeError("simulatedFilesRoot changed during emulation; start a fresh run")
+        if environment["recvLoaded"]:
+            return environment["recvBody"]
+        folder, entries = pathlib.Path(root) / "Recv", []
+        if folder.exists():
+            if not folder.is_dir():
+                raise WinsockOperationError(10022, "Recv must be a folder")
+            for path in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
+                if path.name.startswith(".") or path.is_dir():
+                    continue
+                if path.is_symlink() or not path.is_file():
+                    raise WinsockOperationError(10022, "Recv requires a regular file: " + str(path))
+                entries.append(path)
+        if len(entries) > 1:
+            raise WinsockOperationError(10022, "ambiguous Recv folder; keep one file: " + ", ".join(path.name for path in entries))
+        body = simulatedSocketDefaults["recv"]
+        if entries:
+            with entries[0].open("rb") as sample:
+                before = os.fstat(sample.fileno())
+                if before.st_size > simulatedFileMaxBytes:
+                    raise WinsockOperationError(10055, "Recv file exceeds simulatedFileMaxBytes")
+                body = sample.read(simulatedFileMaxBytes + 1)
+                after = os.fstat(sample.fileno())
+            if len(body) != before.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise WinsockOperationError(10022, "Recv file changed while being read; start a fresh run")
+        if not isinstance(body, bytes):
+            raise TypeError("simulatedSocketDefaults recv value must be bytes")
+        if len(body) > simulatedFileMaxBytes:
+            raise WinsockOperationError(10055, "Recv content exceeds simulatedFileMaxBytes")
+        environment["recvBody"], environment["recvLoaded"] = body, True
+        return body
+    except OSError as e:
+        raise WinsockOperationError(10013, "cannot read Recv folder: " + str(e)) from e
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedConnectFallback(state, endpoint):
+    try:
+        simulatedNetworkEnvironment(state["network"])
+        ip = ipaddress.ip_address(endpoint[0].split("%", 1)[0])
+        if not endpoint[1] or ip.is_unspecified or ip.is_multicast or str(ip) == "255.255.255.255":
+            return 10049
+        if endpoint[1] == 53:
+            return 10045  # Raw DNS packets are outside this batch.
+        state["simulatedService"] = {"protocol": "detect", "httpPort": endpoint[1] in (80, 8000, 8080, 8888), "input": bytearray(), "output": deque(), "queued": 0, "request": None, "apis": [], "closed": False, "genericStarted": False, "responses": 0}
+        return 0
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def noteSimulatedSocketApi(value, apiName):
+    try:
+        handle = HandlesDict.get(value)
+        if handle is not None and isinstance(handle.data, dict) and handle.data.get("kind") == "winsockSocket":
+            handle.data["simulatedApi"] = apiName
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedQueueBytes(state, body, url=""):
+    try:
+        service = state["simulatedService"]
+        if body and not state["readShutdown"]:
+            service["output"].append({"body": memoryview(body), "position": 0, "url": url})
+            service["queued"] += len(body)
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedGenericStart(state):
+    try:
+        service = state["simulatedService"]
+        if not service["genericStarted"]:
+            body = simulatedRecvContent(state["network"])
+            service.update({"protocol": "generic", "genericStarted": True, "closed": True})
+            service["input"].clear()
+            simulatedQueueBytes(state, body)
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedServiceAvailable(state):
+    try:
+        service = state["simulatedService"]
+        if service["protocol"] == "detect" and not service["httpPort"] and not service["input"]:
+            simulatedGenericStart(state)
+        return min(service["queued"], max(1, state["options"][(0xFFFF, 0x1002)]))
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedServiceReady(state, writing):
+    try:
+        service = state["simulatedService"]
+        if writing:
+            return state["connected"] and not state["writeShutdown"] and not state["failed"] and service["responses"] < simulatedSocketQueueLimit
+        return bool(simulatedServiceAvailable(state) or service["closed"] or state["failed"])
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedServiceReceive(state, capacity, flags):
+    try:
+        service = state["simulatedService"]
+        available = simulatedServiceAvailable(state)
+        if not available and not service["closed"]:
+            raise WinsockOperationError(10035, "simulated service is waiting for request data")
+        remaining, chunks, urls = min(capacity, available), [], []
+        for entry in service["output"]:
+            count = min(remaining, len(entry["body"]) - entry["position"])
+            if count:
+                chunks.append(bytes(entry["body"][entry["position"]:entry["position"] + count]))
+                if entry["url"] and entry["url"] not in urls:
+                    urls.append(entry["url"])
+                remaining -= count
+            if not remaining:
+                break
+        payload = b"".join(chunks)
+        if not flags & 2:
+            remaining = len(payload)
+            while remaining:
+                entry = service["output"][0]
+                count = min(remaining, len(entry["body"]) - entry["position"])
+                entry["position"] += count
+                remaining -= count
+                service["queued"] -= count
+                if entry["position"] == len(entry["body"]):
+                    service["output"].popleft()
+            if not service["output"]:
+                service["responses"] = 0
+        for url in urls:
+            logUrl(url, state.get("simulatedApi", "recv"))
+        return payload, state["peer"]
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedHttpFailure(state, status, reason):
+    try:
+        service = state["simulatedService"]
+        body = (reason + "\r\n").encode("ascii", errors="replace")
+        header = ("HTTP/1.1 " + str(status) + " " + http.client.responses.get(status, "Error") + "\r\nContent-Type: text/plain\r\nContent-Length: " + str(len(body)) + "\r\nConnection: close\r\n\r\n").encode("ascii")
+        simulatedQueueBytes(state, header)
+        simulatedQueueBytes(state, body)
+        service["input"].clear()
+        service.update({"closed": True, "request": None})
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedHttpUrl(state, method, target, version, headers):
+    try:
+        hosts = [value for name, value in headers if name.lower() == "host"]
+        if len(hosts) > 1 or (version == "HTTP/1.1" and len(hosts) != 1):
+            raise ValueError("HTTP/1.1 requires one Host header")
+        if hosts:
+            hostParts = urllib.parse.urlsplit("http://" + hosts[0])
+            if not hostParts.hostname or hostParts.username is not None or hostParts.password is not None or hostParts.path or hostParts.query or hostParts.fragment:
+                raise ValueError("invalid Host header")
+            hostParts.port  # Validate the port if one was supplied.
+        if target.lower().startswith("http://"):
+            url = target
+        elif target.startswith("/") and not target.startswith("//"):
+            if hosts:
+                authority = hosts[0]
+            else:
+                environment = simulatedNetworkEnvironment(state["network"])
+                host = environment["addresses"].get(state["peer"][0], state["peer"][0])
+                authority = "[" + host + "]" if ":" in host else host
+                if state["peer"][1] != 80:
+                    authority += ":" + str(state["peer"][1])
+            url = "http://" + authority + target
+        elif target == "*" and method == "OPTIONS":
+            url = "http://" + (hosts[0] if hosts else state["peer"][0]) + "/"
+        else:
+            raise ValueError("unsupported HTTP request target")
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme != "http" or not parts.hostname or parts.username is not None or parts.password is not None or parts.fragment or any(ord(char) <= 32 or ord(char) == 127 for char in url):
+            raise ValueError("invalid HTTP URL")
+        parts.port
+        return wininetFixtureUrl(url)
+    except (ValueError, UnicodeError):
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedHttpBegin(state, raw):
+    try:
+        lines = raw.decode("latin-1").split("\r\n")
+        words = lines[0].split(" ")
+        if len(words) != 3 or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", words[0]):
+            raise ValueError("invalid HTTP request line")
+        method, target, version = words
+        if version not in ("HTTP/1.0", "HTTP/1.1"):
+            simulatedHttpFailure(state, 505, "HTTP version is unsupported")
+            return None
+        if method == "CONNECT":
+            simulatedHttpFailure(state, 501, "HTTP tunnels are unsupported")
+            return None
+        headers = []
+        for line in lines[1:]:
+            name, separator, value = line.partition(":")
+            if not separator or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name) or any((ord(char) < 32 and char != "\t") or ord(char) == 127 for char in value):
+                raise ValueError("invalid HTTP header")
+            headers.append((name, value.strip(" \t")))
+        url = simulatedHttpUrl(state, method, target, version, headers)
+        service = state["simulatedService"]
+        for api in service["apis"] or [state.get("simulatedApi", "send")]:
+            logUrl(url, api)
+        lengths = [value for name, value in headers if name.lower() == "content-length"]
+        encodings = [value.lower() for name, value in headers if name.lower() == "transfer-encoding"]
+        if len(lengths) > 1 or len(encodings) > 1 or (lengths and encodings):
+            raise ValueError("ambiguous HTTP body framing")
+        if lengths and (not lengths[0].isascii() or not lengths[0].isdecimal()):
+            raise ValueError("invalid Content-Length")
+        total = int(lengths[0]) if lengths else 0
+        if total > internetMaxUpload:
+            simulatedHttpFailure(state, 413, "request exceeds internetMaxUpload")
+            return None
+        if encodings and encodings != ["chunked"]:
+            simulatedHttpFailure(state, 501, "unsupported request transfer coding")
+            return None
+        environment = simulatedNetworkEnvironment(state["network"])
+        fixtures = state["network"].get("wininet", {}).get("responses", environment["responses"])
+        fixture = fixtures.get((method, url))
+        if fixture is None and method == "HEAD":
+            fixture = fixtures.get(("GET", url))
+        tokens = [token.strip().lower() for name, value in headers if name.lower() == "connection" for token in value.split(",")]
+        close = "close" in tokens or (version == "HTTP/1.0" and "keep-alive" not in tokens)
+        request = {"method": method, "url": url, "headers": headers, "fixture": fixture, "remaining": total, "chunked": bool(encodings), "chunkRemaining": None, "chunkCrlf": False, "trailers": False, "trailerBytes": 0, "received": 0, "body": bytearray() if fixture is not None and fixture.get("echo") else None, "close": close}
+        expectations = [value.lower() for name, value in headers if name.lower() == "expect"]
+        if expectations and expectations != ["100-continue"]:
+            simulatedHttpFailure(state, 417, "unsupported expectation")
+            return None
+        if expectations and (total or encodings):
+            simulatedQueueBytes(state, b"HTTP/1.1 100 Continue\r\n\r\n", url)
+        return request
+    except (ValueError, UnicodeError) as e:
+        simulatedHttpFailure(state, 400, str(e))
+        return None
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedHttpFinish(state):
+    try:
+        service = state["simulatedService"]
+        request = service["request"]
+        fixture = request["fixture"]
+        if fixture is None:
+            fixture = simulatedFileResponse(state["network"], request["url"])
+        if fixture.get("error"):
+            code = 10060 if fixture["error"] == 12002 else 10061 if fixture["error"] == 12029 else 10054
+            state["failed"], state["error"] = code, code
+            raise WinsockOperationError(code, fixture.get("message", "configured simulated HTTP failure"))
+        body = bytes(request["body"]) if fixture.get("echo") else fixture.get("body", b"")
+        if fixture.get("echoHeader"):
+            body = "; ".join(value for name, value in request["headers"] if name.lower() == fixture["echoHeader"].lower()).encode("latin-1")
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        if not isinstance(body, bytes):
+            raise TypeError("simulated HTTP response body must be bytes or text")
+        if len(body) > internetMaxDownload:
+            raise WinsockOperationError(10055, "HTTP response exceeds internetMaxDownload")
+        status = fixture.get("status", 200)
+        if not isinstance(status, int) or not 200 <= status <= 599:
+            raise ValueError("simulated HTTP response status must be between 200 and 599")
+        reason = fixture.get("reason", http.client.responses.get(status, ""))
+        if any(ord(char) < 32 or ord(char) > 255 for char in reason):
+            raise ValueError("invalid simulated HTTP response reason")
+        headers = []
+        for name, value in fixture.get("headers", ()):
+            if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name) or any((ord(char) < 32 and char != "\t") or ord(char) == 127 or ord(char) > 255 for char in value):
+                raise ValueError("invalid simulated HTTP response header")
+            if name.lower() not in ("content-length", "transfer-encoding", "connection"):
+                headers.append((name, value))
+        if status != 204:
+            headers.append(("Content-Length", str(0 if status == 205 else len(body))))
+        headers.append(("Connection", "close" if request["close"] else "keep-alive"))
+        header = ("HTTP/1.1 " + str(status) + " " + reason + "\r\n" + "".join(name + ": " + value + "\r\n" for name, value in headers) + "\r\n").encode("latin-1")
+        simulatedQueueBytes(state, header, request["url"])
+        if request["method"] != "HEAD" and status not in (204, 205, 304):
+            simulatedQueueBytes(state, body, request["url"])
+        service["responses"] += 1
+        service["closed"] = request["close"]
+        service["request"], service["apis"] = None, []
+        if service["closed"]:
+            service["input"].clear()
+    except SimulatedFileError as e:
+        raise WinsockOperationError(10055 if e.code == 223 else 10022, str(e)) from e
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedHttpConsume(state):
+    try:
+        service = state["simulatedService"]
+        while not service["closed"]:
+            data = service["input"]
+            if service["request"] is None:
+                end = data.find(b"\r\n\r\n")
+                if end < 0:
+                    if len(data) > simulatedSocketHeaderLimit:
+                        simulatedHttpFailure(state, 431, "HTTP headers exceed simulatedSocketHeaderLimit")
+                    return
+                if end > simulatedSocketHeaderLimit:
+                    simulatedHttpFailure(state, 431, "HTTP headers exceed simulatedSocketHeaderLimit")
+                    return
+                if service["responses"] >= simulatedSocketQueueLimit:
+                    simulatedHttpFailure(state, 503, "too many unread simulated HTTP responses")
+                    return
+                raw = bytes(data[:end])
+                del data[:end + 4]
+                service["request"] = simulatedHttpBegin(state, raw)
+                if service["request"] is None:
+                    return
+            request = service["request"]
+            if request["chunked"]:
+                if request["trailers"]:
+                    end = data.find(b"\r\n")
+                    if end < 0:
+                        if len(data) + request["trailerBytes"] > simulatedSocketHeaderLimit:
+                            simulatedHttpFailure(state, 431, "HTTP trailers are too large")
+                        return
+                    line = bytes(data[:end])
+                    del data[:end + 2]
+                    request["trailerBytes"] += end + 2
+                    if request["trailerBytes"] > simulatedSocketHeaderLimit or (line and (b":" not in line or line[:1] in (b" ", b"\t"))):
+                        simulatedHttpFailure(state, 400, "invalid HTTP trailer")
+                        return
+                    if not line:
+                        simulatedHttpFinish(state)
+                    continue
+                if request["chunkCrlf"]:
+                    if len(data) < 2:
+                        return
+                    if data[:2] != b"\r\n":
+                        simulatedHttpFailure(state, 400, "missing chunk terminator")
+                        return
+                    del data[:2]
+                    request["chunkCrlf"], request["chunkRemaining"] = False, None
+                if request["chunkRemaining"] is None:
+                    end = data.find(b"\r\n")
+                    if end < 0:
+                        if len(data) > simulatedSocketHeaderLimit:
+                            simulatedHttpFailure(state, 400, "chunk size line is too large")
+                        return
+                    token = bytes(data[:end]).split(b";", 1)[0]
+                    del data[:end + 2]
+                    if not token or not re.fullmatch(b"[0-9a-fA-F]+", token) or len(token) > 16:
+                        simulatedHttpFailure(state, 400, "invalid chunk size")
+                        return
+                    request["chunkRemaining"] = int(token, 16)
+                    if request["received"] + request["chunkRemaining"] > internetMaxUpload:
+                        simulatedHttpFailure(state, 413, "request exceeds internetMaxUpload")
+                        return
+                    if not request["chunkRemaining"]:
+                        request["trailers"] = True
+                        continue
+                count = min(len(data), request["chunkRemaining"])
+                request["chunkRemaining"] -= count
+                if not request["chunkRemaining"]:
+                    request["chunkCrlf"] = True
+            else:
+                count = min(len(data), request["remaining"])
+                request["remaining"] -= count
+            if request["body"] is not None:
+                request["body"].extend(data[:count])
+            del data[:count]
+            request["received"] += count
+            if not request["chunked"] and not request["remaining"]:
+                simulatedHttpFinish(state)
+                continue
+            if not count and not request["chunked"]:
+                return
+            if not data:
+                return
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedServiceSend(state, payload):
+    try:
+        service = state["simulatedService"]
+        count = min(len(payload), max(1, state["options"][(0xFFFF, 0x1001)]), winsockChunkSize)
+        if service["protocol"] == "generic":
+            return count
+        if service["closed"]:
+            raise WinsockOperationError(10054, "simulated HTTP peer has closed the connection")
+        data = service["input"]
+        data.extend(payload[:count])
+        apiName = state.get("simulatedApi", "send")
+        if apiName not in service["apis"]:
+            service["apis"].append(apiName)
+        if service["request"] is not None:
+            logUrl(service["request"]["url"], apiName)
+        # Recognize TLS on any port, without manufacturing a successful handshake.
+        if service["protocol"] == "detect":
+            if data[:1] in (b"\x14", b"\x15", b"\x16", b"\x17") and len(data) < 3:
+                return count
+            if len(data) >= 3 and data[0] in (20, 21, 22, 23) and data[1] == 3 and data[2] <= 4:
+                state["failed"], state["error"] = 10045, 10045
+                raise WinsockOperationError(10045, "TLS over simulated raw sockets is unsupported")
+            if data.startswith(b"PRI * HTTP/2.0"):
+                state["failed"], state["error"] = 10045, 10045
+                raise WinsockOperationError(10045, "HTTP/2 over simulated raw sockets is unsupported")
+            if any(data.startswith(method) for method in simulatedHttpMethods):
+                service["protocol"] = "http"
+            elif any(method.startswith(data) for method in simulatedHttpMethods) or b"PRI * HTTP/2.0\r\n\r\n".startswith(data):
+                return count
+            else:
+                simulatedGenericStart(state)
+                return count
+        simulatedHttpConsume(state)
+        return count
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedServiceShutdown(state, how):
+    try:
+        service = state["simulatedService"]
+        if how in (1, 2):
+            if service["protocol"] == "detect":
+                simulatedGenericStart(state)
+            elif service["request"] is not None or service["input"]:
+                simulatedHttpFailure(state, 400, "incomplete HTTP request")
+            service["closed"] = True
+        if how in (0, 2):
+            service["output"].clear()
+            service["queued"] = 0
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+
+
+def simulatedDatagramReply(state, payload, endpoint):
+    try:
+        simulatedNetworkEnvironment(state["network"])
+        ip = ipaddress.ip_address(endpoint[0].split("%", 1)[0])
+        if not endpoint[1] or ip.is_unspecified or ip.is_multicast:
+            raise WinsockOperationError(10049, "generic datagram reply requires a unicast destination")
+        if endpoint[1] == 53:
+            raise WinsockOperationError(10045, "raw DNS packet simulation is outside this batch")
+        body = simulatedRecvContent(state["network"])
+        if len(body) > (65507 if state["family"] == 2 else 65527):
+            raise WinsockOperationError(10040, "Recv file is too large for one UDP datagram; use a smaller reply for UDP")
+        return body
+    except WinsockOperationError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
 
 ### file system work ##
 fileMaxBytes = 256 * 1024 * 1024
