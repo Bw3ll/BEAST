@@ -36,7 +36,39 @@ UNSIGNED = {C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64}
 
 
 
+class SOCKADDR(C.LittleEndianStructure):
+    _fields_ = [("sa_family", C.c_uint16), ("sa_data", C.c_ubyte * 14)]
+    types = ["ADDRESS_FAMILY", "BYTE[14]"]
+    lookUps = {0: {2: "AF_INET", 23: "AF_INET6"}}
 
+
+class SOCKADDR_IN(C.LittleEndianStructure):
+    _fields_ = [("sin_family", C.c_uint16), ("sin_port", C.c_uint16), ("sin_addr", C.c_ubyte * 4), ("sin_zero", C.c_ubyte * 8)]
+    types = ["ADDRESS_FAMILY", "USHORT", "IN_ADDR", "BYTE[8]"]
+    lookUps = {0: {2: "AF_INET"}}
+
+
+class SOCKADDR_IN6(C.LittleEndianStructure):
+    _fields_ = [("sin6_family", C.c_uint16), ("sin6_port", C.c_uint16), ("sin6_flowinfo", C.c_uint32), ("sin6_addr", C.c_ubyte * 16), ("sin6_scope_id", C.c_uint32)]
+    types = ["ADDRESS_FAMILY", "USHORT", "ULONG", "IN6_ADDR", "ULONG"]
+    lookUps = {0: {23: "AF_INET6"}}
+
+
+class WINSOCK_TIMEVAL(C.LittleEndianStructure):
+    _fields_ = [("tv_sec", C.c_int32), ("tv_usec", C.c_int32)]
+    types = ["LONG", "LONG"]
+    lookUps = {}
+
+
+def makeSockaddr(host, port=0, flow=0, scope=0):
+    address = ipaddress.ip_address(host.split("%", 1)[0])
+    if address.version == 4:
+        data = struct.pack("<H", 2) + struct.pack(">H", port) + address.packed + bytes(8)
+        return SOCKADDR_IN.from_buffer_copy(data)
+    if "%" in host and not scope:
+        scope = int(host.split("%", 1)[1])
+    data = struct.pack("<H", 23) + struct.pack(">HI", port, flow) + address.packed + struct.pack("<I", scope)
+    return SOCKADDR_IN6.from_buffer_copy(data)
 
 ################## EXCEPTION HANDLING STRUCTURES ##########################################
 from unicorn.x86_const import (
@@ -7381,8 +7413,45 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
 
     return address
 
-
 def createMulticastAddressList(uc, em, ipList, heap, multicastCls):
+    if not ipList:
+        return 0
+    structSize = C.sizeof(multicastCls)
+    nodeAddresses = [heap.alloc(structSize) for ip in ipList]
+    for index, host in enumerate(ipList):
+        node = multicastCls()
+        if hasattr(node, "Length"):
+            node.Length = structSize
+        node.Flags = 0
+        node.Next = nodeAddresses[index + 1] if index + 1 < len(nodeAddresses) else 0
+        address = makeSockaddr(host)
+        node.Address.lpSockAddr = heap.write_bytes(bytes(address))
+        node.Address.iSockAddrLength = C.sizeof(address)
+        uc.mem_write(nodeAddresses[index], bytes(node))
+    return nodeAddresses[0]
+
+
+def createUnicastAddressList(uc, em, ips, heap, unicastCls):
+    nextPointer = 0
+    for host in reversed(ips):
+        node = unicastCls()
+        node.Length = C.sizeof(unicastCls)
+        node.Flags = 1
+        node.Next = nextPointer
+        address = makeSockaddr(host)
+        node.Address.lpSockAddr = heap.write_bytes(bytes(address))
+        node.Address.iSockAddrLength = C.sizeof(address)
+        node.PrefixOrigin = 3
+        node.SuffixOrigin = 3
+        node.DadState = 4
+        node.ValidLifetime = 0xFFFFFFFF
+        node.PreferredLifetime = 0xFFFFFFFF
+        node.LeaseLifetime = 0xFFFFFFFF
+        node.OnLinkPrefixLength = 24 if isinstance(address, SOCKADDR_IN) else 64
+        nextPointer = heap.write_struct(node)
+    return nextPointer
+
+def createMulticastAddressListOld(uc, em, ipList, heap, multicastCls):
     """
     Constructs a linked list of IP_ADAPTER_MULTICAST_ADDRESS structures in emulator memory.
     """
@@ -7426,7 +7495,7 @@ def createMulticastAddressList(uc, em, ipList, heap, multicastCls):
 
     return nodeAddresses[0]
 
-def createUnicastAddressList(uc: Uc, em: EMU, ips, heap, unicastCls):
+def createUnicastAddressListOld(uc: Uc, em: EMU, ips, heap, unicastCls):
     nextPointer = 0
     for ip_str in reversed(ips):
         structObj = unicastCls()

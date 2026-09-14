@@ -3592,6 +3592,7 @@ def restartEmu(mu, mode, code):
     pruned = 0
     # print ("restartemu: size of coverage_objects", len(coverage_objects))
 
+
     while len(coverage_objects) > 0:
         startLoc = coverage_objects[0].address
 
@@ -5213,6 +5214,10 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         if didRestart:
             runs += 1
 
+
+    closeWinsockHandles()
+    st.wsaRefCount = 0
+
     # if em.codeCoverage:
     main = peDict.get("main")
     imageBase = int(getattr(main, "emBase", 0))
@@ -5302,6 +5307,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
             print ("done")
         except Exception as e:
             print (e, traceback.format_exc())
+
 
         showAnalytics = True
         execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered, libraryStats = calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges)
