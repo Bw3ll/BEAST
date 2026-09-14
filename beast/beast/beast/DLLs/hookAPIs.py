@@ -20,16 +20,22 @@ from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
 from beast.beast.DLLs.emu_helpers.fibers import *
 from beast.beast.DLLs.emu_helpers.handles import *
 from beast.beast.DLLs.emu_helpers.comHelper import *
-
+import errno
+import ipaddress
 from beast.beast.DLLs.emu_helpers.dxgiHelper import *
 import inspect
 import sys
 from ..antidebug_log import AntiDebugLogger
-
+import select as hostSelect
+import socket as hostSocket
+import copy
+from contextvars import ContextVar
 
 from beast.beast.helper.printingOutput import PrintingOutput
 from beast.beast.helper.jsonPrinting import *
 from beast.beast.helper.structHelpers import *
+import os
+import pathlib
 
 
 
@@ -50,6 +56,7 @@ from ..modules import allDllsDict, getTIBAddr
 import traceback
 # import ref
 import ctypes as C
+import ctypes
 from typing import Optional, Type
 import beast.beast.DLLs.emu_helpers.structures as structs
 from .. import state as s
@@ -57,13 +64,10 @@ from ..peInfo import *
 
 # for internet connectivity support
 import http.client
-import http.cookiejar
 import re
 import socket
 import ssl
-import time
 import ftplib
-import http.client
 import http.cookiejar
 import urllib.error
 import urllib.parse
@@ -73,15 +77,47 @@ from datetime import timezone
 from email.utils import parsedate_to_datetime
 from ctypes import sizeof
 import ntpath
+import json
+from collections import deque
+import contextvars
+import http.cookiejar
+import http.cookies
+import io
+import posixpath
+import time
+
+
+
 
 
 internetLogLimit = 256
 EXTRA_ADDR = 0x20000000
 stopProcess = False
 
+networkMode = "offline"
+networkMode = "simulated"
+networkMode = "live"
+
+
+networkLocalAddresses = ["192.0.2.10", "2001:db8::10"]
+networkDnsServers = []
+networkDnsTimeout = 2.0
+networkDnsLifetime = 5.0
+networkDnsMaxRecords = 256
+networkDnsCacheLimit = 256
+networkResolverMemoryLimit = 16 * 1024 * 1024
+networkDnsProfile = {
+    "beast.test": {"A": ["192.0.2.40", "192.0.2.41"], "AAAA": ["2001:db8::40"],     
+                   "TXT": [["BEAST DNS fixture", "second segment"]]},
+    "alias.beast.test": {"CNAME": ["beast.test"]},
+    "v4.beast.test": {"A": ["192.0.2.42"]},
+    "40.2.0.192.in-addr.arpa": {"PTR": ["beast.test"]},
+    ipaddress.ip_address("2001:db8::40").reverse_pointer: {"PTR": ["beast.test"]},
+}
 
 logAlwaysFlush = False
 logFlushBytes = 262144
+
 # 0     = flush every write, safest, slowest
 # 65536 = flush every 64 KB, cautious
 # 262144   = flush every 256 KB, good middle ground
@@ -154,8 +190,9 @@ crtCommandLineDebug = True
 
 
 
+internetMaxDownload = 800 * 1024 * 1024
+
 internetMaxUpload = 64 * 1024 * 1024  
-internetMaxDownload = 640 * 1024 * 1024  # 640 MB per response
 
 internetDefaultOptions = {2: 10000, 5: 10000, 6: 10000, 7: 10000, 8: 10000}
 internetVersion = (11, 0)
@@ -167,7 +204,7 @@ internetIoTimeout = 10.0
 internetDownloadTimeout = 30.0
 urlStreamSequentialIid = "0c733a30-2a1c-11ce-ade5-00aa0044773d"
 urlStreamIid = "0000000c-0000-0000-c000-000000000046"
-urlStreamResultNames = {0: "S_OK", 1: "S_FALSE", 0x80004001: "E_NOTIMPL", 0x80004003: "E_POINTER", 0x80070057: "E_INVALIDARG", 0x80070005: "E_ACCESSDENIED", 0x800C0005: "INET_E_RESOURCE_NOT_FOUND", 0x800C0008: "INET_E_DOWNLOAD_FAILURE"}
+urlStreamResultNames = {0: "S_OK", 1: "S_FALSE", 0x80004001: "E_NOTIMPL", 0x80004003: "E_POINTER", 0x80070057: "E_INVALIDARG", 0x80070005: "E_ACCESSDENIED", 0x800C0005: "INET_E_RESOURCE_NOT_FOUND", 0x800C0008: "INET_E_DOWNLOAD_FAILURE",0x8007000E: "E_OUTOFMEMORY", 0x80030001: "STG_E_INVALIDFUNCTION", 0x80030005: "STG_E_ACCESSDENIED", 0x80030009: "STG_E_INVALIDPOINTER", 0x800300FF: "STG_E_INVALIDFLAG"}
 ftpTransferTypeNames = {0: "FTP_TRANSFER_TYPE_UNKNOWN", 1: "FTP_TRANSFER_TYPE_ASCII", 2: "FTP_TRANSFER_TYPE_BINARY"}
 ftpTransferFlagNames = {0x400: "INTERNET_FLAG_HYPERLINK", 0x10: "INTERNET_FLAG_NEED_FILE", 0x80000000: "INTERNET_FLAG_RELOAD", 0x800: "INTERNET_FLAG_RESYNCHRONIZE"}
 urlStreamResultNames = {0: "S_OK", 1: "S_FALSE", 0x80004001: "E_NOTIMPL", 0x80004003: "E_POINTER", 0x80070057: "E_INVALIDARG", 0x80070005: "E_ACCESSDENIED", 0x800C0005: "INET_E_RESOURCE_NOT_FOUND", 0x800C0008: "INET_E_DOWNLOAD_FAILURE"}
@@ -175,9 +212,220 @@ ftpTransferTypeNames = {0: "FTP_TRANSFER_TYPE_UNKNOWN", 1: "FTP_TRANSFER_TYPE_AS
 ftpTransferFlagNames = {0x400: "INTERNET_FLAG_HYPERLINK", 0x10: "INTERNET_FLAG_NEED_FILE", 0x80000000: "INTERNET_FLAG_RELOAD", 0x800: "INTERNET_FLAG_RESYNCHRONIZE"}
 
 urlMonBindingIid = "79eac9c0-baf9-11ce-8c82-00aa004ba90b"
-urlMonResultNames = {0: "S_OK", 1: "S_FALSE", 0x80004001: "E_NOTIMPL", 0x80004003: "E_POINTER", 0x80004004: "E_ABORT", 0x80004005: "E_FAIL", 0x80070002: "HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)", 0x80070003: "HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)", 0x80070005: "E_ACCESSDENIED", 0x80070057: "E_INVALIDARG", 0x8007007A: "HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)", 0x800C0005: "INET_E_RESOURCE_NOT_FOUND", 0x800C0008: "INET_E_DOWNLOAD_FAILURE"}
+urlMonResultNames = {0: "S_OK", 1: "S_FALSE", 0x80004001: "E_NOTIMPL", 0x80004003: "E_POINTER", 0x80004004: "E_ABORT", 0x80004005: "E_FAIL", 0x80070002: "HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)", 0x80070003: "HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)", 0x80070005: "E_ACCESSDENIED", 0x80070057: "E_INVALIDARG", 0x8007007A: "HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)", 0x800C0005: "INET_E_RESOURCE_NOT_FOUND", 0x800C0008: "INET_E_DOWNLOAD_FAILURE",0x8007000E: "E_OUTOFMEMORY", 0x8000000A: "E_PENDING"}
+
+wininetActiveCall = contextvars.ContextVar("wininetActiveCall", default=None)
+wininetConnectionName = "Local Area Connection"
+wininetConnected = True
+wininetUrlFlags = {0x20000000: "ICU_NO_ENCODE", 0x10000000: "ICU_DECODE", 0x08000000: "ICU_NO_META", 0x04000000: "ICU_ENCODE_SPACES_ONLY", 0x02000000: "ICU_BROWSER_MODE", 0x1000: "ICU_ENCODE_PERCENT"}
+wininetCookieFlags = {0x10: "INTERNET_COOKIE_THIRD_PARTY", 0x40: "INTERNET_COOKIE_EVALUATE_P3P", 0x2000: "INTERNET_COOKIE_HTTPONLY", 0x20000: "INTERNET_FLAG_RESTRICTED_ZONE"}
+wininetCookieResults = {0: "COOKIE_STATE_UNKNOWN", 1: "COOKIE_STATE_ACCEPT", 2: "COOKIE_STATE_PROMPT", 3: "COOKIE_STATE_LEASH", 4: "COOKIE_STATE_DOWNGRADE", 5: "COOKIE_STATE_REJECT"}
+wininetConnectionFlags = {1: "INTERNET_CONNECTION_MODEM", 2: "INTERNET_CONNECTION_LAN", 4: "INTERNET_CONNECTION_PROXY", 0x10: "INTERNET_RAS_INSTALLED", 0x20: "INTERNET_CONNECTION_OFFLINE", 0x40: "INTERNET_CONNECTION_CONFIGURED"}
+wininetSchemeIds = {"ftp": 1, "gopher": 2, "http": 3, "https": 4, "file": 5, "news": 6, "mailto": 7, "socks": 8, "javascript": 9, "vbscript": 10, "res": 11}
+wininetSchemeNames = {0: "INTERNET_SCHEME_UNKNOWN", **{value: "INTERNET_SCHEME_" + name.upper() for name, value in wininetSchemeIds.items()}}
 
 
+#### can update these if desired -- future work :-)  -- simulated
+wininetResponses = {("GET", "http://beast.test/data"): {"status": 200, "body": b"BEAST\x00\xff\r\n", "headers": [("Content-Type", "application/octet-stream"), ("Set-Cookie", "server=ready; Path=/; HttpOnly")]},("GET", "http://beast.test/cookies"): {"status": 200, "echoHeader": "Cookie"},("POST", "http://beast.test/echo"): {"status": 200, "echo": True},("GET", "http://beast.test/urlmon/payload.bin"): {"status": 200, "body": b"BEAST\x00\xff\r\n", "headers": [("Content-Type", "application/octet-stream")]},("GET", "http://beast.test/urlmon/empty.bin"): {"status": 200, "body": b""},("GET", "http://beast.test/urlmon/missing.bin"): {"status": 404, "body": b"missing"},("GET", "http://beast.test/urlmon/denied.bin"): {"status": 403, "body": b"denied"},("GET", "http://beast.test/urlmon/redirect"): {"status": 302, "body": b"", "headers": [("Location", "/urlmon/payload.bin")]}}
+
+wininetFtpServers = {("beast.test", 21): {"files": {"/fixture.bin": b"BEAST\x00\xff\r\n"}}}
+
+wininetResponses.update({("GET", "http://127.0.0.1:18089/nreg/nreg_payload.bin"): {"status": 200, "body": b"BEAST\x00\xff\r\n", "headers": [("X-Beast-Mode", "simulated"), ("Content-Type", "application/octet-stream")]}, ("GET", "http://127.0.0.1:18089/nreg/nreg_empty.bin"): {"status": 200, "body": b"", "headers": [("X-Beast-Mode", "simulated")]}, ("GET", "http://127.0.0.1:18089/nreg/nreg_missing.bin"): {"status": 404, "body": b"missing", "headers": [("X-Beast-Mode", "simulated")]}, ("GET", "http://127.0.0.1:18089/nreg/nreg_denied.bin"): {"status": 403, "body": b"denied", "headers": [("X-Beast-Mode", "simulated")]}, ("GET", "http://127.0.0.1:18089/nreg/nreg_redirect"): {"status": 302, "body": b"", "headers": [("Location", "/nreg/nreg_payload.bin"), ("X-Beast-Mode", "simulated")]}, ("POST", "http://127.0.0.1:18089/nreg/echo"): {"status": 200, "echo": True, "headers": [("X-Beast-Mode", "simulated")]}, ("PUT", "http://127.0.0.1:18089/nreg/echo"): {"status": 200, "echo": True, "headers": [("X-Beast-Mode", "simulated")]}})
+wininetFtpServers.setdefault(("127.0.0.1", 18221), {"files": {}})["files"].update({"/nreg_payload.bin": b"BEAST\x00\xff\r\n"})
+
+
+simulatedFilesRoot = r"C:\beast\beast\beast\simulatedFiles"
+simulatedFileAliases = {".jpeg": ".jpg", ".jpe": ".jpg", ".htm": ".html", ".tiff": ".tif", ".text": ".txt", ".tgz": ".tar.gz"}
+simulatedFileTypes = {".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff", ".webp": "image/webp", ".ico": "image/vnd.microsoft.icon", ".svg": "image/svg+xml", ".pdf": "application/pdf", ".txt": "text/plain", ".html": "text/html", ".xml": "application/xml", ".json": "application/json", ".csv": "text/csv", ".css": "text/css", ".rtf": "application/rtf", ".zip": "application/zip", ".gz": "application/gzip", ".tar.gz": "application/gzip", ".tar": "application/x-tar", ".wav": "audio/wav", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
+simulatedExecutableTypes = {".exe", ".dll", ".sys", ".scr", ".com", ".cpl", ".ocx", ".efi", ".msi", ".msp", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".jar", ".lnk", ".pif", ".py", ".sh", ".elf"}
+simulatedExecutableBytes = b"BEAST-EXE\x00"  # Exactly 10 bytes. Deliberately not an executable format.
+simulatedUnknownBytes = b"BEAST-DATA"  # Exactly 10 bytes for an unknown type or missing filename.
+simulatedFileDefaults = {"executable": b"BEAST-EXE\x00", "unknown": b"BEAST-DATA"}
+simulatedFileMaxBytes = internetMaxDownload
+simulatedFileCacheMaxBytes = internetMaxDownload * 2
+simulatedFileMaxEntries = 4096
+simulatedFilesVerbose = False
+
+
+class SimulatedFileError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def simulatedFileType(name):
+    try:
+        lowerName = name.casefold()
+        if lowerName.endswith(".tar.gz"):
+            extension = ".tar.gz"
+        else:
+            extension = posixpath.splitext(lowerName)[1]
+        visited = set()
+        while extension in simulatedFileAliases:
+            if extension in visited:
+                raise SimulatedFileError(87, "cycle in simulatedFileAliases: " + extension)
+            visited.add(extension)
+            extension = simulatedFileAliases[extension]
+            if not isinstance(extension, str) or not extension.startswith(".") or extension != extension.casefold():
+                raise SimulatedFileError(87, "file type aliases must use lowercase extensions beginning with a dot")
+        return extension
+    except SimulatedFileError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
+
+
+def simulatedRequestName(address, isUrl=True):
+    try:
+        if not isinstance(address, str):
+            raise SimulatedFileError(87, "simulated file address must be text")
+        if isUrl:
+            path = urllib.parse.urlsplit(address).path
+            name = urllib.parse.unquote(path.rsplit("/", 1)[-1], encoding="utf-8", errors="strict")
+        else:
+            # FTP commands carry literal paths, not percent-encoded URLs.
+            name = address.replace("\\", "/").rsplit("/", 1)[-1]
+        if len(name) > 1024 or name in (".", "..") or any(char in name for char in "/\\:\x00") or any(ord(char) < 32 for char in name):
+            raise SimulatedFileError(87, "invalid simulated request filename")
+        return name
+    except SimulatedFileError:
+        raise
+    except (ValueError, UnicodeError) as e:
+        raise SimulatedFileError(87, "invalid simulated file URL: " + str(e)) from e
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
+
+
+def simulatedFileIndex(folder, byType, bundled=False):
+    try:
+        if not folder.is_dir():
+            raise SimulatedFileError(3, "missing simulated file folder: " + str(folder))
+        index = {}
+        for path in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
+            if path.name.startswith("."):
+                continue
+            if path.is_symlink():
+                raise SimulatedFileError(5, "use a regular sample file instead of a symbolic link: " + str(path))
+            if path.is_dir():
+                continue
+            if not path.is_file():
+                raise SimulatedFileError(5, "sample is not a regular file: " + str(path))
+            extension = simulatedFileType(path.name)
+            if byType and not extension:
+                raise SimulatedFileError(87, "a generic sample needs a file extension: " + str(path))
+            if bundled and extension in simulatedExecutableTypes:
+                raise SimulatedFileError(87, "put user-supplied executables in Our Generics or named artifacts: " + str(path))
+            key = extension if byType else path.name.casefold()
+            if key in index:
+                raise SimulatedFileError(87, "ambiguous simulated sample for " + key + ": " + index[key]["path"] + " and " + str(path))
+            info = path.stat()
+            if info.st_size > simulatedFileMaxBytes:
+                raise SimulatedFileError(223, "sample exceeds simulatedFileMaxBytes: " + str(path))
+            index[key] = {"path": str(path), "size": info.st_size, "modified": info.st_mtime_ns}
+            if len(index) > simulatedFileMaxEntries:
+                raise SimulatedFileError(223, "too many simulated sample files in " + str(folder))
+        return index
+    except SimulatedFileError:
+        raise
+    except OSError as e:
+        raise SimulatedFileError(5, "cannot scan simulated sample folder: " + str(e)) from e
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
+
+
+def simulatedFileState(network):
+    try:
+        if network.get("mode") != "simulated":
+            raise SimulatedFileError(12029, "generic file fallback is available only in simulated mode")
+        root = os.path.abspath(os.fspath(simulatedFilesRoot))
+        state = network.get("simulatedFiles")
+        if state is not None:
+            if state["root"] != root:
+                raise SimulatedFileError(87, "simulatedFilesRoot changed during emulation; start a fresh run")
+            return state
+        folder = pathlib.Path(root)
+        state = {"root": root, "named": simulatedFileIndex(folder / "named artifacts", False), "custom": simulatedFileIndex(folder / "Generics" / "Our Generics", True), "bundled": simulatedFileIndex(folder / "Generics", True, True), "cache": {}, "cacheBytes": 0}
+        if sum(len(state[name]) for name in ("named", "custom", "bundled")) > simulatedFileMaxEntries:
+            raise SimulatedFileError(223, "too many simulated sample files")
+        network["simulatedFiles"] = state
+        return state
+    except SimulatedFileError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
+
+
+def simulatedReadSample(state, entry):
+    try:
+        path = entry["path"]
+        if path in state["cache"]:
+            return state["cache"][path]
+        if state["cacheBytes"] + entry["size"] > simulatedFileCacheMaxBytes:
+            raise SimulatedFileError(223, "simulated sample cache exceeds simulatedFileCacheMaxBytes")
+        with open(path, "rb") as sample:
+            before = os.fstat(sample.fileno())
+            if (before.st_size, before.st_mtime_ns) != (entry["size"], entry["modified"]):
+                raise SimulatedFileError(87, "sample changed after this run started: " + path)
+            body = sample.read(simulatedFileMaxBytes + 1)
+            after = os.fstat(sample.fileno())
+        if len(body) > simulatedFileMaxBytes:
+            raise SimulatedFileError(223, "sample exceeds simulatedFileMaxBytes: " + path)
+        if len(body) != entry["size"] or (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+            raise SimulatedFileError(87, "sample changed while it was being read: " + path)
+        state["cache"][path] = body
+        state["cacheBytes"] += len(body)
+        return body
+    except SimulatedFileError:
+        raise
+    except OSError as e:
+        raise SimulatedFileError(5, "cannot read simulated sample: " + str(e)) from e
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
+
+
+def simulatedFileContent(network, address, isUrl=True):
+    try:
+        state = simulatedFileState(network)
+        name = simulatedRequestName(address, isUrl)
+        extension = simulatedFileType(name)
+        entry, source = state["named"].get(name.casefold()), "named artifact"
+        if entry is None:
+            entry, source = state["custom"].get(extension), "custom generic"
+        if entry is None and extension not in simulatedExecutableTypes:
+            entry, source = state["bundled"].get(extension), "bundled generic"
+        if entry is not None:
+            body, sampleName = simulatedReadSample(state, entry), os.path.basename(entry["path"])
+        else:
+            source = "executable placeholder" if extension in simulatedExecutableTypes else "unknown placeholder"
+            body = simulatedFileDefaults["executable"] if extension in simulatedExecutableTypes else simulatedFileDefaults["unknown"]
+            sampleName = ""
+        contentType = simulatedFileTypes.get(extension, "application/octet-stream") if entry is not None else "application/octet-stream"
+        result = {"body": body, "contentType": contentType, "length": len(body), "requestName": name, "source": source, "sampleName": sampleName}
+        if simulatedFilesVerbose:
+            print("[SIMULATED FILE]", "requested:", repr(name), "source:", source, repr(sampleName), "bytes:", len(body))
+        return result
+    except SimulatedFileError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
+
+
+def simulatedFileResponse(network, url):
+    try:
+        selected = simulatedFileContent(network, url)
+        # HEAD suppression remains in the HTTP backend so Content-Length describes the GET body.
+        return {"status": 200, "body": selected["body"], "headers": [("Content-Type", selected["contentType"]), ("Content-Length", str(selected["length"]))], "simulatedFile": {name: selected[name] for name in ("requestName", "source", "sampleName")}}
+    except SimulatedFileError:
+        raise
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
 
 
 loggedList = []
@@ -205,8 +453,69 @@ def logCall(funcName, funcInfo):
     loggedList.append(funcInfo)
     paramValues += funcInfo[4]
 
+logged_URLs = []
+
+def logUrl(address, apiName):
+    global logged_URLs
+    try:
+        if address and apiName:
+            logged_URLs.append((address, apiName))
+    except Exception as e:
+        print (e, traceback.format_exc())
+
+def makeInternetLogAddress(host, port=0, service=0, resource=None, flags=None):
+    if not host:
+        return ""
+
+    host = host.strip("[]")
+    if ":" in host:
+        host = "[" + host + "]"
+
+    scheme = {1: "ftp", 2: "gopher"}.get(service, "")
+    if service == 3 and flags is not None:
+        scheme = "https" if flags & 0x00800000 else "http"
+
+    if not port and scheme:
+        port = {"ftp": 21, "gopher": 70, "http": 80, "https": 443}[scheme]
+
+    address = scheme + "://" + host if scheme else host
+    if port:
+        address += ":" + str(port)
+
+    if resource is not None:
+        if service == 1:
+            resource = urllib.parse.quote(resource.lstrip("/"), safe="/")
+        address += resource if resource.startswith("/") else "/" + resource
+
+    return address
 
 
+def getInternetLogAddress(value, resource=None, flags=None, original=False):
+    handle = HandlesDict.get(value)
+    if handle is None or handle.type != HandleType.HINTERNET or not isinstance(handle.data, dict):
+        return ""
+
+    data = handle.data
+
+    if resource is None and flags is None:
+        if original and data.get("originalUrl"):
+            return data["originalUrl"]
+        if data.get("transport") is not None:
+            return data["transport"]["url"]
+        if data.get("url"):
+            return data["url"]
+
+    return makeInternetLogAddress(data.get("host", ""), data.get("port", 0), data.get("service", 0), resource, flags)
+
+
+def printLoggedUrls():
+    try:
+        global logged_URLs
+        print("\n*** Logged URLs ***")
+        for address, apiName in logged_URLs:
+            print(apiName, "->", repr(address))
+    except Exception as e:
+        print (e, traceback.format_exc())
 
 #Artifacts class initialization
 art = var.art
@@ -5784,145 +6093,136 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+    
     def WSAStartup(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # int WSAAPI WSAStartup(WORD wVersionRequired, LPWSADATA lpWSAData)
-            pTypes = ['WORD', 'LPWSADATA']
-            pNames = ['wVersionRequired', 'lpWSAData']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
-
-            wReq      = pVals[0] & 0xFFFF
-            lpWSAData = pVals[1]
-
-            # Fill WSADATA if caller provided a buffer
-            if lpWSAData != 0:
-                writeWSAData(uc, lpWSAData, em, wReq)
-
-            try:
-                cur = getattr(st, "wsaRefCount", 0)
-            except Exception:
-                cur = 0
-            setattr(st, "wsaRefCount", cur + 1)
-
-            # Just for logging; WSADATA isn't a string, so don't try to decode it
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-            retVal    = 0  # success
-            retValStr = hex(retVal)
-            regWriteEax(uc, em, retVal)
-            # print("WSAStartup", retValStr)
-            logged_calls = ("WSAStartup", hex(callAddr), retValStr, 'INT', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes = ["WORD", "LPWSADATA"]
+            pNames = ["wVersionRequired", "lpWSAData"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            requested = pVals[0] & 0xFFFF
+            major, minor = requested & 0xFF, requested >> 8
+            if not pVals[1]:
+                retVal = 10014
+            elif major == 0:
+                retVal = 10092
+            else:
+                negotiated = (1 | (min(minor, 1) << 8)) if major == 1 else (2 | ((min(minor, 2) if major == 2 else 2) << 8))
+                writeWSAData(uc, pVals[1], em, negotiated)
+                st.wsaRefCount = getattr(st, "wsaRefCount", 0) + 1
+                retVal = 0
+            pVals[0] = str(major) + "." + str(minor)
+            return finishWinsockHook(uc, em, esp, callAddr, "WSAStartup", pTypes, pNames, pVals, retVal, [0])
         except Exception as e:
-            print("WSAStartup", e, traceback.format_exc())
+            print(e, traceback.format_exc())
 
     def WSACleanup(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # print("WSACleanup")
-            # int WSAAPI WSACleanup(void);
-            pTypes = []
-            pNames = []
-            pVals  = []
-
-            # Decrement refcount if we have one, but never fail if it's already 0
-            try:
-                cur = getattr(st, "wsaRefCount", 0)
-            except Exception:
-                cur = 0
-            if cur > 0:
-                setattr(st, "wsaRefCount", cur - 1)
-            else:
-                setattr(st, "wsaRefCount", 0)
-
-            retVal    = 0  # success
-            retValStr = hex(retVal)
-            regWriteEax(uc, em, retVal)
-            # print("WSACleanup",retValStr)
-            logged_calls = ("WSACleanup", hex(callAddr), retValStr, 'INT', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes, pNames, pVals = [], [], []
+            retVal = runWinsockOperation(cleanupWinsock)
+            return finishWinsockHook(uc, em, esp, callAddr, "WSACleanup", pTypes, pNames, pVals, retVal)
         except Exception as e:
-            print("WSACleanup",e, traceback.format_exc())
+            print(e, traceback.format_exc())
 
+    def WSAGetLastError(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes, pNames, pVals = [], [], []
+            retVal = emuSimVals.lastErrorCode
+            return finishWinsockHook(uc, em, esp, callAddr, "WSAGetLastError", pTypes, pNames, pVals, retVal)
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-
+    def WSASetLastError(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["int"]
+            pNames = ["iError"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            emuSimVals.setLastErrorCode(winsockInt(pVals[0]))
+            return finishWinsockHook(uc, em, esp, callAddr, "WSASetLastError", pTypes, pNames, pVals, None, [], "void")
+        except Exception as e:
+            print(e, traceback.format_exc())        
     def WSASocketA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # 'WSASocketA': (6, ['INT', 'INT', 'INT', 'LPWSAPROTOCOL_INFOA', 'GROUP', 'DWORD'], ['af', 'type', 'protocol', 'lpProtocolInfo', 'g', 'dwFlags'], 'SOCKET'),
-        pTypes = ['int', 'int', 'int', 'LPWSAPROTOCOL_INFOA', 'GROUP', 'DWORD']
-        pNames = ['af', 'type', 'protocol', 'lpProtocolInfo', 'g', 'dwFlags']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.Socket.Af)
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Socket.Type)
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Socket.Protocol)
-        pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.Socket.Group)
-        pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.Socket.Flags)
-        
-        if pVals[3] != 0:
-            info = get_WSAPROTOCOL_INFOA(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, info, pVals[3])
-        else:
-            pVals[3] = hex(pVals[3])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip= [0, 1, 2, 3, 4, 5])
-
-        socket = Handle(HandleType.Socket)
-        
-        retVal = socket.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("WSASocketA", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ["int", "int", "int", "LPWSAPROTOCOL_INFOA", "GROUP", "DWORD"]
+            pNames = ["af", "type", "protocol", "lpProtocolInfo", "g", "dwFlags"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runWinsockOperation(createWinsock, em, *pVals)
+            pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.Socket.Af)
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Socket.Type)
+            pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Socket.Protocol)
+            pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.Socket.Group)
+            pVals[5] = formatInternetFlags(pVals[5] & 0xFFFFFFFF, winsockSocketFlagNames)
+            pVals[3] = makeStructVals(uc, get_WSAPROTOCOL_INFOA(uc, pVals[3], em), pVals[3]) if pVals[3] else "NULL"
+            return finishWinsockHook(uc, em, esp, callAddr, "WSASocketA", pTypes, pNames, pVals, retVal, [0, 1, 2, 3, 4, 5], "SOCKET")
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def WSASocketW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # 'WSASocketW': (6, ['INT', 'INT', 'INT', 'LPWSAPROTOCOL_INFOW', 'GROUP', 'DWORD'], ['af', 'type', 'protocol', 'lpProtocolInfo', 'g', 'dwFlags'], 'SOCKET'),
-        pTypes = ['int', 'int', 'int', 'LPWSAPROTOCOL_INFOW', 'GROUP', 'DWORD']
-        pNames = ['af', 'type', 'protocol', 'lpProtocolInfo', 'g', 'dwFlags']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.Socket.Af)
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Socket.Type)
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Socket.Protocol)
-        pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.Socket.Group)
-        pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.Socket.Flags)
-
-        if pVals[3] != 0:
-            info = get_WSAPROTOCOL_INFOW(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, info, pVals[3])
-        else:
-            pVals[3] = hex(pVals[3])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [0, 1, 2, 3, 4, 5])
-        
-        socket = Handle(HandleType.Socket)
-
-        retVal = socket.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("WSASocketW", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+        try:
+            pTypes = ["int", "int", "int", "LPWSAPROTOCOL_INFOW", "GROUP", "DWORD"]
+            pNames = ["af", "type", "protocol", "lpProtocolInfo", "g", "dwFlags"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runWinsockOperation(createWinsock, em, *pVals)
+            pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.Socket.Af)
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Socket.Type)
+            pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Socket.Protocol)
+            pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.Socket.Group)
+            pVals[5] = formatInternetFlags(pVals[5] & 0xFFFFFFFF, winsockSocketFlagNames)
+            pVals[3] = makeStructVals(uc, get_WSAPROTOCOL_INFOW(uc, pVals[3], em), pVals[3]) if pVals[3] else "NULL"
+            return finishWinsockHook(uc, em, esp, callAddr, "WSASocketW", pTypes, pNames, pVals, retVal, [0, 1, 2, 3, 4, 5], "SOCKET")
+        except Exception as e:
+            print(e, traceback.format_exc())
     def socket(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # SOCKET WSAAPI socket([in] int af, [in] int type, [in] int protocol)
-        pTypes = ['int', 'int', 'int']
-        pNames = ['af', 'type', 'protocol']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ["int", "int", "int"]
+            pNames = ["af", "type", "protocol"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runWinsockOperation(createWinsock, em, *pVals)
+            pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.Socket.Af)
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Socket.Type)
+            pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Socket.Protocol)
+            return finishWinsockHook(uc, em, esp, callAddr, "socket", pTypes, pNames, pVals, retVal, [0, 1, 2], "SOCKET")
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.Socket.Af)
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Socket.Type)
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Socket.Protocol)
+    def htonl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["u_long"]
+            pNames = ["hostlong"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = int.from_bytes((pVals[0] & 0xFFFFFFFF).to_bytes(4, "little"), "big")
+            return finishWinsockHook(uc, em, esp, callAddr, "htonl", pTypes, pNames, pVals, retVal)
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [0, 1, 2])
+    def ntohl(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["u_long"]
+            pNames = ["netlong"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = int.from_bytes((pVals[0] & 0xFFFFFFFF).to_bytes(4, "little"), "big")
+            return finishWinsockHook(uc, em, esp, callAddr, "ntohl", pTypes, pNames, pVals, retVal)
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        socket = Handle(HandleType.Socket)
-        
-        retVal = socket.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+    def htons(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["u_short"]
+            pNames = ["hostshort"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = int.from_bytes((pVals[0] & 0xFFFF).to_bytes(2, "little"), "big")
+            return finishWinsockHook(uc, em, esp, callAddr, "htons", pTypes, pNames, pVals, retVal)
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        logged_calls = ("socket", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    def ntohs(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["u_short"]
+            pNames = ["netshort"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = int.from_bytes((pVals[0] & 0xFFFF).to_bytes(2, "little"), "big")
+            return finishWinsockHook(uc, em, esp, callAddr, "ntohs", pTypes, pNames, pVals, retVal)
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def BroadcastSystemMessageA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # long BroadcastSystemMessage([in] DWORD   flags, [in, out, optional] LPDWORD lpInfo,
@@ -9245,6 +9545,8 @@ class CustomWinAPIs():
             pTypes = ['LPUNKNOWN', 'LPCSTR', 'LPCSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
             pNames = ['pCaller', 'szURL', 'szFileName', 'dwReserved', 'lpfnCB']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(readInternetText(uc, pVals[1], False), "URLDownloadToFileA")
+
             args = tuple(pVals)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             logged_calls = ["URLDownloadToFileA", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
@@ -9264,6 +9566,7 @@ class CustomWinAPIs():
             args = tuple(pVals)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
             pVals[2] = hex(args[2])
+            logUrl(readInternetText(uc, args[1], False), "URLDownloadToCacheFileA")
             logged_calls = ["URLDownloadToCacheFileA", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
             retVal = runUrlMonApi(uc, em, args, False, "cache", logged_calls)
             if not em.api_control_transferred:
@@ -9280,6 +9583,7 @@ class CustomWinAPIs():
             args = tuple(pVals)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
             pVals[2] = hex(args[2])
+            logUrl(readInternetText(uc, args[1], True), "URLDownloadToCacheFileW")
             logged_calls = ["URLDownloadToCacheFileW", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
             retVal = runUrlMonApi(uc, em, args, True, "cache", logged_calls)
             if not em.api_control_transferred:
@@ -9294,6 +9598,7 @@ class CustomWinAPIs():
             pTypes = ['LPUNKNOWN', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
             pNames = ['pCaller', 'szURL', 'szFileName', 'dwReserved', 'lpfnCB']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(readInternetText(uc, pVals[1], True), "URLDownloadToFileW")
             args = tuple(pVals)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             logged_calls = ["URLDownloadToFileW", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
@@ -9305,6 +9610,369 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
 
+
+    def gethostname(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPSTR', 'int']
+            pNames = ['name', 'namelen']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            outputVa = pVals[0]
+            retVal = resolverRun(resolverGetHostname, -1, True, uc, em, outputVa, pVals[1])
+
+            pVals[0] = hex(outputVa)
+            if retVal == 0:
+                hostname = resolverText(uc, outputVa, _codepage_to_python_enc(0))
+                pVals[0] += ' -> ' + repr(hostname)
+                logUrl(hostname, 'gethostname')
+            return finishResolverHook(uc, em, esp, callAddr, 'gethostname', pTypes, pNames, pVals, retVal, [0], 'INT')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def gethostbyname(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR']
+            pNames = ['name']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            name = resolverText(uc, pVals[0], _codepage_to_python_enc(0))
+            logUrl(name or getNetworkState(em)['localName'], 'gethostbyname')
+            retVal = resolverRun(resolverGetHostByName, 0, True, uc, em, name, dnsApi="gethostbyname")
+            return finishResolverHook(uc, em, esp, callAddr, 'gethostbyname', pTypes, pNames, pVals, retVal, [], 'HOSTENT *')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def gethostbyaddr(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['const char *', 'int', 'int']
+            pNames = ['addr', 'len', 'type']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            retVal = resolverRun(resolverGetHostByAddr, 0, True, uc, em, args, dnsApi="gethostbyaddr")
+
+            pVals[0] = hex(args[0])
+            if args[0] and (args[2], args[1]) in ((2, 4), (23, 16)):
+                pVals[0] += ' -> ' + str(ipaddress.ip_address(bytes(uc.mem_read(args[0], args[1]))))
+            pVals[2] = {2: 'AF_INET', 23: 'AF_INET6'}.get(args[2], hex(args[2]))
+            return finishResolverHook(uc, em, esp, callAddr, 'gethostbyaddr', pTypes, pNames, pVals, retVal, [0, 2], 'HOSTENT *')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def getaddrinfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR', 'LPCSTR', 'const ADDRINFOA *', 'ADDRINFOA **']
+            pNames = ['pNodeName', 'pServiceName', 'pHints', 'ppResult']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            retVal = resolverRun(resolverGetAddrInfo, None, True, uc, em, args, False, dnsApi="getaddrinfo")
+
+            cls = ResolverAddrInfo64 if em.arch == 64 else ResolverAddrInfo32
+            pVals[2] = makeStructVals(uc, cls.from_buffer_copy(uc.mem_read(args[2], ctypes.sizeof(cls))), args[2]) if args[2] else 'NULL'
+            pVals[3] = hex(args[3])
+            if args[3]:
+                pVals[3] += ' -> ' + hex(int.from_bytes(uc.mem_read(args[3], em.arch // 8), 'little'))
+            return finishResolverHook(uc, em, esp, callAddr, 'getaddrinfo', pTypes, pNames, pVals, retVal, [2, 3], 'INT')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def GetAddrInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCWSTR', 'LPCWSTR', 'const ADDRINFOW *', 'ADDRINFOW **']
+            pNames = ['pNodeName', 'pServiceName', 'pHints', 'ppResult']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            retVal = resolverRun(resolverGetAddrInfo, None, True, uc, em, args, True, dnsApi="GetAddrInfoW")
+
+            cls = ResolverAddrInfo64 if em.arch == 64 else ResolverAddrInfo32
+            pVals[2] = makeStructVals(uc, cls.from_buffer_copy(uc.mem_read(args[2], ctypes.sizeof(cls))), args[2]) if args[2] else 'NULL'
+            pVals[3] = hex(args[3])
+            if args[3]:
+                pVals[3] += ' -> ' + hex(int.from_bytes(uc.mem_read(args[3], em.arch // 8), 'little'))
+            return finishResolverHook(uc, em, esp, callAddr, 'GetAddrInfoW', pTypes, pNames, pVals, retVal, [2, 3], 'INT')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def freeaddrinfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes, pNames = ['ADDRINFOA *'], ['pAddrInfo']
+            pVals = makeArgVals(uc, em, esp, 1)
+            resolverFree(uc, em, pVals[0], 'addrinfo')
+            pVals[0] = hex(pVals[0])
+            return finishResolverHook(uc, em, esp, callAddr, 'freeaddrinfo', pTypes, pNames, pVals, None, [0], 'void')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def FreeAddrInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes, pNames = ['ADDRINFOW *'], ['pAddrInfo']
+            pVals = makeArgVals(uc, em, esp, 1)
+            resolverFree(uc, em, pVals[0], 'addrinfo')
+            pVals[0] = hex(pVals[0])
+            return finishResolverHook(uc, em, esp, callAddr, 'FreeAddrInfoW', pTypes, pNames, pVals, None, [0], 'void')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def getnameinfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['const SOCKADDR *', 'int', 'LPSTR', 'DWORD', 'LPSTR', 'DWORD', 'int']
+            pNames = ['pSockaddr', 'SockaddrLength', 'pNodeBuffer', 'NodeBufferSize', 'pServiceBuffer', 'ServiceBufferSize', 'Flags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            retVal = resolverRun(resolverGetNameInfo, None, True, uc, em, args, False, dnsApi="getnameinfo")
+
+            for index in (2, 4):
+                pVals[index] = hex(args[index])
+                if retVal == 0 and args[index]:
+                    pVals[index] += ' -> ' + repr(resolverText(uc, args[index], _codepage_to_python_enc(0)))
+            pVals[6] = resolverFormatFlags(args[6] & 0xFFFFFFFF, resolverNiNames)
+            return finishResolverHook(uc, em, esp, callAddr, 'getnameinfo', pTypes, pNames, pVals, retVal, [2, 4, 6], 'INT')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def GetNameInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['const SOCKADDR *', 'int', 'LPWSTR', 'DWORD', 'LPWSTR', 'DWORD', 'int']
+            pNames = ['pSockaddr', 'SockaddrLength', 'pNodeBuffer', 'NodeBufferSize', 'pServiceBuffer', 'ServiceBufferSize', 'Flags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            retVal = resolverRun(resolverGetNameInfo, None, True, uc, em, args, True, dnsApi="GetNameInfoW")
+
+            for index in (2, 4):
+                pVals[index] = hex(args[index])
+                if retVal == 0 and args[index]:
+                    pVals[index] += ' -> ' + repr(resolverText(uc, args[index], 'utf-16le'))
+            pVals[6] = resolverFormatFlags(args[6] & 0xFFFFFFFF, resolverNiNames)
+            return finishResolverHook(uc, em, esp, callAddr, 'GetNameInfoW', pTypes, pNames, pVals, retVal, [2, 4, 6], 'INT')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def DnsQuery_A(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR', 'WORD', 'DWORD', 'PVOID', 'PDNS_RECORDA *', 'PVOID *']
+            pNames = ['pszName', 'wType', 'Options', 'pExtra', 'ppQueryResults', 'pReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            retVal = resolverRun(resolverDnsQuery, None, False, uc, em, args, _codepage_to_python_enc(0), "DnsQuery_A", dnsApi="DnsQuery_A")
+
+            pVals[1] = resolverTypeNames.get(args[1] & 0xFFFF, hex(args[1] & 0xFFFF))
+            pVals[2] = resolverFormatFlags(args[2] & 0xFFFFFFFF, resolverDnsOptionNames, 'DNS_QUERY_STANDARD')
+            pVals[4] = hex(args[4])
+            if args[4]:
+                pVals[4] += ' -> ' + hex(int.from_bytes(uc.mem_read(args[4], em.arch // 8), 'little'))
+            return finishResolverHook(uc, em, esp, callAddr, 'DnsQuery_A', pTypes, pNames, pVals, retVal, [1, 2, 4], 'DNS_STATUS')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def DnsQuery_W(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCWSTR', 'WORD', 'DWORD', 'PVOID', 'PDNS_RECORDW *', 'PVOID *']
+            pNames = ['pszName', 'wType', 'Options', 'pExtra', 'ppQueryResults', 'pReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            retVal = resolverRun(resolverDnsQuery, None, False, uc, em, args, "utf-16le", "DnsQuery_W", dnsApi="DnsQuery_W")
+
+            pVals[1] = resolverTypeNames.get(args[1] & 0xFFFF, hex(args[1] & 0xFFFF))
+            pVals[2] = resolverFormatFlags(args[2] & 0xFFFFFFFF, resolverDnsOptionNames, 'DNS_QUERY_STANDARD')
+            pVals[4] = hex(args[4])
+            if args[4]:
+                pVals[4] += ' -> ' + hex(int.from_bytes(uc.mem_read(args[4], em.arch // 8), 'little'))
+            return finishResolverHook(uc, em, esp, callAddr, 'DnsQuery_W', pTypes, pNames, pVals, retVal, [1, 2, 4], 'DNS_STATUS')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def DnsQuery_UTF8(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR', 'WORD', 'DWORD', 'PVOID', 'PDNS_RECORDA *', 'PVOID *']
+            pNames = ['pszName', 'wType', 'Options', 'pExtra', 'ppQueryResults', 'pReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            args = tuple(pVals)
+            retVal = resolverRun(resolverDnsQuery, None, False, uc, em, args, "utf-8", "DnsQuery_UTF8", dnsApi="DnsQuery_UTF8")
+            pVals[0] = hex(args[0])
+            if retVal == 0:
+                pVals[0] += ' -> ' + repr(resolverText(uc, args[0], 'utf-8'))
+            pVals[1] = resolverTypeNames.get(args[1] & 0xFFFF, hex(args[1] & 0xFFFF))
+            pVals[2] = resolverFormatFlags(args[2] & 0xFFFFFFFF, resolverDnsOptionNames, 'DNS_QUERY_STANDARD')
+            pVals[4] = hex(args[4])
+            if args[4]:
+                pVals[4] += ' -> ' + hex(int.from_bytes(uc.mem_read(args[4], em.arch // 8), 'little'))
+            return finishResolverHook(uc, em, esp, callAddr, 'DnsQuery_UTF8', pTypes, pNames, pVals, retVal, [0, 1, 2, 4], 'DNS_STATUS')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def DnsRecordListFree(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes, pNames = ['PDNS_RECORD', 'DNS_FREE_TYPE'], ['pRecordList', 'FreeType']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            resolverDnsFree(uc, em, pVals[0], pVals[1] & 0xFFFFFFFF)
+            pVals[0] = hex(pVals[0])
+            pVals[1] = {0: 'DnsFreeFlat', 1: 'DnsFreeRecordList', 2: 'DnsFreeParsedMessageFields'}.get(pVals[1], hex(pVals[1]))
+            return finishResolverHook(uc, em, esp, callAddr, 'DnsRecordListFree', pTypes, pNames, pVals, None, [0, 1], 'void')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def DnsFree(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes, pNames = ['PVOID', 'DNS_FREE_TYPE'], ['pData', 'FreeType']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            resolverDnsFree(uc, em, pVals[0], pVals[1] & 0xFFFFFFFF)
+            pVals[0] = hex(pVals[0])
+            pVals[1] = {0: 'DnsFreeFlat', 1: 'DnsFreeRecordList', 2: 'DnsFreeParsedMessageFields'}.get(pVals[1], hex(pVals[1]))
+            return finishResolverHook(uc, em, esp, callAddr, 'DnsFree', pTypes, pNames, pVals, None, [0, 1], 'void')
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    ### hooks for win http ##
+    def WinHttpOpen(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["LPCWSTR", "DWORD", "LPCWSTR", "LPCWSTR", "DWORD"]
+            pNames = ["pszAgentW", "dwAccessType", "pszProxyW", "pszProxyBypassW", "dwFlags"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpOpenSession, uc, em, tuple(pVals), display, "WinHttpOpen")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpOpen", pTypes, pNames, pVals, retVal, display, "HINTERNET")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpConnect(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "LPCWSTR", "INTERNET_PORT", "DWORD"]
+            pNames = ["hSession", "pswzServerName", "nServerPort", "dwReserved"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpConnectServer, uc, em, tuple(pVals), display, "WinHttpConnect")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpConnect", pTypes, pNames, pVals, retVal, display, "HINTERNET")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpOpenRequest(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "LPCWSTR", "LPCWSTR", "LPCWSTR", "LPCWSTR", "LPCWSTR*", "DWORD"]
+            pNames = ["hConnect", "pwszVerb", "pwszObjectName", "pwszVersion", "pwszReferrer", "ppwszAcceptTypes", "dwFlags"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpOpenResource, uc, em, tuple(pVals), display, "WinHttpOpenRequest")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpOpenRequest", pTypes, pNames, pVals, retVal, display, "HINTERNET")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpAddRequestHeaders(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "LPCWSTR", "DWORD", "DWORD"]
+            pNames = ["hRequest", "lpszHeaders", "dwHeadersLength", "dwModifiers"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpAddHeaders, uc, em, tuple(pVals), display, "WinHttpAddRequestHeaders")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpAddRequestHeaders", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpSendRequest(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "LPCWSTR", "DWORD", "LPVOID", "DWORD", "DWORD", "DWORD_PTR"]
+            pNames = ["hRequest", "lpszHeaders", "dwHeadersLength", "lpOptional", "dwOptionalLength", "dwTotalLength", "dwContext"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpSend, uc, em, tuple(pVals), display, "WinHttpSendRequest")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpSendRequest", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpWriteData(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "LPCVOID", "DWORD", "LPDWORD"]
+            pNames = ["hRequest", "lpBuffer", "dwNumberOfBytesToWrite", "lpdwNumberOfBytesWritten"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpWrite, uc, em, tuple(pVals), display, "WinHttpWriteData")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpWriteData", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpReceiveResponse(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "LPVOID"]
+            pNames = ["hRequest", "lpReserved"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpReceive, uc, em, tuple(pVals), display, "WinHttpReceiveResponse")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpReceiveResponse", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpQueryHeaders(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "DWORD", "LPCWSTR", "LPVOID", "LPDWORD", "LPDWORD"]
+            pNames = ["hRequest", "dwInfoLevel", "pwszName", "lpBuffer", "lpdwBufferLength", "lpdwIndex"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpQueryHeaders, uc, em, tuple(pVals), display, "WinHttpQueryHeaders")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpQueryHeaders", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpQueryDataAvailable(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "LPDWORD"]
+            pNames = ["hRequest", "lpdwNumberOfBytesAvailable"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpAvailable, uc, em, tuple(pVals), display, "WinHttpQueryDataAvailable")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpQueryDataAvailable", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpReadData(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "LPVOID", "DWORD", "LPDWORD"]
+            pNames = ["hRequest", "lpBuffer", "dwNumberOfBytesToRead", "lpdwNumberOfBytesRead"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpRead, uc, em, tuple(pVals), display, "WinHttpReadData")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpReadData", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpSetOption(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "DWORD", "LPVOID", "DWORD"]
+            pNames = ["hInternet", "dwOption", "lpBuffer", "dwBufferLength"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpSetOption, uc, em, tuple(pVals), display, "WinHttpSetOption")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpSetOption", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpQueryOption(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "DWORD", "LPVOID", "LPDWORD"]
+            pNames = ["hInternet", "dwOption", "lpBuffer", "lpdwBufferLength"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpQueryOption, uc, em, tuple(pVals), display, "WinHttpQueryOption")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpQueryOption", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpSetTimeouts(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET", "int", "int", "int", "int"]
+            pNames = ["hInternet", "nResolveTimeout", "nConnectTimeout", "nSendTimeout", "nReceiveTimeout"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpSetTimeouts, uc, em, tuple(pVals), display, "WinHttpSetTimeouts")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpSetTimeouts", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WinHttpCloseHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["HINTERNET"]
+            pNames = ["hInternet"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {}
+            retVal = runWinHttpOperation(winHttpClose, uc, em, tuple(pVals), display, "WinHttpCloseHandle")
+            return finishWinHttpHook(uc, em, esp, callAddr, "WinHttpCloseHandle", pTypes, pNames, pVals, retVal, display)
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def IsOS(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -9477,12 +10145,13 @@ class CustomWinAPIs():
         logged_calls = ("_wsystem", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-
     def InternetOpenA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['LPCSTR', 'DWORD', 'LPCSTR', 'LPCSTR', 'DWORD']
             pNames = ['lpszAgent', 'dwAccessType', 'lpszProxy', 'lpszProxyBypass', 'dwFlags']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(readInternetText(uc, pVals[1], False), "InternetOpenUrlA")
 
             retVal = createInternetSession(uc, pVals, False)
 
@@ -9501,9 +10170,11 @@ class CustomWinAPIs():
 
     def InternetOpenW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['LPCWSTR', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'DWORD']
             pNames = ['lpszAgent', 'dwAccessType', 'lpszProxy', 'lpszProxyBypass', 'dwFlags']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(readInternetText(uc, pVals[1], True), "InternetOpenUrlW")
 
             retVal = createInternetSession(uc, pVals, True)
 
@@ -13647,22 +14318,208 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def shutdown(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['SOCKET', 'int']
-        pNames = ['s', 'how']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ["SOCKET", "int"]
+            pNames = ["s", "how"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "shutdown")
+            retVal = runWinsockOperation(shutdownWinsock, *pVals)
+            pVals[1] = getLookUpVal(pVals[1], {0: "SD_RECEIVE", 1: "SD_SEND", 2: "SD_BOTH"})
+            return finishWinsockHook(uc, em, esp, callAddr, "shutdown", pTypes, pNames, pVals, retVal, [1])
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        howReverseLookUp = {0: 'SD_RECEIVE', 1: 'SD_SEND', 2: 'SD_BOTH'}
+    def closesocket(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET"]
+            pNames = ["s"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "closesocket")
+            retVal = runWinsockOperation(closeWinsock, pVals[0])
+            return finishWinsockHook(uc, em, esp, callAddr, "closesocket", pTypes, pNames, pVals, retVal)
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pVals[1] = getLookUpVal(pVals[1], howReverseLookUp)
+    def getsockname(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "sockaddr *", "int *"]
+            pNames = ["s", "name", "namelen"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "getsockname")
+            display = [hex(pVals[1])]
+            retVal = runWinsockOperation(nameWinsock, uc, *pVals, False, display)
+            pVals[1] = display[0]
+            pVals[2] = hex(pVals[2]) + (" -> " + str(int.from_bytes(uc.mem_read(pVals[2], 4), "little")) if retVal == 0 else "")
+            return finishWinsockHook(uc, em, esp, callAddr, "getsockname", pTypes, pNames, pVals, retVal, [1, 2])
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = 0x0
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+    def getpeername(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "sockaddr *", "int *"]
+            pNames = ["s", "name", "namelen"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "getpeername")
+            display = [hex(pVals[1])]
+            retVal = runWinsockOperation(nameWinsock, uc, *pVals, True, display)
+            pVals[1] = display[0]
+            pVals[2] = hex(pVals[2]) + (" -> " + str(int.from_bytes(uc.mem_read(pVals[2], 4), "little")) if retVal == 0 else "")
+            return finishWinsockHook(uc, em, esp, callAddr, "getpeername", pTypes, pNames, pVals, retVal, [1, 2])
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        logged_calls = ("shutdown", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    def ioctlsocket(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "long", "u_long *"]
+            pNames = ["s", "cmd", "argp"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "ioctlsocket")
+            display = [hex(pVals[2])]
+            retVal = runWinsockOperation(ioctlWinsock, uc, *pVals, display)
+            pVals[1] = getLookUpVal(pVals[1] & 0xFFFFFFFF, winsockIoctlNames)
+            pVals[2] = display[0]
+            return finishWinsockHook(uc, em, esp, callAddr, "ioctlsocket", pTypes, pNames, pVals, retVal, [1, 2])
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def select(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["int", "fd_set *", "fd_set *", "fd_set *", "const timeval *"]
+            pNames = ["nfds", "readfds", "writefds", "exceptfds", "timeout"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            displays = [hex(value) for value in pVals[1:]]
+            retVal = runWinsockOperation(selectWinsock, uc, em, pVals, displays)
+            pVals[1:] = displays
+            return finishWinsockHook(uc, em, esp, callAddr, "select", pTypes, pNames, pVals, retVal, [1, 2, 3, 4])
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    @add_alias("__WSAFDIsSet")
+    def wsaFdIsSet(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "fd_set *"]
+            pNames = ["s", "set"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = int(pVals[0] in readWinsockFdSet(uc, em, pVals[1]))
+            return finishWinsockHook(uc, em, esp, callAddr, "__WSAFDIsSet", pTypes, pNames, pVals, retVal)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def sendto(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "const char *", "int", "int", "const sockaddr *", "int"]
+            pNames = ["s", "buf", "len", "flags", "to", "tolen"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = [hex(pVals[4])]
+            retVal = runWinsockOperation(transferWinsockAddress, uc, *pVals, True, display)
+            pVals[1] = describeInternetPayload(uc, pVals[1], retVal) if retVal > 0 else hex(pVals[1])
+            pVals[3] = formatInternetFlags(pVals[3] & 0xFFFFFFFF, winsockMessageFlags)
+            pVals[4] = display[0]
+            return finishWinsockHook(uc, em, esp, callAddr, "sendto", pTypes, pNames, pVals, retVal, [1, 3, 4])
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def recvfrom(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "char *", "int", "int", "sockaddr *", "int *"]
+            pNames = ["s", "buf", "len", "flags", "from", "fromlen"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = [hex(pVals[4])]
+            retVal = runWinsockOperation(transferWinsockAddress, uc, *pVals, False, display)
+            pVals[1] = describeInternetPayload(uc, pVals[1], retVal) if retVal > 0 else hex(pVals[1])
+            pVals[3] = formatInternetFlags(pVals[3] & 0xFFFFFFFF, winsockMessageFlags)
+            pVals[5] = winsockDwordDisplay(uc, pVals[5]) if pVals[4] and isinstance(display[0], tuple) else hex(pVals[5])
+            pVals[4] = display[0]
+            return finishWinsockHook(uc, em, esp, callAddr, "recvfrom", pTypes, pNames, pVals, retVal, [1, 3, 4, 5])
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WSASend(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "LPWSABUF", "DWORD", "LPDWORD", "DWORD", "LPWSAOVERLAPPED", "LPWSAOVERLAPPED_COMPLETION_ROUTINE"]
+            pNames = ["s", "lpBuffers", "dwBufferCount", "lpNumberOfBytesSent", "dwFlags", "lpOverlapped", "lpCompletionRoutine"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {1: hex(pVals[1]), 3: hex(pVals[3]), 4: formatInternetFlags(pVals[4] & 0xFFFFFFFF, winsockMessageFlags)}
+            retVal = runWinsockOperation(transferWinsockBuffers, uc, em, tuple(pVals), True, False, display)
+            for index, text in display.items():
+                pVals[index] = text
+            return finishWinsockHook(uc, em, esp, callAddr, "WSASend", pTypes, pNames, pVals, retVal, [1, 3, 4])
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WSARecv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "LPWSABUF", "DWORD", "LPDWORD", "LPDWORD", "LPWSAOVERLAPPED", "LPWSAOVERLAPPED_COMPLETION_ROUTINE"]
+            pNames = ["s", "lpBuffers", "dwBufferCount", "lpNumberOfBytesRecvd", "lpFlags", "lpOverlapped", "lpCompletionRoutine"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {1: hex(pVals[1]), 3: hex(pVals[3]), 4: hex(pVals[4])}
+            retVal = runWinsockOperation(transferWinsockBuffers, uc, em, tuple(pVals), False, False, display)
+            for index, text in display.items():
+                pVals[index] = text
+            return finishWinsockHook(uc, em, esp, callAddr, "WSARecv", pTypes, pNames, pVals, retVal, [1, 3, 4])
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WSASendTo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "LPWSABUF", "DWORD", "LPDWORD", "DWORD", "const sockaddr *", "int", "LPWSAOVERLAPPED", "LPWSAOVERLAPPED_COMPLETION_ROUTINE"]
+            pNames = ["s", "lpBuffers", "dwBufferCount", "lpNumberOfBytesSent", "dwFlags", "lpTo", "iTolen", "lpOverlapped", "lpCompletionRoutine"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {1: hex(pVals[1]), 3: hex(pVals[3]), 4: formatInternetFlags(pVals[4] & 0xFFFFFFFF, winsockMessageFlags), 5: hex(pVals[5])}
+            retVal = runWinsockOperation(transferWinsockBuffers, uc, em, tuple(pVals), True, True, display)
+            for index, text in display.items():
+                pVals[index] = text
+            return finishWinsockHook(uc, em, esp, callAddr, "WSASendTo", pTypes, pNames, pVals, retVal, [1, 3, 4, 5])
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def WSARecvFrom(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "LPWSABUF", "DWORD", "LPDWORD", "LPDWORD", "sockaddr *", "int *", "LPWSAOVERLAPPED", "LPWSAOVERLAPPED_COMPLETION_ROUTINE"]
+            pNames = ["s", "lpBuffers", "dwBufferCount", "lpNumberOfBytesRecvd", "lpFlags", "lpFrom", "lpFromlen", "lpOverlapped", "lpCompletionRoutine"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {1: hex(pVals[1]), 3: hex(pVals[3]), 4: hex(pVals[4]), 5: hex(pVals[5]), 6: hex(pVals[6])}
+            retVal = runWinsockOperation(transferWinsockBuffers, uc, em, tuple(pVals), False, True, display)
+            for index, text in display.items():
+                pVals[index] = text
+            return finishWinsockHook(uc, em, esp, callAddr, "WSARecvFrom", pTypes, pNames, pVals, retVal, [1, 3, 4, 5, 6])
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def setsockopt(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "int", "int", "const char *", "int"]
+            pNames = ["s", "level", "optname", "optval", "optlen"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "setsockopt")
+            display = [hex(pVals[3])]
+            retVal = runWinsockOperation(setWinsockOption, uc, pVals, display)
+            level = pVals[1] & 0xFFFFFFFF
+            pVals[1] = winsockLevelNames.get(level, hex(level))
+            pVals[2] = winsockOptionNames.get(level, {}).get(pVals[2] & 0xFFFFFFFF, hex(pVals[2] & 0xFFFFFFFF))
+            pVals[3] = display[0]
+            return finishWinsockHook(uc, em, esp, callAddr, "setsockopt", pTypes, pNames, pVals, retVal, [1, 2, 3])
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def getsockopt(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "int", "int", "char *", "int *"]
+            pNames = ["s", "level", "optname", "optval", "optlen"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "getsockopt")
+            display = [hex(pVals[3])]
+            retVal = runWinsockOperation(queryWinsockOption, uc, pVals, display)
+            level = pVals[1] & 0xFFFFFFFF
+            pVals[1] = winsockLevelNames.get(level, hex(level))
+            pVals[2] = winsockOptionNames.get(level, {}).get(pVals[2] & 0xFFFFFFFF, hex(pVals[2] & 0xFFFFFFFF))
+            pVals[3] = display[0]
+            pVals[4] = winsockDwordDisplay(uc, pVals[4]) if retVal == 0 else hex(pVals[4])
+            return finishWinsockHook(uc, em, esp, callAddr, "getsockopt", pTypes, pNames, pVals, retVal, [1, 2, 3, 4])
+        except Exception as e:
+            print(e, traceback.format_exc())
+    
+
 
     def ReplaceFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPCSTR', 'LPCSTR', 'LPCSTR', 'DWORD', 'LPVOID', 'LPVOID']
@@ -13725,119 +14582,230 @@ class CustomWinAPIs():
         logged_calls = ("ReadDirectoryChangesW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
     def InternetCombineUrlA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPCSTR', 'LPCSTR', 'LPSTR', 'LPDWORD', 'DWORD']
-        pNames = ['lpszBaseUrl', 'lpszRelativeUrl', 'lpszBuffer', 'lpdwBufferLength', 'dwFlags']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwFlagsReverseLookUp = {536870912: 'ICU_NO_ENCODE', 268435456: 'ICU_DECODE', 134217728: 'ICU_NO_META', 67108864: 'ICU_ENCODE_SPACES_ONLY', 33554432: 'ICU_BROWSER_MODE', 4096: 'ICU_ENCODE_PERCENT'}
-
-        baseUrl = read_string(uc, pVals[0])
-        relativeUrl = read_string(uc, pVals[1])
-        pVals[4] = getLookUpVal(pVals[4], dwFlagsReverseLookUp)
-
-        if pVals[4] == 'ICU_NO_ENCODE':
-            relativeUrl = relativeUrl
-        elif pVals[4] == 'ICU_DECODE':
-            relativeUrl = unquote(relativeUrl)
-        elif pVals[4] == 'ICU_NO_META':
-            relativeUrl = quote(relativeUrl, safe='.')
-            relativeUrl = relativeUrl.replace('%2F','/') # Put / Back
-        elif pVals[4] == 'ICU_ENCODE_SPACES_ONLY':
-            relativeUrl = relativeUrl.replace(' ', '%20')
-        elif pVals[4] == 'ICU_BROWSER_MODE':
-            encodedVal = ''
-            found = False
-            for char in relativeUrl:
-                if not found:
-                    if char == '?' or char == '#':
-                        found = True
-                        encodedVal += char
-                    else:
-                        encodedVal += quote(char)
-                else:
-                    if char == ' ':
-                        encodedVal += quote(char)
-                    else:
-                        encodedVal += char
-            relativeUrl = encodedVal
-        elif pVals[4] == 'ICU_ENCODE_PERCENT':
-            relativeUrl = quote(relativeUrl)
-        else:
-            relativeUrl = quote(relativeUrl)
-
-        combinedUrl =  baseUrl + relativeUrl
-
         try:
-            uc.mem_write(pVals[2], pack(f'<{len(combinedUrl)+1}s', combinedUrl.encode('ascii')))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("InternetCombineUrlA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            beginWininetApi(uc, em)
+            pTypes = ['LPCSTR', 'LPCSTR', 'LPSTR', 'LPDWORD', 'DWORD']
+            pNames = ['lpszBaseUrl', 'lpszRelativeUrl', 'lpszBuffer', 'lpdwBufferLength', 'dwFlags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2]), 3: hex(pVals[3]), 4: hex(pVals[4])}
+            retVal = runInternetOperation(combineWininetUrl, uc, pVals, False, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetCombineUrlA", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def InternetCombineUrlW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPCWSTR', 'LPCWSTR', 'LPWSTR', 'LPDWORD', 'DWORD']
-        pNames = ['lpszBaseUrl', 'lpszRelativeUrl', 'lpszBuffer', 'lpdwBufferLength', 'dwFlags']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwFlagsReverseLookUp = {536870912: 'ICU_NO_ENCODE', 268435456: 'ICU_DECODE', 134217728: 'ICU_NO_META', 67108864: 'ICU_ENCODE_SPACES_ONLY', 33554432: 'ICU_BROWSER_MODE', 4096: 'ICU_ENCODE_PERCENT'}
-
-        baseUrl = read_unicode(uc, pVals[0])
-        relativeUrl = read_unicode(uc, pVals[1])
-        pVals[4] = getLookUpVal(pVals[4], dwFlagsReverseLookUp)
-
-        if pVals[4] == 'ICU_NO_ENCODE':
-            relativeUrl = relativeUrl
-        elif pVals[4] == 'ICU_DECODE':
-            relativeUrl = unquote(relativeUrl)
-        elif pVals[4] == 'ICU_NO_META':
-            relativeUrl = quote(relativeUrl, safe='.')
-            relativeUrl = relativeUrl.replace('%2F','/') # Put / Back
-        elif pVals[4] == 'ICU_ENCODE_SPACES_ONLY':
-            relativeUrl = relativeUrl.replace(' ', '%20')
-        elif pVals[4] == 'ICU_BROWSER_MODE':
-            encodedVal = ''
-            found = False
-            for char in relativeUrl:
-                if not found:
-                    if char == '?' or char == '#':
-                        found = True
-                        encodedVal += char
-                    else:
-                        encodedVal += quote(char)
-                else:
-                    if char == ' ':
-                        encodedVal += quote(char)
-                    else:
-                        encodedVal += char
-            relativeUrl = encodedVal
-        elif pVals[4] == 'ICU_ENCODE_PERCENT':
-            relativeUrl = quote(relativeUrl)
-        else:
-            relativeUrl = quote(relativeUrl)
-
-        combinedUrl =  baseUrl + relativeUrl
-
         try:
-            uc.mem_write(pVals[2], pack(f'<{(len(combinedUrl)*2) + 2}s', combinedUrl.encode('utf-16')[2:]))
-        except:
-            pass
+            beginWininetApi(uc, em)
+            pTypes = ['LPCWSTR', 'LPCWSTR', 'LPWSTR', 'LPDWORD', 'DWORD']
+            pNames = ['lpszBaseUrl', 'lpszRelativeUrl', 'lpszBuffer', 'lpdwBufferLength', 'dwFlags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2]), 3: hex(pVals[3]), 4: hex(pVals[4])}
+            retVal = runInternetOperation(combineWininetUrl, uc, pVals, True, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetCombineUrlW", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
+    def InternetCrackUrlA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCSTR', 'DWORD', 'DWORD', 'LPURL_COMPONENTSA']
+            pNames = ['lpszUrl', 'dwUrlLength', 'dwFlags', 'lpUrlComponents']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 2: hex(pVals[2]), 3: hex(pVals[3])}
+            retVal = runInternetOperation(crackWininetUrl, uc, em, pVals, False, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetCrackUrlA", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        logged_calls = ("InternetCombineUrlW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    def InternetCrackUrlW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCWSTR', 'DWORD', 'DWORD', 'LPURL_COMPONENTSW']
+            pNames = ['lpszUrl', 'dwUrlLength', 'dwFlags', 'lpUrlComponents']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 2: hex(pVals[2]), 3: hex(pVals[3])}
+            retVal = runInternetOperation(crackWininetUrl, uc, em, pVals, True, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetCrackUrlW", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetGetConnectedStateExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPDWORD', 'LPSTR', 'DWORD', 'DWORD']
+            pNames = ['lpdwFlags', 'lpszConnectionName', 'cchNameLen', 'dwReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1])}
+            retVal = runInternetOperation(connectedWininet, uc, pVals, False, True, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetGetConnectedStateExA", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetGetLastResponseInfoA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em, True)
+            pTypes = ['LPDWORD', 'LPSTR', 'LPDWORD']
+            pNames = ['lpdwError', 'lpszBuffer', 'lpdwBufferLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2])}
+            retVal = runInternetOperation(lastWininetResponse, uc, pVals, False, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetGetLastResponseInfoA", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetGetCookieA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCSTR', 'LPCSTR', 'LPSTR', 'LPDWORD']
+            pNames = ['lpszUrl', 'lpszCookieName', 'lpszCookieData', 'lpdwSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2]), 3: hex(pVals[3])}
+            retVal = runInternetOperation(getWininetCookie, uc, pVals, False, False, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetGetCookieA", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetSetCookieA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCSTR', 'LPCSTR', 'LPCSTR']
+            pNames = ['lpszUrl', 'lpszCookieName', 'lpszCookieData']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2])}
+            retVal = runInternetOperation(setWininetCookie, uc, pVals, False, False, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetSetCookieA", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetGetCookieExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCSTR', 'LPCSTR', 'LPSTR', 'LPDWORD', 'DWORD', 'LPVOID']
+            pNames = ['lpszUrl', 'lpszCookieName', 'lpszCookieData', 'lpdwSize', 'dwFlags', 'lpReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2]), 3: hex(pVals[3])}
+            retVal = runInternetOperation(getWininetCookie, uc, pVals, False, True, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetGetCookieExA", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetSetCookieExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCSTR', 'LPCSTR', 'LPCSTR', 'DWORD', 'DWORD_PTR']
+            pNames = ['lpszUrl', 'lpszCookieName', 'lpszCookieData', 'dwFlags', 'dwReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2])}
+            retVal = runInternetOperation(setWininetCookie, uc, pVals, False, True, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetSetCookieExA", pTypes, pNames, pVals, retVal, display, "DWORD")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+
+
+    def InternetGetConnectedStateExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPDWORD', 'LPWSTR', 'DWORD', 'DWORD']
+            pNames = ['lpdwFlags', 'lpszConnectionName', 'cchNameLen', 'dwReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1])}
+            retVal = runInternetOperation(connectedWininet, uc, pVals, True, True, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetGetConnectedStateExW", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetGetLastResponseInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em, True)
+            pTypes = ['LPDWORD', 'LPWSTR', 'LPDWORD']
+            pNames = ['lpdwError', 'lpszBuffer', 'lpdwBufferLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2])}
+            retVal = runInternetOperation(lastWininetResponse, uc, pVals, True, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetGetLastResponseInfoW", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetGetCookieW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCWSTR', 'LPCWSTR', 'LPWSTR', 'LPDWORD']
+            pNames = ['lpszUrl', 'lpszCookieName', 'lpszCookieData', 'lpdwSize']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2]), 3: hex(pVals[3])}
+            retVal = runInternetOperation(getWininetCookie, uc, pVals, True, False, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetGetCookieW", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetSetCookieW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCWSTR', 'LPCWSTR', 'LPCWSTR']
+            pNames = ['lpszUrl', 'lpszCookieName', 'lpszCookieData']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2])}
+            retVal = runInternetOperation(setWininetCookie, uc, pVals, True, False, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetSetCookieW", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetGetCookieExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCWSTR', 'LPCWSTR', 'LPWSTR', 'LPDWORD', 'DWORD', 'LPVOID']
+            pNames = ['lpszUrl', 'lpszCookieName', 'lpszCookieData', 'lpdwSize', 'dwFlags', 'lpReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2]), 3: hex(pVals[3])}
+            retVal = runInternetOperation(getWininetCookie, uc, pVals, True, True, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetGetCookieExW", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetSetCookieExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPCWSTR', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD_PTR']
+            pNames = ['lpszUrl', 'lpszCookieName', 'lpszCookieData', 'dwFlags', 'dwReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0]), 1: hex(pVals[1]), 2: hex(pVals[2])}
+            retVal = runInternetOperation(setWininetCookie, uc, pVals, True, True, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetSetCookieExW", pTypes, pNames, pVals, retVal, display, "DWORD")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetQueryDataAvailable(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['HINTERNET', 'LPDWORD', 'DWORD', 'DWORD_PTR']
+            pNames = ['hFile', 'lpdwNumberOfBytesAvailable', 'dwFlags', 'dwContext']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {1: hex(pVals[1])}
+            state = HandlesDict.get(pVals[0])
+            if state is not None and isinstance(state.data, dict) and state.data.get("url"):
+                logUrl(state.data["url"], "InternetQueryDataAvailable")
+            retVal = runInternetOperation(queryWininetAvailable, uc, *pVals)
+            if pVals[1]:
+                display[1] = hex(pVals[1]) + " " + str(unpack("<I", uc.mem_read(pVals[1], 4))[0])
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetQueryDataAvailable", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def InternetGetConnectedState(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            beginWininetApi(uc, em)
+            pTypes = ['LPDWORD', 'DWORD']
+            pNames = ['lpdwFlags', 'dwReserved']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = {0: hex(pVals[0])}
+            retVal = runInternetOperation(connectedWininet, uc, pVals, False, False, display)
+            return finishWininetExtra(uc, em, esp, callAddr, "InternetGetConnectedState", pTypes, pNames, pVals, retVal, display, "BOOL")
+        except Exception as e:
+            print(e, traceback.format_exc())
+
 
     def ExitWindowsEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['UINT', 'DWORD']
@@ -14123,6 +15091,7 @@ class CustomWinAPIs():
 
     def InternetReadFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'LPVOID', 'DWORD', 'LPDWORD']
             pNames = ['hFile', 'lpBuffer', 'dwNumberOfBytesToRead', 'lpdwNumberOfBytesRead']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14138,6 +15107,7 @@ class CustomWinAPIs():
 
     def InternetCloseHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET']
             pNames = ['hInternet']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14154,9 +15124,11 @@ class CustomWinAPIs():
 
     def InternetConnectA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCSTR","INTERNET_PORT","LPCSTR","LPCSTR","DWORD","DWORD","DWORD_PTR"]
             pNames = ["hInternet","lpszServerName","nServerPort","lpszUserName","lpszPassword","dwService","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(makeInternetLogAddress(readInternetText(uc, pVals[1], False), pVals[2] & 0xFFFF, pVals[5] & 0xFFFFFFFF), "InternetConnectA")
             retVal = runInternetOperation(createInternetConnection, uc, pVals, False)
             pVals[2] = getLookUpVal(pVals[2] & 0xFFFF, {0: "INTERNET_INVALID_PORT_NUMBER", 21: "INTERNET_DEFAULT_FTP_PORT", 70: "INTERNET_DEFAULT_GOPHER_PORT", 80: "INTERNET_DEFAULT_HTTP_PORT", 443: "INTERNET_DEFAULT_HTTPS_PORT", 1080: "INTERNET_DEFAULT_SOCKS_PORT"})
             pVals[5] = getLookUpVal(pVals[5] & 0xFFFFFFFF, {1: "INTERNET_SERVICE_FTP", 2: "INTERNET_SERVICE_GOPHER", 3: "INTERNET_SERVICE_HTTP"})
@@ -14170,9 +15142,11 @@ class CustomWinAPIs():
 
     def InternetConnectW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCWSTR","INTERNET_PORT","LPCWSTR","LPCWSTR","DWORD","DWORD","DWORD_PTR"]
             pNames = ["hInternet","lpszServerName","nServerPort","lpszUserName","lpszPassword","dwService","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(makeInternetLogAddress(readInternetText(uc, pVals[1], True), pVals[2] & 0xFFFF, pVals[5] & 0xFFFFFFFF), "InternetConnectW")
             retVal = runInternetOperation(createInternetConnection, uc, pVals, True)
             pVals[2] = getLookUpVal(pVals[2] & 0xFFFF, {0: "INTERNET_INVALID_PORT_NUMBER", 21: "INTERNET_DEFAULT_FTP_PORT", 70: "INTERNET_DEFAULT_GOPHER_PORT", 80: "INTERNET_DEFAULT_HTTP_PORT", 443: "INTERNET_DEFAULT_HTTPS_PORT", 1080: "INTERNET_DEFAULT_SOCKS_PORT"})
             pVals[5] = getLookUpVal(pVals[5] & 0xFFFFFFFF, {1: "INTERNET_SERVICE_FTP", 2: "INTERNET_SERVICE_GOPHER", 3: "INTERNET_SERVICE_HTTP"})
@@ -14186,9 +15160,11 @@ class CustomWinAPIs():
 
     def HttpOpenRequestA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCSTR","LPCSTR","LPCSTR","LPCSTR","LPCSTR *","DWORD","DWORD_PTR"]
             pNames = ["hConnect","lpszVerb","lpszObjectName","lpszVersion","lpszReferrer","lplpszAcceptTypes","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], readInternetText(uc, pVals[2], False) or "/", pVals[6] & 0xFFFFFFFF), "HttpOpenRequestA")
             retVal = runInternetOperation(createHttpRequest, uc, em, pVals, False)
             pVals[5] = hex(pVals[5]) + (" -> " + repr(HandlesDict[retVal].data["acceptTypes"]) if retVal else "")
             pVals[6] = formatInternetFlags(pVals[6] & 0xFFFFFFFF, internetRequestFlagNames)
@@ -14201,9 +15177,11 @@ class CustomWinAPIs():
 
     def HttpOpenRequestW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCWSTR","LPCWSTR","LPCWSTR","LPCWSTR","LPCWSTR *","DWORD","DWORD_PTR"]
             pNames = ["hConnect","lpszVerb","lpszObjectName","lpszVersion","lpszReferrer","lplpszAcceptTypes","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], readInternetText(uc, pVals[2], True) or "/", pVals[6] & 0xFFFFFFFF), "HttpOpenRequestW")
             retVal = runInternetOperation(createHttpRequest, uc, em, pVals, True)
             pVals[5] = hex(pVals[5]) + (" -> " + repr(HandlesDict[retVal].data["acceptTypes"]) if retVal else "")
             pVals[6] = formatInternetFlags(pVals[6] & 0xFFFFFFFF, internetRequestFlagNames)
@@ -14216,9 +15194,11 @@ class CustomWinAPIs():
 
     def HttpAddRequestHeadersA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCSTR","DWORD","DWORD"]
             pNames = ["hRequest","lpszHeaders","dwHeadersLength","dwModifiers"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0]), "HttpAddRequestHeadersA")
             retVal = runInternetOperation(addHttpRequestHeaders, uc, pVals, False)
             pVals[1] = describeInternetHeaders(uc, pVals[1], pVals[2] & 0xFFFFFFFF, False) if retVal else hex(pVals[1])
             pVals[3] = formatInternetFlags(pVals[3] & 0xFFFFFFFF, internetHeaderModifierNames)
@@ -14231,9 +15211,11 @@ class CustomWinAPIs():
 
     def HttpAddRequestHeadersW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCWSTR","DWORD","DWORD"]
             pNames = ["hRequest","lpszHeaders","dwHeadersLength","dwModifiers"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0]), "HttpAddRequestHeadersW")
             retVal = runInternetOperation(addHttpRequestHeaders, uc, pVals, True)
             pVals[1] = describeInternetHeaders(uc, pVals[1], pVals[2] & 0xFFFFFFFF, True) if retVal else hex(pVals[1])
             pVals[3] = formatInternetFlags(pVals[3] & 0xFFFFFFFF, internetHeaderModifierNames)
@@ -14246,9 +15228,11 @@ class CustomWinAPIs():
 
     def HttpSendRequestA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCSTR","DWORD","LPVOID","DWORD"]
             pNames = ["hRequest","lpszHeaders","dwHeadersLength","lpOptional","dwOptionalLength"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], original=True), "HttpSendRequestA")
             retVal = runInternetOperation(sendHttpRequest, uc, pVals, False)
             pVals[1] = describeInternetHeaders(uc, pVals[1], pVals[2] & 0xFFFFFFFF, False) if retVal else hex(pVals[1])
             pVals[3] = describeInternetPayload(uc, pVals[3], pVals[4] & 0xFFFFFFFF) if retVal and pVals[3] and pVals[4] else hex(pVals[3])
@@ -14261,9 +15245,11 @@ class CustomWinAPIs():
 
     def HttpSendRequestW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCWSTR","DWORD","LPVOID","DWORD"]
             pNames = ["hRequest","lpszHeaders","dwHeadersLength","lpOptional","dwOptionalLength"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], original=True), "HttpSendRequestW")
             retVal = runInternetOperation(sendHttpRequest, uc, pVals, True)
             pVals[1] = describeInternetHeaders(uc, pVals[1], pVals[2] & 0xFFFFFFFF, True) if retVal else hex(pVals[1])
             pVals[3] = describeInternetPayload(uc, pVals[3], pVals[4] & 0xFFFFFFFF) if retVal and pVals[3] and pVals[4] else hex(pVals[3])
@@ -14276,9 +15262,11 @@ class CustomWinAPIs():
 
     def HttpSendRequestExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPINTERNET_BUFFERSA","LPINTERNET_BUFFERSA","DWORD","DWORD_PTR"]
             pNames = ["hRequest","lpBuffersIn","lpBuffersOut","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], original=True), "HttpSendRequestExA")
             buffers = get_INTERNET_BUFFERSA(uc, pVals[1], em) if pVals[1] else None
             retVal = runInternetOperation(beginHttpRequest, uc, pVals, buffers, False)
             pVals[1] = describeInternetBuffers(uc, buffers, pVals[1], False) if retVal and buffers is not None else hex(pVals[1])
@@ -14292,9 +15280,11 @@ class CustomWinAPIs():
 
     def HttpSendRequestExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPINTERNET_BUFFERSW","LPINTERNET_BUFFERSW","DWORD","DWORD_PTR"]
             pNames = ["hRequest","lpBuffersIn","lpBuffersOut","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], original=True), "HttpSendRequestExW")
             buffers = get_INTERNET_BUFFERSW(uc, pVals[1], em) if pVals[1] else None
             retVal = runInternetOperation(beginHttpRequest, uc, pVals, buffers, True)
             pVals[1] = describeInternetBuffers(uc, buffers, pVals[1], True) if retVal and buffers is not None else hex(pVals[1])
@@ -14308,10 +15298,12 @@ class CustomWinAPIs():
 
     def HttpEndRequestA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPINTERNET_BUFFERSA","DWORD","DWORD_PTR"]
             pNames = ["hRequest","lpBuffersOut","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            retVal = runInternetOperation(endHttpRequest, pVals)
+            logUrl(getInternetLogAddress(pVals[0]), "HttpEndRequestA")
+            retVal = runInternetOperation(endHttpRequest, pVals, "HttpEndRequestA")
             pVals[1] = hex(pVals[1])
             regWriteEax(uc, em, retVal)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
@@ -14322,10 +15314,12 @@ class CustomWinAPIs():
 
     def HttpEndRequestW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPINTERNET_BUFFERSW","DWORD","DWORD_PTR"]
             pNames = ["hRequest","lpBuffersOut","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            retVal = runInternetOperation(endHttpRequest, pVals)
+            logUrl(getInternetLogAddress(pVals[0]), "HttpEndRequestW")
+            retVal = runInternetOperation(endHttpRequest, pVals, "HttpEndRequestW")
             pVals[1] = hex(pVals[1])
             regWriteEax(uc, em, retVal)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
@@ -14336,9 +15330,11 @@ class CustomWinAPIs():
 
     def FtpPutFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCSTR","LPCSTR","DWORD","DWORD_PTR"]
             pNames = ["hConnect","lpszLocalFile","lpszNewRemoteFile","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], readInternetText(uc, pVals[2], False)), "FtpPutFileA")
             retVal = runInternetOperation(putInternetFile, uc, pVals, False)
             flags = pVals[3] & 0xFFFFFFFF
             pVals[3] = getLookUpVal(flags & 3, {0: "FTP_TRANSFER_TYPE_UNKNOWN", 1: "FTP_TRANSFER_TYPE_ASCII", 2: "FTP_TRANSFER_TYPE_BINARY"}) + (" | " + formatInternetFlags(flags & ~3, internetRequestFlagNames) if flags & ~3 else "")
@@ -14351,9 +15347,11 @@ class CustomWinAPIs():
 
     def FtpPutFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCWSTR","LPCWSTR","DWORD","DWORD_PTR"]
             pNames = ["hConnect","lpszLocalFile","lpszNewRemoteFile","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], readInternetText(uc, pVals[2], True)), "FtpPutFileW")
             retVal = runInternetOperation(putInternetFile, uc, pVals, True)
             flags = pVals[3] & 0xFFFFFFFF
             pVals[3] = getLookUpVal(flags & 3, {0: "FTP_TRANSFER_TYPE_UNKNOWN", 1: "FTP_TRANSFER_TYPE_ASCII", 2: "FTP_TRANSFER_TYPE_BINARY"}) + (" | " + formatInternetFlags(flags & ~3, internetRequestFlagNames) if flags & ~3 else "")
@@ -14366,6 +15364,7 @@ class CustomWinAPIs():
 
     def InternetQueryOptionA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","DWORD","LPVOID","LPDWORD"]
             pNames = ["hInternet","dwOption","lpBuffer","lpdwBufferLength"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14381,6 +15380,7 @@ class CustomWinAPIs():
 
     def InternetQueryOptionW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","DWORD","LPVOID","LPDWORD"]
             pNames = ["hInternet","dwOption","lpBuffer","lpdwBufferLength"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14396,6 +15396,7 @@ class CustomWinAPIs():
 
     def InternetSetOptionA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","DWORD","LPVOID","DWORD"]
             pNames = ["hInternet","dwOption","lpBuffer","dwBufferLength"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14411,6 +15412,7 @@ class CustomWinAPIs():
 
     def InternetSetOptionW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","DWORD","LPVOID","DWORD"]
             pNames = ["hInternet","dwOption","lpBuffer","dwBufferLength"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14426,6 +15428,7 @@ class CustomWinAPIs():
 
     def InternetOpenUrlA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCSTR","LPCSTR","DWORD","DWORD","DWORD_PTR"]
             pNames = ["hInternet","lpszUrl","lpszHeaders","dwHeadersLength","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14441,6 +15444,7 @@ class CustomWinAPIs():
 
     def InternetOpenUrlW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ["HINTERNET","LPCWSTR","LPCWSTR","DWORD","DWORD","DWORD_PTR"]
             pNames = ["hInternet","lpszUrl","lpszHeaders","dwHeadersLength","dwFlags","dwContext"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14456,6 +15460,7 @@ class CustomWinAPIs():
 
     def InternetWriteFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'LPCVOID', 'DWORD', 'LPDWORD']
             pNames = ['hFile', 'lpBuffer', 'dwNumberOfBytesToWrite', 'lpdwNumberOfBytesWritten']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14474,6 +15479,7 @@ class CustomWinAPIs():
             pTypes = ['LPUNKNOWN', 'LPCSTR', 'IStream **', 'DWORD', 'LPBINDSTATUSCALLBACK']
             pNames = ['pCaller', 'szURL', 'ppStream', 'dwReserved', 'lpfnCB']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(readInternetText(uc, pVals[1], False), "URLOpenBlockingStreamA")
             retVal = openBlockingUrlStream(uc, em, pVals, False)
             streamVa = pVals[2]
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
@@ -14489,6 +15495,7 @@ class CustomWinAPIs():
             pTypes = ['LPUNKNOWN', 'LPCWSTR', 'IStream **', 'DWORD', 'LPBINDSTATUSCALLBACK']
             pNames = ['pCaller', 'szURL', 'ppStream', 'dwReserved', 'lpfnCB']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(readInternetText(uc, pVals[1], True), "URLOpenBlockingStreamW")
             retVal = openBlockingUrlStream(uc, em, pVals, True)
             streamVa = pVals[2]
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
@@ -14507,6 +15514,7 @@ class CustomWinAPIs():
             pTypes = ['LPUNKNOWN', 'LPCSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
             pNames = ['pCaller', 'szURL', 'dwReserved', 'lpfnCB']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(readInternetText(uc, pVals[1], False), "URLOpenStreamA")
             args = tuple(pVals)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             logged_calls = ["URLOpenStreamA", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
@@ -14523,6 +15531,7 @@ class CustomWinAPIs():
             pTypes = ['LPUNKNOWN', 'LPCWSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
             pNames = ['pCaller', 'szURL', 'dwReserved', 'lpfnCB']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(readInternetText(uc, pVals[1], True), "URLOpenStreamW")
             args = tuple(pVals)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
             logged_calls = ["URLOpenStreamW", hex(callAddr), "S_OK", 'HRESULT', pVals, pTypes, pNames, False]
@@ -14537,6 +15546,7 @@ class CustomWinAPIs():
 
     def InternetReadFileExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'LPINTERNET_BUFFERSA', 'DWORD', 'DWORD_PTR']
             pNames = ['hFile', 'lpBuffersOut', 'dwFlags', 'dwContext']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14571,6 +15581,7 @@ class CustomWinAPIs():
 
     def InternetReadFileExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'LPINTERNET_BUFFERSW', 'DWORD', 'DWORD_PTR']
             pNames = ['hFile', 'lpBuffersOut', 'dwFlags', 'dwContext']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14605,6 +15616,7 @@ class CustomWinAPIs():
     
     def HttpQueryInfoA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'LPDWORD', 'LPDWORD']
             pNames = ['hRequest', 'dwInfoLevel', 'lpBuffer', 'lpdwBufferLength', 'lpdwIndex']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14623,6 +15635,7 @@ class CustomWinAPIs():
 
     def HttpQueryInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'LPDWORD', 'LPDWORD']
             pNames = ['hRequest', 'dwInfoLevel', 'lpBuffer', 'lpdwBufferLength', 'lpdwIndex']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -14641,9 +15654,11 @@ class CustomWinAPIs():
 
     def FtpOpenFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'LPCSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
             pNames = ['hConnect', 'lpszFileName', 'dwAccess', 'dwFlags', 'dwContext']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], readInternetText(uc, pVals[1], False)), "FtpOpenFileA")
             retVal = runInternetOperation(openInternetFtpFile, uc, pVals, False)
             pVals[2] = getLookUpVal(pVals[2] & 0xFFFFFFFF, {0x80000000: "GENERIC_READ", 0x40000000: "GENERIC_WRITE"})
             pVals[3] = formatFtpTransferFlags(pVals[3] & 0xFFFFFFFF)
@@ -14657,9 +15672,11 @@ class CustomWinAPIs():
 
     def FtpGetFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'LPCSTR', 'LPCSTR', 'BOOL', 'DWORD', 'DWORD', 'DWORD_PTR']
             pNames = ['hConnect', 'lpszRemoteFile', 'lpszNewFile', 'fFailIfExists', 'dwFlagsAndAttributes', 'dwFlags', 'dwContext']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], readInternetText(uc, pVals[1], False)), "FtpGetFileA")
             retVal = runInternetOperation(getInternetFtpFile, uc, pVals, False)
             pVals[4] = formatInternetFlags(pVals[4] & 0xFFFFFFFF, ReverseLookUps.File.FlagsAndAttribute)
             pVals[5] = formatFtpTransferFlags(pVals[5] & 0xFFFFFFFF)
@@ -14672,9 +15689,11 @@ class CustomWinAPIs():
 
     def FtpGetFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'LPCWSTR', 'LPCWSTR', 'BOOL', 'DWORD', 'DWORD', 'DWORD_PTR']
             pNames = ['hConnect', 'lpszRemoteFile', 'lpszNewFile', 'fFailIfExists', 'dwFlagsAndAttributes', 'dwFlags', 'dwContext']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], readInternetText(uc, pVals[1], True)), "FtpGetFileW")
             retVal = runInternetOperation(getInternetFtpFile, uc, pVals, True)
             pVals[4] = formatInternetFlags(pVals[4] & 0xFFFFFFFF, ReverseLookUps.File.FlagsAndAttribute)
             pVals[5] = formatFtpTransferFlags(pVals[5] & 0xFFFFFFFF)
@@ -14688,9 +15707,11 @@ class CustomWinAPIs():
 
     def FtpOpenFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
+            beginWininetApi(uc, em)
             pTypes = ['HINTERNET', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD_PTR']
             pNames = ['hConnect', 'lpszFileName', 'dwAccess', 'dwFlags', 'dwContext']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logUrl(getInternetLogAddress(pVals[0], readInternetText(uc, pVals[1], True)), "FtpOpenFileW")
             retVal = runInternetOperation(openInternetFtpFile, uc, pVals, True)
             pVals[2] = getLookUpVal(pVals[2] & 0xFFFFFFFF, {0x80000000: "GENERIC_READ", 0x40000000: "GENERIC_WRITE"})
             pVals[3] = formatFtpTransferFlags(pVals[3] & 0xFFFFFFFF)
@@ -16121,25 +17142,7 @@ class CustomWinAPIs():
         except Exception as e:
             print ("GetComputerObjectNameW",e,traceback.format_exc())
 
-    def gethostname(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # int gethostname([out] char *name,[in]  int  namelen);
-        pTypes = ['char', 'int']
-        pNames = ['*name', 'namelen']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        computerName = conr.simulatedValues_computer_name.encode('ascii')
-        uc.mem_write(pVals[0], pack(f'<{len(computerName) + 2}s', computerName))
-
-        pVals[0] = read_string(uc, pVals[0])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-        
-        retVal = 0x0
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("gethostname", hex(callAddr), (retValStr), 'int', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetWindowsDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # UINT GetWindowsDirectoryA([out] LPSTR lpBuffer,[in]  UINT  uSize);
@@ -23852,135 +24855,83 @@ class CustomWinAPIs():
         logged_calls= ("GetFileTime", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def recv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'recv': (4, ['SOCKET', 'char *', 'int', 'int'], ['s', 'buf', 'len', 'flags'], 'int')
-        pTypes= ['SOCKET', 'char *', 'int', 'int']
-        pNames= ['s', 'buf', 'len', 'flags']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
-        #return is len of bytes sent.
-        #print(pVals[2])
-        retVal = int(pVals[2],16)
-        retValStr= hex(retVal)
-        #print(retValStr)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("recv", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
     def send(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'send': (4, ['SOCKET', 'const char *', 'int', 'int'], ['s', 'buf', 'len', 'flags'], 'int')
-        pTypes= ['SOCKET', 'const char *', 'int', 'int']
-        pNames= ['s', 'buf', 'len', 'flags']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ["SOCKET", "const char *", "int", "int"]
+            pNames = ["s", "buf", "len", "flags"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "send")
+            retVal = runWinsockOperation(transferWinsock, uc, *pVals, True)
+            pVals[1] = describeInternetPayload(uc, pVals[1], retVal) if retVal > 0 else hex(pVals[1])
+            pVals[3] = formatInternetFlags(pVals[3] & 0xFFFFFFFF, winsockMessageFlags)
+            return finishWinsockHook(uc, em, esp, callAddr, "send", pTypes, pNames, pVals, retVal, [1, 3])
+        except Exception as e:
+            print(e, traceback.format_exc())
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
-        #return is len of bytes sent.
-        #print(pVals[2])
-        retVal = int(pVals[2],16)
-        retValStr= hex(retVal)
-        #print(retValStr)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("send", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    def recv(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "char *", "int", "int"]
+            pNames = ["s", "buf", "len", "flags"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "recv")
+            retVal = runWinsockOperation(transferWinsock, uc, *pVals, False)
+            pVals[1] = describeInternetPayload(uc, pVals[1], retVal) if retVal > 0 else hex(pVals[1])
+            pVals[3] = formatInternetFlags(pVals[3] & 0xFFFFFFFF, winsockMessageFlags)
+            return finishWinsockHook(uc, em, esp, callAddr, "recv", pTypes, pNames, pVals, retVal, [1, 3])
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def connect(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['SOCKET', 'const sockaddr *', 'int']
-        pNames= ['s', 'name', 'namelen']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
         try:
-            sock_addr = uc.mem_read(pVals[1], pVals[2])
-
-            sin_family, = unpack("<h", sock_addr[:2])
-
-            if sin_family == 2:  # AF_INET
-                port, host = unpack(">HI", sock_addr[2:8])
-                pVals[1] = "%s:%d" % (bin_to_ipv4(host), port)
-            elif sin_family == 6:  # AF_INET6
-                # Add ipv6 later
-                pVals[1] = hex(pVals[1])
-        except:
-            pVals[1] = hex(pVals[1])
-            pass
-
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-
-        retVal = 0x0
-        retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("connect", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes = ["SOCKET", "const sockaddr *", "int"]
+            pNames = ["s", "name", "namelen"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = [hex(pVals[1])]
+            retVal = runWinsockOperation(addressWinsock, uc, *pVals, False, display)
+            pVals[1] = display[0]
+            return finishWinsockHook(uc, em, esp, callAddr, "connect", pTypes, pNames, pVals, retVal, [1])
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def bind(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['SOCKET', 'const sockaddr *', 'int']
-        pNames= ['s', 'name', 'namelen']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
         try:
-            sock_addr = uc.mem_read(pVals[1], pVals[2])
-
-            sin_family, = unpack("<h", sock_addr[:2])
-
-            if sin_family == 2:  # AF_INET
-                port, host = unpack(">HI", sock_addr[2:8])
-                pVals[1] = "%s:%d" % (bin_to_ipv4(host), port)
-            elif sin_family == 6:  # AF_INET6
-                # Add ipv6 later
-                pVals[1] = hex(pVals[1])
-        except:
-            pVals[1] = hex(pVals[1])
-            pass
-
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-
-        retVal = 0x0
-        retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("bind", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes = ["SOCKET", "const sockaddr *", "int"]
+            pNames = ["s", "name", "namelen"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            display = [hex(pVals[1])]
+            retVal = runWinsockOperation(addressWinsock, uc, *pVals, True, display)
+            pVals[1] = display[0]
+            return finishWinsockHook(uc, em, esp, callAddr, "bind", pTypes, pNames, pVals, retVal, [1])
+        except Exception as e:
+            print(e, traceback.format_exc())
+    
+    def listen(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["SOCKET", "int"]
+            pNames = ["s", "backlog"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "listen")
+            retVal = runWinsockOperation(listenWinsock, *pVals)
+            return finishWinsockHook(uc, em, esp, callAddr, "listen", pTypes, pNames, pVals, retVal)
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def accept(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['SOCKET', 'sockaddr *', 'int *']
-        pNames= ['s', 'addr', 'addrlen']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-
-        # try:
-        #     addrLength = getPointerVal(uc, pVals[1])
-        #     pVals[2] = buildPtrString(pVals[2], addrLength)
-        #     sock_addr = uc.mem_read(pVals[1], addrLength)
-
-        #     sin_family, = unpack("<h", sock_addr[:2])
-
-        #     if sin_family == 2:  # AF_INET
-        #         port, host = unpack(">HI", sock_addr[2:8])
-        #         pVals[1] = "%s:%d" % (bin_to_ipv4(host), port)
-        #     elif sin_family == 6:  # AF_INET6
-        #         # Add ipv6 later
-        #         pVals[1] = hex(pVals[1])
-        # except:
-        #     pVals[1] = hex(pVals[1])
-        #     pass
-
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
-        retVal = 0x0
-        retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("accept", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+        try:
+            pTypes = ["SOCKET", "sockaddr *", "int *"]
+            pNames = ["s", "addr", "addrlen"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            logWinsockEndpoint(pVals[0], "accept")
+            display = [hex(pVals[1])]
+            retVal = runWinsockOperation(acceptWinsock, uc, *pVals, display)
+            if retVal != -1 and pVals[1] and pVals[2]:
+                pVals[2] = hex(pVals[2]) + " -> " + str(int.from_bytes(uc.mem_read(pVals[2], 4), "little"))
+            else:
+                pVals[2] = hex(pVals[2])
+            pVals[1] = display[0]
+            return finishWinsockHook(uc, em, esp, callAddr, "accept", pTypes, pNames, pVals, retVal, [1, 2], "SOCKET")
+        except Exception as e:
+            print(e, traceback.format_exc())         
     def GetSystemDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'GetSystemDirectoryA': (2, ['LPSTR', 'UINT'], ['lpBuffer', 'uSize'], 'UINT')
         pTypes= ['LPSTR', 'UINT']
@@ -31093,10 +32044,26 @@ def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
 
     return mem_info
 
+
+
 def internetFailure(code, message):
     emuSimVals.setLastErrorCode(code)
+    if code == 12003:
+        wininetRememberResponse(code, message)
     print("[WININET FAILED]", code, message)
     return 0
+
+
+def createInternetSession(uc, pVals, wide):
+    environment = wininetEnvironment(uc)
+    accessType, flags = pVals[1] & 0xFFFFFFFF, pVals[4] & 0xFFFFFFFF
+    if accessType not in (0, 1, 3, 4) or flags & ~0x11000000:
+        return internetFailure(87, "invalid InternetOpen access type or flags")
+    if accessType == 3 or flags & 0x10000000:
+        return internetFailure(50, "explicit proxies and asynchronous sessions are not implemented")
+    agent = readInternetText(uc, pVals[0], wide) if pVals[0] else internetDefaultAgent
+    data = {"kind": "internetSession", "agent": agent, "offline": bool(flags & 0x01000000), "children": set(), "cookies": environment["cookies"], "options": dict(internetDefaultOptions), "context": 0, "parent": 0, "network": environment["network"], "environment": environment}
+    return Handle(HandleType.HINTERNET, data=data, name=agent or "WinINet session", path="").value
 
 def readInternetText(uc, address, wide, length=None, ansiEncoding=None):
     if not address:
@@ -31156,22 +32123,749 @@ def internetNetworkError(error):
 
 
 
+
+
+def beginWininetApi(uc, em, keepResponse=False):
+    network = getNetworkState(em)
+    if "wininet" not in network:
+        policy = http.cookiejar.DefaultCookiePolicy(strict_ns_domain=http.cookiejar.DefaultCookiePolicy.DomainStrictNonDomain)
+        network["wininet"] = {"network": network, "cookies": http.cookiejar.CookieJar(policy), "responses": copy.deepcopy(wininetResponses), "ftpServers": copy.deepcopy(wininetFtpServers), "lastResponses": {}}
+    environment = network["wininet"]
+    thread = resolverThreadKey(uc, em)
+    uc.beastWininetEnvironment = environment
+    wininetActiveCall.set((environment, thread))
+    if not keepResponse:
+        environment["lastResponses"].pop(thread, None)
+    return environment
+
+
+def wininetEnvironment(uc):
+    environment = getattr(uc, "beastWininetEnvironment", None)
+    if environment is None:
+        raise RuntimeError("call beginWininetApi(uc, em) at WinINet hook entry")
+    if environment["network"]["mode"] != networkMode:
+        raise RuntimeError("networkMode changed during emulation; start a fresh run")
+    return environment
+
+
+def wininetRememberResponse(code, message):
+    current = wininetActiveCall.get()
+    if current is not None:
+        current[0]["lastResponses"][current[1]] = {"code": code, "text": str(message)}
+
+
+
+def wininetTransportMode(session):
+    mode = session.get("network", {}).get("mode", networkMode)
+    if mode not in ("live", "offline", "simulated") or mode != networkMode:
+        raise RuntimeError("invalid or changed networkMode; start a fresh run")
+    if mode == "offline":
+        raise InternetOperationError(12029, "WinINet network access is disabled in offline mode")
+    return mode
+
+
+def wininetFixtureUrl(url):
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname.lower()
+    host = "[" + host + "]" if ":" in host else host
+    port = parsed.port
+    authority = host + (":" + str(port) if port and port != (443 if parsed.scheme.lower() == "https" else 80) else "")
+    return urllib.parse.urlunsplit((parsed.scheme.lower(), authority, parsed.path or "/", parsed.query, ""))
+
+
+class WininetFixtureResponse:
+    def __init__(self, status, headers, body, reason=None):
+        self.status, self.version = status, 11
+        self.reason = reason if reason is not None else http.client.responses.get(status, "")
+        self.headers = http.client.HTTPMessage()
+        for name, value in headers:
+            self.headers.add_header(name, value)
+        self.length, self.stream = len(body), io.BytesIO(body)
+
+    def info(self):
+        return self.headers
+
+    def getheaders(self):
+        return list(self.headers.items())
+
+    def read1(self, count):
+        return self.stream.read(count)
+
+    def isclosed(self):
+        return self.stream.closed or self.stream.tell() == self.length
+
+    def close(self):
+        self.stream.close()
+
+
+class WininetSimulatedHttp:
+    def __init__(self, session, url, method):
+        try:
+            environment = session.get("environment")
+            if environment is None:
+                raise InternetOperationError(50, "simulated HTTP requires an emulation session")
+            if environment["network"]["mode"] != "simulated":
+                raise InternetOperationError(12029, "simulated HTTP backend requires simulated mode")
+            fixtures, key = environment["responses"], (method, wininetFixtureUrl(url))
+            self.fixture = fixtures.get(key)
+            if self.fixture is None and method == "HEAD":
+                self.fixture = fixtures.get(("GET", key[1]))
+            if self.fixture is None:
+                self.fixture = simulatedFileResponse(environment["network"], key[1])
+            if self.fixture.get("error"):
+                raise InternetOperationError(self.fixture["error"], self.fixture.get("message", "configured network failure"))
+            self.method, self.headers, self.body, self.closed, self.sock = method, [], bytearray(), False, self
+        except SimulatedFileError as e:
+            print("[SIMULATED FILE ERROR]", e.code, str(e))
+            raise InternetOperationError(e.code, str(e)) from e
+        except Exception as e:
+            print(e, traceback.format_exc())
+            raise
+    def connect(self):
+        pass
+
+    def settimeout(self, timeout):
+        pass
+
+    def cipher(self):
+        return None
+
+    def putrequest(self, method, target, **kwargs):
+        pass
+
+    def putheader(self, name, value):
+        self.headers.append((name, value))
+
+    def endheaders(self):
+        pass
+
+    def send(self, data):
+        if self.closed:
+            raise InternetOperationError(12030, "simulated HTTP transport is closed")
+        if len(self.body) + len(data) > internetMaxUpload:
+            raise InternetOperationError(223, "simulated upload exceeds byte limit")
+        self.body.extend(data)
+
+    def getresponse(self):
+        fixture = self.fixture
+        body = bytes(self.body) if fixture.get("echo") else fixture.get("body", b"")
+        if fixture.get("echoHeader"):
+            body = "; ".join(value for name, value in self.headers if name.lower() == fixture["echoHeader"].lower()).encode("latin-1")
+        if not isinstance(body, bytes):
+            raise TypeError("simulated HTTP body must be bytes")
+        status, headers = fixture.get("status", 200), list(fixture.get("headers", ()))
+        if not 200 <= status <= 599:
+            raise ValueError("invalid simulated HTTP status")
+        body = b"" if status in (204, 304) else body
+        lengths = [value for name, value in headers if name.lower() == "content-length"]
+        if lengths and any(value != str(len(body)) for value in lengths):
+            raise ValueError("simulated Content-Length disagrees with body")
+        if not lengths:
+            headers.append(("Content-Length", str(len(body))))
+        return WininetFixtureResponse(status, headers, b"" if self.method == "HEAD" else body, fixture.get("reason"))
+
+    def close(self):
+        self.closed = True
+
+
+class WininetLiveFtp(ftplib.FTP):
+    def getresp(self):
+        try:
+            reply = super().getresp()
+        except ftplib.Error as error:
+            wininetRememberResponse(12003, str(error))
+            raise
+        wininetRememberResponse(0, reply)
+        return reply
+
+
+class WininetSimulatedFtpData:
+    def __init__(self, ftp, name, writing, body):
+        self.ftp, self.name, self.writing, self.stream, self.closed = ftp, name, writing, io.BytesIO(body), False
+        self.asciiMode = ftp.asciiMode
+
+    def settimeout(self, timeout):
+        pass
+
+    def recv(self, count):
+        if self.closed or self.writing:
+            raise OSError("FTP data connection is not readable")
+        return self.stream.read(count)
+
+    def sendall(self, data):
+        if self.closed or not self.writing:
+            raise OSError("FTP data connection is not writable")
+        if self.stream.tell() + len(data) > internetMaxUpload:
+            raise InternetOperationError(223, "simulated FTP upload exceeds byte limit")
+        self.stream.write(data)
+
+    def close(self):
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+class WininetSimulatedFtp:
+    def __init__(self, environment):
+        self.environment, self.sock, self.pending, self.closed = environment, self, None, False
+        self.timeout, self.profile, self.asciiMode = 10.0, None, False
+
+    def connect(self, host, port=21, timeout=10.0):
+        try:
+            if self.environment["network"]["mode"] != "simulated":
+                raise InternetOperationError(12029, "simulated FTP backend requires simulated mode")
+            key = (host.lower(), port)
+            self.profile = self.environment["ftpServers"].get(key)
+            if self.profile is None:
+                self.profile = {"files": {}}
+                self.environment["ftpServers"][key] = self.profile
+            if self.profile.get("error"):
+                raise InternetOperationError(self.profile["error"], self.profile.get("message", "configured FTP connection failure"))
+            self.timeout = timeout
+            return "220 BEAST FTP service"
+        except Exception as e:
+            print(e, traceback.format_exc())
+            raise
+
+    def login(self, user="anonymous", passwd="", acct=""):
+        if self.profile.get("username", user) != user or self.profile.get("password", passwd) != passwd:
+            raise ftplib.error_perm("530 Login incorrect")
+        return "230 Logged in"
+
+    def settimeout(self, timeout):
+        self.timeout = timeout
+
+    def set_pasv(self, passive):
+        pass
+
+    def voidcmd(self, command):
+        if self.closed:
+            raise InternetOperationError(12030, "FTP connection is closed")
+        if command not in ("TYPE A", "TYPE I", "NOOP"):
+            raise ftplib.error_perm("502 Command not implemented")
+        if command.startswith("TYPE "):
+            self.asciiMode = command == "TYPE A"
+        return "200 Command accepted"
+
+    def transfercmd(self, command, rest=None):
+        try:
+            if self.environment["network"]["mode"] != "simulated":
+                raise InternetOperationError(12029, "simulated FTP backend requires simulated mode")
+            if self.closed or self.pending is not None:
+                raise ftplib.error_temp("425 Data transfer unavailable")
+            if self.profile is None:
+                raise ftplib.error_temp("425 Connect before transferring files")
+            verb, separator, name = command.partition(" ")
+            if not separator or verb not in ("RETR", "STOR") or rest is not None:
+                raise ftplib.error_perm("502 Transfer command not implemented")
+            name = posixpath.normpath("/" + name.lstrip("/"))
+            files = self.profile["files"]
+            failure = self.profile.get("fileErrors", {}).get(name)
+            if failure is not None:
+                if not isinstance(failure, str) or len(failure) < 3 or not failure[:3].isdigit() or failure[0] not in "45":
+                    raise SimulatedFileError(87, "FTP fileErrors entries must be 4xx or 5xx reply strings")
+                if failure.startswith("4"):
+                    raise ftplib.error_temp(failure)
+                raise ftplib.error_perm(failure)
+            body = b""
+            if verb == "RETR":
+                body = files[name] if name in files else simulatedFileContent(self.environment["network"], name, False)["body"]
+            if not isinstance(body, bytes):
+                raise TypeError("simulated FTP file contents must be bytes")
+            if self.asciiMode and verb == "RETR":
+                body = body.replace(b"\r\n", b"\n").replace(b"\r", b"\r\0").replace(b"\n", b"\r\n")
+            self.pending = WininetSimulatedFtpData(self, name, verb == "STOR", body)
+            return self.pending
+        except SimulatedFileError as e:
+            print("[SIMULATED FILE ERROR]", e.code, str(e))
+            raise InternetOperationError(e.code, str(e)) from e
+        except Exception as e:
+            print(e, traceback.format_exc())
+            raise
+
+
+    def voidresp(self):
+        if self.closed:
+            raise InternetOperationError(12030, "FTP connection is closed")
+        if self.pending is not None and self.pending.writing:
+            body = self.pending.stream.getvalue()
+            self.profile["files"][self.pending.name] = body.replace(b"\r\n", b"\n").replace(b"\r\0", b"\r") if self.pending.asciiMode else body
+        self.pending = None
+        wininetRememberResponse(0, "226 Transfer complete")
+        return "226 Transfer complete"
+
+    def close(self):
+        self.closed, self.pending = True, None
+
+
+def queryWininetAvailable(uc, value, countVa, flags, context):
+    if countVa:
+        uc.mem_write(countVa, pack("<I", 0))
+    if flags & 0xFFFFFFFF or context:
+        return internetFailure(87, "InternetQueryDataAvailable reserved arguments must be zero")
+    state = getInternetData(value)
+    if state is None:
+        return 0
+    if state["kind"] == "internetResponse":
+        amount = max(0, len(state["body"]) - state["position"])
+    elif state["kind"] == "internetFtpFile":
+        if state["access"] != 0x80000000:
+            return internetFailure(12016, "FTP file is not readable")
+        if state["failed"]:
+            return internetFailure(12030, "FTP transfer has failed")
+        try:
+            while not state["pending"] and not state["done"]:
+                receiveInternetFtpChunk(state)
+        except ftplib.all_errors as error:
+            failInternetFtpFile(state)
+            return internetFailure(12003 if isinstance(error, ftplib.Error) else internetNetworkError(error), str(error))
+        except InternetOperationError:
+            failInternetFtpFile(state)
+            raise
+        amount = len(state["pending"])
+    else:
+        return internetFailure(12019 if state["kind"] == "internetRequest" else 12018, "a readable response is not available")
+    if countVa:
+        uc.mem_write(countVa, pack("<I", min(amount, 0xFFFFFFFF)))
+    return 1
+
+
+
+class WininetUrlComponents32(ctypes.LittleEndianStructure):
+    _fields_ = [("dwStructSize", ctypes.c_uint32), ("lpszScheme", ctypes.c_uint32), ("dwSchemeLength", ctypes.c_uint32), ("nScheme", ctypes.c_int32), ("lpszHostName", ctypes.c_uint32), ("dwHostNameLength", ctypes.c_uint32), ("nPort", ctypes.c_uint16), ("lpszUserName", ctypes.c_uint32), ("dwUserNameLength", ctypes.c_uint32), ("lpszPassword", ctypes.c_uint32), ("dwPasswordLength", ctypes.c_uint32), ("lpszUrlPath", ctypes.c_uint32), ("dwUrlPathLength", ctypes.c_uint32), ("lpszExtraInfo", ctypes.c_uint32), ("dwExtraInfoLength", ctypes.c_uint32)]
+    types = ["DWORD", "ULONG_PTR", "DWORD", "INTERNET_SCHEME", "ULONG_PTR", "DWORD", "INTERNET_PORT", "ULONG_PTR", "DWORD", "ULONG_PTR", "DWORD", "ULONG_PTR", "DWORD", "ULONG_PTR", "DWORD"]
+    names, lookUps = [field[0] for field in _fields_], {3: wininetSchemeNames}
+
+
+class WininetUrlComponents64(ctypes.LittleEndianStructure):
+    _fields_ = [(name, ctypes.c_uint64 if name.startswith("lpsz") else value) for name, value in WininetUrlComponents32._fields_]
+    types, names, lookUps = WininetUrlComponents32.types, WininetUrlComponents32.names, WininetUrlComponents32.lookUps
+
+
+def wininetTextBytes(text, wide):
+    return text.encode("utf-16le" if wide else _codepage_to_python_enc(0), errors="surrogatepass" if wide else "surrogateescape")
+
+
+def wininetReadUrl(uc, address, wide, length=None):
+    if not address or (length is not None and length > 32768):
+        raise InternetOperationError(87, "invalid URL pointer or excessive length")
+    data = bytes(uc.mem_read(address, length * (2 if wide else 1))) if length is not None else read_utf16le_bytes_z(uc, address) if wide else read_ansi_bytes_z(uc, address)
+    text = data.decode("utf-16le" if wide else _codepage_to_python_enc(0), errors="surrogatepass" if wide else "surrogateescape")
+    if not text or "\x00" in text or len(text) > 32768:
+        raise InternetOperationError(12005, "empty or invalid URL")
+    return text
+
+
+def wininetUrlSpans(url, includeExtra):
+    match = re.match(r"([A-Za-z][A-Za-z0-9+.-]*):", url)
+    if match is None:
+        raise InternetOperationError(12005, "URL has no scheme")
+    scheme, start = match.group(1).lower(), match.end()
+    spans = {"Scheme": (0, len(match.group(1))), "HostName": (start, start), "UserName": (start, start), "Password": (start, start)}
+    port = {"http": 80, "https": 443, "ftp": 21, "gopher": 70, "socks": 1080}.get(scheme, 0)
+    if url[start:start + 2] == "//":
+        authorityStart = start + 2
+        endMatch = re.search(r"[/\\?#]", url[authorityStart:])
+        start = authorityStart + endMatch.start() if endMatch else len(url)
+        hostStart = authorityStart
+        at = url.rfind("@", authorityStart, start)
+        if at >= 0:
+            colon = url.find(":", authorityStart, at)
+            spans["UserName"] = (authorityStart, colon if colon >= 0 else at)
+            spans["Password"] = (colon + 1, at) if colon >= 0 else (at, at)
+            hostStart = at + 1
+        hostEnd = start
+        if url[hostStart:hostStart + 1] == "[":
+            close = url.find("]", hostStart, start)
+            if close < 0:
+                raise InternetOperationError(12005, "unterminated IPv6 hostname")
+            hostEnd = close + 1
+        else:
+            colon = url.find(":", hostStart, start)
+            if colon >= 0:
+                hostEnd = colon
+        if hostEnd < start:
+            value = url[hostEnd + 1:start]
+            if url[hostEnd] != ":" or not value.isascii() or not value.isdecimal() or int(value) > 65535:
+                raise InternetOperationError(12005, "invalid URL port")
+            port = int(value)
+        spans["HostName"] = (hostStart, hostEnd)
+    extraMatch = re.search(r"[?#]", url[start:])
+    extra = start + extraMatch.start() if extraMatch else len(url)
+    spans["UrlPath"] = (start, extra if includeExtra else len(url))
+    spans["ExtraInfo"] = (extra, len(url))
+    return spans, wininetSchemeIds.get(scheme, 0), port
+
+
+def crackWininetUrl(uc, em, args, wide, display):
+    urlVa, length, flags, structureVa = args
+    flags, length = flags & 0xFFFFFFFF, length & 0xFFFFFFFF
+    url = wininetReadUrl(uc, urlVa, wide, length or None)
+    logUrl(url, "InternetCrackUrlW" if wide else "InternetCrackUrlA")
+    display[0], display[2] = repr(url), formatInternetFlags(flags, {0x10000000: "ICU_DECODE", 0x80000000: "ICU_ESCAPE"})
+    if not structureVa or flags & ~0x90000000:
+        return internetFailure(87, "invalid URL_COMPONENTS pointer or flags")
+    cls = WininetUrlComponents64 if em.arch == 64 else WininetUrlComponents32
+    structure = cls.from_buffer_copy(uc.mem_read(structureVa, ctypes.sizeof(cls)))
+    if structure.dwStructSize != ctypes.sizeof(cls):
+        return internetFailure(87, "incorrect URL_COMPONENTS size")
+    spans, structure.nScheme, structure.nPort = wininetUrlSpans(url, bool(structure.lpszExtraInfo or structure.dwExtraInfoLength))
+    writes, previews, short = [], {}, False
+    width = 2 if wide else 1
+    for name, (start, end) in spans.items():
+        pointerName, lengthName = "lpsz" + name, "dw" + name + "Length"
+        address, capacity = getattr(structure, pointerName), getattr(structure, lengthName)
+        copying = bool(address)
+        if not address and not capacity:
+            continue
+        text = url[start:end]
+        if not address:
+            if flags:
+                return internetFailure(87, "decoded components require caller-provided buffers")
+            address = urlVa + len(wininetTextBytes(url[:start], wide)) if start != end else 0
+            setattr(structure, pointerName, address)
+        elif flags:
+            text = urllib.parse.unquote(text, encoding="utf-8" if wide else _codepage_to_python_enc(0), errors="replace")
+        payload = wininetTextBytes(text, wide)
+        units = len(payload) // width
+        if copying:
+            if capacity <= units:
+                short = True
+                units += 1
+            else:
+                writes.append((address, payload + b"\0" * width))
+        setattr(structure, lengthName, units)
+        previews[pointerName] = hex(address) + " " + repr(text[:240])
+    uc.mem_write(structureVa, bytes(structure))
+    if short:
+        return internetFailure(122, "URL component buffer is too small")
+    for address, payload in writes:
+        uc.mem_write(address, payload)
+    logged = makeStructVals(uc, structure, structureVa)
+    for name, preview in previews.items():
+        logged[2][logged[1].index(name)] = preview
+    display[3] = logged
+    return 1
+
+
+def wininetRemoveDotSegments(path):
+    result = ""
+    while path:
+        if path.startswith("../"):
+            path = path[3:]
+        elif path.startswith("./"):
+            path = path[2:]
+        elif path.startswith("/./") or path == "/.":
+            path = "/" + path[3:]
+        elif path.startswith("/../") or path == "/..":
+            path, result = "/" + path[4:], result.rsplit("/", 1)[0] if "/" in result else ""
+        elif path in (".", ".."):
+            path = ""
+        else:
+            end = path.find("/", 1 if path.startswith("/") else 0)
+            if end < 0:
+                result, path = result + path, ""
+            else:
+                result, path = result + path[:end], path[end:]
+    return result
+
+
+def combineWininetUrl(uc, args, wide, display):
+    baseVa, relativeVa, bufferVa, lengthVa, flags = args
+    flags &= 0xFFFFFFFF
+    base = wininetReadUrl(uc, baseVa, wide)
+    if not relativeVa or not lengthVa or flags & ~0x3E001000:
+        return internetFailure(87, "invalid URL combination arguments")
+    relative = readInternetText(uc, relativeVa, wide)
+    display[0], display[1], display[4] = repr(base), repr(relative), formatInternetFlags(flags, wininetUrlFlags)
+    if "\x00" in relative or len(relative) > 32768:
+        return internetFailure(87, "invalid relative URL")
+    if flags & 0x10000000:
+        decoded = []
+        for text in (base, relative):
+            marker = re.search(r"[?#]", text)
+            boundary = marker.start() if flags & 0x02000000 and marker else len(text)
+            decoded.append(urllib.parse.unquote(text[:boundary], encoding="utf-8" if wide else _codepage_to_python_enc(0)) + text[boundary:])
+        base, relative = decoded
+    baseParts, parts = wininetSplitUrl(base), wininetSplitUrl(relative)
+    if not baseParts.scheme:
+        return internetFailure(12005, "base URL has no scheme")
+    if baseParts.scheme.lower() in ("http", "https", "ftp", "file", "gopher"):
+        relative = relative.replace("\\", "/")
+        parts = wininetSplitUrl(relative)
+    if parts.scheme:
+        combined = relative
+    elif relative.startswith("//"):
+        combined = baseParts.scheme + ":" + relative
+    else:
+        path = parts.path
+        hasQuery = "?" in relative.split("#", 1)[0]
+        if not path:
+            path = baseParts.path
+            query = parts.query if hasQuery else baseParts.query
+            hasQuery = hasQuery or "?" in base.split("#", 1)[0]
+        else:
+            if not path.startswith("/"):
+                path = (baseParts.path.rsplit("/", 1)[0] + "/" if "/" in baseParts.path else "/" if baseParts.netloc else "") + path
+            query = parts.query
+        combined = urllib.parse.urlunsplit((baseParts.scheme, baseParts.netloc, path, "", "")) + ("?" + query if hasQuery else "") + ("#" + parts.fragment if "#" in relative else "")
+    parts = wininetSplitUrl(combined)
+    if not flags & 0x08000000:
+        combined = urllib.parse.urlunsplit((parts.scheme, parts.netloc, wininetRemoveDotSegments(parts.path), "", "")) + ("?" + parts.query if "?" in combined.split("#", 1)[0] else "") + ("#" + parts.fragment if "#" in combined else "")
+    marker = re.search(r"[?#]", combined)
+    boundary = marker.start() if flags & 0x02000000 and marker else len(combined)
+    if not flags & 0x02000000:
+        combined = combined.rstrip()
+        boundary = len(combined)
+    head, tail = combined[:boundary], combined[boundary:]
+    if not flags & 0x20000000:
+        if flags & 0x04000000:
+            head = head.replace("%", "%25") if flags & 0x1000 else head
+            head = head.replace(" ", "%20")
+        else:
+            head = urllib.parse.quote(head, safe=":/?#[]@!$&'()*+,;=-._~" + ("" if flags & 0x1000 else "%"), encoding="utf-8" if wide else _codepage_to_python_enc(0), errors="replace")
+    combined = head + tail
+    logUrl(combined, "InternetCombineUrlW" if wide else "InternetCombineUrlA")
+    payload, width = wininetTextBytes(combined, wide), 2 if wide else 1
+    required = len(payload) // width + 1
+    capacity = unpack("<I", uc.mem_read(lengthVa, 4))[0]
+    if not bufferVa or capacity < required:
+        uc.mem_write(lengthVa, pack("<I", required))
+        return internetFailure(122, "combined URL buffer is too small")
+    uc.mem_write(bufferVa, payload + b"\0" * width)
+    uc.mem_write(lengthVa, pack("<I", required - 1))
+    display[2], display[3] = hex(bufferVa) + " " + repr(combined), str(required - 1)
+    return 1
+
+
+def connectedWininet(uc, args, wide, extended, display):
+    flagsVa, nameVa, capacity, reserved = args if extended else (args[0], 0, 0, args[1])
+    capacity &= 0xFFFFFFFF
+    if reserved & 0xFFFFFFFF:
+        return internetFailure(87, "connectivity reserved argument must be zero")
+    mode = wininetEnvironment(uc)["network"]["mode"]
+    connected = mode != "offline" and wininetConnected
+    flags = 0x42 if connected else 0x60 if mode == "offline" else 0x40
+    if flagsVa:
+        uc.mem_write(flagsVa, pack("<I", flags))
+    display[0] = hex(flagsVa) + " " + formatInternetFlags(flags, wininetConnectionFlags)
+    if extended and nameVa:
+        payload, width = wininetTextBytes(wininetConnectionName if connected else "", wide), 2 if wide else 1
+        if capacity <= len(payload) // width:
+            return internetFailure(122, "connection-name buffer is too small")
+        uc.mem_write(nameVa, payload + b"\0" * width)
+        display[1] = hex(nameVa) + " " + repr(wininetConnectionName if connected else "")
+    return int(connected)
+
+
+def lastWininetResponse(uc, args, wide, display):
+    codeVa, bufferVa, lengthVa = args
+    if not codeVa or not lengthVa:
+        return internetFailure(87, "NULL response-information output pointer")
+    environment, thread = wininetActiveCall.get()
+    response = environment["lastResponses"].get(thread, {"code": 0, "text": ""})
+    payload, width = wininetTextBytes(response["text"], wide), 2 if wide else 1
+    capacity = unpack("<I", uc.mem_read(lengthVa, 4))[0]
+    required = len(payload) // width + 1
+    uc.mem_write(codeVa, pack("<I", response["code"]))
+    display[0] = hex(codeVa) + " " + str(response["code"])
+    if not bufferVa or capacity < required:
+        uc.mem_write(lengthVa, pack("<I", required))
+        return internetFailure(122, "response-information buffer is too small")
+    uc.mem_write(bufferVa, payload + b"\0" * width)
+    uc.mem_write(lengthVa, pack("<I", required - 1))
+    display[1], display[2] = hex(bufferVa) + " " + repr(response["text"]), str(required - 1)
+    return 1
+
+
+def wininetSplitUrl(url):
+    try:
+        return urllib.parse.urlsplit(url)
+    except ValueError as error:
+        raise InternetOperationError(12005, str(error)) from error
+
+
+def wininetCookieUrl(uc, address, wide):
+    url = wininetReadUrl(uc, address, wide)
+    parts = wininetSplitUrl(url)
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise InternetOperationError(12005, "cookies require an HTTP or HTTPS URL")
+    return url, parts
+
+
+def wininetCookieMatches(cookie, parts):
+    host, domain, path = parts.hostname.lower(), cookie.domain.lstrip(".").lower(), parts.path or "/"
+    if cookie.is_expired() or (cookie.secure and parts.scheme.lower() != "https"):
+        return False
+    if host != domain and (not cookie.domain_specified or not host.endswith("." + domain)):
+        return False
+    return path == cookie.path or (path.startswith(cookie.path) and (cookie.path.endswith("/") or path[len(cookie.path):].startswith("/")))
+
+
+def setWininetCookie(uc, args, wide, extended, display):
+    urlVa, nameVa, dataVa = args[:3]
+    flags, reserved = (args[3] & 0xFFFFFFFF, args[4]) if extended else (0, 0)
+    url, parts = wininetCookieUrl(uc, urlVa, wide)
+    logUrl(url, "InternetSetCookie" + ("Ex" if extended else "") + ("W" if wide else "A"))
+    if extended:
+        display[3] = formatInternetFlags(flags, wininetCookieFlags)
+    if not dataVa or reserved or flags & ~0x2000:
+        return internetFailure(87 if not dataVa or reserved else 50, "invalid cookie arguments or unsupported cookie policy flags")
+    name, data = readInternetText(uc, nameVa, wide), readInternetText(uc, dataVa, wide)
+    display[0], display[1], display[2] = repr(url), repr(name), repr(data[:512])
+    text = name + "=" + data if nameVa else data
+    if any(char in text for char in "\r\n\x00") or len(text) > 16384:
+        return internetFailure(87, "invalid or excessive cookie text")
+    parsed = http.cookies.SimpleCookie()
+    try:
+        parsed.load(text)
+    except http.cookies.CookieError as error:
+        return internetFailure(87, str(error))
+    if len(parsed) != 1:
+        return internetFailure(87, "expected one named cookie")
+    morsel = next(iter(parsed.values()))
+    host, specified = parts.hostname.lower(), bool(morsel["domain"])
+    domain = morsel["domain"].lstrip(".").lower() if specified else host
+    if not domain or (host != domain and ("." not in domain or not host.endswith("." + domain))):
+        return internetFailure(87, "cookie Domain does not match URL")
+    path = morsel["path"] if morsel["path"].startswith("/") else parts.path.rsplit("/", 1)[0] or "/"
+    expires = None
+    try:
+        if morsel["max-age"]:
+            expires = int(time.time()) + int(morsel["max-age"])
+        elif morsel["expires"]:
+            date = parsedate_to_datetime(morsel["expires"])
+            expires = int((date.replace(tzinfo=timezone.utc) if date.tzinfo is None else date).timestamp())
+    except (ValueError, TypeError, OverflowError):
+        return internetFailure(87, "invalid cookie expiration")
+    jar, domainKey = wininetEnvironment(uc)["cookies"], "." + domain if specified else domain
+    existing = next((cookie for cookie in jar if cookie.domain == domainKey and cookie.path == path and cookie.name == morsel.key), None)
+    if not flags & 0x2000 and (morsel["httponly"] or existing is not None and existing.has_nonstandard_attr("HttpOnly")):
+        return internetFailure(5, "HTTPOnly cookies require INTERNET_COOKIE_HTTPONLY")
+    if expires is not None and expires <= time.time():
+        if existing is not None:
+            jar.clear(domainKey, path, morsel.key)
+        return 1
+    rest = {"HttpOnly": None} if morsel["httponly"] else {}
+    if morsel["samesite"]:
+        rest["SameSite"] = morsel["samesite"]
+    cookie = http.cookiejar.Cookie(0, morsel.key, morsel.coded_value, None, False, domainKey, specified, specified, path, bool(morsel["path"]), bool(morsel["secure"]), expires, expires is None, None, None, rest, False)
+    jar.set_cookie(cookie)
+    return 1
+
+
+def getWininetCookie(uc, args, wide, extended, display):
+    urlVa, nameVa, bufferVa, lengthVa = args[:4]
+    flags, reserved = (args[4] & 0xFFFFFFFF, args[5]) if extended else (0, 0)
+    url, parts = wininetCookieUrl(uc, urlVa, wide)
+    logUrl(url, "InternetGetCookie" + ("Ex" if extended else "") + ("W" if wide else "A"))
+    name = readInternetText(uc, nameVa, wide) if extended and nameVa else None
+    display[0], display[1] = repr(url), repr(name) if name is not None else "NULL / unused"
+    if extended:
+        display[4] = formatInternetFlags(flags, wininetCookieFlags)
+    if not lengthVa or reserved or flags & ~0x2000:
+        return internetFailure(87 if not lengthVa or reserved else 50, "invalid cookie arguments or unsupported cookie policy flags")
+    jar = wininetEnvironment(uc)["cookies"]
+    jar.clear_expired_cookies()
+    cookies = [cookie for cookie in jar if wininetCookieMatches(cookie, parts) and (name is None or cookie.name == name) and (flags & 0x2000 or not cookie.has_nonstandard_attr("HttpOnly"))]
+    cookies = [cookie for length, index, cookie in sorted((-len(cookie.path), index, cookie) for index, cookie in enumerate(cookies))]
+    if not cookies:
+        uc.mem_write(lengthVa, pack("<I", 0))
+        return internetFailure(259, "no matching cookies")
+    text = "; ".join(cookie.name + "=" + cookie.value for cookie in cookies)
+    payload, width = wininetTextBytes(text, wide), 2 if wide else 1
+    capacity = unpack("<I", uc.mem_read(lengthVa, 4))[0]
+    required = len(payload) + width
+    if not bufferVa or capacity * width < required:
+        uc.mem_write(lengthVa, pack("<I", required))
+        display[3] = str(required) + " bytes required"
+        return 1 if not bufferVa else internetFailure(122, "cookie buffer is too small")
+    uc.mem_write(bufferVa, payload + b"\0" * width)
+    print("[COOKIE WRITE]", "wide:", wide, "buffer:", hex(bufferVa), "bytes:", bytes(uc.mem_read(bufferVa, len(payload) + width)))
+    uc.mem_write(lengthVa, pack("<I", required // width))
+    display[2], display[3] = hex(bufferVa) + " " + repr(text[:512]), str(required // width) + " characters"
+    return 1
+
+
+def finishWininetExtra(uc, em, esp, callAddr, apiName, pTypes, pNames, pVals, result, display, returnType="BOOL"):
+    for index, value in display.items():
+        pVals[index] = value
+    pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=list(display))
+    regWriteEax(uc, em, result)
+    resultText = getLookUpVal(result, wininetCookieResults) if returnType == "DWORD" else "TRUE" if result else "FALSE"
+    logged_calls = (apiName, hex(callAddr), resultText, returnType, pVals, pTypes, pNames, False)
+    return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+
+def createInternetConnection(uc, pVals, wide):
+    session = getInternetData(pVals[0], "internetSession")
+    if session is None:
+        return 0
+    if not pVals[1]:
+        raise InternetOperationError(87, "NULL server name")
+    host = readInternetText(uc, pVals[1], wide).strip("[]")
+    port = pVals[2] & 0xFFFF
+    service = pVals[5] & 0xFFFFFFFF
+    flags = pVals[6] & 0xFFFFFFFF
+    username = readInternetText(uc, pVals[3], wide)
+    password = readInternetText(uc, pVals[4], wide)
+    if not host or any(char in host for char in "/\\@?# \r\n\x00"):
+        raise InternetOperationError(87, "invalid InternetConnect server name")
+    if service not in (1, 3):
+        raise InternetOperationError(50, "only HTTP and FTP connections are implemented")
+    if flags & ~0x08000000 or (service == 3 and flags):
+        raise InternetOperationError(50, "unsupported InternetConnect flags")
+    if service == 3 and (username or password):
+        raise InternetOperationError(50, "automatic HTTP credential authentication is not implemented")
+    data = {"kind": "internetConnection", "parent": pVals[0], "children": set(), "context": pVals[7], "host": host, "port": port, "service": service, "flags": flags, "options": dict(session["options"]), "ftp": None}
+    if service == 1:
+        if session["offline"]:
+            raise InternetOperationError(2, "FTP is unavailable in an offline session")
+        deadline = time.monotonic() + internetDownloadTimeout
+        mode = wininetTransportMode(session)
+        ftp = WininetSimulatedFtp(session["environment"]) if mode == "simulated" else WininetLiveFtp()
+        try:
+            ftp.connect(host, port or 21, timeout=internetTimeout(data["options"], 2, deadline))
+            ftp.sock.settimeout(min(internetTimeout(data["options"], 5, deadline), internetTimeout(data["options"], 6, deadline)))
+            ftp.login(username or "anonymous", password if pVals[3] else password or "anonymous@")
+            ftp.set_pasv(bool(flags & 0x08000000))
+        except ftplib.all_errors as error:
+            ftp.close()
+            code = 12015 if str(error).startswith("530") else 12003 if isinstance(error, ftplib.Error) else internetNetworkError(error)
+            raise InternetOperationError(code, str(error)) from error
+        except Exception:
+            ftp.close()
+            raise
+        data["ftp"] = ftp
+    handle = Handle(HandleType.HINTERNET, data=data, name=host, path="")
+    session["children"].add(handle.value)
+    return handle.value
+
+
 def readInternetData(uc, value, bufferVa, requested, countVa):
     if not countVa:
         return internetFailure(87, "NULL bytes-read pointer")
     uc.mem_write(countVa, pack("<I", 0))
-    data = getInternetData(value, "internetResponse")
-    if data is None:
+    state = getInternetData(value)
+    if state is None:
         return 0
+    if state["kind"] == "internetFtpFile":
+        return runInternetOperation(readInternetFtpData, uc, [value, bufferVa, requested, countVa], state)
+    if state["kind"] != "internetResponse":
+        return internetFailure(12019 if state["kind"] == "internetRequest" else 12018, "a readable response is not available")
     if requested and not bufferVa:
         return internetFailure(87, "NULL read buffer")
-    end = min(data["position"] + requested, len(data["body"]))
-    chunk = data["body"][data["position"]:end]
+    end = min(state["position"] + requested, len(state["body"]))
+    chunk = state["body"][state["position"]:end]
     if chunk:
         uc.mem_write(bufferVa, chunk)
     uc.mem_write(countVa, pack("<I", len(chunk)))
-    data["position"] = end
-    print("[WININET READ]", hex(value), "requested:", requested, "read:", len(chunk), "position:", end)
+    state["position"] = end
     return 1
 
 
@@ -31528,17 +33222,6 @@ def closeInternetHandle(value):
     return result
 
 
-def createInternetSession(uc, pVals, wide):
-    accessType = pVals[1] & 0xFFFFFFFF
-    flags = pVals[4] & 0xFFFFFFFF
-    if accessType not in (0, 1, 3, 4) or flags & ~0x11000000:
-        return internetFailure(87, "invalid InternetOpen access type or flags")
-    if accessType == 3 or flags & 0x10000000:
-        return internetFailure(50, "explicit proxies and asynchronous sessions are not implemented")
-    agent = readInternetText(uc, pVals[0], wide) if pVals[0] else internetDefaultAgent
-    data = {"kind": "internetSession", "agent": agent, "offline": bool(flags & 0x01000000), "children": set(), "cookies": http.cookiejar.CookieJar(), "options": dict(internetDefaultOptions), "context": 0, "parent": 0}
-    return Handle(HandleType.HINTERNET, data=data, name=agent or "WinINet session", path="").value
-
 
 def internetTimeout(options, option, deadline):
     remaining = deadline - time.monotonic()
@@ -31605,7 +33288,9 @@ def mergeInternetHeaders(existing, additions, modifiers):
     return result
 
 
+
 def openInternetTransport(session, url, headers, flags, method, total, options, deadline):
+    mode = wininetTransportMode(session)
     parsed = normalizeInternetUrl(url)
     if parsed is None:
         raise InternetOperationError(12005, "invalid HTTP URL")
@@ -31656,7 +33341,9 @@ def openInternetTransport(session, url, headers, flags, method, total, options, 
     security = flags | options.get(31, 0)
     try:
         timeout = internetTimeout(options, 2, deadline)
-        if origin[0] == "https":
+        if mode == "simulated":
+            connection = WininetSimulatedHttp(session, url, method)
+        elif origin[0] == "https":
             context = ssl.create_default_context()
             if security & 0x1000:
                 context.check_hostname = False
@@ -31682,6 +33369,7 @@ def openInternetTransport(session, url, headers, flags, method, total, options, 
         if connection is not None:
             connection.close()
         raise
+
 
 
 def writeInternetTransport(transport, data):
@@ -31730,7 +33418,7 @@ def receiveInternetResponse(transport):
         transport["connection"].close()
 
 
-def completeInternetTransfer(transport, upload):
+def completeInternetTransfer(transport, upload, apiName=""):
     for redirectIndex in range(11):
         result = receiveInternetResponse(transport)
         location = next((value for name, value in result["headers"] if name.lower() == "location"), None)
@@ -31738,7 +33426,9 @@ def completeInternetTransfer(transport, upload):
             return result
         if redirectIndex == 10:
             raise InternetOperationError(12156, "redirect limit reached")
-        redirected = normalizeInternetUrl(urllib.parse.urljoin(transport["url"], location))
+        redirectUrl = urllib.parse.urljoin(transport["url"], location)
+        logUrl(redirectUrl, apiName)
+        redirected = normalizeInternetUrl(redirectUrl)
         if redirected is None:
             raise InternetOperationError(12005, "invalid redirect URL")
         security = transport["flags"] | transport["options"].get(31, 0)
@@ -31760,7 +33450,8 @@ def completeInternetTransfer(transport, upload):
             raise
 
 
-def downloadInternetResponse(session, url, headers, flags):
+
+def downloadInternetResponse(session, url, headers, flags, apiName=""):
     transport = None
     try:
         parsed = normalizeInternetUrl(url)
@@ -31769,7 +33460,7 @@ def downloadInternetResponse(session, url, headers, flags):
         if parsed[1][0] == "http" and flags & 0x800000:
             raise InternetOperationError(50, "use an https URL with INTERNET_FLAG_SECURE")
         transport = openInternetTransport(session, parsed[0], list(headers.items()), flags, "GET", None, session["options"], time.monotonic() + internetDownloadTimeout)
-        return completeInternetTransfer(transport, b"")
+        return completeInternetTransfer(transport, b"", apiName)
     except InternetOperationError as error:
         internetFailure(error.code, str(error))
         return None
@@ -31778,48 +33469,6 @@ def downloadInternetResponse(session, url, headers, flags):
             transport["connection"].close()
 
 
-def createInternetConnection(uc, pVals, wide):
-    session = getInternetData(pVals[0], "internetSession")
-    if session is None:
-        return 0
-    if not pVals[1]:
-        raise InternetOperationError(87, "NULL server name")
-    host = readInternetText(uc, pVals[1], wide).strip("[]")
-    port = pVals[2] & 0xFFFF
-    service = pVals[5] & 0xFFFFFFFF
-    flags = pVals[6] & 0xFFFFFFFF
-    username = readInternetText(uc, pVals[3], wide)
-    password = readInternetText(uc, pVals[4], wide)
-    if not host or any(char in host for char in "/\\@?# \r\n\x00"):
-        raise InternetOperationError(87, "invalid InternetConnect server name")
-    if service not in (1, 3):
-        raise InternetOperationError(50, "only HTTP and FTP connections are implemented")
-    if flags & ~0x08000000 or (service == 3 and flags):
-        raise InternetOperationError(50, "unsupported InternetConnect flags")
-    if service == 3 and (username or password):
-        raise InternetOperationError(50, "automatic HTTP credential authentication is not implemented")
-    data = {"kind": "internetConnection", "parent": pVals[0], "children": set(), "context": pVals[7], "host": host, "port": port, "service": service, "flags": flags, "options": dict(session["options"]), "ftp": None}
-    if service == 1:
-        if session["offline"]:
-            raise InternetOperationError(2, "FTP is unavailable in an offline session")
-        deadline = time.monotonic() + internetDownloadTimeout
-        ftp = ftplib.FTP()
-        try:
-            ftp.connect(host, port or 21, timeout=internetTimeout(data["options"], 2, deadline))
-            ftp.sock.settimeout(min(internetTimeout(data["options"], 5, deadline), internetTimeout(data["options"], 6, deadline)))
-            ftp.login(username or "anonymous", password if pVals[3] else password or "anonymous@")
-            ftp.set_pasv(bool(flags & 0x08000000))
-        except ftplib.all_errors as error:
-            ftp.close()
-            code = 12015 if str(error).startswith("530") else 12003 if isinstance(error, ftplib.Error) else internetNetworkError(error)
-            raise InternetOperationError(code, str(error)) from error
-        except Exception:
-            ftp.close()
-            raise
-        data["ftp"] = ftp
-    handle = Handle(HandleType.HINTERNET, data=data, name=host, path="")
-    session["children"].add(handle.value)
-    return handle.value
 
 
 def createHttpRequest(uc, em, pVals, wide):
@@ -31918,12 +33567,12 @@ def startHttpUpload(state, headers, total):
     state["requestHeaders"] = tuple(transport["headers"])
 
 
-def finishHttpUpload(state):
+def finishHttpUpload(state, apiName=""):    
     transport = state["transport"]
     if transport["sent"] != transport["total"]:
         raise InternetOperationError(12019, "upload is incomplete")
     try:
-        result = completeInternetTransfer(transport, bytes(state["upload"]))
+        result = completeInternetTransfer(transport, bytes(state["upload"]), apiName)
         state.update(result)
         return 1
     except Exception:
@@ -31956,7 +33605,7 @@ def sendHttpRequest(uc, pVals, wide):
     try:
         writeInternetTransport(state["transport"], body)
         state["upload"].extend(body)
-        return finishHttpUpload(state)
+        return finishHttpUpload(state, "HttpSendRequestW" if wide else "HttpSendRequestA")
     except Exception:
         if state.get("transport") is not None:
             state["transport"]["connection"].close()
@@ -32004,6 +33653,7 @@ def beginHttpRequest(uc, pVals, buffers, wide):
         raise
 
 
+
 def writeHttpRequest(uc, pVals):
     if not pVals[3]:
         raise InternetOperationError(87, "NULL bytes-written pointer")
@@ -32011,6 +33661,8 @@ def writeHttpRequest(uc, pVals):
     state = getInternetData(pVals[0])
     if state is None:
         return 0
+    if state["kind"] == "internetFtpFile":
+        return writeInternetFtpData(uc, pVals, state)
     if not state.get("httpRequest"):
         raise InternetOperationError(12016, "this internet handle is not writable")
     if state["phase"] != "uploading":
@@ -32034,8 +33686,7 @@ def writeHttpRequest(uc, pVals):
     print("[WININET WRITE]", hex(pVals[0]), "bytes:", size)
     return 1
 
-
-def endHttpRequest(pVals):
+def endHttpRequest(pVals, apiName=""):    
     state = getHttpRequestData(pVals[0])
     if state is None:
         return 0
@@ -32043,7 +33694,7 @@ def endHttpRequest(pVals):
         raise InternetOperationError(87, "HttpEndRequest reserved arguments must be zero")
     if state["phase"] != "uploading":
         raise InternetOperationError(12019, "HttpEndRequest requires an active extended send")
-    return finishHttpUpload(state)
+    return finishHttpUpload(state, apiName)
 
 
 def putInternetFile(uc, pVals, wide):
@@ -32335,17 +33986,23 @@ def urlStreamStat(runtime, objectState, args):
 
 
 def urlStreamClone(runtime, objectState, args):
-    cloneVa = args[0]
-    if not cloneVa:
-        return 0x80030009
-    runtime.writePointer(cloneVa, 0)
-    value = runtime.createObject(urlStreamIid, data=objectState["data"], onDestroy=urlStreamDestroyed)
     try:
-        runtime.writePointer(cloneVa, value)
-    except Exception:
-        runtime.release(runtime.getObject(value), [])
+        cloneVa = args[0]
+        if not cloneVa:
+            return 0x80030009
+        runtime.writePointer(cloneVa, 0)
+        # Share immutable response bytes, but not position or destruction state.
+        value = runtime.createObject(urlStreamIid, data=dict(objectState["data"]), onDestroy=urlStreamDestroyed)
+        try:
+            runtime.writePointer(cloneVa, value)
+        except Exception:
+            runtime.release(runtime.getObject(value), [])
+            raise
+        return 0
+    except Exception as e:
+        print(e, traceback.format_exc())
         raise
-    return 0
+
 
 
 def urlStreamDestroyed(runtime, objectState):
@@ -32370,43 +34027,36 @@ def registerUrlStreamInterfaces(runtime):
 
 
 def openBlockingUrlStream(uc, em, pVals, wide):
-    callerVa, urlVa, streamVa, reserved, callbackVa = pVals
-    if not streamVa:
-        return 0x80004003
-    ptrSize = 8 if em.arch == 64 else 4
-    uc.mem_write(streamVa, bytes(ptrSize))
-    if not urlVa or reserved & 0xFFFFFFFF:
-        return 0x80070057
-    if callerVa or callbackVa:
-        print("[URL STREAM UNSUPPORTED]", "IBindHost/progress callbacks require guest COM callout support")
-        return 0x80004001
-    url = readInternetText(uc, urlVa, wide)
-    sessionHandle = createInternetSession(uc, [0, 1, 0, 0, 0], False)
-    if not sessionHandle:
-        return 0x800C0008
     try:
-        session = getInternetData(sessionHandle, "internetSession")
-        response = downloadInternetResponse(session, url, {}, 0)
-    finally:
-        closeInternetHandle(sessionHandle)
-    if response is None:
-        return 0x800C0008
-    if response["status"] in (404, 410):
-        return 0x800C0005
-    if response["status"] in (401, 403):
-        return 0x80070005
-    if not 200 <= response["status"] < 300:
-        return 0x800C0008
-    runtime = getComRuntime(uc, em)
-    registerUrlStreamInterfaces(runtime)
-    value = runtime.createObject(urlStreamIid, data={"body": response["body"], "position": 0, "url": response["url"]}, onDestroy=urlStreamDestroyed)
-    try:
-        runtime.writePointer(streamVa, value)
-    except Exception:
-        runtime.release(runtime.getObject(value), [])
+        beginWininetApi(uc, em)
+        callerVa, urlVa, streamVa, reserved, callbackVa = pVals
+        if not streamVa:
+            return 0x80004003
+        uc.mem_write(streamVa, bytes(8 if em.arch == 64 else 4))
+        if not urlVa or reserved & 0xFFFFFFFF:
+            return 0x80070057
+        if callerVa or callbackVa:
+            print("[URL STREAM UNSUPPORTED]", "blocking-stream progress callbacks and IBindHost lookup are not implemented")
+            return 0x80004001
+        url = readInternetText(uc, urlVa, wide)
+        if not url:
+            return 0x80070057
+        result, response = fetchUrlMonResponse(uc, url, "URLOpenBlockingStreamW" if wide else "URLOpenBlockingStreamA")
+        if result:
+            return result
+        runtime = getComRuntime(uc, em)
+        registerUrlStreamInterfaces(runtime)
+        value = runtime.createObject(urlStreamIid, data={"body": response["body"], "position": 0, "url": response["url"]}, onDestroy=urlStreamDestroyed)
+        try:
+            runtime.writePointer(streamVa, value)
+        except Exception:
+            runtime.release(runtime.getObject(value), [])
+            raise
+        print("[URL STREAM OPEN]", hex(value), "HTTP", response["status"], "bytes:", len(response["body"]), response["url"])
+        return 0
+    except Exception as e:
+        print(e, traceback.format_exc())
         raise
-    print("[URL STREAM OPEN]", hex(value), "HTTP", response["status"], "bytes:", len(response["body"]), response["url"])
-    return 0
 
 
 def formatFtpTransferFlags(value):
@@ -32661,43 +34311,68 @@ def urlMonFileError(error):
     return 0x80070000 | code
 
 
-def fetchUrlMonResponse(uc, url):
-    value = createInternetSession(uc, [0, 1, 0, 0, 0], False)
-    if not value:
-        return 0x800C0008, None
+
+def fetchUrlMonResponse(uc, url, apiName=""):
     try:
-        response = downloadInternetResponse(getInternetData(value, "internetSession"), url, {}, 0)
-    finally:
-        closeInternetHandle(value)
-    if response is None:
-        return 0x800C0008, None
-    art.web_artifacts.append((url, response["status"]))
-    if response["status"] in (404, 410):
-        return 0x800C0005, response
-    if response["status"] in (401, 403):
-        return 0x80070005, response
-    return (0 if 200 <= response["status"] < 300 else 0x800C0008), response
+        # beginWininetApi is called by runUrlMonApi or openBlockingUrlStream.
+        environment = wininetEnvironment(uc)
+        mode = environment["network"]["mode"]
+        if mode not in ("offline", "simulated", "live"):
+            raise RuntimeError("invalid URLMON network mode: " + str(mode))
+        if mode == "offline":
+            internetFailure(12029, "URLMON network access is disabled in offline mode")
+            return 0x800C0008, None
+        value = createInternetSession(uc, [0, 1, 0, 0, 0], False)
+        if not value:
+            return 0x800C0008, None
+        try:
+            response = downloadInternetResponse(getInternetData(value, "internetSession"), url, {}, 0, apiName)
+        finally:
+            closeInternetHandle(value)
+        if response is None:
+            return 0x800C0008, None
+        art.web_artifacts.append((url, response["status"]))
+        if response["status"] in (404, 410):
+            return 0x800C0005, response
+        if response["status"] in (401, 403):
+            return 0x80070005, response
+        return (0 if 200 <= response["status"] < 300 else 0x800C0008), response
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
 
 
 def commitUrlMonFile(uc, operation):
-    if operation["kind"] == "stream":
+    try:
+        if operation["kind"] == "stream":
+            return 0
+        response = operation["response"]
+        if response is None:
+            # Never let None select the filesystem's legacy, direct-network download path.
+            raise RuntimeError("URLMON file commit requires an already-fetched response")
+        try:
+            directory, fileName, digest, status = SimFileSystem.internetDownload(operation["url"], operation["destination"], response)
+        except (OSError, ValueError, UnicodeError) as error:
+            return urlMonFileError(error)
+        if not digest:
+            code = SimFileSystem.internetDownloadError or 12030
+            print("[URLMON DOWNLOAD FAILED]", code, SimFileSystem.internetDownloadMessage)
+            return 0x80070000 | (code & 0xFFFF)
+        fullPath = ntpath.join(directory, fileName)
+        originName = urllib.parse.urlsplit(operation["url"]).path.rsplit("/", 1)[-1]
+        art.files_create.append(fileName)
+        art.path_artifacts.append(fullPath)
+        art.correlation.append((originName, fileName))
+        art.file_artifacts.append((originName, digest))
+        if operation["kind"] == "cache":
+            uc.mem_write(operation["outputVa"], operation["encodedPath"])
+            operation["logRecord"][4][2] = hex(operation["outputVa"]) + " " + repr(fullPath)
+        print("[URLMON FILE]", "url:", operation["url"], "file:", fullPath, "bytes:", len(response["body"]), "MD5:", digest)
         return 0
-    directory, fileName, digest, status = SimFileSystem.internetDownload(operation["url"], operation["destination"], operation["response"])
-    if not digest:
-        code = SimFileSystem.internetDownloadError or 12030
-        print("[URLMON DOWNLOAD FAILED]", code, SimFileSystem.internetDownloadMessage)
-        return 0x80070000 | (code & 0xFFFF)
-    fullPath = ntpath.join(directory, fileName)
-    originName = urllib.parse.urlsplit(operation["url"]).path.rsplit("/", 1)[-1]
-    art.files_create.append(fileName)
-    art.path_artifacts.append(directory)
-    art.correlation.append((originName, fileName))
-    art.file_artifacts.append((originName, digest))
-    if operation["kind"] == "cache":
-        uc.mem_write(operation["outputVa"], operation["encodedPath"])
-        operation["logRecord"][4][2] = hex(operation["outputVa"]) + " -> " + repr(fullPath)
-    print("[URLMON FILE]", operation["url"], "->", fullPath, "bytes:", len(operation["response"]["body"]), "MD5:", digest)
-    return 0
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
+
 
 
 def urlMonBindingAbort(runtime, objectState, args):
@@ -32825,7 +34500,7 @@ def advanceUrlMonCallbacks(uc, em, operation):
             dispatchUrlMonCallback(uc, em, operation, 6, [0, 0, 4, operation["scratch"] + 0x100], "beginProgress", "download")
             return
         if stage == "download":
-            operation["result"], operation["response"] = fetchUrlMonResponse(uc, operation["url"])
+            operation["result"], operation["response"] = fetchUrlMonResponse(uc, operation["url"], operation["logRecord"][0])
             if operation["result"]:
                 operation["next"] = "stop"
                 continue
@@ -32918,27 +34593,25 @@ def beginUrlMonCallbacks(uc, em, operation):
     return 0
 
 
+
 def runUrlMonApi(uc, em, pVals, wide, kind, logRecord):
-    caller, urlVa = pVals[:2]
-    reserved = pVals[2] if kind == "stream" else pVals[4] if kind == "cache" else pVals[3]
-    callback = pVals[-1]
-    if caller:
-        print("[URLMON UNSUPPORTED]", "ActiveX caller/IBindHost lookup is not implemented")
-        return 0x80004001
-    if not urlVa or reserved & 0xFFFFFFFF or (kind == "stream" and not callback):
-        return 0x80070057
-    url = readInternetText(uc, urlVa, wide)
-    if not url:
-        return 0x80070057
-    operation = {"kind": kind, "url": url, "callback": callback, "logRecord": logRecord, "paramCount": len(pVals), "result": 0, "response": None}
-    if kind != "stream":
-        conf = Configuration()
-        if not conf.simulatedValues_download_files:
-            print("[URLMON DOWNLOAD DISABLED]", "Configuration.simulatedValues_download_files is False")
-            input()
-            exit()
-            return 0x80070005
-        try:
+    try:
+        beginWininetApi(uc, em)
+        if kind not in ("file", "cache", "stream"):
+            raise RuntimeError("invalid URLMON operation kind: " + str(kind))
+        caller, urlVa = pVals[:2]
+        reserved = pVals[2] if kind == "stream" else pVals[4] if kind == "cache" else pVals[3]
+        callback = pVals[-1]
+        if caller:
+            print("[URLMON UNSUPPORTED]", "ActiveX caller/IBindHost lookup is not implemented")
+            return 0x80004001
+        if not urlVa or reserved & 0xFFFFFFFF or (kind == "stream" and not callback):
+            return 0x80070057
+        url = readInternetText(uc, urlVa, wide)
+        if not url:
+            return 0x80070057
+        operation = {"kind": kind, "url": url, "callback": callback, "logRecord": logRecord, "paramCount": len(pVals), "result": 0, "response": None}
+        if kind != "stream":
             if kind == "cache":
                 outputVa, capacity = pVals[2], pVals[3] & 0xFFFFFFFF
                 if not outputVa:
@@ -32946,25 +34619,1015 @@ def runUrlMonApi(uc, em, pVals, wide, kind, logRecord):
                 if not capacity:
                     return 0x8007007A
                 uc.mem_write(outputVa, bytes(2 if wide else 1))
-                destination = SimFileSystem.createInternetCachePath()
-                encoded = destination.encode("utf-16le" if wide else _codepage_to_python_enc(0)) + (b"\x00\x00" if wide else b"\x00")
-                if len(encoded) > capacity * (2 if wide else 1):
-                    return 0x8007007A
-                operation.update({"outputVa": outputVa, "encodedPath": encoded})
+            elif not pVals[2]:
+                return 0x80004003
+            if not Configuration().simulatedValues_download_files:
+                print("[URLMON DOWNLOAD DISABLED]", "Configuration.simulatedValues_download_files is False")
+                return 0x80070005
+            try:
+                destination = SimFileSystem.createInternetCachePath(url) if kind == "cache" else readInternetText(uc, pVals[2], wide)
+                # validateOnly=True does not create or truncate a file. Freeze the resolved path
+                # now so a callback changing currentDirPath cannot redirect the eventual write.
+                destination = SimFileSystem.writeFileBytes(destination, b"", False, True)
+                if kind == "cache":
+                    encoded = destination.encode("utf-16le" if wide else _codepage_to_python_enc(0)) + bytes(2 if wide else 1)
+                    if len(encoded) > capacity * (2 if wide else 1):
+                        return 0x8007007A
+                    operation.update({"outputVa": outputVa, "encodedPath": encoded})
+                operation["destination"] = destination
+            except (OSError, ValueError, UnicodeError) as error:
+                return urlMonFileError(error)
+        if callback:
+            return beginUrlMonCallbacks(uc, em, operation)
+        operation["result"], operation["response"] = fetchUrlMonResponse(uc, url, logRecord[0])
+        return operation["result"] if operation["result"] else commitUrlMonFile(uc, operation)
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
+
+
+### socket fun
+
+winsockSocketFlagNames = {0x1: "WSA_FLAG_OVERLAPPED", 0x80: "WSA_FLAG_NO_HANDLE_INHERIT"}
+winsockWaitSeconds = 10.0
+winsockChunkSize = 65536
+winsockMaxTransfer = 64 * 1024 * 1024
+winsockMaxBuffers = 1024
+winsockIoctlNames = {0x8004667E: "FIONBIO", 0x4004667F: "FIONREAD"}
+winsockMessageFlags = {1: "MSG_OOB", 2: "MSG_PEEK", 4: "MSG_DONTROUTE", 8: "MSG_WAITALL", 0x8000: "MSG_PARTIAL"}
+winsockLevelNames = {0xFFFF: "SOL_SOCKET", 6: "IPPROTO_TCP"}
+winsockOptionNames = {0xFFFF: {2: "SO_ACCEPTCONN", 8: "SO_KEEPALIVE", 0x20: "SO_BROADCAST", 0x80: "SO_LINGER", 0xFFFFFF7F: "SO_DONTLINGER", 0x1001: "SO_SNDBUF", 0x1002: "SO_RCVBUF", 0x1005: "SO_SNDTIMEO", 0x1006: "SO_RCVTIMEO", 0x1007: "SO_ERROR", 0x1008: "SO_TYPE"}, 6: {1: "TCP_NODELAY"}}
+winsockHostErrors = {"EINTR": 10004, "EACCES": 10013, "EPERM": 10013, "EFAULT": 10014, "EINVAL": 10022, "EMFILE": 10024, "EAGAIN": 10035, "EWOULDBLOCK": 10035, "EINPROGRESS": 10036, "EALREADY": 10037, "EBADF": 10038, "ENOTSOCK": 10038, "EDESTADDRREQ": 10039, "EMSGSIZE": 10040, "EPROTOTYPE": 10041, "ENOPROTOOPT": 10042, "EPROTONOSUPPORT": 10043, "ESOCKTNOSUPPORT": 10044, "EOPNOTSUPP": 10045, "ENOTSUP": 10045, "EAFNOSUPPORT": 10047, "EADDRINUSE": 10048, "EADDRNOTAVAIL": 10049, "ENETDOWN": 10050, "ENETUNREACH": 10051, "ENETRESET": 10052, "ECONNABORTED": 10053, "ECONNRESET": 10054, "EPIPE": 10054, "ENOBUFS": 10055, "ENOMEM": 10055, "EISCONN": 10056, "ENOTCONN": 10057, "ESHUTDOWN": 10058, "ETIMEDOUT": 10060, "ECONNREFUSED": 10061, "EHOSTUNREACH": 10065}
+
+winsockSimulatedServices = {("192.0.2.123", 31337, 1): {"echo": True}, ("192.0.2.123", 31338, 2): {"echo": True}, ("2001:db8::123", 31337, 1): {"echo": True}, ("2001:db8::123", 31338, 2): {"echo": True}}
+
+
+class WinsockOperationError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class WinsockBuffer32(C.LittleEndianStructure):
+    _fields_ = [("len", C.c_uint32), ("buf", C.c_uint32)]
+    types, names, lookUps = ["ULONG", "LPVOID"], ["len", "buf"], {}
+
+
+class WinsockBuffer64(C.LittleEndianStructure):
+    _fields_ = [("len", C.c_uint32), ("padding", C.c_uint32), ("buf", C.c_uint64)]
+    types, names, lookUps = ["ULONG", "LPVOID"], ["len", "buf"], {}
+
+
+class WinsockLinger(C.LittleEndianStructure):
+    _fields_ = [("l_onoff", C.c_uint16), ("l_linger", C.c_uint16)]
+    types, names, lookUps = ["USHORT", "USHORT"], ["l_onoff", "l_linger"], {}
+
+def winsockErrorCode(code):
+    if code == 0 or 10000 <= code <= 11999:
+        return code
+    return winsockHostErrors.get(errno.errorcode.get(code, ""), 10022)
+
+
+def winsockFailure(code, message):
+    emuSimVals.setLastErrorCode(code)
+    print("[WINSOCK ERROR]", code, message)
+    return -1
+
+
+
+def runWinsockOperation(operation, *args):
+    try:
+        return operation(*args)
+    except WinsockOperationError as error:
+        return winsockFailure(error.code, str(error))
+    except OSError as error:
+        code = 10060 if isinstance(error, TimeoutError) else winsockErrorCode(getattr(error, "winerror", None) or error.errno or 0)
+        return winsockFailure(code or 10022, str(error))
+
+def winsockInt(value):
+    value &= 0xFFFFFFFF
+    return value - 0x100000000 if value & 0x80000000 else value
+
+
+def requireWinsock():
+    if getattr(st, "wsaRefCount", 0) <= 0:
+        raise WinsockOperationError(10093, "WSAStartup has not succeeded")
+
+
+
+
+
+
+def getWinsockState(value):
+    requireWinsock()
+    handle = HandlesDict.get(value)
+    if handle is None or handle.type != HandleType.Socket:
+        raise WinsockOperationError(10038, "invalid SOCKET " + hex(value))
+    if not isinstance(handle.data, dict) or handle.data.get("kind") != "winsockSocket":
+        raise RuntimeError("SOCKET has no implemented state: " + hex(value))
+    state = handle.data
+    if state["network"]["mode"] != networkMode:
+        raise RuntimeError("networkMode changed during emulation; start a fresh run")
+    return state
+
+
+def winsockEndpoint(state, address):
+    host, port = address[:2]
+    if state["family"] == 23:
+        scope = address[3]
+        host = "[" + host.split("%", 1)[0] + ("%" + str(scope) if scope else "") + "]"
+    return ("tcp://" if state["type"] == 1 else "udp://") + host + ":" + str(port)
+
+
+def logWinsockEndpoint(value, apiName):
+    handle = HandlesDict.get(value)
+    if handle is not None and isinstance(handle.data, dict) and handle.data.get("kind") == "winsockSocket":
+        state = handle.data
+        address = state["peer"] or state["local"]
+        if address is not None:
+            logUrl(winsockEndpoint(state, address), apiName)
+
+
+def registerWinsock(native, family, socketType, protocol, nonblocking=False, peer=None, network=None, flags=1):
+    if network is None:
+        raise RuntimeError("registerWinsock requires the current network state")
+    try:
+        if native is not None:
+            native.setblocking(False)
+        options = {(0xFFFF, 8): 0, (0xFFFF, 0x20): 0, (0xFFFF, 0x80): (0, 0), (0xFFFF, 0x1001): 65536, (0xFFFF, 0x1002): 65536, (0xFFFF, 0x1005): 0, (0xFFFF, 0x1006): 0, (6, 1): 0}
+        state = {"kind": "winsockSocket", "socket": native, "network": network, "family": family, "type": socketType, "protocol": protocol, "flags": flags, "nonblocking": nonblocking, "local": native.getsockname() if native is not None and peer is not None else None, "peer": peer, "listening": False, "connecting": False, "connected": peer is not None, "failed": 0, "error": 0, "readShutdown": False, "writeShutdown": False, "options": options, "rx": bytearray(), "datagrams": deque(), "queuedBytes": 0, "pending": deque(), "other": None, "eof": False, "accepted": False, "fixture": None}
+        handle = Handle(HandleType.Socket, data=state, name="TCP socket" if socketType == 1 else "UDP socket", path="")
+        state["value"] = handle.value
+        network["winsockStates"][handle.value] = state
+        return handle.value
+    except Exception:
+        if native is not None:
+            native.close()
+        raise
+
+
+def createWinsock(em, af, socketType, protocol, infoVa=0, group=0, flags=1):
+    requireWinsock()
+    af, socketType, protocol = winsockInt(af), winsockInt(socketType), winsockInt(protocol)
+    flags, group = flags & 0xFFFFFFFF, group & 0xFFFFFFFF
+    if infoVa or group or flags & ~0x81:
+        raise WinsockOperationError(10045, "provider-specific sockets, groups or these WSASocket flags are not implemented")
+    if af not in (2, 23):
+        raise WinsockOperationError(10047, "only AF_INET and AF_INET6 are implemented")
+    if socketType not in (1, 2):
+        raise WinsockOperationError(10044, "only SOCK_STREAM and SOCK_DGRAM are implemented")
+    expectedProtocol = 6 if socketType == 1 else 17
+    if protocol not in (0, expectedProtocol):
+        raise WinsockOperationError(10043, "unsupported protocol for socket type")
+    network = getNetworkState(em)
+    if "winsockStates" not in network:
+        network.update({"winsockStates": {}, "winsockNextPort": 49152, "winsockServices": {key: dict(value) for key, value in winsockSimulatedServices.items()}})
+    if len(network["winsockStates"]) >= 4096:
+        raise WinsockOperationError(10024, "BEAST socket-handle limit reached")
+    native = None
+    if network["mode"] == "live":
+        native = hostSocket.socket(hostSocket.AF_INET if af == 2 else hostSocket.AF_INET6, hostSocket.SOCK_STREAM if socketType == 1 else hostSocket.SOCK_DGRAM, expectedProtocol)
+    return registerWinsock(native, af, socketType, expectedProtocol, network=network, flags=flags)
+
+
+def readSockaddr(uc, address, length):
+    if not address or winsockInt(length) < 2:
+        raise WinsockOperationError(10014, "invalid sockaddr pointer or length")
+    family = int.from_bytes(uc.mem_read(address, 2), "little")
+    if family not in (2, 23):
+        raise WinsockOperationError(10047, "unsupported sockaddr family " + str(family))
+    cls = SOCKADDR_IN if family == 2 else SOCKADDR_IN6
+    if winsockInt(length) < C.sizeof(cls):
+        raise WinsockOperationError(10014, "sockaddr buffer is too short")
+    data = bytes(uc.mem_read(address, C.sizeof(cls)))
+    port = int.from_bytes(data[2:4], "big")
+    host = str(ipaddress.ip_address(data[4:8] if family == 2 else data[8:24]))
+    endpoint = (host, port) if family == 2 else (host, port, int.from_bytes(data[4:8], "big"), int.from_bytes(data[24:28], "little"))
+    return family, endpoint, cls.from_buffer_copy(data)
+
+
+def describeSockaddr(uc, address, value):
+    data = bytes(value)
+    result = makeStructVals(uc, value, address)
+    result[2][1] = str(int.from_bytes(data[2:4], "big"))
+    if isinstance(value, SOCKADDR_IN):
+        result[2][2] = str(ipaddress.ip_address(data[4:8]))
+    else:
+        result[2][2] = str(int.from_bytes(data[4:8], "big"))
+        result[2][3] = str(ipaddress.ip_address(data[8:24]))
+    return result
+
+
+def checkSockaddrOutput(uc, family, address, lengthVa):
+    if not address or not lengthVa:
+        raise WinsockOperationError(10014, "NULL sockaddr output pointer")
+    required = 16 if family == 2 else 28
+    if struct.unpack("<i", uc.mem_read(lengthVa, 4))[0] < required:
+        raise WinsockOperationError(10014, "sockaddr output buffer is too short")
+    uc.mem_read(address, required)
+
+
+def writeSockaddr(uc, address, lengthVa, endpoint):
+    value = makeSockaddr(*endpoint)
+    uc.mem_write(address, bytes(value))
+    uc.mem_write(lengthVa, struct.pack("<I", C.sizeof(value)))
+    return value
+def winsockTrafficAllowed(state):
+    if state["network"]["mode"] == "offline":
+        raise WinsockOperationError(10050, "socket traffic is disabled in offline mode")
+
+
+def winsockSimLocal(state, endpoint):
+    local = state["local"]
+    host = local[0] if local is not None else ("0.0.0.0" if state["family"] == 2 else "::")
+    if ipaddress.ip_address(host).is_unspecified:
+        if ipaddress.ip_address(endpoint[0]).is_loopback:
+            host = "127.0.0.1" if state["family"] == 2 else "::1"
+        else:
+            hosts = [value for value in state["network"]["localAddresses"] if ipaddress.ip_address(value).version == (4 if state["family"] == 2 else 6)]
+            host = hosts[0] if hosts else ("192.0.2.10" if state["family"] == 2 else "2001:db8::10")
+    port = local[1] if local is not None else 0
+    return (host, port) if state["family"] == 2 else (host, port, 0, local[3] if local is not None else 0)
+
+
+def winsockSimBind(state, endpoint):
+    if state["local"] is not None:
+        raise WinsockOperationError(10022, "socket is already bound")
+    host, port = endpoint[:2]
+    ip = ipaddress.ip_address(host)
+    if not ip.is_unspecified and not ip.is_loopback and host not in state["network"]["localAddresses"]:
+        raise WinsockOperationError(10049, "address is not a simulated local interface")
+    network = state["network"]
+    candidates = 16384 if not port else 1
+    for unused in range(candidates):
+        chosen = port or network["winsockNextPort"]
+        if not port:
+            network["winsockNextPort"] = 49152 + ((chosen - 49152 + 1) % 16384)
+        occupied = any(other is not state and not other["accepted"] and other["family"] == state["family"] and other["type"] == state["type"] and other["local"] is not None and other["local"][1] == chosen and (ip.is_unspecified or ipaddress.ip_address(other["local"][0]).is_unspecified or other["local"][0] == host) for other in network["winsockStates"].values())
+        if not occupied:
+            state["local"] = (host, chosen) if state["family"] == 2 else (host, chosen, endpoint[2], endpoint[3])
+            return
+    raise WinsockOperationError(10048, "simulated address is already in use")
+
+
+def winsockSimAutobind(state, endpoint):
+    if state["local"] is None:
+        winsockSimBind(state, winsockSimLocal(state, endpoint))
+
+
+def winsockSimTargets(state, endpoint):
+    ip = ipaddress.ip_address(endpoint[0])
+    localAddress = ip.is_loopback or endpoint[0] in state["network"]["localAddresses"]
+    return [other for other in state["network"]["winsockStates"].values() if not other["accepted"] and other["family"] == state["family"] and other["type"] == state["type"] and other["local"] is not None and other["local"][1] == endpoint[1] and (other["local"][0] == endpoint[0] or (localAddress and ipaddress.ip_address(other["local"][0]).is_unspecified))]
+
+
+def refreshWinsockConnection(state):
+    if not state["connecting"]:
+        return
+    if state["socket"] is None:
+        state["connecting"] = False
+        state["connected"] = state["failed"] == 0
+        return
+    native = state["socket"]
+    readable, writable, exceptional = hostSelect.select([], [native], [native], 0)
+    if not writable and not exceptional:
+        return
+    code = winsockErrorCode(native.getsockopt(hostSocket.SOL_SOCKET, hostSocket.SO_ERROR))
+    state.update({"connecting": False, "connected": code == 0, "failed": code, "error": code, "local": native.getsockname()})
+
+
+def addressWinsock(uc, value, address, length, bindOperation, display):
+    state = getWinsockState(value)
+    family, endpoint, addressStruct = readSockaddr(uc, address, length)
+    display[0] = describeSockaddr(uc, address, addressStruct)
+    logUrl(winsockEndpoint({"family": family, "type": state["type"]}, endpoint), "bind" if bindOperation else "connect")
+    if family != state["family"]:
+        raise WinsockOperationError(10047, "sockaddr family differs from socket family")
+    winsockTrafficAllowed(state)
+    native = state["socket"]
+    if bindOperation:
+        if native is None:
+            winsockSimBind(state, endpoint)
+        else:
+            native.bind(endpoint)
+            state["local"] = native.getsockname()
+        return 0
+    if state["connecting"]:
+        raise WinsockOperationError(10037, "connection is already in progress")
+    if state["type"] == 1 and state["connected"]:
+        raise WinsockOperationError(10056, "socket is already connected")
+    state["peer"], state["failed"], state["error"] = endpoint, 0, 0
+    if native is None:
+        winsockSimAutobind(state, endpoint)
+        code = 0
+        if state["type"] == 1:
+            targets = [other for other in winsockSimTargets(state, endpoint) if other["listening"]]
+            fixture = state["network"]["winsockServices"].get((endpoint[0], endpoint[1], 1))
+            if targets and len(targets[0]["pending"]) < targets[0]["backlog"]:
+                listener = targets[0]
+                childValue = registerWinsock(None, family, 1, 6, listener["nonblocking"], winsockSimLocal(state, endpoint), state["network"], listener["flags"])
+                child = state["network"]["winsockStates"][childValue]
+                child.update({"accepted": True, "local": endpoint, "other": value, "options": dict(listener["options"])})
+                state["other"] = childValue
+                listener["pending"].append(childValue)
+            elif fixture is not None:
+                state["fixture"] = fixture
             else:
-                if not pVals[2]:
-                    return 0x80004003
-                destination = readInternetText(uc, pVals[2], wide)
-            SimFileSystem.writeFileBytes(destination, b"", False, True)
-            operation["destination"] = destination
-        except (FileNotFoundError, FileExistsError, IsADirectoryError, NotADirectoryError, PermissionError, ValueError) as error:
-            return urlMonFileError(error)
-    if callback:
-        return beginUrlMonCallbacks(uc, em, operation)
-    operation["result"], operation["response"] = fetchUrlMonResponse(uc, url)
-    return operation["result"] if operation["result"] else commitUrlMonFile(uc, operation)
+                code = 10061
+        state.update({"connected": code == 0, "failed": code, "error": code})
+        if state["nonblocking"] and state["type"] == 1:
+            state.update({"connecting": True, "connected": False})
+            raise WinsockOperationError(10035, "connection is in progress")
+    else:
+        code = winsockErrorCode(native.connect_ex(endpoint))
+        if code in (10035, 10036, 10037):
+            state["connecting"] = True
+            if state["nonblocking"]:
+                raise WinsockOperationError(10035, "connection is in progress")
+            readable, writable, exceptional = hostSelect.select([], [native], [native], winsockWaitSeconds)
+            if not writable and not exceptional:
+                raise WinsockOperationError(10060, "BEAST connection wait limit reached")
+            refreshWinsockConnection(state)
+            code = state["failed"]
+        else:
+            state.update({"connected": code == 0, "failed": code, "error": code})
+        state["local"] = native.getsockname()
+    if code:
+        raise WinsockOperationError(code, "connection failed")
+    return 0
 
 
+
+def listenWinsock(value, backlog):
+    state = getWinsockState(value)
+    winsockTrafficAllowed(state)
+    if state["type"] != 1:
+        raise WinsockOperationError(10045, "listen requires a TCP socket")
+    if state["local"] is None or not state["local"][1]:
+        raise WinsockOperationError(10022, "bind the socket before listen")
+    state["backlog"] = min(1024, max(1, winsockInt(backlog)))
+    if state["socket"] is not None:
+        state["socket"].listen(state["backlog"])
+    state["listening"] = True
+    return 0
+
+
+def winsockSimReady(state, writing):
+    if not writing:
+        return bool(state["pending"] or state["datagrams"] or state["rx"] or state["eof"] or state["failed"])
+    if state["writeShutdown"] or state["listening"] or state["failed"]:
+        return False
+    if state["type"] == 2:
+        return True
+    if not state["connected"]:
+        return False
+    if state["fixture"] is not None:
+        return len(state["rx"]) < state["options"][(0xFFFF, 0x1002)]
+    other = state["network"]["winsockStates"].get(state["other"])
+    return other is None or other["readShutdown"] or len(other["rx"]) < other["options"][(0xFFFF, 0x1002)]
+
+
+def winsockDeadline(state, writing):
+    milliseconds = state["options"][(0xFFFF, 0x1005 if writing else 0x1006)] if state["flags"] & 1 else 0
+    duration = min(milliseconds / 1000.0, winsockWaitSeconds) if milliseconds else winsockWaitSeconds
+    return time.monotonic() + duration
+
+
+def waitWinsock(state, writing, deadline=None):
+    winsockTrafficAllowed(state)
+    refreshWinsockConnection(state)
+    if state["failed"]:
+        raise WinsockOperationError(state["failed"], "socket connection failed")
+    if state["nonblocking"]:
+        return
+    deadline = winsockDeadline(state, writing) if deadline is None else deadline
+    while True:
+        remaining = max(0.0, deadline - time.monotonic())
+        native = state["socket"]
+        if native is not None:
+            readable, writable, exceptional = hostSelect.select([] if writing else [native], [native] if writing else [], [native], remaining)
+            ready = bool(readable or writable or exceptional)
+        else:
+            ready = winsockSimReady(state, writing)
+        if ready:
+            refreshWinsockConnection(state)
+            if state["failed"]:
+                raise WinsockOperationError(state["failed"], "socket connection failed")
+            return
+        if time.monotonic() >= deadline:
+            raise WinsockOperationError(10060, "socket timeout or BEAST wait limit reached")
+        if native is None:
+            time.sleep(min(0.01, remaining))
+
+
+def acceptWinsock(uc, value, address, lengthVa, display):
+    state = getWinsockState(value)
+    winsockTrafficAllowed(state)
+    if not state["listening"]:
+        raise WinsockOperationError(10022, "accept requires a listening socket")
+    if address:
+        checkSockaddrOutput(uc, state["family"], address, lengthVa)
+    waitWinsock(state, False)
+    if state["socket"] is None:
+        if not state["pending"]:
+            raise WinsockOperationError(10035, "no pending connection")
+        result = state["pending"].popleft()
+        peer = getWinsockState(result)["peer"]
+    else:
+        native, peer = state["socket"].accept()
+        result = registerWinsock(native, state["family"], state["type"], state["protocol"], state["nonblocking"], peer, state["network"], state["flags"])
+        getWinsockState(result)["options"] = dict(state["options"])
+    try:
+        if address:
+            display[0] = describeSockaddr(uc, address, writeSockaddr(uc, address, lengthVa, peer))
+    except Exception:
+        closeWinsock(result)
+        raise
+    logWinsockEndpoint(result, "accept")
+    return result
+
+
+def winsockSimSend(state, payload, endpoint):
+    if state["type"] == 1:
+        target = state if state["fixture"] is not None else state["network"]["winsockStates"].get(state["other"])
+        if target is None or target["readShutdown"]:
+            raise WinsockOperationError(10054, "simulated peer cannot receive")
+        room = max(0, target["options"][(0xFFFF, 0x1002)] - len(target["rx"]))
+        count = min(len(payload), room, max(1, state["options"][(0xFFFF, 0x1001)]))
+        if payload and not count:
+            raise WinsockOperationError(10035, "simulated receive buffer is full")
+        fixture = state["fixture"]
+        if fixture is None or fixture.get("echo"):
+            target["rx"].extend(payload[:count])
+        else:
+            reply = fixture.get("reply", b"")
+            if not isinstance(reply, bytes):
+                raise TypeError("simulated socket reply must be bytes")
+            if len(reply) > room:
+                raise WinsockOperationError(10055, "fixture reply exceeds receive buffer")
+            target["rx"].extend(reply)
+        return count
+    winsockSimAutobind(state, endpoint)
+    source = winsockSimLocal(state, endpoint)
+    targets = winsockSimTargets(state, endpoint)
+    fixture = state["network"]["winsockServices"].get((endpoint[0], endpoint[1], 2))
+    messages = [(target, payload, source) for target in targets]
+    if fixture is not None:
+        reply = payload if fixture.get("echo") else fixture.get("reply", b"")
+        if not isinstance(reply, bytes):
+            raise TypeError("simulated socket reply must be bytes")
+        messages.append((state, reply, endpoint))
+    for target, data, sender in messages:
+        if target["readShutdown"] or (target["connected"] and target["peer"][:2] != sender[:2]):
+            continue
+        if len(target["datagrams"]) >= 4096 or target["queuedBytes"] + len(data) > target["options"][(0xFFFF, 0x1002)]:
+            continue  # UDP may be dropped when the receive queue is full.
+        target["datagrams"].append((data, sender))
+        target["queuedBytes"] += len(data)
+    return len(payload)
+
+
+def winsockSimReceive(state, capacity, flags):
+    if state["type"] == 2:
+        if not state["datagrams"]:
+            raise WinsockOperationError(10035, "no datagram is available")
+        payload, endpoint = state["datagrams"][0]
+        if not flags & 2:
+            state["datagrams"].popleft()
+            state["queuedBytes"] -= len(payload)
+        return payload, endpoint
+    if not state["rx"] and not state["eof"]:
+        raise WinsockOperationError(10035, "no stream data is available")
+    payload = bytes(state["rx"][:capacity])
+    if not flags & 2:
+        del state["rx"][:len(payload)]
+    return payload, state["peer"]
+
+
+def winsockCheckTransfer(state, capacity, flags, sending, endpoint=None):
+    if flags & ~(4 if sending else 10):
+        raise WinsockOperationError(10045, "unsupported transfer flags")
+    if flags & 8 and (state["type"] != 1 or state["nonblocking"] or flags & 2):
+        raise WinsockOperationError(10045, "MSG_WAITALL requires a blocking TCP receive without MSG_PEEK")
+    if state["writeShutdown"] if sending else state["readShutdown"]:
+        raise WinsockOperationError(10058, "socket direction has been shut down")
+    winsockTrafficAllowed(state)
+    refreshWinsockConnection(state)
+    if state["type"] == 1 and not state["connected"]:
+        raise WinsockOperationError(state["failed"] or (10035 if state["connecting"] else 10057), "TCP socket is not connected")
+    if state["type"] == 2:
+        if sending:
+            if endpoint is None:
+                raise WinsockOperationError(10057, "UDP requires a destination or a connected peer")
+            if capacity > (65507 if state["family"] == 2 else 65527):
+                raise WinsockOperationError(10040, "UDP datagram is too large")
+            if state["family"] == 2 and endpoint[0] == "255.255.255.255":
+                if not state["options"][(0xFFFF, 0x20)]:
+                    raise WinsockOperationError(10013, "SO_BROADCAST is disabled")
+                if state["socket"] is None:
+                    raise WinsockOperationError(10045, "simulated broadcast delivery is not implemented")
+        elif state["local"] is None:
+            raise WinsockOperationError(10022, "bind or send before receiving UDP")
+
+
+def winsockSendBytes(state, payload, flags, endpoint, allBytes=False):
+    winsockCheckTransfer(state, len(payload), flags, True, endpoint)
+    if state["type"] == 1 and not payload:
+        return 0
+    deadline, sent = winsockDeadline(state, True), 0
+    while True:
+        waitWinsock(state, True, deadline)
+        try:
+            if state["socket"] is None:
+                count = winsockSimSend(state, payload[sent:], endpoint)
+            else:
+                nativeFlags = hostSocket.MSG_DONTROUTE if flags & 4 else 0
+                count = state["socket"].sendto(payload, nativeFlags, endpoint) if state["type"] == 2 else state["socket"].send(payload[sent:], nativeFlags)
+                state["local"] = state["socket"].getsockname()
+        except (BlockingIOError, WinsockOperationError) as error:
+            if isinstance(error, WinsockOperationError) and error.code != 10035:
+                raise
+            if state["nonblocking"]:
+                if sent:
+                    return sent
+                raise
+            continue
+        sent += count
+        if state["type"] == 2 or not allBytes or state["nonblocking"] or sent == len(payload):
+            return sent
+        if not count:
+            raise WinsockOperationError(10054, "stream send made no progress")
+
+
+###
+def winsockReceiveBytes(state, capacity, flags):
+    winsockCheckTransfer(state, capacity, flags, False)
+    deadline, chunks, count = winsockDeadline(state, False), [], 0
+    while True:
+        try:
+            waitWinsock(state, False, deadline)
+            wanted = min(capacity - count, winsockChunkSize)
+            if state["socket"] is None:
+                payload, endpoint = winsockSimReceive(state, wanted, flags)
+            elif state["type"] == 2:
+                payload, endpoint = state["socket"].recvfrom(65536, hostSocket.MSG_PEEK if flags & 2 else 0)
+            else:
+                payload, endpoint = state["socket"].recv(wanted, hostSocket.MSG_PEEK if flags & 2 else 0), state["peer"]
+        except (OSError, WinsockOperationError) as error:
+            if count:
+                return b"".join(chunks), state["peer"], False
+            if isinstance(error, WinsockOperationError) and error.code != 10035:
+                raise
+            if isinstance(error, OSError) and not isinstance(error, BlockingIOError):
+                raise
+            if state["nonblocking"]:
+                raise
+            continue
+        if state["type"] == 2:
+            return payload[:capacity], endpoint, len(payload) > capacity
+        chunks.append(payload)
+        count += len(payload)
+        if not payload or not flags & 8 or count == capacity:
+            return b"".join(chunks), endpoint, False
+
+
+def transferWinsock(uc, value, bufferVa, length, flags, sending):
+    state = getWinsockState(value)
+    length, flags = winsockInt(length), flags & 0xFFFFFFFF
+    if length < 0 or (not sending and state["type"] == 1 and not length):
+        raise WinsockOperationError(10022, "invalid transfer length")
+    if length and not bufferVa:
+        raise WinsockOperationError(10014, "NULL data buffer")
+    count = min(length, winsockChunkSize) if state["type"] == 1 and not flags & 8 else length
+    if count > winsockMaxTransfer:
+        raise WinsockOperationError(10055, "transfer exceeds BEAST memory limit")
+    winsockCheckTransfer(state, length if sending else count, flags, sending, state["peer"])
+    data = bytes(uc.mem_read(bufferVa, count)) if count else b""
+    if sending:
+        return winsockSendBytes(state, data, flags, state["peer"])
+    data, endpoint, truncated = winsockReceiveBytes(state, count, flags)
+    if data:
+        uc.mem_write(bufferVa, data)
+    if truncated:
+        raise WinsockOperationError(10040, "UDP datagram truncated; excess bytes discarded unless MSG_PEEK was used")
+    return len(data)
+
+
+def shutdownWinsock(value, how):
+    state = getWinsockState(value)
+    how = winsockInt(how)
+    if how not in (0, 1, 2):
+        raise WinsockOperationError(10022, "invalid shutdown direction")
+    winsockTrafficAllowed(state)
+    if state["socket"] is not None:
+        state["socket"].shutdown((hostSocket.SHUT_RD, hostSocket.SHUT_WR, hostSocket.SHUT_RDWR)[how])
+    elif not state["connected"]:
+        raise WinsockOperationError(10057, "socket is not connected")
+    state["readShutdown"] |= how in (0, 2)
+    state["writeShutdown"] |= how in (1, 2)
+    if state["socket"] is None and state["type"] == 1 and how in (1, 2):
+        other = state["network"]["winsockStates"].get(state["other"])
+        if other is not None:
+            other["eof"] = True
+        elif state["fixture"] is not None:
+            state["eof"] = True
+    return 0
+
+
+def closeWinsock(value):
+    state = getWinsockState(value)
+    if state["socket"] is not None:
+        state["socket"].close()
+    for child in tuple(state["pending"]):
+        if child in HandlesDict:
+            closeWinsock(child)
+    other = state["network"]["winsockStates"].get(state["other"])
+    if other is not None:
+        other["eof"], other["other"] = True, None
+        if state["options"][(0xFFFF, 0x80)] == (1, 0):
+            other["rx"].clear()
+            other["failed"], other["error"] = 10054, 10054
+    state["network"]["winsockStates"].pop(value)
+    state["rx"].clear()
+    state["datagrams"].clear()
+    HandlesDict[value].forceHandleRelease()
+    return 0
+
+
+def closeWinsockHandles():
+    for value, handle in tuple(HandlesDict.items()):
+        if value in HandlesDict and handle.type == HandleType.Socket and isinstance(handle.data, dict) and handle.data.get("kind") == "winsockSocket":
+            native = handle.data["socket"]
+            if native is not None and handle.data["type"] == 1:
+                native.setsockopt(hostSocket.SOL_SOCKET, hostSocket.SO_LINGER, struct.pack("@HH" if os.name == "nt" else "@ii", 1, 0))
+            handle.data["options"][(0xFFFF, 0x80)] = (1, 0)
+            closeWinsock(value)
+
+
+def cleanupWinsock():
+    requireWinsock()
+    if st.wsaRefCount == 1:
+        closeWinsockHandles()
+    st.wsaRefCount -= 1
+    return 0
+
+
+def nameWinsock(uc, value, address, lengthVa, peer, display):
+    state = getWinsockState(value)
+    checkSockaddrOutput(uc, state["family"], address, lengthVa)
+    if peer and not state["connected"]:
+        raise WinsockOperationError(10057, "socket is not connected")
+    endpoint = state["peer"] if peer else state["local"]
+    if state["socket"] is not None:
+        endpoint = state["socket"].getpeername() if peer else state["socket"].getsockname()
+    if endpoint is None or (not peer and not endpoint[1]):
+        raise WinsockOperationError(10022, "socket is not bound")
+    display[0] = describeSockaddr(uc, address, writeSockaddr(uc, address, lengthVa, endpoint))
+    return 0
+
+
+def availableWinsockBytes(state):
+    native = state["socket"]
+    if native is None:
+        return state["queuedBytes"] if state["type"] == 2 else len(state["rx"])
+    if os.name == "nt":
+        library = C.WinDLL("ws2_32")
+        library.ioctlsocket.argtypes = [C.c_size_t, C.c_int32, C.POINTER(C.c_uint32)]
+        library.ioctlsocket.restype = C.c_int
+        library.WSAGetLastError.restype = C.c_int
+        amount = C.c_uint32()
+        if library.ioctlsocket(native.fileno(), 0x4004667F, C.byref(amount)):
+            raise WinsockOperationError(library.WSAGetLastError(), "native FIONREAD failed")
+        return amount.value
+    if state["type"] != 1:
+        raise WinsockOperationError(10045, "live UDP FIONREAD requires a Windows host")
+    import fcntl
+    import termios
+    return struct.unpack("=I", fcntl.ioctl(native.fileno(), termios.FIONREAD, struct.pack("=I", 0)))[0]
+
+
+def ioctlWinsock(uc, value, command, argumentVa, display):
+    state = getWinsockState(value)
+    command &= 0xFFFFFFFF
+    if not argumentVa:
+        raise WinsockOperationError(10014, "NULL ioctlsocket argument")
+    argument = int.from_bytes(uc.mem_read(argumentVa, 4), "little")
+    if command == 0x8004667E:
+        state["nonblocking"] = argument != 0
+    elif command == 0x4004667F:
+        argument = availableWinsockBytes(state)
+        uc.mem_write(argumentVa, struct.pack("<I", argument))
+    else:
+        raise WinsockOperationError(10022, "unsupported ioctlsocket command")
+    display[0] = hex(argumentVa) + ": " + str(argument)
+    return 0
+
+
+def readWinsockFdSet(uc, em, address):
+    if not address:
+        return []
+    count = int.from_bytes(uc.mem_read(address, 4), "little")
+    if count > 1024:
+        raise WinsockOperationError(10022, "fd_set exceeds BEAST's 1024-socket limit")
+    width = 8 if em.arch == 64 else 4
+    data = bytes(uc.mem_read(address + width, count * width)) if count else b""
+    return list(dict.fromkeys(int.from_bytes(data[index:index + width], "little") for index in range(0, len(data), width)))
+
+
+def writeWinsockFdSet(uc, em, address, values):
+    if address:
+        width = 8 if em.arch == 64 else 4
+        if values:
+            uc.mem_write(address + width, b"".join(value.to_bytes(width, "little") for value in values))
+        uc.mem_write(address, struct.pack("<I", len(values)))
+
+
+def selectWinsock(uc, em, pVals, displays):
+    requireWinsock()
+    sets = [readWinsockFdSet(uc, em, address) for address in pVals[1:4]]
+    states = {value: getWinsockState(value) for values in sets for value in values}
+    if not states:
+        raise WinsockOperationError(10022, "select requires at least one socket")
+    network = getNetworkState(em)
+    for value, state in states.items():
+        if state["network"] is not network:
+            raise WinsockOperationError(10038, "socket belongs to another emulation")
+        winsockTrafficAllowed(state)
+        logWinsockEndpoint(value, "select")
+    requested = None
+    if pVals[4]:
+        timeout = WINSOCK_TIMEVAL.from_buffer_copy(uc.mem_read(pVals[4], 8))
+        if timeout.tv_sec < 0 or not 0 <= timeout.tv_usec < 1000000:
+            raise WinsockOperationError(10022, "invalid timeval")
+        requested = timeout.tv_sec + timeout.tv_usec / 1000000
+        displays[3] = makeStructVals(uc, timeout, pVals[4])
+    deadline = time.monotonic() + (winsockWaitSeconds if requested is None else min(requested, winsockWaitSeconds))
+    while True:
+        for state in states.values():
+            refreshWinsockConnection(state)
+        remaining = max(0.0, deadline - time.monotonic())
+        if network["mode"] == "simulated":
+            result = [[value for value in sets[0] if winsockSimReady(states[value], False)], [value for value in sets[1] if winsockSimReady(states[value], True)], [value for value in sets[2] if states[value]["failed"]]]
+            if not any(result) and remaining:
+                time.sleep(min(0.01, remaining))
+        else:
+            reads = [states[value]["socket"] for value in sets[0] if not states[value]["connecting"]]
+            writes = [states[value]["socket"] for value in sets[1] if not states[value]["failed"]]
+            writes += [states[value]["socket"] for value in sets[2] if states[value]["connecting"] and states[value]["socket"] not in writes]
+            exceptions = [states[value]["socket"] for value in sets[2] if not states[value]["failed"]]
+            failed = [value for value in sets[2] if states[value]["failed"]]
+            if reads or writes or exceptions:
+                readyRead, readyWrite, readyExcept = hostSelect.select(reads, writes, exceptions, 0 if failed else remaining)
+            else:
+                if not failed and remaining:
+                    time.sleep(remaining)
+                readyRead, readyWrite, readyExcept = [], [], []
+            for state in states.values():
+                refreshWinsockConnection(state)
+            result = [[value for value in sets[0] if states[value]["socket"] in readyRead], [value for value in sets[1] if states[value]["socket"] in readyWrite and not states[value]["failed"] and not states[value]["connecting"]], [value for value in sets[2] if states[value]["failed"] or states[value]["socket"] in readyExcept]]
+        total = sum(map(len, result))
+        if total or time.monotonic() >= deadline:
+            break
+    if not total and (requested is None or requested > winsockWaitSeconds):
+        raise WinsockOperationError(10060, "BEAST select wait limit reached")
+    for index, values in enumerate(result):
+        writeWinsockFdSet(uc, em, pVals[index + 1], values)
+        displays[index] = hex(pVals[index + 1]) + ": [" + ", ".join(hex(value) for value in values) + "]"
+    return total
+
+
+def finishWinsockHook(uc, em, esp, callAddr, apiName, pTypes, pNames, pVals, result, skip=(), returnType="INT"):
+    pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=skip)
+    if returnType == "void":
+        resultText = ""
+    else:
+        mask = (1 << em.arch) - 1 if returnType == "SOCKET" else 0xFFFFFFFF
+        regWriteEax(uc, em, result & mask)
+        resultText = ("INVALID_SOCKET" if returnType == "SOCKET" else "SOCKET_ERROR") if result == -1 else hex(result)
+    logged_calls = (apiName, hex(callAddr), resultText, returnType, pVals, pTypes, pNames, False)
+    return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+def winsockDwordDisplay(uc, address):
+    return hex(address) + ": " + str(int.from_bytes(uc.mem_read(address, 4), "little")) if address else "NULL"
+
+
+def winsockDestination(uc, state, address, length, apiName, display):
+    if state["type"] == 1 or not address:
+        logWinsockEndpoint(state["value"], apiName)
+        return state["peer"]
+    family, endpoint, value = readSockaddr(uc, address, length)
+    display[0] = describeSockaddr(uc, address, value)
+    logUrl(winsockEndpoint({"family": family, "type": state["type"]}, endpoint), apiName)
+    if family != state["family"]:
+        raise WinsockOperationError(10047, "destination family differs from socket family")
+    return endpoint
+
+
+def transferWinsockAddress(uc, value, bufferVa, length, flags, address, addressLength, sending, display):
+    state = getWinsockState(value)
+    length, flags = winsockInt(length), flags & 0xFFFFFFFF
+    if length < 0 or (not sending and state["type"] == 1 and not length):
+        raise WinsockOperationError(10022, "invalid transfer length")
+    if length and not bufferVa:
+        raise WinsockOperationError(10014, "NULL data buffer")
+    apiName = "sendto" if sending else "recvfrom"
+    endpoint = winsockDestination(uc, state, address, addressLength, apiName, display) if sending else None
+    if not sending:
+        logWinsockEndpoint(value, apiName)
+        if address and state["type"] == 2:
+            checkSockaddrOutput(uc, state["family"], address, addressLength)
+    winsockCheckTransfer(state, length, flags, sending, endpoint)
+    count = min(length, winsockChunkSize) if state["type"] == 1 and not flags & 8 else length
+    if count > winsockMaxTransfer:
+        raise WinsockOperationError(10055, "transfer exceeds BEAST memory limit")
+    data = bytes(uc.mem_read(bufferVa, count)) if count else b""
+    if sending:
+        return winsockSendBytes(state, data, flags, endpoint)
+    data, sender, truncated = winsockReceiveBytes(state, count, flags)
+    if data:
+        uc.mem_write(bufferVa, data)
+    if sender is not None:
+        logUrl(winsockEndpoint(state, sender), apiName)
+    if address and state["type"] == 2:
+        display[0] = describeSockaddr(uc, address, writeSockaddr(uc, address, addressLength, sender))
+    if truncated:
+        raise WinsockOperationError(10040, "UDP datagram truncated; excess bytes discarded unless MSG_PEEK was used")
+    return len(data)
+
+
+def readWinsockBuffers(uc, em, arrayVa, count):
+    count &= 0xFFFFFFFF
+    if not arrayVa or not count or count > winsockMaxBuffers:
+        raise WinsockOperationError(10022 if count > winsockMaxBuffers or not count else 10014, "invalid WSABUF array/count")
+    cls = WinsockBuffer64 if em.arch == 64 else WinsockBuffer32
+    width, result, total = C.sizeof(cls), [], 0
+    raw = bytes(uc.mem_read(arrayVa, width * count))
+    for index in range(count):
+        value = cls.from_buffer_copy(raw, index * width)
+        size, address = value.len, value.buf
+        if size and (not address or address + size > 1 << em.arch):
+            raise WinsockOperationError(10014, "invalid WSABUF data range")
+        total += size
+        if total > winsockMaxTransfer:
+            raise WinsockOperationError(10055, "WSABUF total exceeds BEAST memory limit")
+        if size:
+            uc.mem_read(address, size)
+        result.append((address, size, value, arrayVa + index * width))
+    return result, total
+
+
+def describeWinsockBuffers(uc, buffers, completed=0):
+    displayed = []
+    for address, size, value, structVa in buffers[:16]:
+        item = makeStructVals(uc, value, structVa)
+        count = min(size, completed)
+        item[2][1] = describeInternetPayload(uc, address, count) if count else hex(address)
+        completed -= count
+        displayed.append(item)
+    if len(buffers) > 16:
+        displayed.append(str(len(buffers) - 16) + " additional WSABUF entries omitted from display")
+    return displayed
+
+
+def transferWinsockBuffers(uc, em, args, sending, addressed, display):
+    value, arrayVa, bufferCount, countVa, flagValue = args[:5]
+    state = getWinsockState(value)
+    address, addressLength = args[5:7] if addressed else (0, 0)
+    overlapped, completion = args[-2:]
+    if state["flags"] & 1 and (overlapped or completion):
+        raise WinsockOperationError(10045, "overlapped completion is not implemented")
+    if not countVa or (not sending and not flagValue):
+        raise WinsockOperationError(10014, "NULL transferred-count or receive-flags pointer")
+    # lpFlags is both input and output. Read it before any output writes.
+    flags = (flagValue if sending else int.from_bytes(uc.mem_read(flagValue, 4), "little")) & 0xFFFFFFFF
+    display[4] = formatInternetFlags(flags, winsockMessageFlags) if sending else hex(flagValue) + ": input=" + formatInternetFlags(flags, winsockMessageFlags)
+    uc.mem_write(countVa, struct.pack("<I", 0))
+    display[3] = hex(countVa) + ": 0"
+    buffers, total = readWinsockBuffers(uc, em, arrayVa, bufferCount)
+    display[1] = describeWinsockBuffers(uc, buffers)
+    endpointDisplay = [hex(address)]
+    apiName = ("WSASendTo" if addressed else "WSASend") if sending else ("WSARecvFrom" if addressed else "WSARecv")
+    endpoint = winsockDestination(uc, state, address, addressLength, apiName, endpointDisplay) if sending else None
+    if addressed:
+        display[5] = endpointDisplay[0]
+    if not sending:
+        logWinsockEndpoint(value, apiName)
+        if addressed and address and state["type"] == 2:
+            checkSockaddrOutput(uc, state["family"], address, addressLength)
+    winsockCheckTransfer(state, total, flags, sending, endpoint)
+    if sending:
+        payload = b"".join(bytes(uc.mem_read(pointer, size)) for pointer, size, unused, structVa in buffers if size)
+        completed = winsockSendBytes(state, payload, flags, endpoint, True)
+        truncated = False
+    else:
+        payload, sender, truncated = winsockReceiveBytes(state, total, flags)
+        completed, offset = len(payload), 0
+        for pointer, size, unused, structVa in buffers:
+            count = min(size, completed - offset)
+            if count:
+                uc.mem_write(pointer, payload[offset:offset + count])
+                offset += count
+        if addressed and address and state["type"] == 2:
+            display[5] = describeSockaddr(uc, address, writeSockaddr(uc, address, addressLength, sender))
+            display[6] = winsockDwordDisplay(uc, addressLength)
+        if sender is not None and addressed:
+            logUrl(winsockEndpoint(state, sender), apiName)
+        # UDP does not support retaining the remainder through MSG_PARTIAL.
+        uc.mem_write(flagValue, struct.pack("<I", 0))
+        display[4] += ", output=0"
+    uc.mem_write(countVa, struct.pack("<I", completed))
+    display[3] = hex(countVa) + ": " + str(completed)
+    display[1] = describeWinsockBuffers(uc, buffers, completed)
+    if truncated:
+        raise WinsockOperationError(10040, "UDP datagram truncated; excess bytes discarded unless MSG_PEEK was used")
+    return 0
+
+
+def winsockOptionKey(state, level, option):
+    level, option = level & 0xFFFFFFFF, option & 0xFFFFFFFF
+    if option not in winsockOptionNames.get(level, {}):
+        raise WinsockOperationError(10042, "socket option is not implemented")
+    if (level == 6 or option in (8, 0x80, 0xFFFFFF7F)) and state["type"] != 1:
+        raise WinsockOperationError(10042, "option requires TCP")
+    if level == 0xFFFF and option == 0x20 and state["type"] != 2:
+        raise WinsockOperationError(10042, "SO_BROADCAST requires UDP")
+    return level, option
+
+
+def winsockNativeOption(level, option):
+    if level == 6:
+        return hostSocket.IPPROTO_TCP, hostSocket.TCP_NODELAY
+    names = {8: "SO_KEEPALIVE", 0x20: "SO_BROADCAST", 0x80: "SO_LINGER", 0x1001: "SO_SNDBUF", 0x1002: "SO_RCVBUF"}
+    return hostSocket.SOL_SOCKET, getattr(hostSocket, names[option])
+
+
+def setWinsockOption(uc, pVals, display):
+    value, level, option, bufferVa, length = pVals
+    state = getWinsockState(value)
+    level, option = winsockOptionKey(state, level, option)
+    if (level, option) not in state["options"] and option != 0xFFFFFF7F:
+        raise WinsockOperationError(10042, "socket option is read-only")
+    if not bufferVa or winsockInt(length) < 4:
+        raise WinsockOperationError(10014, "setsockopt requires a four-byte value")
+    raw = bytes(uc.mem_read(bufferVa, 4))
+    number = int.from_bytes(raw, "little")
+    if option == 0x80:
+        linger = WinsockLinger.from_buffer_copy(raw)
+        display[0] = makeStructVals(uc, linger, bufferVa)
+        number = (int(bool(linger.l_onoff)), linger.l_linger)
+    elif option == 0xFFFFFF7F:
+        number = (int(not number), state["options"][(0xFFFF, 0x80)][1])
+        option = 0x80
+    elif (level, option) in ((6, 1), (0xFFFF, 8), (0xFFFF, 0x20)):
+        number = int(bool(number))
+    elif option in (0x1001, 0x1002):
+        if number > winsockMaxTransfer:
+            raise WinsockOperationError(10022, "buffer size exceeds BEAST's transfer limit")
+        if not number and state["socket"] is None:
+            raise WinsockOperationError(10045, "zero-sized transport buffers are not implemented in simulated/offline mode")
+    if option == 0x80 and number[0] and number[1] > winsockWaitSeconds:
+        raise WinsockOperationError(10045, "linger exceeds BEAST's close wait limit")
+    if state["socket"] is not None and option not in (0x1005, 0x1006):
+        nativeLevel, nativeOption = winsockNativeOption(level, option)
+        nativeValue = struct.pack("@HH" if os.name == "nt" else "@ii", *number) if option == 0x80 else number
+        state["socket"].setsockopt(nativeLevel, nativeOption, nativeValue)
+    state["options"][(level, option)] = number
+    if not isinstance(display[0], tuple):
+        display[0] = hex(bufferVa) + ": " + str(number)
+    return 0
+
+
+def queryWinsockOption(uc, pVals, display):
+    value, level, option, bufferVa, lengthVa = pVals
+    state = getWinsockState(value)
+    level, option = winsockOptionKey(state, level, option)
+    if not bufferVa or not lengthVa or struct.unpack("<i", uc.mem_read(lengthVa, 4))[0] < 4:
+        raise WinsockOperationError(10014, "getsockopt requires a four-byte output buffer")
+    uc.mem_read(bufferVa, 4)
+    refreshWinsockConnection(state)
+    native = state["socket"]
+    if option == 0x1007:
+        number = state["error"] or (winsockErrorCode(native.getsockopt(hostSocket.SOL_SOCKET, hostSocket.SO_ERROR)) if native is not None else 0)
+    elif option == 0x1008:
+        number = state["type"]
+    elif level == 0xFFFF and option == 2:
+        number = int(state["listening"])
+    elif option == 0xFFFFFF7F:
+        number = int(not state["options"][(0xFFFF, 0x80)][0])
+    elif native is not None and option not in (0x80, 0x1005, 0x1006):
+        number = native.getsockopt(*winsockNativeOption(level, option))
+    else:
+        number = state["options"][(level, option)]
+    payload = struct.pack("<HH", *number) if option == 0x80 else struct.pack("<I", number)
+    uc.mem_write(bufferVa, payload)
+    uc.mem_write(lengthVa, struct.pack("<I", len(payload)))
+    if option == 0x1007:
+        state["error"] = 0
+    display[0] = makeStructVals(uc, WinsockLinger.from_buffer_copy(payload), bufferVa) if option == 0x80 else hex(bufferVa) + ": " + str(number)
+    return 0
+
+### end socket fun
 # Modified from: https://mathspp.com/blog/base-conversion-in-python
 def to_base(number: int, base: int, upper=True) -> str:
     """Converts a non-negative number to a list of digits in the given base.
@@ -32993,8 +35656,1692 @@ def to_base(number: int, base: int, upper=True) -> str:
     return ("-" if negative else "") + "".join(map(lambda num: alphabet[num], reversed(digits)))
 
 
-import ntpath
+### dns work $$$
 
+
+resolverTypeNames = {1: "DNS_TYPE_A", 5: "DNS_TYPE_CNAME", 12: "DNS_TYPE_PTR", 16: "DNS_TYPE_TEXT", 28: "DNS_TYPE_AAAA"}
+resolverDnsOptionNames = {
+    1: "DNS_QUERY_ACCEPT_TRUNCATED_RESPONSE", 2: "DNS_QUERY_USE_TCP_ONLY",
+    4: "DNS_QUERY_NO_RECURSION", 8: "DNS_QUERY_BYPASS_CACHE",
+    0x10: "DNS_QUERY_NO_WIRE_QUERY", 0x20: "DNS_QUERY_NO_LOCAL_NAME",
+    0x40: "DNS_QUERY_NO_HOSTS_FILE", 0x80: "DNS_QUERY_NO_NETBT",
+    0x100: "DNS_QUERY_WIRE_ONLY", 0x200: "DNS_QUERY_RETURN_MESSAGE",
+    0x400: "DNS_QUERY_MULTICAST_ONLY", 0x800: "DNS_QUERY_NO_MULTICAST",
+    0x1000: "DNS_QUERY_TREAT_AS_FQDN", 0x2000: "DNS_QUERY_ADDRCONFIG",
+    0x4000: "DNS_QUERY_DUAL_ADDR", 0x100000: "DNS_QUERY_DONT_RESET_TTL_VALUES",
+    0x200000: "DNS_QUERY_DISABLE_IDN_ENCODING",
+}
+resolverAiNames = {1: "AI_PASSIVE", 2: "AI_CANONNAME", 4: "AI_NUMERICHOST",
+                   8: "AI_NUMERICSERV", 0x100: "AI_ALL", 0x400: "AI_ADDRCONFIG",
+                   0x800: "AI_V4MAPPED"}
+resolverNiNames = {1: "NI_NOFQDN", 2: "NI_NUMERICHOST", 4: "NI_NAMEREQD",
+                   8: "NI_NUMERICSERV", 16: "NI_DGRAM"}
+resolverErrorNames = {
+    0: "SUCCESS", 8: "ERROR_NOT_ENOUGH_MEMORY", 50: "ERROR_NOT_SUPPORTED",
+    87: "ERROR_INVALID_PARAMETER", 1113: "ERROR_NO_UNICODE_TRANSLATION", 1231: "ERROR_NETWORK_UNREACHABLE",
+    1460: "ERROR_TIMEOUT", 9001: "DNS_ERROR_RCODE_FORMAT_ERROR",
+    9002: "DNS_ERROR_RCODE_SERVER_FAILURE", 9003: "DNS_ERROR_RCODE_NAME_ERROR",
+    9004: "DNS_ERROR_RCODE_NOT_IMPLEMENTED", 9005: "DNS_ERROR_RCODE_REFUSED",
+    9501: "DNS_INFO_NO_RECORDS", 9852: "DNS_ERROR_NO_DNS_SERVERS",
+    10014: "WSAEFAULT", 10022: "WSAEINVAL", 10044: "WSAESOCKTNOSUPPORT",
+    10047: "WSAEAFNOSUPPORT", 10050: "WSAENETDOWN", 10051: "WSAENETUNREACH",
+    10055: "WSAENOBUFS", 10093: "WSANOTINITIALISED", 10109: "WSATYPE_NOT_FOUND",
+    11001: "WSAHOST_NOT_FOUND", 11002: "WSATRY_AGAIN", 11003: "WSANO_RECOVERY",
+    11004: "WSANO_DATA",
+}
+
+
+
+logged_DNS = []
+dnsLogContext = ContextVar("dnsLogContext", default=None)
+
+
+def dnsRecordForLog(record):
+    name, kind, ttl, payload = record
+    result = {
+        "name": name,
+        "type": resolverTypeNames.get(kind, str(kind)),
+        "ttl": ttl,
+    }
+
+    if kind in (1, 28):
+        result["value"] = str(ipaddress.ip_address(payload))
+    elif kind in (5, 12):
+        result["value"] = payload
+    elif kind == 16:
+        result["value"] = [
+            segment.decode("utf-8", errors="backslashreplace")
+            for segment in payload
+        ]
+        result["segmentsHex"] = [segment.hex() for segment in payload]
+    else:
+        raise ValueError("DNS log does not support record type " + str(kind))
+
+    return result
+
+
+def resolverQuery(em, name, queryType, options=0):
+    entry = dnsLogContext.get()
+    if entry is None:
+        records, source = resolverQueryResult(em, name, queryType, options)
+        return records
+
+    query = {
+        "name": name,
+        "type": resolverTypeNames.get(queryType, str(queryType)),
+        "options": options,
+        "source": None,
+        "statusCode": None,
+        "status": "INCOMPLETE",
+        "error": None,
+        "records": [],
+    }
+    entry["queries"].append(query)
+
+    try:
+        records, source = resolverQueryResult(em, name, queryType, options)
+    except ResolverFailure as error:
+        query["statusCode"] = error.code
+        query["status"] = resolverErrorNames.get(error.code, str(error.code))
+        query["error"] = str(error)
+        raise
+
+    query["records"] = [dnsRecordForLog(record) for record in records]
+    query["source"] = source
+    query["statusCode"] = 0
+    query["status"] = "SUCCESS"
+    return records
+
+def deduplicateDnsLog(entries):
+    uniqueEntries = {}
+    for entry in entries:
+        keyEntry = copy.deepcopy(entry)
+        count = keyEntry.pop("count", 1)
+        for query in keyEntry["queries"]:
+            for record in query["records"]:
+                record.pop("ttl", None)
+            query["records"] = sorted(json.dumps(record, sort_keys=True) for record in query["records"])
+        key = json.dumps(keyEntry, sort_keys=True)
+        if key in uniqueEntries:
+            uniqueEntries[key]["count"] += count
+        else:
+            uniqueEntries[key] = copy.deepcopy(entry)
+            uniqueEntries[key]["count"] = count
+    return list(uniqueEntries.values())
+
+def printDnsLog(recordLimit=4, textLimit=240):
+    if recordLimit < 1 or textLimit < 40:
+        raise ValueError("recordLimit must be positive and textLimit at least 40")
+
+    print("\n*** DNS ***")
+    if not logged_DNS:
+        print("No DNS lookups recorded.")
+        return
+
+    for entryIndex, entry in enumerate(deduplicateDnsLog(logged_DNS), 1):
+        print(f"{entryIndex}. {entry['api']} | mode={entry['mode']} | API status={entry['status']} ({entry['statusCode']}) | calls={entry['count']}")
+
+        for query in entry["queries"]:
+            parts = []
+            for record in query["records"][:recordLimit]:
+                value = json.dumps(record["value"], ensure_ascii=True)
+                if len(value) > textLimit:
+                    value = value[:textLimit - 3] + "..."
+                parts.append(
+                    f'{record["type"]}={value} TTL={record["ttl"]}'
+                )
+
+            if len(query["records"]) > recordLimit:
+                parts.append(
+                    f'+{len(query["records"]) - recordLimit} more records'
+                )
+
+            detail = "; ".join(parts) or "no records"
+            if query["error"] is not None:
+                detail = json.dumps(query["error"], ensure_ascii=True)
+            if len(detail) > textLimit:
+                detail = detail[:textLimit - 3] + "..."
+
+            name = json.dumps(query["name"], ensure_ascii=True)
+            if len(name) > textLimit:
+                name = name[:textLimit - 3] + "..."
+
+            print(
+                f'    {name} [{query["type"]}] | '
+                f'source={query["source"] or "n/a"} | '
+                f'{query["status"]} ({query["statusCode"]}) | {detail}'
+            )
+
+class ResolverFailure(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class ResolverHostent32(ctypes.LittleEndianStructure):
+    _fields_ = [("h_name", ctypes.c_uint32), ("h_aliases", ctypes.c_uint32),
+                ("h_addrtype", ctypes.c_int16), ("h_length", ctypes.c_int16),
+                ("h_addr_list", ctypes.c_uint32)]
+    types = ["PSTR", "PVOID", "SHORT", "SHORT", "PVOID"]
+    names = [field[0] for field in _fields_]
+    lookUps = {2: {2: "AF_INET", 23: "AF_INET6"}}
+
+
+class ResolverHostent64(ctypes.LittleEndianStructure):
+    _fields_ = [("h_name", ctypes.c_uint64), ("h_aliases", ctypes.c_uint64),
+                ("h_addrtype", ctypes.c_int16), ("h_length", ctypes.c_int16),
+                ("h_addr_list", ctypes.c_uint64)]
+    types, names, lookUps = ResolverHostent32.types, ResolverHostent32.names, ResolverHostent32.lookUps
+
+
+class ResolverAddrInfo32(ctypes.LittleEndianStructure):
+    _fields_ = [("ai_flags", ctypes.c_int32), ("ai_family", ctypes.c_int32),
+                ("ai_socktype", ctypes.c_int32), ("ai_protocol", ctypes.c_int32),
+                ("ai_addrlen", ctypes.c_uint32), ("ai_canonname", ctypes.c_uint32),
+                ("ai_addr", ctypes.c_uint32), ("ai_next", ctypes.c_uint32)]
+    types = ["INT", "INT", "INT", "INT", "SIZE_T", "PVOID", "PVOID", "PVOID"]
+    names = [field[0] for field in _fields_]
+    lookUps = {0: resolverAiNames, 1: {0: "AF_UNSPEC", 2: "AF_INET", 23: "AF_INET6"},
+               2: {0: "UNSPECIFIED", 1: "SOCK_STREAM", 2: "SOCK_DGRAM"},
+               3: {0: "IPPROTO_IP", 6: "IPPROTO_TCP", 17: "IPPROTO_UDP"}}
+
+
+class ResolverAddrInfo64(ctypes.LittleEndianStructure):
+    _fields_ = [("ai_flags", ctypes.c_int32), ("ai_family", ctypes.c_int32),
+                ("ai_socktype", ctypes.c_int32), ("ai_protocol", ctypes.c_int32),
+                ("ai_addrlen", ctypes.c_uint64), ("ai_canonname", ctypes.c_uint64),
+                ("ai_addr", ctypes.c_uint64), ("ai_next", ctypes.c_uint64)]
+    types, names, lookUps = ResolverAddrInfo32.types, ResolverAddrInfo32.names, ResolverAddrInfo32.lookUps
+
+
+class ResolverDnsHeader32(ctypes.LittleEndianStructure):
+    _fields_ = [("pNext", ctypes.c_uint32), ("pName", ctypes.c_uint32),
+                ("wType", ctypes.c_uint16), ("wDataLength", ctypes.c_uint16),
+                ("Flags", ctypes.c_uint32), ("dwTtl", ctypes.c_uint32),
+                ("dwReserved", ctypes.c_uint32)]
+    types = ["PVOID", "PVOID", "WORD", "WORD", "DWORD", "DWORD", "DWORD"]
+    names = [field[0] for field in _fields_]
+    lookUps = {2: resolverTypeNames}
+
+
+class ResolverDnsHeader64(ctypes.LittleEndianStructure):
+    _fields_ = [("pNext", ctypes.c_uint64), ("pName", ctypes.c_uint64),
+                ("wType", ctypes.c_uint16), ("wDataLength", ctypes.c_uint16),
+                ("Flags", ctypes.c_uint32), ("dwTtl", ctypes.c_uint32),
+                ("dwReserved", ctypes.c_uint32)]
+    types, names, lookUps = ResolverDnsHeader32.types, ResolverDnsHeader32.names, ResolverDnsHeader32.lookUps
+
+
+def resolverFormatFlags(value, names, zero="0"):
+    parts = []
+    remainder = value
+    for bit, name in names.items():
+        if value & bit:
+            parts.append(name)
+            remainder &= ~bit
+    if remainder:
+        parts.append(hex(remainder))
+    return " | ".join(parts) if parts else zero
+
+
+def getNetworkState(em):
+    state = getattr(em, "networkState", None)
+    if state is None:
+        if networkMode not in ("live", "offline", "simulated"):
+            raise ValueError("networkMode must be live, offline, or simulated")
+        if networkDnsCacheLimit < 1 or networkDnsMaxRecords < 1 or networkDnsTimeout <= 0 or networkDnsLifetime <= 0:
+            raise ValueError("DNS limits and timeouts must be positive")
+        state = {
+            "mode": networkMode, "localName": conr.simulatedValues_computer_name,
+            "localAddresses": tuple(networkLocalAddresses),
+            "dnsProfile": copy.deepcopy(networkDnsProfile),
+            "dnsServers": tuple(networkDnsServers), "cache": {},
+            "dnsTimeout": networkDnsTimeout, "dnsLifetime": networkDnsLifetime,
+            "pages": [], "free": [], "allocations": {}, "hostent": {},
+            "mappedBytes": 0, "mapIndex": 0,
+        }
+        em.networkState = state
+        print("[NETWORK MODE]", state["mode"], "(hostname/DNS integration)")
+    if state["mode"] != networkMode:
+        raise RuntimeError("networkMode changed during emulation; start a fresh run")
+    return state
+
+
+def networkRequireLive(em, operation):
+    mode = getNetworkState(em)["mode"]
+    if mode != "live":
+        raise ResolverFailure(1231, operation + " cannot use host networking in " + mode + " mode")
+
+
+def resolverNormalizeName(name):
+    if not name or "\x00" in name:
+        raise ResolverFailure(9001, "empty or invalid DNS name")
+    try:
+        value = (name[:-1] if name.endswith(".") else name).encode("idna").decode("ascii").lower()
+    except UnicodeError as error:
+        raise ResolverFailure(9001, "invalid IDN: " + str(error)) from error
+    labels = value.split(".")
+    if len(value) > 253 or any(not label or len(label) > 63 for label in labels):
+        raise ResolverFailure(9001, "invalid DNS name length")
+    if any(any(ord(char) <= 32 or ord(char) >= 127 or char in "/\\:" for char in label) for label in labels):
+        raise ResolverFailure(9001, "invalid DNS label")
+    return value
+
+
+def resolverText(uc, address, encoding):
+    if not address:
+        return None
+    width = 2 if encoding == "utf-16le" else 1
+    data = bytearray()
+    for offset in range(0, 32768, width):
+        chunk = bytes(uc.mem_read(address + offset, width))
+        if chunk == b"\0" * width:
+            try:
+                return data.decode(encoding, errors="strict")
+            except UnicodeError as error:
+                raise ResolverFailure(1113, "invalid encoded resolver input") from error
+        data.extend(chunk)
+    raise ResolverFailure(10014, "unterminated resolver string exceeds BEAST limit")
+
+
+def resolverThreadKey(uc, em):
+    if em.arch == 64:
+        return uc.reg_read(UC_X86_REG_GS_BASE)
+    selector = uc.reg_read(UC_X86_REG_FS)
+    if not selector:
+        return 0
+    if selector & 4:
+        raise RuntimeError("resolver HOSTENT thread lookup does not support an LDT-based FS")
+    table = uc.reg_read(UC_X86_REG_GDTR)
+    offset = selector & ~7
+    if offset + 7 > table[2]:
+        raise RuntimeError("invalid FS descriptor during resolver thread lookup")
+    descriptor = bytes(uc.mem_read(table[1] + offset, 8))
+    return int.from_bytes(descriptor[2:4], "little") | descriptor[4] << 16 | descriptor[7] << 24
+
+
+def resolverRequireWsa():
+    if getattr(st, "wsaRefCount", 0) <= 0:
+        raise ResolverFailure(10093, "WSAStartup has not succeeded")
+
+
+def resolverToWsa(code):
+    if code >= 10000:
+        return code
+    return {8: 10055, 87: 10022, 1231: 10051, 1460: 11002, 9001: 11001,
+            9002: 11002, 9003: 11001, 9004: 11003, 9005: 11003,
+            9501: 11004, 9852: 11002, 50: 10022}.get(code, 11003)
+
+
+def resolverRun(operation, failureValue, wsa, *args, dnsApi=None):
+    entry = None
+    if dnsApi is not None:
+        entry = {"api": dnsApi,"mode": networkMode,"statusCode": None,"status": "INCOMPLETE","error": None,"queries": []}
+
+    token = dnsLogContext.set(entry)
+    try:
+        retVal = operation(*args)
+        if entry is not None:
+            entry["statusCode"] = 0
+            entry["status"] = "SUCCESS"
+        return retVal
+
+    except ResolverFailure as error:
+        code = resolverToWsa(error.code) if wsa else error.code
+        if wsa:
+            emuSimVals.setLastErrorCode(code)
+        if entry is not None:
+            entry["statusCode"] = code
+            entry["status"] = resolverErrorNames.get(code, str(code))
+            entry["error"] = str(error)
+        print("[RESOLVER FAILED]", resolverErrorNames.get(code, str(code)), str(error))
+        return code if failureValue is None else failureValue
+
+    finally:
+        dnsLogContext.reset(token)
+        if entry is not None and entry["queries"]:
+            logged_DNS.append(entry)
+
+
+
+def resolverAllocate(uc, em, size, kind):
+    state = getNetworkState(em)
+    size = (size + 15) & ~15
+    if size <= 0 or size > networkResolverMemoryLimit:
+        raise ResolverFailure(8, "resolver allocation exceeds BEAST limit")
+    for index, (base, available) in enumerate(state["free"]):
+        if available >= size:
+            state["free"].pop(index)
+            if available > size:
+                state["free"].insert(index, (base + size, available - size))
+            state["allocations"][base] = (size, kind)
+            return base
+    blockSize = (max(size, 0x10000) + 0xFFFF) & ~0xFFFF
+    if state["mappedBytes"] + blockSize > networkResolverMemoryLimit:
+        raise ResolverFailure(8, "resolver pool exhausted")
+    limit = 0xFFFF0000 if em.arch == 32 else 0x00007FFFFFFF0000
+    candidate = 0x20000000
+    occupied = [(entry["base"], entry["end"]) for entry in maps.all()]
+    occupied.extend((start, end + 1) for start, end, perms in uc.mem_regions())
+    for start, end in sorted(occupied):
+        if end <= candidate:
+            continue
+        if candidate + blockSize <= start:
+            break
+        candidate = (end + 0xFFFF) & ~0xFFFF
+    if candidate + blockSize > limit:
+        raise ResolverFailure(8, "no pointer-sized address range for resolver data")
+    state["mapIndex"] += 1
+    name = "__resolver_data_%x_%d" % (candidate, state["mapIndex"])
+    uc.mem_map(candidate, blockSize, 7)
+    maps.add(name, candidate, blockSize)
+    state["pages"].append((name, candidate, blockSize))
+    state["mappedBytes"] += blockSize
+    state["free"].append((candidate, blockSize))
+    state["free"].sort()
+    return resolverAllocate(uc, em, size, kind)
+
+
+def resolverFree(uc, em, address, kind):
+    if not address:
+        return
+    state = getNetworkState(em)
+    allocation = state["allocations"].get(address)
+    if allocation is None or allocation[1] != kind:
+        raise RuntimeError("invalid resolver free or allocation family: " + hex(address))
+    size, storedKind = state["allocations"].pop(address)
+    state["free"].append((address, size))
+    merged = []
+    for base, length in sorted(state["free"]):
+        if merged and merged[-1][0] + merged[-1][1] == base:
+            merged[-1] = (merged[-1][0], merged[-1][1] + length)
+        else:
+            merged.append((base, length))
+    state["free"] = merged
+
+
+def resetResolverMemory(uc, em):
+    state = getattr(em, "networkState", None)
+    if state is None:
+        return
+    for name, base, size in tuple(state["pages"]):
+        uc.mem_unmap(base, size)
+        maps.removeByName(name)
+    del em.networkState
+
+
+class ResolverBlob:
+    def __init__(self, ptrSize):
+        self.ptrSize = ptrSize
+        self.data = bytearray()
+        self.pointers = []
+
+    def reserve(self, size, alignment=1):
+        offset = (len(self.data) + alignment - 1) & ~(alignment - 1)
+        self.data.extend(b"\0" * (offset + size - len(self.data)))
+        return offset
+
+    def put(self, data, alignment=1):
+        offset = self.reserve(len(data), alignment)
+        self.data[offset:offset + len(data)] = data
+        return offset
+
+    def text(self, value, encoding):
+        wide = encoding == "utf-16le"
+        return self.put(value.encode(encoding) + (b"\0\0" if wide else b"\0"), 2 if wide else 1)
+
+    def pointer(self, offset, target):
+        self.pointers.append((offset, target))
+
+    def store(self, uc, em, kind):
+        base = resolverAllocate(uc, em, len(self.data), kind)
+        for offset, target in self.pointers:
+            self.data[offset:offset + self.ptrSize] = (base + target).to_bytes(self.ptrSize, "little")
+        uc.mem_write(base, bytes(self.data))
+        return base
+
+
+def resolverLocalRecords(em, name, queryType):
+    state = getNetworkState(em)
+    localName = resolverNormalizeName(state["localName"])
+    if queryType == 12:
+        for value in ("127.0.0.1", "::1", *state["localAddresses"]):
+            address = ipaddress.ip_address(value)
+            if name == address.reverse_pointer:
+                return [(name, 12, 60, "localhost" if address.is_loopback else localName)]
+    if name not in ("localhost", localName):
+        return None
+    values = ["127.0.0.1", "::1"] if name == "localhost" else state["localAddresses"]
+    records = []
+    for value in values:
+        address = ipaddress.ip_address(value)
+        recordType = 1 if address.version == 4 else 28
+        if recordType == queryType:
+            records.append((name, recordType, 60, address.packed))
+    return records
+
+
+def resolverSimulatedRecords(em, name, queryType):
+    state = getNetworkState(em)
+    records = []
+    visited = set()
+    for depth in range(16):
+        if name in visited:
+            raise ResolverFailure(9002, "simulated CNAME loop")
+        visited.add(name)
+        entry = state["dnsProfile"].get(name)
+        if entry is None:
+            raise ResolverFailure(9003, "name is absent from simulated DNS profile")
+        if "error" in entry:
+            raise ResolverFailure(entry["error"], "configured simulated DNS failure")
+        ttl = entry.get("ttl", 60)
+        if not isinstance(ttl, int) or not 0 <= ttl <= 0xFFFFFFFF:
+            raise ValueError("invalid simulated DNS TTL")
+        if "CNAME" in entry and len(entry["CNAME"]) != 1:
+            raise ValueError("a simulated CNAME owner must have one target")
+        names = {1: "A", 28: "AAAA", 5: "CNAME", 12: "PTR", 16: "TXT"}
+        for value in entry.get(names[queryType], ()):
+            if queryType in (1, 28):
+                address = ipaddress.ip_address(value)
+                if address.version != (4 if queryType == 1 else 6):
+                    raise ValueError("wrong address family in simulated DNS profile")
+                payload = address.packed
+            elif queryType in (5, 12):
+                payload = resolverNormalizeName(value)
+            else:
+                if isinstance(value, str):
+                    raise ValueError("TXT records must be lists of string segments")
+                payload = tuple(segment.encode("utf-8") if isinstance(segment, str) else bytes(segment) for segment in value)
+                if not payload or any(len(segment) > 255 for segment in payload):
+                    raise ValueError("invalid simulated TXT segment length")
+            records.append((name, queryType, ttl, payload))
+        if records and records[-1][1] == queryType:
+            return records
+        aliases = entry.get("CNAME", ())
+        if queryType == 5 or not aliases:
+            raise ResolverFailure(9501, "name exists but has no requested records")
+        if len(aliases) != 1:
+            raise ValueError("a simulated CNAME owner must have one target")
+        target = resolverNormalizeName(aliases[0])
+        records.append((name, 5, ttl, target))
+        name = target
+    raise ResolverFailure(9002, "simulated CNAME depth limit reached")
+
+
+def resolverLiveRecords(em, name, queryType, options):
+    networkRequireLive(em, "DNS query")
+    import dns.exception
+    import dns.rcode
+    import dns.resolver
+    state = getNetworkState(em)
+    try:
+        resolver = dns.resolver.Resolver(configure=not bool(state["dnsServers"]))
+    except dns.resolver.NoResolverConfiguration as error:
+        raise ResolverFailure(9852, "no DNS servers are configured") from error
+    if state["dnsServers"]:
+        resolver.nameservers = list(state["dnsServers"])
+    resolver.timeout = state["dnsTimeout"]
+    resolver.lifetime = state["dnsLifetime"]
+    resolver.cache = None
+    try:
+        answer = resolver.resolve(name + ".", queryType, tcp=bool(options & 2),
+                                  search=False, raise_on_no_answer=False)
+    except dns.resolver.NXDOMAIN as error:
+        raise ResolverFailure(9003, "DNS name does not exist") from error
+    except dns.resolver.NoAnswer as error:
+        raise ResolverFailure(9501, "DNS name has no requested records") from error
+    except dns.exception.Timeout as error:
+        raise ResolverFailure(1460, "DNS query timed out") from error
+    except dns.resolver.NoNameservers as error:
+        codes = []
+        for item in error.kwargs.get("errors", ()):
+            if len(item) > 4 and item[4] is not None:
+                codes.append(item[4].rcode())
+        code = 9005 if dns.rcode.REFUSED in codes else 9002
+        raise ResolverFailure(code, "DNS servers did not supply a usable response: " + str(error)) from error
+    except OSError as error:
+        raise ResolverFailure(1231, "DNS network error: " + str(error)) from error
+    if answer.rrset is None:
+        raise ResolverFailure(9501, "DNS name has no requested records")
+    records = []
+    for rrset in answer.response.answer:
+        if rrset.rdtype not in (queryType, 5):
+            continue
+        owner = rrset.name.to_text().rstrip(".")
+        for record in rrset:
+            if rrset.rdtype in (1, 28):
+                payload = ipaddress.ip_address(record.address).packed
+            elif rrset.rdtype in (5, 12):
+                payload = record.target.to_text().rstrip(".")
+            else:
+                payload = tuple(record.strings)
+            records.append((owner, rrset.rdtype, rrset.ttl, payload))
+    return records
+
+
+def resolverQueryResult(em, name, queryType, options=0):
+    state = getNetworkState(em)
+    if queryType not in resolverTypeNames:
+        raise ResolverFailure(50, "DNS record type is not implemented: " + str(queryType))
+    supported = 0x2 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x800 | 0x1000
+    if options & ~supported:
+        raise ResolverFailure(50, "DNS option is not implemented: " + resolverFormatFlags(options & ~supported, resolverDnsOptionNames))
+    if options & 0x10 and options & (0x8 | 0x100):
+        raise ResolverFailure(87, "cache-only conflicts with cache-bypass/wire-only")
+    name = resolverNormalizeName(name)
+    key = (name, queryType)
+    now = time.monotonic()
+    if not options & (0x8 | 0x100):
+        cached = state["cache"].get(key)
+        if cached is not None:
+            saved, expires, records, local = cached
+            if expires > now and not (local and options & 0x20):
+                elapsed = int(now - saved)
+                return [(owner, kind, max(0, ttl - elapsed), payload) for owner, kind, ttl, payload in records], "cache"
+            if expires <= now:
+                del state["cache"][key]
+    if options & 0x10:
+        raise ResolverFailure(9501, "no unexpired record in BEAST's DNS cache")
+    records = None if options & (0x20 | 0x100) else resolverLocalRecords(em, name, queryType)
+    local = records is not None
+    if records is None:
+        if state["mode"] == "offline":
+            raise ResolverFailure(1231, "external DNS disabled in offline mode")
+        if state["mode"] == "simulated":
+            records = resolverSimulatedRecords(em, name, queryType)
+        else:
+            records = resolverLiveRecords(em, name, queryType, options)
+    if not records:
+        raise ResolverFailure(9501, "no records for requested family/type")
+    if len(records) > networkDnsMaxRecords:
+        raise ResolverFailure(8, "DNS response exceeds BEAST record limit")
+    ttl = min(record[2] for record in records)
+    if ttl:
+        now = time.monotonic()
+        state["cache"].pop(key, None)
+        while len(state["cache"]) >= networkDnsCacheLimit:
+            state["cache"].pop(next(iter(state["cache"])))
+        state["cache"][key] = (now, now + ttl, tuple(records), local)
+    print("[DNS ANSWER]", state["mode"], name, resolverTypeNames[queryType], "records:", len(records))
+    return records, ("local" if local else state["mode"])
+
+
+def resolverAddressRows(em, name, family, flags):
+    state = getNetworkState(em)
+    if name is None:
+        values = ["0.0.0.0", "::"] if flags & 1 else ["127.0.0.1", "::1"]
+        return "", [(2 if ipaddress.ip_address(value).version == 4 else 23,
+                      ipaddress.ip_address(value).packed, 0) for value in values
+                     if family in (0, 2 if ipaddress.ip_address(value).version == 4 else 23)]
+    if name == "":
+        name = state["localName"]
+    scope = 0
+    candidate = name
+    if "%" in candidate:
+        candidate, scopeText = candidate.rsplit("%", 1)
+        if not scopeText.isascii() or not scopeText.isdecimal():
+            raise ResolverFailure(10022, "only numeric IPv6 scope IDs are implemented")
+        scope = int(scopeText)
+        if scope > 0xFFFFFFFF:
+            raise ResolverFailure(10022, "IPv6 scope ID exceeds DWORD")
+    try:
+        numeric = ipaddress.ip_address(candidate)
+    except ValueError:
+        numeric = None
+    if numeric is not None:
+        if scope and numeric.version != 6:
+            raise ResolverFailure(10022, "scope ID on IPv4 address")
+        numericFamily = 2 if numeric.version == 4 else 23
+        if family in (0, numericFamily):
+            return name, [(numericFamily, numeric.packed, scope)]
+        if family == 23 and numericFamily == 2 and flags & 0x800:
+            return name, [(23, b"\0" * 10 + b"\xff\xff" + numeric.packed, 0)]
+        raise ResolverFailure(11001, "numeric address does not match requested family")
+    if scope or flags & 4:
+        raise ResolverFailure(11001, "AI_NUMERICHOST requires a numeric address")
+    name = resolverNormalizeName(name)
+    types = [1, 28] if family == 0 else [1] if family == 2 else [28]
+    if family == 23 and flags & 0x800:
+        types.append(1)
+    enabledVersions = {ipaddress.ip_address(value).version for value in state["localAddresses"]
+                       if not ipaddress.ip_address(value).is_loopback}
+    rows = []
+    canonical = name
+    lastError = None
+    for queryType in types:
+        if flags & 0x400 and (4 if queryType == 1 else 6) not in enabledVersions:
+            continue
+        if queryType == 1 and family == 23 and rows and not flags & 0x100:
+            continue
+        try:
+            records = resolverQuery(em, name, queryType)
+        except ResolverFailure as error:
+            if error.code not in (9003, 9501):
+                raise
+            lastError = error
+            continue
+        for owner, kind, ttl, payload in records:
+            if kind != queryType:
+                continue
+            canonical = owner
+            if kind == 1 and family == 23:
+                row = (23, b"\0" * 10 + b"\xff\xff" + payload, 0)
+            else:
+                row = (2 if kind == 1 else 23, payload, 0)
+            if row not in rows:
+                rows.append(row)
+    if not rows:
+        raise lastError or ResolverFailure(9501, "no address matches configured interfaces/hints")
+    return canonical, rows
+
+
+def resolverGetHostname(uc, em, outputVa, capacity):
+    resolverRequireWsa()
+    capacity = (capacity & 0x7FFFFFFF) - (capacity & 0x80000000)
+    data = getNetworkState(em)["localName"].encode(_codepage_to_python_enc(0)) + b"\0"
+    if not outputVa or capacity < len(data):
+        raise ResolverFailure(10014, "hostname buffer is NULL or too small")
+    uc.mem_write(outputVa, data)
+    return 0
+
+
+def resolverGetHostByName(uc, em, name):
+    resolverRequireWsa()
+    state = getNetworkState(em)
+    name = name or state["localName"]
+    try:
+        if ipaddress.ip_address(name).version == 6:
+            raise ResolverFailure(11004, "gethostbyname only returns IPv4 addresses")
+    except ValueError:
+        pass
+    canonical, rows = resolverAddressRows(em, name, 2, 0)
+    aliases = [] if name.rstrip(".").lower() == canonical.rstrip(".").lower() else [name]
+    return resolverBuildHostent(uc, em, canonical, aliases, rows)
+
+
+def resolverBuildHostent(uc, em, canonical, aliases, rows):
+    state = getNetworkState(em)
+    ptrSize = em.arch // 8
+    cls = ResolverHostent64 if em.arch == 64 else ResolverHostent32
+    blob = ResolverBlob(ptrSize)
+    node = blob.reserve(ctypes.sizeof(cls), ptrSize)
+    nameOffset = blob.text(canonical, _codepage_to_python_enc(0))
+    aliasArray = blob.reserve((len(aliases) + 1) * ptrSize, ptrSize)
+    for index, alias in enumerate(aliases):
+        blob.pointer(aliasArray + index * ptrSize, blob.text(alias, _codepage_to_python_enc(0)))
+    addressArray = blob.reserve((len(rows) + 1) * ptrSize, ptrSize)
+    for index, (family, address, scope) in enumerate(rows):
+        blob.pointer(addressArray + index * ptrSize, blob.put(address, 4))
+    header = cls()
+    header.h_addrtype, header.h_length = rows[0][0], len(rows[0][1])
+    blob.data[node:node + ctypes.sizeof(cls)] = bytes(header)
+    blob.pointer(node + cls.h_name.offset, nameOffset)
+    blob.pointer(node + cls.h_aliases.offset, aliasArray)
+    blob.pointer(node + cls.h_addr_list.offset, addressArray)
+    key = resolverThreadKey(uc, em)
+    previous = state["hostent"].pop(key, None)
+    if previous is not None:
+        resolverFree(uc, em, previous, "hostent")
+    address = blob.store(uc, em, "hostent")
+    state["hostent"][key] = address
+    print("[HOSTENT]", hex(address), canonical, "addresses:", [str(ipaddress.ip_address(row[1])) for row in rows])
+    return address
+
+
+def resolverGetHostByAddr(uc, em, args):
+    resolverRequireWsa()
+    addressVa, length, family = args
+    family &= 0xFFFFFFFF
+    if family not in (2, 23):
+        raise ResolverFailure(10047, "gethostbyaddr requires AF_INET or AF_INET6")
+    size = 4 if family == 2 else 16
+    if not addressVa or length != size:
+        raise ResolverFailure(10014, "incorrect gethostbyaddr address length/pointer")
+    raw = bytes(uc.mem_read(addressVa, size))
+    address = ipaddress.ip_address(raw)
+    logUrl(str(address), "gethostbyaddr")
+    records = resolverQuery(em, address.reverse_pointer, 12)
+    names = [payload for owner, kind, ttl, payload in records if kind == 12]
+    if not names:
+        raise ResolverFailure(9501, "no PTR answer")
+    return resolverBuildHostent(uc, em, names[0], names[1:], [(family, raw, 0)])
+
+
+def resolverGetNameInfo(uc, em, args, wide):
+    resolverRequireWsa()
+    addressVa, size, nodeVa, nodeSize, serviceVa, serviceSize, flags = args
+    size, nodeSize, serviceSize, flags = size & 0xFFFFFFFF, nodeSize & 0xFFFFFFFF, serviceSize & 0xFFFFFFFF, flags & 0xFFFFFFFF
+    if flags & ~0x1F:
+        raise ResolverFailure(10022, "unsupported getnameinfo flags")
+    if not nodeVa and not serviceVa:
+        raise ResolverFailure(11001, "both getnameinfo output pointers are NULL")
+    if (nodeVa and not nodeSize) or (serviceVa and not serviceSize):
+        raise ResolverFailure(10022, "zero length for requested getnameinfo output")
+    if not addressVa or size < 2:
+        raise ResolverFailure(10014, "invalid sockaddr pointer/length")
+    family = int.from_bytes(uc.mem_read(addressVa, 2), "little")
+    if family not in (2, 23):
+        raise ResolverFailure(10047, "unsupported sockaddr family")
+    required = 16 if family == 2 else 28
+    if size < required:
+        raise ResolverFailure(10014, "short sockaddr")
+    raw = bytes(uc.mem_read(addressVa, required))
+    address = ipaddress.ip_address(raw[4:8] if family == 2 else raw[8:24])
+    port = int.from_bytes(raw[2:4], "big")
+    scope = int.from_bytes(raw[24:28], "little") if family == 23 else 0
+    node = str(address) + ("%" + str(scope) if scope else "")
+    logUrl(node, "GetNameInfoW" if wide else "getnameinfo")
+    if nodeVa and not flags & 2:
+        try:
+            records = resolverQuery(em, address.reverse_pointer, 12)
+            node = next(payload for owner, kind, ttl, payload in records if kind == 12)
+            local = resolverNormalizeName(getNetworkState(em)["localName"])
+            if flags & 1 and node == local:
+                node = node.split(".", 1)[0]
+        except ResolverFailure as error:
+            if flags & 4 or error.code not in (9002, 9003, 9005, 9501, 1231, 1460, 9852):
+                raise
+            # Documented numeric-address fallback; this does not claim DNS succeeded.
+    tcp = {21: "ftp", 22: "ssh", 25: "smtp", 53: "domain", 80: "http", 110: "pop3", 143: "imap", 443: "https"}
+    udp = {53: "domain", 123: "ntp"}
+    service = str(port) if flags & 8 else (udp if flags & 16 else tcp).get(port, str(port))
+    encoding = "utf-16le" if wide else _codepage_to_python_enc(0)
+    width = 2 if wide else 1
+    nodeBytes = node.encode(encoding) + b"\0" * width
+    serviceBytes = service.encode(encoding) + b"\0" * width
+    if (nodeVa and len(nodeBytes) > nodeSize * width) or (serviceVa and len(serviceBytes) > serviceSize * width):
+        raise ResolverFailure(10014, "getnameinfo output buffer is too small")
+    if nodeVa:
+        uc.mem_write(nodeVa, nodeBytes)
+    if serviceVa:
+        uc.mem_write(serviceVa, serviceBytes)
+    return 0
+
+
+def resolverServices(service, sockType, protocol, flags):
+    if sockType not in (0, 1, 2):
+        raise ResolverFailure(10044, "only stream and datagram address results are implemented")
+    if protocol not in (0, 6, 17) or (sockType == 1 and protocol == 17) or (sockType == 2 and protocol == 6):
+        raise ResolverFailure(10022, "incompatible socket type/protocol")
+    pairs = [(1, 6), (2, 17)]
+    pairs = [(kind, proto) for kind, proto in pairs if sockType in (0, kind) and protocol in (0, proto)]
+    if service is None:
+        return [(kind, proto, 0) for kind, proto in pairs]
+    if service.isascii() and service.isdecimal():
+        port = int(service)
+        if port > 65535:
+            raise ResolverFailure(10109, "service port exceeds 65535")
+        return [(kind, proto, port) for kind, proto in pairs]
+    if flags & 8:
+        raise ResolverFailure(11001, "AI_NUMERICSERV requires a decimal port")
+    services = {"http": (80, (6,)), "https": (443, (6,)), "domain": (53, (6, 17)),
+                "ftp": (21, (6,)), "ssh": (22, (6,)), "smtp": (25, (6,)),
+                "pop3": (110, (6,)), "imap": (143, (6,)), "ntp": (123, (17,))}
+    port, protocols = services.get(service.lower(), (0, ()))
+    result = [(kind, proto, port) for kind, proto in pairs if proto in protocols]
+    if not result:
+        raise ResolverFailure(10109, "unknown or incompatible service name")
+    return result
+
+
+def resolverGetAddrInfo(uc, em, args, wide):
+    nodeVa, serviceVa, hintsVa, resultVa = args
+    ptrSize = em.arch // 8
+    if not resultVa:
+        raise ResolverFailure(10014, "NULL address-result pointer")
+    uc.mem_write(resultVa, b"\0" * ptrSize)
+    resolverRequireWsa()
+    encoding = "utf-16le" if wide else _codepage_to_python_enc(0)
+    node = resolverText(uc, nodeVa, encoding)
+    service = resolverText(uc, serviceVa, encoding)
+    if node is not None:
+        logUrl(node or getNetworkState(em)["localName"], "GetAddrInfoW" if wide else "getaddrinfo")
+    if node is None and service is None:
+        raise ResolverFailure(11001, "node and service cannot both be NULL")
+    cls = ResolverAddrInfo64 if em.arch == 64 else ResolverAddrInfo32
+    hints = cls.from_buffer_copy(uc.mem_read(hintsVa, ctypes.sizeof(cls))) if hintsVa else cls()
+    if hints.ai_addrlen or hints.ai_canonname or hints.ai_addr or hints.ai_next:
+        raise ResolverFailure(11003, "reserved ADDRINFO hint fields must be zero")
+    flags, family = hints.ai_flags & 0xFFFFFFFF, hints.ai_family
+    if flags & ~0xD0F:
+        raise ResolverFailure(10022, "unsupported getaddrinfo flags")
+    if family not in (0, 2, 23):
+        raise ResolverFailure(10047, "unsupported address family")
+    services = resolverServices(service, hints.ai_socktype, hints.ai_protocol, flags)
+    canonical, rows = resolverAddressRows(em, node, family, flags)
+    blob = ResolverBlob(ptrSize)
+    count = len(rows) * len(services)
+    if count > networkDnsMaxRecords:
+        raise ResolverFailure(10055, "address list exceeds BEAST record limit")
+    nodes = [blob.reserve(ctypes.sizeof(cls), ptrSize) for index in range(count)]
+    index = 0
+    for family, address, scope in rows:
+        for kind, protocol, port in services:
+            sockaddr = struct.pack("<H", family) + struct.pack(">H", port)
+            sockaddr += address + b"\0" * 8 if family == 2 else b"\0" * 4 + address + struct.pack("<I", scope)
+            header = cls()
+            header.ai_family, header.ai_socktype, header.ai_protocol = family, kind, protocol
+            header.ai_addrlen = len(sockaddr)
+            offset = nodes[index]
+            blob.data[offset:offset + ctypes.sizeof(cls)] = bytes(header)
+            blob.pointer(offset + cls.ai_addr.offset, blob.put(sockaddr, 4))
+            if index == 0 and flags & 2 and node is not None:
+                blob.pointer(offset + cls.ai_canonname.offset, blob.text(canonical, encoding))
+            if index + 1 < count:
+                blob.pointer(offset + cls.ai_next.offset, nodes[index + 1])
+            index += 1
+    base = blob.store(uc, em, "addrinfo")
+    uc.mem_write(resultVa, base.to_bytes(ptrSize, "little"))
+    print("[ADDRINFO]", hex(base), "nodes:", count)        
+    return 0
+
+
+def resolverBuildDnsRecords(uc, em, records, encoding, charset):
+    ptrSize = em.arch // 8
+    cls = ResolverDnsHeader64 if em.arch == 64 else ResolverDnsHeader32
+    headerSize = ctypes.sizeof(cls)
+    blob = ResolverBlob(ptrSize)
+    nodes = []
+    for owner, kind, ttl, payload in records:
+        dataSize = 4 if kind == 1 else 16 if kind == 28 else ptrSize if kind in (5, 12) else ptrSize + len(payload) * ptrSize
+        if dataSize > 0xFFFF:
+            raise ResolverFailure(8, "DNS record data exceeds WORD size")
+        offset = blob.reserve(max(256, headerSize + dataSize), 8)
+        nodes.append(offset)
+        header = cls()
+        header.wType, header.wDataLength, header.Flags, header.dwTtl = kind, dataSize, 1 | charset << 3, ttl
+        blob.data[offset:offset + headerSize] = bytes(header)
+        blob.pointer(offset + cls.pName.offset, blob.text(owner, encoding))
+        dataOffset = offset + headerSize
+        if kind in (1, 28):
+            blob.data[dataOffset:dataOffset + dataSize] = payload
+        elif kind in (5, 12):
+            blob.pointer(dataOffset, blob.text(payload, encoding))
+        else:
+            blob.data[dataOffset:dataOffset + 4] = struct.pack("<I", len(payload))
+            for index, segment in enumerate(payload):
+                if encoding == "utf-16le":
+                    try:
+                        text = segment.decode("utf-8", errors="strict")
+                    except UnicodeError as error:
+                        raise ResolverFailure(1113, "TXT segment is not valid UTF-8 for Unicode output") from error
+                    stringOffset = blob.text(text, encoding)
+                else:
+                    stringOffset = blob.put(segment + b"\0")
+                blob.pointer(dataOffset + ptrSize + index * ptrSize, stringOffset)
+    for index, offset in enumerate(nodes[:-1]):
+        blob.pointer(offset + cls.pNext.offset, nodes[index + 1])
+    base = blob.store(uc, em, "dns")
+    
+    print("[DNS RECORDS]", hex(base), "count:", len(records))
+    return base
+
+
+def resolverDnsQuery(uc, em, args, encoding, apiName):
+    nameVa, queryType, options, extraVa, resultVa, reservedVa = args
+    ptrSize = em.arch // 8
+    if resultVa:
+        uc.mem_write(resultVa, b"\0" * ptrSize)
+    if extraVa or reservedVa or not nameVa:
+        raise ResolverFailure(87, "DNS query requires a name and NULL reserved parameters")
+    name = resolverText(uc, nameVa, encoding)
+    logUrl(name, apiName)
+    records = resolverQuery(em, name, queryType & 0xFFFF, options & 0xFFFFFFFF)
+    if resultVa:
+        charset = {"DnsQuery_A": 3, "DnsQuery_W": 1, "DnsQuery_UTF8": 2}[apiName]
+        base = resolverBuildDnsRecords(uc, em, records, encoding, charset)
+        uc.mem_write(resultVa, base.to_bytes(ptrSize, "little"))
+    return 0
+
+
+def resolverDnsFree(uc, em, address, freeType):
+    if not address:
+        return
+    if freeType != 1:
+        raise RuntimeError("only DnsFreeRecordList is implemented for resolver-owned DNS lists")
+    resolverFree(uc, em, address, "dns")
+
+
+def finishResolverHook(uc, em, esp, callAddr, name, pTypes, pNames, pVals, retVal, skip, returnType):
+    pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=skip)
+    if retVal is None:
+        display = ""
+    else:
+        regWriteEax(uc, em, retVal)
+        display = hex(retVal)
+        if returnType in ("INT", "DNS_STATUS"):
+            code = emuSimVals.lastErrorCode if retVal == -1 else retVal
+            display += " (" + resolverErrorNames.get(code, str(code)) + ")"
+    logged_calls = (name, hex(callAddr), display, returnType, pVals, pTypes, pNames, False)
+    return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+### winhttp win http work ###
+winHttpLogLimit = 96
+winHttpAccessNames = {0: "WINHTTP_ACCESS_TYPE_DEFAULT_PROXY", 1: "WINHTTP_ACCESS_TYPE_NO_PROXY", 3: "WINHTTP_ACCESS_TYPE_NAMED_PROXY", 4: "WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY"}
+winHttpOpenFlagNames = {0x30000000: "WINHTTP_FLAG_SECURE_DEFAULTS", 0x10000000: "WINHTTP_FLAG_ASYNC"}
+winHttpRequestFlagNames = {0x4: "WINHTTP_FLAG_ESCAPE_PERCENT", 0x8: "WINHTTP_FLAG_NULL_CODEPAGE", 0x40: "WINHTTP_FLAG_ESCAPE_DISABLE", 0x80: "WINHTTP_FLAG_ESCAPE_DISABLE_QUERY", 0x100: "WINHTTP_FLAG_REFRESH", 0x800000: "WINHTTP_FLAG_SECURE"}
+winHttpModifierNames = {0x10000000: "WINHTTP_ADDREQ_FLAG_ADD_IF_NEW", 0x20000000: "WINHTTP_ADDREQ_FLAG_ADD", 0x40000000: "WINHTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA", 0x01000000: "WINHTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON", 0x80000000: "WINHTTP_ADDREQ_FLAG_REPLACE"}
+winHttpOptionNames = {1: "WINHTTP_OPTION_CALLBACK", 2: "WINHTTP_OPTION_RESOLVE_TIMEOUT", 3: "WINHTTP_OPTION_CONNECT_TIMEOUT", 5: "WINHTTP_OPTION_SEND_TIMEOUT", 6: "WINHTTP_OPTION_RECEIVE_TIMEOUT", 9: "WINHTTP_OPTION_HANDLE_TYPE", 21: "WINHTTP_OPTION_PARENT_HANDLE", 31: "WINHTTP_OPTION_SECURITY_FLAGS", 34: "WINHTTP_OPTION_URL", 36: "WINHTTP_OPTION_SECURITY_KEY_BITNESS", 38: "WINHTTP_OPTION_PROXY", 41: "WINHTTP_OPTION_USER_AGENT", 45: "WINHTTP_OPTION_CONTEXT_VALUE", 47: "WINHTTP_OPTION_CLIENT_CERT_CONTEXT", 59: "WINHTTP_OPTION_HTTP_VERSION", 63: "WINHTTP_OPTION_DISABLE_FEATURE", 84: "WINHTTP_OPTION_SECURE_PROTOCOLS", 88: "WINHTTP_OPTION_REDIRECT_POLICY", 118: "WINHTTP_OPTION_DECOMPRESSION"}
+winHttpErrorNames = {6: "ERROR_INVALID_HANDLE", 50: "ERROR_NOT_SUPPORTED", 87: "ERROR_INVALID_PARAMETER", 122: "ERROR_INSUFFICIENT_BUFFER", 534: "ERROR_ARITHMETIC_OVERFLOW", 12002: "ERROR_WINHTTP_TIMEOUT", 12005: "ERROR_WINHTTP_INVALID_URL", 12006: "ERROR_WINHTTP_UNRECOGNIZED_SCHEME", 12007: "ERROR_WINHTTP_NAME_NOT_RESOLVED", 12009: "ERROR_WINHTTP_INVALID_OPTION", 12011: "ERROR_WINHTTP_OPTION_NOT_SETTABLE", 12018: "ERROR_WINHTTP_INCORRECT_HANDLE_TYPE", 12019: "ERROR_WINHTTP_INCORRECT_HANDLE_STATE", 12029: "ERROR_WINHTTP_CANNOT_CONNECT", 12030: "ERROR_WINHTTP_CONNECTION_ERROR", 12150: "ERROR_WINHTTP_HEADER_NOT_FOUND", 12152: "ERROR_WINHTTP_INVALID_SERVER_RESPONSE", 12154: "ERROR_WINHTTP_INVALID_QUERY_REQUEST", 12155: "ERROR_WINHTTP_HEADER_ALREADY_EXISTS", 12156: "ERROR_WINHTTP_REDIRECT_FAILED", 12175: "ERROR_WINHTTP_SECURE_FAILURE", 12184: "ERROR_WINHTTP_RESPONSE_DRAIN_OVERFLOW"}
+winHttpHeaderNames = {0: "MIME-Version", 1: "Content-Type", 2: "Content-Transfer-Encoding", 3: "Content-ID", 4: "Content-Description", 5: "Content-Length", 6: "Content-Language", 7: "Allow", 8: "Public", 9: "Date", 10: "Expires", 11: "Last-Modified", 12: "Message-ID", 13: "URI", 14: "Derived-From", 15: "Cost", 16: "Link", 17: "Pragma", 23: "Connection", 24: "Accept", 25: "Accept-Charset", 26: "Accept-Encoding", 27: "Accept-Language", 28: "Authorization", 29: "Content-Encoding", 30: "Forwarded", 31: "From", 32: "If-Modified-Since", 33: "Location", 34: "Orig-URI", 35: "Referer", 36: "Retry-After", 37: "Server", 38: "Title", 39: "User-Agent", 40: "WWW-Authenticate", 41: "Proxy-Authenticate", 42: "Accept-Ranges", 43: "Set-Cookie", 44: "Cookie", 46: "Refresh", 47: "Content-Disposition", 48: "Age", 49: "Cache-Control", 50: "Content-Base", 51: "Content-Location", 52: "Content-MD5", 53: "Content-Range", 54: "ETag", 55: "Host", 56: "If-Match", 57: "If-None-Match", 58: "If-Range", 59: "If-Unmodified-Since", 60: "Max-Forwards", 61: "Proxy-Authorization", 62: "Range", 63: "Transfer-Encoding", 64: "Upgrade", 65: "Vary", 66: "Via", 67: "Warning", 68: "Expect", 69: "Proxy-Connection"}
+winHttpQueryNames = {number: "WINHTTP_QUERY_" + name.upper().replace("-", "_") for number, name in winHttpHeaderNames.items()}
+winHttpQueryNames.update({18: "WINHTTP_QUERY_VERSION", 19: "WINHTTP_QUERY_STATUS_CODE", 20: "WINHTTP_QUERY_STATUS_TEXT", 21: "WINHTTP_QUERY_RAW_HEADERS", 22: "WINHTTP_QUERY_RAW_HEADERS_CRLF", 45: "WINHTTP_QUERY_REQUEST_METHOD", 65535: "WINHTTP_QUERY_CUSTOM"})
+winHttpQueryFlagNames = {0x80000000: "WINHTTP_QUERY_FLAG_REQUEST_HEADERS", 0x40000000: "WINHTTP_QUERY_FLAG_SYSTEMTIME", 0x20000000: "WINHTTP_QUERY_FLAG_NUMBER", 0x08000000: "WINHTTP_QUERY_FLAG_NUMBER64"}
+winHttpSecurityNames = {1: "SECURITY_FLAG_SECURE", 0x100: "SECURITY_FLAG_IGNORE_UNKNOWN_CA", 0x200: "SECURITY_FLAG_IGNORE_WRONG_USAGE", 0x1000: "SECURITY_FLAG_IGNORE_CERT_CN_INVALID", 0x2000: "SECURITY_FLAG_IGNORE_CERT_DATE_INVALID"}
+winHttpDisableNames = {1: "WINHTTP_DISABLE_COOKIES", 2: "WINHTTP_DISABLE_REDIRECTS", 4: "WINHTTP_DISABLE_AUTHENTICATION", 8: "WINHTTP_DISABLE_KEEP_ALIVE"}
+winHttpRedirectNames = {0: "WINHTTP_OPTION_REDIRECT_POLICY_NEVER", 1: "WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP", 2: "WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS"}
+winHttpDefaultOptions = {2: 0, 3: 60000, 5: 30000, 6: 30000, 31: 0, 63: 0, 88: 1}
+
+winHttpSimulatedResponses = {
+    ("GET", "http://beast.test/fixture.txt"): {"status": 200, "headers": [("Content-Type", "text/plain"), ("Date", "Sat, 12 Sep 2026 12:00:00 GMT"), ("X-Beast", "first"), ("X-Beast", "second")], "body": b"BEAST WinHTTP fixture\r\n"},
+    ("GET", "https://beast.test/fixture.txt"): {"status": 200, "headers": [("Content-Type", "text/plain")], "body": b"BEAST WinHTTP fixture\r\n"},
+    ("POST", "http://beast.test/echo"): {"status": 200, "headers": [("Content-Type", "application/octet-stream")], "echo": True},
+    ("GET", "http://beast.test/redirect"): {"status": 302, "headers": [("Location", "/fixture.txt")], "body": b""},
+    ("GET", "http://beast.test/missing.txt"): {"status": 404, "headers": [("Content-Type", "text/plain")], "body": b"Not found\r\n"}
+}
+
+
+class WinHttpError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class WinHttpVersionInfo(ctypes.LittleEndianStructure):
+    _fields_ = [("dwMajorVersion", ctypes.c_uint32), ("dwMinorVersion", ctypes.c_uint32)]
+    types, names, lookUps = ["DWORD", "DWORD"], ["dwMajorVersion", "dwMinorVersion"], {}
+
+
+class WinHttpProxyInfo32(ctypes.LittleEndianStructure):
+    _fields_ = [("dwAccessType", ctypes.c_uint32), ("lpszProxy", ctypes.c_uint32), ("lpszProxyBypass", ctypes.c_uint32)]
+    types, names, lookUps = ["DWORD", "LPWSTR", "LPWSTR"], ["dwAccessType", "lpszProxy", "lpszProxyBypass"], {0: winHttpAccessNames}
+
+
+class WinHttpProxyInfo64(ctypes.LittleEndianStructure):
+    _fields_ = [("dwAccessType", ctypes.c_uint32), ("lpszProxy", ctypes.c_uint64), ("lpszProxyBypass", ctypes.c_uint64)]
+    types, names, lookUps = ["DWORD", "LPWSTR", "LPWSTR"], ["dwAccessType", "lpszProxy", "lpszProxyBypass"], {0: winHttpAccessNames}
+
+
+def winHttpFlags(value, names):
+    parts, remaining = [], value
+    for flag, name in names.items():
+        if flag and remaining & flag == flag:
+            parts.append(name)
+            remaining &= ~flag
+    if remaining:
+        parts.append(hex(remaining))
+    return " | ".join(parts) if parts else "0"
+
+
+def winHttpPreview(uc, address, size):
+    if not address:
+        return "0x0"
+    data = bytes(uc.mem_read(address, min(size, winHttpLogLimit))) if size else b""
+    return hex(address) + ": " + repr(data) + (" [preview truncated]" if size > winHttpLogLimit else "")
+
+
+def winHttpDwordDisplay(uc, address):
+    return hex(address) + ": " + str(int.from_bytes(uc.mem_read(address, 4), "little")) if address else "0x0"
+
+
+def winHttpState(em, value, kind=None, closing=False):
+    handle = HandlesDict.get(value)
+    if handle is None or handle.type != HandleType.HINTERNET or not isinstance(handle.data, dict) or handle.data.get("family") != "winhttp":
+        raise WinHttpError(6, "invalid WinHTTP handle " + hex(value))
+    state = handle.data
+    if state["network"] is not getNetworkState(em) or (state["invalidated"] and not closing):
+        raise WinHttpError(6, "invalidated WinHTTP handle " + hex(value))
+    if kind is not None and state["kind"] != kind:
+        raise WinHttpError(12018, "incorrect WinHTTP handle type")
+    return state
+
+
+def winHttpLogHandle(value, apiName):
+    handle = HandlesDict.get(value)
+    if handle is not None and isinstance(handle.data, dict) and handle.data.get("family") == "winhttp":
+        address = handle.data.get("url") or handle.data.get("host")
+        if address:
+            logUrl(address, apiName)
+
+
+def runWinHttpOperation(operation, uc, em, args, display, apiName):
+    try:
+        if args and apiName not in ("WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest"):
+            winHttpLogHandle(args[0], apiName)
+        return operation(uc, em, args, display)
+    except (WinHttpError, InternetOperationError) as error:
+        code = error.code
+        if isinstance(error, InternetOperationError):
+            code = {223: 12184, 12037: 12175, 12038: 12175, 12040: 12156, 12045: 12175, 12055: 12175, 12057: 12175, 12153: 87, 12157: 12175}.get(code, code)
+        emuSimVals.setLastErrorCode(code)
+        print("[WINHTTP]", apiName, winHttpErrorNames.get(code, str(code)), str(error))
+        return 0
+
+
+def finishWinHttpHook(uc, em, esp, callAddr, apiName, pTypes, pNames, pVals, retVal, display, returnType="BOOL"):
+    for index, value in display.items():
+        pVals[index] = value
+    pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=list(display))
+    regWriteEax(uc, em, retVal)
+    retText = hex(retVal) if returnType == "HINTERNET" else ("TRUE" if retVal else "FALSE")
+    logged_calls = (apiName, hex(callAddr), retText, returnType, pVals, pTypes, pNames, False)
+    return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+def winHttpMutable(state):
+    if state["kind"] == "request" and (state["phase"] == "upload" or (state["phase"] == "response" and state["position"] < len(state["response"]["body"]))):
+        raise WinHttpError(12019, "request is active or its response has unread data")
+
+
+def winHttpOpenSession(uc, em, args, display):
+    agentVa, access, proxyVa, bypassVa, flags = args
+    access, flags = access & 0xFFFFFFFF, flags & 0xFFFFFFFF
+    display.update({1: winHttpAccessNames.get(access, hex(access)), 4: winHttpFlags(flags, winHttpOpenFlagNames)})
+    if access not in winHttpAccessNames or flags & ~0x30000000:
+        raise WinHttpError(87, "invalid access type or session flags")
+    if flags or access in (3, 4):
+        raise WinHttpError(50, "asynchronous sessions and named/automatic proxies are not implemented")
+    if proxyVa or bypassVa:
+        raise WinHttpError(87, "proxy arguments require named-proxy access")
+    agent = readInternetText(uc, agentVa, True)
+    network = getNetworkState(em)
+    if "winHttpResponses" not in network:
+        network["winHttpResponses"] = copy.deepcopy(winHttpSimulatedResponses)
+    state = {"family": "winhttp", "kind": "session", "network": network, "parent": 0, "children": set(), "invalidated": False, "options": dict(winHttpDefaultOptions), "agent": agent, "context": 0, "cookies": http.cookiejar.CookieJar(), "offline": False}
+    return Handle(HandleType.HINTERNET, data=state, name=agent or "WinHTTP session", path="").value
+
+
+def winHttpConnectServer(uc, em, args, display):
+    sessionValue, serverVa, port, reserved = args
+    state = winHttpState(em, sessionValue, "session")
+    display[2] = str(port & 0xFFFF) if port & 0xFFFF else "0 (scheme default)"
+    server = readInternetText(uc, serverVa, True)
+    if server:
+        logUrl(server, "WinHttpConnect")
+    if not server or reserved & 0xFFFFFFFF or any(char.isspace() or char in "/\\?#@" for char in server):
+        raise WinHttpError(87, "invalid server name or reserved argument")
+    server = server[1:-1] if server.startswith("[") and server.endswith("]") else server
+    if ":" in server:
+        try:
+            ipaddress.IPv6Address(server)
+        except ValueError as error:
+            raise WinHttpError(87, "invalid IPv6 server") from error
+    else:
+        try:
+            server = server.encode("idna").decode("ascii").lower()
+        except UnicodeError as error:
+            raise WinHttpError(87, "invalid server name") from error
+    data = {"family": "winhttp", "kind": "connection", "network": state["network"], "parent": sessionValue, "children": set(), "invalidated": False, "options": dict(state["options"]), "agent": state["agent"], "context": state["context"], "session": state, "host": server, "port": port & 0xFFFF}
+    handle = Handle(HandleType.HINTERNET, data=data, name=server, path="")
+    state["children"].add(handle.value)
+    return handle.value
+
+
+def winHttpOpenResource(uc, em, args, display):
+    connectionValue, methodVa, objectVa, versionVa, refererVa, acceptVa, flags = args
+    connection = winHttpState(em, connectionValue, "connection")
+    flags &= 0xFFFFFFFF
+    display.update({5: hex(acceptVa), 6: winHttpFlags(flags, winHttpRequestFlagNames)})
+    method = readInternetText(uc, methodVa, True) if methodVa else "GET"
+    target = readInternetText(uc, objectVa, True) if objectVa else "/"
+    version = readInternetText(uc, versionVa, True) if versionVa else "HTTP/1.1"
+    if not re.fullmatch(r"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", method) or flags & ~0x8001CC:
+        raise WinHttpError(87, "invalid method or request flags")
+    if version != "HTTP/1.1" or flags & 0xC8 or method.upper() == "CONNECT":
+        raise WinHttpError(50, "only HTTP/1.1 with normal URL escaping is supported")
+    if not target:
+        target = "/"
+    if not target.startswith("/"):
+        target = "/" + target
+    if any(ord(char) < 32 or ord(char) == 127 for char in target):
+        raise WinHttpError(12005, "control character in request target")
+    target = target.split("#", 1)[0]
+    safe = "/?:@!$&'()*+,;=-._~" + ("" if flags & 4 else "%")
+    target = urllib.parse.quote(target, safe=safe)
+    scheme = "https" if flags & 0x800000 else "http"
+    port = connection["port"] or (443 if scheme == "https" else 80)
+    host = "[" + connection["host"] + "]" if ":" in connection["host"] else connection["host"]
+    authority = host if port == (443 if scheme == "https" else 80) else host + ":" + str(port)
+    url = scheme + "://" + authority + target
+    logUrl(url, "WinHttpOpenRequest")
+    headers = []
+    if refererVa:
+        headers.append(("Referer", readInternetText(uc, refererVa, True)))
+    accepts = []
+    if acceptVa:
+        width = 8 if em.arch == 64 else 4
+        for index in range(128):
+            pointer = int.from_bytes(uc.mem_read(acceptVa + index * width, width), "little")
+            if not pointer:
+                break
+            accepts.append(readInternetText(uc, pointer, True))
+        else:
+            raise WinHttpError(87, "accept-type array is not terminated")
+        if accepts:
+            headers.append(("Accept", ", ".join(accepts)))
+        display[5] = accepts
+    if flags & 0x100:
+        headers.extend([("Pragma", "no-cache"), ("Cache-Control", "no-cache")])
+    data = {"family": "winhttp", "kind": "request", "network": connection["network"], "parent": connectionValue, "children": set(), "invalidated": False, "options": dict(connection["options"]), "agent": connection["agent"], "context": connection["context"], "session": connection["session"], "url": url, "originalUrl": url, "method": method, "headers": headers, "flags": flags, "phase": "created", "transport": None, "upload": bytearray(), "response": None, "position": 0, "declaredTotal": None}
+    handle = Handle(HandleType.HINTERNET, data=data, name=method + " " + url, path=url)
+    connection["children"].add(handle.value)
+    return handle.value
+
+
+def winHttpAddHeaders(uc, em, args, display):
+    value, headersVa, length, modifiers = args
+    state = winHttpState(em, value, "request")
+    winHttpMutable(state)
+    display.update({1: hex(headersVa), 3: winHttpFlags(modifiers & 0xFFFFFFFF, winHttpModifierNames)})
+    additions = parseInternetHeaders(uc, headersVa, length & 0xFFFFFFFF, True)
+    display[1] = repr(additions)[:512]
+    state["headers"] = mergeInternetHeaders(state["headers"], additions, modifiers & 0xFFFFFFFF)
+    return 1
+
+
+class WinHttpFixtureResponse:
+    def __init__(self, headers):
+        self.headers = http.client.HTTPMessage()
+        for name, value in headers:
+            self.headers.add_header(name, value)
+
+    def info(self):
+        return self.headers
+
+
+def winHttpTransportFlags(state):
+    flags = state["flags"] & 0x800100
+    if state["options"][63] & 1:
+        flags |= 0x80000
+    if state["options"][63] & 2 or state["options"][88] == 0:
+        flags |= 0x200000
+    if state["options"][88] == 2:
+        flags |= 0x8000
+    return flags
+
+
+def winHttpHeaders(state, url, headers, total):
+    headers = list(headers)
+    names = [name.lower() for name, value in headers]
+    if "transfer-encoding" in names:
+        raise WinHttpError(50, "chunked request uploads are not implemented")
+    if names.count("host") > 1 or names.count("content-length") > 1:
+        raise WinHttpError(87, "duplicate Host or Content-Length header")
+    if "content-length" in names:
+        length = headers[names.index("content-length")][1]
+        if not length.isascii() or not length.isdecimal() or int(length) != total:
+            raise WinHttpError(87, "Content-Length does not match dwTotalLength")
+    else:
+        headers.append(("Content-Length", str(total)))
+    if "host" not in names:
+        headers.append(("Host", urllib.parse.urlsplit(url).netloc))
+    if "user-agent" not in names and state["agent"]:
+        headers.append(("User-Agent", state["agent"]))
+    if "accept-encoding" not in names:
+        headers.append(("Accept-Encoding", "identity"))
+    headers = [(name, value) for name, value in headers if name.lower() != "connection"]
+    headers.append(("Connection", "close"))
+    for name, value in headers:
+        if not re.fullmatch(r"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", name) or any((ord(char) < 32 and char != "\t") or ord(char) == 127 or ord(char) > 255 for char in value):
+            raise WinHttpError(87, "invalid HTTP header")
+    return headers
+
+
+def winHttpFixture(state, method, url):
+    try:
+        if state["network"]["mode"] != "simulated":
+            raise WinHttpError(12029, "simulated WinHTTP backend requires simulated mode")
+        responses = state["network"]["winHttpResponses"]
+        fixture = responses.get((method, url))
+        if fixture is None and method == "HEAD":
+            fixture = responses.get(("GET", url))
+        if fixture is None:
+            fixture = simulatedFileResponse(state["network"], url)
+        if fixture.get("error"):
+            raise WinHttpError(fixture["error"], "configured simulated network failure")
+        return fixture
+    except SimulatedFileError as e:
+        print("[SIMULATED FILE ERROR]", e.code, str(e))
+        raise WinHttpError(e.code, str(e)) from e
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
+
+
+def winHttpAbort(state):
+    transport = state["transport"]
+    if transport is not None:
+        transport["connection"].close()
+        state["transport"] = None
+
+
+def winHttpSend(uc, em, args, display):
+    value, headersVa, headersLength, dataVa, dataLength, total, context = args
+    dataLength, total = dataLength & 0xFFFFFFFF, total & 0xFFFFFFFF
+    display.update({1: hex(headersVa), 3: hex(dataVa)})
+    state = winHttpState(em, value, "request")
+    winHttpMutable(state)
+    if dataLength > total or (dataLength and not dataVa):
+        raise WinHttpError(87, "invalid optional data pointer or length")
+    if total > internetMaxUpload:
+        raise WinHttpError(50, "upload exceeds BEAST's upload limit")
+    if state["declaredTotal"] is not None and state["declaredTotal"] != total:
+        raise WinHttpError(87, "dwTotalLength cannot change on a reused request")
+    additions = parseInternetHeaders(uc, headersVa, headersLength & 0xFFFFFFFF, True)
+    display[1] = repr(additions)[:512]
+    sourceHeaders = mergeInternetHeaders(state["headers"], additions, 0x20000000)
+    state["agent"] = state["session"]["agent"]
+    headers = winHttpHeaders(state, state["originalUrl"], sourceHeaders, total)
+    mode = state["network"]["mode"]
+    if mode == "offline":
+        raise WinHttpError(12029, "WinHTTP connections are disabled in offline mode")
+    if mode == "simulated":
+        winHttpFixture(state, state["method"], state["originalUrl"])
+    upload = bytes(uc.mem_read(dataVa, dataLength)) if dataLength else b""
+    state.update({"phase": "failed", "response": None, "position": 0, "upload": bytearray(), "url": state["originalUrl"]})
+    options = {2: state["options"][3], 5: state["options"][5], 6: state["options"][6], 31: state["options"][31]}
+    try:
+        if mode == "live":
+            session = {"agent": state["agent"], "offline": False, "cookies": state["session"]["cookies"]}
+            state["transport"] = openInternetTransport(session, state["url"], headers, winHttpTransportFlags(state), state["method"], total, options, time.monotonic() + internetDownloadTimeout)
+            writeInternetTransport(state["transport"], upload)
+            headers = list(state["transport"]["headers"])
+    except Exception:
+        winHttpAbort(state)
+        raise
+    state.update({"phase": "upload", "headers": sourceHeaders, "sentHeaders": headers, "upload": bytearray(upload), "total": total, "declaredTotal": total, "context": context})
+    display[3] = winHttpPreview(uc, dataVa, dataLength)
+    return 1
+
+
+def winHttpWrite(uc, em, args, display):
+    value, bufferVa, size, writtenVa = args
+    size &= 0xFFFFFFFF
+    display.update({1: hex(bufferVa), 3: hex(writtenVa)})
+    if not writtenVa:
+        raise WinHttpError(87, "synchronous writes require a bytes-written pointer")
+    uc.mem_write(writtenVa, b"\0" * 4)
+    display[3] = winHttpDwordDisplay(uc, writtenVa)
+    state = winHttpState(em, value, "request")
+    if state["phase"] != "upload":
+        raise WinHttpError(12019, "WinHttpSendRequest must complete before writing")
+    if size > state["total"] - len(state["upload"]) or (size and not bufferVa):
+        raise WinHttpError(87, "write exceeds declared length or uses a NULL buffer")
+    data = bytes(uc.mem_read(bufferVa, size)) if size else b""
+    try:
+        if state["transport"] is not None:
+            writeInternetTransport(state["transport"], data)
+    except Exception:
+        winHttpAbort(state)
+        state["phase"] = "failed"
+        raise
+    state["upload"].extend(data)
+    uc.mem_write(writtenVa, size.to_bytes(4, "little"))
+    display.update({1: winHttpPreview(uc, bufferVa, size), 3: winHttpDwordDisplay(uc, writtenVa)})
+    return 1
+
+
+def winHttpSimulatedTransfer(state):
+    method, url, upload = state["method"], state["url"], bytes(state["upload"])
+    headers = list(state["sentHeaders"])
+    flags = winHttpTransportFlags(state)
+    for redirectIndex in range(11):
+        fixture = winHttpFixture(state, method, url)
+        headers = winHttpHeaders(state, url, headers, len(upload))
+        cookieRequest = urllib.request.Request(url, headers=dict(headers), method=method)
+        if not flags & 0x80000:
+            state["session"]["cookies"].add_cookie_header(cookieRequest)
+            if cookieRequest.get_header("Cookie") and not any(name.lower() == "cookie" for name, value in headers):
+                headers.append(("Cookie", cookieRequest.get_header("Cookie")))
+        body = upload if fixture.get("echo") else fixture.get("body", b"")
+        if not isinstance(body, bytes):
+            raise TypeError("WinHTTP fixture body must be bytes")
+        status, responseHeaders = fixture["status"], list(fixture.get("headers", ()))
+        lengths = [text for name, text in responseHeaders if name.lower() == "content-length"]
+        if not 200 <= status <= 599 or (lengths and any(text != str(len(body)) for text in lengths)):
+            raise ValueError("WinHTTP fixture has an invalid status or inconsistent Content-Length")
+        if not any(name.lower() == "content-length" for name, value in responseHeaders):
+            responseHeaders.append(("Content-Length", str(len(body))))
+        if not flags & 0x80000:
+            state["session"]["cookies"].extract_cookies(WinHttpFixtureResponse(responseHeaders), cookieRequest)
+        location = next((value for name, value in responseHeaders if name.lower() == "location"), None)
+        if status not in (301, 302, 303, 307, 308) or not location or flags & 0x200000:
+            if len(body) > internetMaxDownload:
+                raise WinHttpError(12184, "simulated response exceeds BEAST's download limit")
+            target = urllib.parse.urlsplit(url)
+            return {"body": b"" if method == "HEAD" or status in (204, 304) else body, "headers": tuple(responseHeaders), "status": status, "statusText": fixture.get("statusText", http.client.responses.get(status, "")), "url": url, "version": "HTTP/1.1", "requestHeaders": tuple(headers), "requestMethod": method, "requestTarget": target.path + ("?" + target.query if target.query else ""), "requestVersion": "HTTP/1.1", "tlsBits": 0}
+        if redirectIndex == 10:
+            raise WinHttpError(12156, "simulated redirect limit reached")
+        redirected = urllib.parse.urljoin(url, location)
+        oldUrl, newUrl = urllib.parse.urlsplit(url), urllib.parse.urlsplit(redirected)
+        if newUrl.scheme not in ("http", "https"):
+            raise WinHttpError(12006, "unsupported redirect scheme")
+        if oldUrl.scheme == "https" and newUrl.scheme == "http" and not flags & 0x8000:
+            raise WinHttpError(12156, "HTTPS to HTTP redirect refused")
+        headers = [(name, value) for name, value in headers if name.lower() not in ("host", "content-length", "connection")]
+        if (oldUrl.scheme, oldUrl.netloc) != (newUrl.scheme, newUrl.netloc):
+            headers = [(name, value) for name, value in headers if name.lower() not in ("authorization", "proxy-authorization", "cookie", "cookie2")]
+        if (status == 303 and method != "HEAD") or (status in (301, 302) and method == "POST"):
+            method, upload = "GET", b""
+            headers = [(name, value) for name, value in headers if name.lower() not in ("content-type", "expect")]
+        url = redirected
+        logUrl(url, "WinHttpReceiveResponse")
+
+
+def winHttpReceive(uc, em, args, display):
+    value, reserved = args
+    state = winHttpState(em, value, "request")
+    if reserved:
+        raise WinHttpError(87, "lpReserved must be NULL")
+    if state["phase"] != "upload" or len(state["upload"]) != state["total"]:
+        raise WinHttpError(12019, "request was not sent or its upload is incomplete")
+    state["phase"] = "failed"
+    try:
+        response = completeInternetTransfer(state["transport"], bytes(state["upload"])) if state["network"]["mode"] == "live" else winHttpSimulatedTransfer(state)
+    finally:
+        winHttpAbort(state)
+    if state["network"]["mode"] == "live" and response["url"] != state["url"]:
+        logUrl(response["url"], "WinHttpReceiveResponse")
+    state.update({"phase": "response", "response": response, "url": response["url"], "position": 0, "upload": bytearray()})
+    return 1
+
+
+def winHttpAvailable(uc, em, args, display):
+    value, availableVa = args
+    display[1] = hex(availableVa)
+    if not availableVa:
+        raise WinHttpError(87, "synchronous availability query requires an output pointer")
+    uc.mem_write(availableVa, b"\0" * 4)
+    display[1] = winHttpDwordDisplay(uc, availableVa)
+    state = winHttpState(em, value, "request")
+    if state["phase"] != "response":
+        raise WinHttpError(12019, "WinHttpReceiveResponse has not completed")
+    remaining = len(state["response"]["body"]) - state["position"]
+    uc.mem_write(availableVa, remaining.to_bytes(4, "little"))
+    display[1] = winHttpDwordDisplay(uc, availableVa)
+    return 1
+
+
+def winHttpRead(uc, em, args, display):
+    value, bufferVa, size, readVa = args
+    size &= 0xFFFFFFFF
+    display.update({1: hex(bufferVa), 3: hex(readVa)})
+    if not readVa:
+        raise WinHttpError(87, "synchronous reads require a bytes-read pointer")
+    uc.mem_write(readVa, b"\0" * 4)
+    display[3] = winHttpDwordDisplay(uc, readVa)
+    state = winHttpState(em, value, "request")
+    if state["phase"] != "response":
+        raise WinHttpError(12019, "WinHttpReceiveResponse has not completed")
+    if size and not bufferVa:
+        raise WinHttpError(87, "NULL read buffer")
+    data = state["response"]["body"][state["position"]:state["position"] + size]
+    if data:
+        uc.mem_write(bufferVa, data)
+    uc.mem_write(readVa, len(data).to_bytes(4, "little"))
+    state["position"] += len(data)
+    display.update({1: winHttpPreview(uc, bufferVa, len(data)), 3: winHttpDwordDisplay(uc, readVa)})
+    return 1
+
+
+def winHttpInvalidate(em, value):
+    state = winHttpState(em, value, closing=True)
+    for child in tuple(state["children"]):
+        winHttpInvalidate(em, child)
+    if state["kind"] == "request":
+        winHttpAbort(state)
+        state.update({"response": None, "upload": bytearray(), "phase": "invalidated"})
+    state["invalidated"] = True
+
+
+def winHttpClose(uc, em, args, display):
+    value = args[0]
+    state = winHttpState(em, value, closing=True)
+    handle = HandlesDict[value]
+    display[0] = hex(value) + ": " + handle.name
+    winHttpInvalidate(em, value)
+    parent = HandlesDict.get(state["parent"])
+    if parent is not None:
+        parent.data["children"].discard(value)
+    handle.forceHandleRelease()
+    return 1
+
+
+def winHttpCopyResult(uc, bufferVa, lengthVa, payload, written, display, lengthIndex):
+    if not lengthVa:
+        raise WinHttpError(87, "NULL buffer-length pointer")
+    capacity = int.from_bytes(uc.mem_read(lengthVa, 4), "little")
+    if not bufferVa or capacity < len(payload):
+        uc.mem_write(lengthVa, len(payload).to_bytes(4, "little"))
+        display[lengthIndex] = winHttpDwordDisplay(uc, lengthVa)
+        raise WinHttpError(122, "buffer requires " + str(len(payload)) + " bytes")
+    uc.mem_write(bufferVa, payload)
+    uc.mem_write(lengthVa, written.to_bytes(4, "little"))
+    display[lengthIndex] = winHttpDwordDisplay(uc, lengthVa)
+
+
+def winHttpQueryHeaders(uc, em, args, display):
+    value, info, nameVa, bufferVa, lengthVa, indexVa = args
+    info &= 0xFFFFFFFF
+    level, flags = info & 0xFFFF, info & 0xFFFF0000
+    display.update({1: winHttpQueryNames.get(level, hex(level)) + (" | " + winHttpFlags(flags, winHttpQueryFlagNames) if flags else ""), 3: hex(bufferVa), 4: hex(lengthVa), 5: hex(indexVa)})
+    state = winHttpState(em, value, "request")
+    if state["phase"] != "response":
+        raise WinHttpError(12019, "WinHttpReceiveResponse has not completed")
+    formats = flags & 0x68000000
+    if flags & ~0xE8000000 or formats & (formats - 1):
+        raise WinHttpError(12154, "unsupported header query flags")
+    if not lengthVa:
+        raise WinHttpError(87, "NULL header-length pointer")
+    response = state["response"]
+    requestHeaders = bool(flags & 0x80000000)
+    headers = response["requestHeaders"] if requestHeaders else response["headers"]
+    index = int.from_bytes(uc.mem_read(indexVa, 4), "little") if indexVa else 0
+    if level in (21, 22):
+        if formats:
+            raise WinHttpError(12154, "raw headers require string output")
+        first = response["requestMethod"] + " " + response["requestTarget"] + " " + response["requestVersion"] if requestHeaders else response["version"] + " " + str(response["status"]) + " " + response["statusText"]
+        lines = [first] + [name + ": " + text for name, text in headers]
+        values = ["\0".join(lines) + "\0" if level == 21 else "\r\n".join(lines) + "\r\n\r\n"]
+    elif level == 18:
+        values = [response["requestVersion"] if requestHeaders else response["version"]]
+    elif level in (19, 20):
+        values = [] if requestHeaders else [str(response["status"]) if level == 19 else response["statusText"]]
+    elif level == 45:
+        values = [response["requestMethod"]]
+    else:
+        name = readInternetText(uc, nameVa, True) if level == 65535 else winHttpHeaderNames.get(level)
+        if not name:
+            raise WinHttpError(87 if level == 65535 else 12154, "missing header name or unsupported query")
+        values = [text for header, text in headers if header.lower() == name.lower()]
+    if index >= len(values):
+        raise WinHttpError(12150, "header or header index was not found")
+    textValue = values[index]
+    systemTime = None
+    if formats & 0x28000000:
+        number = textValue.strip()
+        if not number.isascii() or not number.isdecimal():
+            raise WinHttpError(12152, "header does not contain an unsigned decimal number")
+        number = int(number)
+        width = 8 if formats & 0x08000000 else 4
+        if number >= 1 << (width * 8):
+            raise WinHttpError(534, "numeric header does not fit the requested integer")
+        payload = number.to_bytes(width, "little")
+        written = len(payload)
+        shown = hex(bufferVa) + ": " + str(number)
+    elif formats & 0x40000000:
+        try:
+            date = parsedate_to_datetime(textValue)
+            date = date.replace(tzinfo=timezone.utc) if date.tzinfo is None else date.astimezone(timezone.utc)
+        except (ValueError, TypeError, OverflowError) as error:
+            raise WinHttpError(12152, "invalid HTTP date") from error
+        systemTime = SYSTEMTIME()
+        systemTime.wYear, systemTime.wMonth, systemTime.wDayOfWeek, systemTime.wDay = date.year, date.month, (date.weekday() + 1) % 7, date.day
+        systemTime.wHour, systemTime.wMinute, systemTime.wSecond, systemTime.wMilliseconds = date.hour, date.minute, date.second, 0
+        payload = bytes(systemTime)
+        written = len(payload)
+        shown = None
+    else:
+        payload = textValue.encode("utf-16le") + b"\0\0"
+        written = len(payload) - 2
+        shown = hex(bufferVa) + ": " + repr(textValue[:winHttpLogLimit]) + (" [preview truncated]" if len(textValue) > winHttpLogLimit else "")
+    winHttpCopyResult(uc, bufferVa, lengthVa, payload, written, display, 4)
+    if indexVa:
+        uc.mem_write(indexVa, (index + 1).to_bytes(4, "little"))
+        display[5] = winHttpDwordDisplay(uc, indexVa)
+    display[3] = makeStructVals(uc, systemTime, bufferVa) if systemTime is not None else shown
+    return 1
+
+
+def winHttpOptionScope(state, option):
+    if state["kind"] == "connection" and option not in (9, 21, 45):
+        raise WinHttpError(12018, "option does not apply to a connection handle")
+    if option in (31, 34, 36, 47, 63) and state["kind"] != "request":
+        raise WinHttpError(12018, "option requires a request handle")
+    if option in (41, 84) and state["kind"] != "session":
+        raise WinHttpError(12018, "option requires a session handle")
+
+
+def winHttpTimeoutValue(value):
+    value &= 0xFFFFFFFF
+    if value > 0x7FFFFFFF and value != 0xFFFFFFFF:
+        raise WinHttpError(87, "invalid negative timeout")
+    return 0 if value == 0xFFFFFFFF else value
+
+
+def winHttpSetTimeouts(uc, em, args, display):
+    state = winHttpState(em, args[0])
+    if state["kind"] == "connection":
+        raise WinHttpError(12018, "timeouts require a session or request handle")
+    winHttpMutable(state)
+    values = [winHttpTimeoutValue(value) for value in args[1:]]
+    for index, value in enumerate(values, 1):
+        display[index] = str(value) if value else "INFINITE"
+    if values[0]:
+        raise WinHttpError(50, "a separate finite DNS-resolution timeout is not supported by the shared transport")
+    state["options"].update(dict(zip((2, 3, 5, 6), values)))
+    return 1
+
+
+def winHttpSetOption(uc, em, args, display):
+    value, option, bufferVa, size = args
+    option, size = option & 0xFFFFFFFF, size & 0xFFFFFFFF
+    display.update({1: winHttpOptionNames.get(option, hex(option)), 2: hex(bufferVa)})
+    state = winHttpState(em, value)
+    if option not in winHttpOptionNames:
+        raise WinHttpError(12009, "unsupported option")
+    winHttpOptionScope(state, option)
+    if option in (9, 21, 34, 36):
+        raise WinHttpError(12011, "option is query-only")
+    if option == 45:
+        width = 8 if em.arch == 64 else 4
+        if not bufferVa or size != width:
+            raise WinHttpError(87, "context requires a DWORD_PTR-sized buffer")
+        state["context"] = int.from_bytes(uc.mem_read(bufferVa, width), "little")
+        display[2] = hex(bufferVa) + ": " + hex(state["context"])
+        return 1
+    winHttpMutable(state)
+    if option == 47 and not bufferVa and not size:
+        return 1
+    if option == 41:
+        if not bufferVa or not 1 <= size <= 32768:
+            raise WinHttpError(87, "user-agent size must include its WCHAR terminator")
+        agent = readInternetText(uc, bufferVa, True, size)
+        if not agent.endswith("\0") or "\0" in agent[:-1]:
+            raise WinHttpError(87, "user agent is not terminated at the declared length")
+        state["agent"] = agent[:-1]
+        display[2] = repr(state["agent"][:winHttpLogLimit])
+        return 1
+    if option in (1, 47, 84):
+        raise WinHttpError(50, "setting this option is not implemented")
+    if option in (38, 59):
+        structType = (WinHttpProxyInfo64 if em.arch == 64 else WinHttpProxyInfo32) if option == 38 else WinHttpVersionInfo
+        if not bufferVa or size != ctypes.sizeof(structType):
+            raise WinHttpError(87, "invalid option structure size")
+        structure = structType.from_buffer_copy(uc.mem_read(bufferVa, size))
+        display[2] = makeStructVals(uc, structure, bufferVa)
+        if option == 38:
+            if structure.dwAccessType != 1 or structure.lpszProxy or structure.lpszProxyBypass:
+                raise WinHttpError(50, "only direct connections are implemented")
+        elif (structure.dwMajorVersion, structure.dwMinorVersion) != (1, 1):
+            raise WinHttpError(50, "only HTTP/1.1 requests are implemented")
+        return 1
+    if option not in (2, 3, 5, 6, 31, 63, 88, 118):
+        raise WinHttpError(12009, "unsupported option")
+    if not bufferVa or size != 4:
+        raise WinHttpError(87, "option requires a four-byte DWORD")
+    number = int.from_bytes(uc.mem_read(bufferVa, 4), "little")
+    display[2] = hex(bufferVa) + ": " + str(number)
+    if option in (2, 3, 5, 6):
+        number = winHttpTimeoutValue(number)
+        if option == 2 and number:
+            raise WinHttpError(50, "finite DNS-resolution timeout is not implemented")
+    elif option == 31:
+        display[2] = winHttpFlags(number, winHttpSecurityNames)
+        if number & ~0x3300:
+            raise WinHttpError(87, "invalid security flags")
+        if number & ~0x1000:
+            raise WinHttpError(50, "the shared transport supports only the certificate-name override")
+    elif option == 63:
+        display[2] = winHttpFlags(number, winHttpDisableNames)
+        if number & ~0xF:
+            raise WinHttpError(87, "invalid disable-feature flags")
+        number |= state["options"][63]
+    elif option == 88:
+        display[2] = winHttpRedirectNames.get(number, hex(number))
+        if number not in (0, 1, 2):
+            raise WinHttpError(87, "invalid redirect policy")
+    elif option == 118 and number:
+        raise WinHttpError(50, "automatic response decompression is not implemented")
+    state["options"][option] = number
+    return 1
+
+
+def winHttpQueryOption(uc, em, args, display):
+    value, option, bufferVa, lengthVa = args
+    option &= 0xFFFFFFFF
+    display.update({1: winHttpOptionNames.get(option, hex(option)), 2: hex(bufferVa), 3: hex(lengthVa)})
+    state = winHttpState(em, value)
+    winHttpOptionScope(state, option)
+    structure = None
+    width = 8 if em.arch == 64 else 4
+    if option in (2, 3, 5, 6, 31, 88):
+        number = state["options"].get(option, 0)
+        if option == 31 and state["phase"] == "response" and state["url"].startswith("https:"):
+            number |= 1
+        payload = number.to_bytes(4, "little")
+        shown = winHttpFlags(number, winHttpSecurityNames) if option == 31 else (winHttpRedirectNames[number] if option == 88 else str(number))
+    elif option == 9:
+        number = {"session": 1, "connection": 2, "request": 3}[state["kind"]]
+        payload, shown = number.to_bytes(4, "little"), {1: "WINHTTP_HANDLE_TYPE_SESSION", 2: "WINHTTP_HANDLE_TYPE_CONNECT", 3: "WINHTTP_HANDLE_TYPE_REQUEST"}[number]
+    elif option in (21, 45):
+        number = state["parent"] if option == 21 else state["context"]
+        payload, shown = number.to_bytes(width, "little"), hex(number)
+    elif option in (34, 41):
+        textValue = state["url"] if option == 34 else state["agent"]
+        payload, shown = textValue.encode("utf-16le") + b"\0\0", repr(textValue[:winHttpLogLimit])
+    elif option == 36:
+        if state["phase"] != "response":
+            raise WinHttpError(12019, "TLS information is unavailable before receiving a response")
+        number = state["response"]["tlsBits"]
+        payload, shown = number.to_bytes(4, "little"), str(number)
+    elif option == 38:
+        structure = (WinHttpProxyInfo64 if em.arch == 64 else WinHttpProxyInfo32)()
+        structure.dwAccessType = 1
+        payload, shown = bytes(structure), None
+    elif option == 59:
+        structure = WinHttpVersionInfo()
+        version = state["response"]["version"] if state.get("phase") == "response" else "HTTP/1.1"
+        structure.dwMajorVersion, structure.dwMinorVersion = map(int, version[5:].split("."))
+        payload, shown = bytes(structure), None
+    else:
+        raise WinHttpError(12009, "option cannot be queried by this implementation")
+    winHttpCopyResult(uc, bufferVa, lengthVa, payload, len(payload), display, 3)
+    display[2] = makeStructVals(uc, structure, bufferVa) if structure is not None else hex(bufferVa) + ": " + shown
+    return 1
+
+### file system work ##
 fileMaxBytes = 256 * 1024 * 1024
 
 

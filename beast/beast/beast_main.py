@@ -21105,7 +21105,6 @@ def emulationSubmenu():
 		if choice == "z":
 			special()
 			# startEmu(m[o].rawData2, em.verbose)
-			# emulation_txt_out(loggedList, logged_syscalls)
 			emuCheckDeobfSuccess()
 		elif choice == "x":
 			return
@@ -21618,7 +21617,8 @@ def uiBits():	#Change the bit mode
 
 def special():
 	global fullPath, PE_path
-	
+	logged_URLs.clear()
+	logged_DNS.clear()
 	print ("special func:", fullPath,PE_path)
 	Extraction2()
 	print ("start sy")
@@ -21629,6 +21629,8 @@ def special():
 	startEmuPE(peDict[n].data, True,fullPath, PE_path,n,sBy,em)
 
 	emulation_txt_out(loggedList, logged_syscalls)
+	printLoggedUrls()
+	printDnsLog()
 
 def discoverEmulation(maxLen=None):
 	global shellBit

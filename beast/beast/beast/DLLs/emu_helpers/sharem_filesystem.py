@@ -347,81 +347,69 @@ class Directory_system:
 
             
         return '\\'.join(dest),fileName,hashedData,r.status
+    
     def internetDownload(self, origin, dest, response=None):
+        import hashlib
         import ntpath
-        import time
+        import traceback
 
         self.internetDownloadError = 0
         self.internetDownloadMessage = ""
-        fullPath = ntpath.normpath(ntpath.join(self.currentDirPath, dest))
-        directory, fileName = ntpath.split(fullPath)
-        status = ""
-        connection = None
-        pool = None
-        conf = Configuration()
-
+        directory, fileName, status = "", "", ""
         try:
-            if not conf.simulatedValues_download_files:
+            fullPath = ntpath.normpath(ntpath.join(self.currentDirPath, dest))
+            directory, fileName = ntpath.split(fullPath)
+            if not Configuration().simulatedValues_download_files:
                 self.internetDownloadError = 5
                 self.internetDownloadMessage = "internet file downloads are disabled in Configuration"
                 return directory, fileName, "", status
-            self.writeFileBytes(dest, b"", False, True)
-            limit = getattr(self, "internetDownloadLimit", 64 * 1024 * 1024)
             if response is None:
-                seconds = getattr(self, "internetDownloadTimeout", 30)
-                deadline = time.monotonic() + seconds
-                pool = urllib3.PoolManager(num_pools=1)
-                connection = pool.request("GET", origin, preload_content=False, decode_content=False, retries=urllib3.Retry(total=5, connect=0, read=0, redirect=5, status=0), timeout=urllib3.Timeout(connect=min(10, seconds), read=min(10, seconds), total=seconds), headers={"Accept-Encoding": "identity"})
-                status = connection.status
-                body = bytearray()
-                if 200 <= status < 300:
-                    for chunk in connection.stream(65536, decode_content=False):
-                        if time.monotonic() >= deadline:
-                            self.internetDownloadError = 12002
-                            self.internetDownloadMessage = "download deadline reached"
-                            return directory, fileName, "", status
-                        body.extend(chunk)
-                        if len(body) > limit:
-                            self.internetDownloadError = 223
-                            self.internetDownloadMessage = "download exceeds the configured byte limit"
-                            return directory, fileName, "", status
-                    expected = connection.headers.get("Content-Length")
-                    if expected is not None and (not expected.isdecimal() or int(expected) != len(body)):
-                        self.internetDownloadError = 12030
-                        self.internetDownloadMessage = "incomplete HTTP response"
-                        return directory, fileName, "", status
-            else:
-                status = response["status"]
-                body = response["body"]
+                self.internetDownloadError = 87
+                self.internetDownloadMessage = "internetDownload requires an already-fetched response; fetch through the shared network backend first"
+                return directory, fileName, "", status
+            if not isinstance(response, dict) or "status" not in response or "body" not in response:
+                raise TypeError("download response must contain status and body")
+            if type(response["status"]) is not int or not 100 <= response["status"] <= 599:
+                raise TypeError("download response status must be an HTTP status code")
+            status, body = response["status"], response["body"]
+            if not isinstance(body, (bytes, bytearray, memoryview)):
+                raise TypeError("download response body must contain bytes")
             if not 200 <= status < 300:
                 self.internetDownloadError = 2 if status in (404, 410) else 5 if status in (401, 403) else 12030
                 self.internetDownloadMessage = "HTTP " + str(status)
                 return directory, fileName, "", status
-            if len(body) > limit:
+            limit = getattr(self, "internetDownloadLimit", 800 * 1024 * 1024)
+            if (body.nbytes if isinstance(body, memoryview) else len(body)) > limit:
                 self.internetDownloadError = 223
                 self.internetDownloadMessage = "download exceeds the configured byte limit"
                 return directory, fileName, "", status
-            self.writeFileBytes(fullPath, bytes(body))
-            return directory, fileName, hashlib.md5(body).hexdigest(), status
-        except (FileNotFoundError, FileExistsError, IsADirectoryError, NotADirectoryError, PermissionError, ValueError, urllib3.exceptions.HTTPError, OSError) as error:
-            self.internetDownloadError = 3 if isinstance(error, (FileNotFoundError, NotADirectoryError)) else 80 if isinstance(error, FileExistsError) else 5 if isinstance(error, (IsADirectoryError, PermissionError)) else 123 if isinstance(error, ValueError) else 12002 if isinstance(error, urllib3.exceptions.TimeoutError) else 12030
+            fullPath = self.writeFileBytes(dest, b"", False, True)
+            directory, fileName = ntpath.split(fullPath)
+            body = bytes(body)
+            digest = hashlib.md5(body).hexdigest()
+            self.writeFileBytes(fullPath, body)
+            return directory, fileName, digest, status
+        except (OSError, ValueError, TypeError) as error:
+            self.internetDownloadError = 3 if isinstance(error, (FileNotFoundError, NotADirectoryError)) else 80 if isinstance(error, FileExistsError) else 5 if isinstance(error, (IsADirectoryError, PermissionError)) else 123 if isinstance(error, ValueError) else 87 if isinstance(error, TypeError) else 12030
             self.internetDownloadMessage = str(error)
-            print("[FILESYSTEM DOWNLOAD FAILED]", origin, "->", fullPath, self.internetDownloadError, self.internetDownloadMessage)
+            print("[FILESYSTEM DOWNLOAD FAILED]", origin, "file:", dest, self.internetDownloadError, self.internetDownloadMessage)
+            print(error, traceback.format_exc())
             return directory, fileName, "", status
-        finally:
-            if connection is not None:
-                connection.close()
-                connection.release_conn()
-            if pool is not None:
-                pool.clear()
+        except Exception as e:
+            print(e, traceback.format_exc())
+            raise
 
-    def createInternetCachePath(self):
+    
+    def createInternetCachePath(self, origin=""):
         import ntpath
+        import re
+        import urllib.parse
 
         directory = ntpath.normpath(getattr(self, "internetCacheDirectory", ntpath.join(self.rootDir.name + "\\", "BEAST_UrlCache")))
         drive, tail = ntpath.splitdrive(directory)
         if drive.casefold() != self.rootDir.name.rstrip("\\").casefold():
             raise FileNotFoundError(directory)
+
         node = self.rootDir
         for part in (part for part in tail.split("\\") if part):
             if any(name.casefold() == part.casefold() for name in node.files):
@@ -431,9 +419,19 @@ class Directory_system:
                 child = Dir_nodes(part, node)
                 node.childrenDir[part] = child
             node = child
+
+        baseName = urllib.parse.unquote(urllib.parse.urlsplit(origin).path.rsplit("/", 1)[-1]) if origin else ""
+        baseName = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", baseName).rstrip(" .") or "download.bin"
+        stem, extension = ntpath.splitext(baseName)
+        stem = stem[:96].rstrip(" .") or "download"
+        extension = extension[:16].rstrip(" .")
+
+        if re.match(r"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", stem, re.I):
+            stem = "_" + stem
+
         while True:
             self.internetCacheIndex = getattr(self, "internetCacheIndex", 0) + 1
-            fileName = "url_%08X.bin" % self.internetCacheIndex
+            fileName = stem + "[" + str(self.internetCacheIndex) + "]" + extension
             if not any(name.casefold() == fileName.casefold() for name in node.files) and not any(name.casefold() == fileName.casefold() for name in node.childrenDir):
                 return ntpath.join(directory, fileName)
     def writeFileBytes(self, path, data, failIfExists=False, validateOnly=False):
