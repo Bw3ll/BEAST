@@ -22,7 +22,7 @@ from typing import overload, Literal, Union
 
 
 STACK_ADDR = 0x7F000000
-STACK_SIZE = 0x10000
+STACK_SIZE = 0x00100000
 
 
 platformType = platform.uname()[0]
@@ -1249,103 +1249,7 @@ def materializeForwardersToHelper(mu, maps, peDict, reverseExports, forwardedExp
 
     return added
 
-def materializeForwardersToHelperOld(mu, maps, peDict, reverseExports, forwardedExports,
-                                  helperName="__forwarded.dll", slotStride=16, verbose=False):
-    """
-    Any forwarder still missing in reverseExports gets:
-      - A deterministic slot (RVA = slotIndex*slotStride) inside helper image
-      - reverseExports[(origDllLower, FuncExact)] = rva            # keep old-style entry
-      - reverseExports[va] = (helperKey, FuncExact, rva)           # NEW: VA-keyed entry (plain int key)
 
-    VA is computed as peDict[helper].emBase + rva.
-    Function names are kept with original case.
-    """
-    helperKey = helperName.lower()
-
-    # Collect unresolved by exact function case (only add those not yet present)
-    unresolved = []
-    for (oDllLower, _funcKey), fe in forwardedExports.items():
-        funcExact = fe.funcKey  # original case
-        if (oDllLower, funcExact) not in reverseExports:
-            unresolved.append((oDllLower, funcExact))
-
-    if not unresolved:
-        if verbose: print("[apihelper] nothing to materialize")
-        return 0
-
-    # Create/register helper once
-    if helperKey not in peDict:
-        with mapsLock:
-            base, totalSize, stride = maps.allocateSlotsBlock(helperKey, len(unresolved), slotStride=slotStride)
-
-        info = PEInfo()
-        info.setPeName(helperName); info.setModName(helperName)
-        info.setPe(None); info.setIsDLL(True); info.setExtracted(True)
-        info.setImageBase(base); info.emBase = int(base)
-        try: info.sizeOfImage = int(totalSize)
-        except: pass
-        info.sections = [{
-            "name": ".apis", "rva": 0, "va": int(base),
-            "vsize": int(totalSize), "raw_size": 0, "raw_ptr": 0, "data": b""
-        }]
-        with peDictLock:
-            peDict[helperKey] = info
-
-        # Map memory and drop 1-byte RETs so calls to these VAs are harmless
-        if mu is not None:
-            try:
-                mu.mem_map(base, totalSize)
-            except Exception:
-                try: _ = mu.mem_read(base, 1)
-                except Exception as e: 
-                    raise
-            try:
-                ret = b"\xC3"
-                for i in range(len(unresolved)):
-                    mu.mem_write(base + i*slotStride, ret)
-            except Exception:
-                pass
-    else:
-        base   = int(peDict[helperKey].emBase)
-        stride = slotStride
-
-    # Assign RVAs, add both legacy and VA-keyed entries, and annotate the objects
-    added = 0
-    for idx, (oDllLower, funcExact) in enumerate(unresolved):
-        rva = idx * stride
-        va  = base + rva
-
-        try:
-            # 1) legacy (dllLower, FuncExact) -> rva
-            reverseExports[(helperKey, funcExact)] = rva
-        except Exception as e:
-            print ("errors1:",e)
-        # 2) NEW: VA-keyed entry (int key) -> (helperDllLower, FuncExact, rva)
-        # reverseExports[va] = (helperKey, funcExact, rva)
-
-        # 3) Update the forwarder object so dumps show a resolved mapping to helper
-        try:
-            fe = forwardedExports[(oDllLower, funcExact)]
-            fe.resolved      = True
-            fe.resolvedDll   = helperKey
-            fe.resolvedFunc  = funcExact
-            fe.resolvedRva   = rva
-            fe.resolvedVa    = va
-            # Show helper as the effective target so your "=>" prints are consistent
-            fe.targetDll     = helperKey
-            fe.targetFunc    = funcExact
-            chain = getattr(fe, "chain", [f"{oDllLower}!{funcExact}"])
-            fe.chain = chain + [f"{helperKey}!{funcExact}"]
-            fe.hops  = len(fe.chain) - 1
-        except Exception as e:
-            print ("errors2:",e)
-
-        added += 1
-
-    if verbose:
-        print(f"[apihelper] materialized {added} → {helperName} base=0x{base:X}, stride={stride}")
-
-    return added
 
 def buildReverseForwardedExportIndex(fwdMap=None):
     """
@@ -1483,8 +1387,8 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
                     if hasattr(m, "d64"):
                         return bool(m.d64)
                     exe_guess = m  # remember in case we need a second chance
-            except Exception:
-                pass
+            except Exception as e:
+                print (e, traceback.format_exc())
         if exe_guess is not None and hasattr(exe_guess, "d64"):
             return bool(exe_guess.d64)
         # If nothing explicit is available, default to 32-bit to be safe for WoW32 tests
@@ -1496,7 +1400,7 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
                 return pefile.PE(p, fast_load=True)
         return pefile.PE(p, fast_load=True)
 
-    def _system_probe_by_bitness(name, want64):
+    def _system_probe_by_bitness(name):
         """
         Return (path, pe) for the system DLL 'name' matching want64 bitness, or raise.
         We probe both SysWOW64 and System32 and pick the one with matching magic.
@@ -1505,9 +1409,13 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
         sys32  = os.path.join(winDir, "System32",  name)
         syswow = os.path.join(winDir, "SysWOW64", name)
 
+        if em.arch==64:
+            want64=True
+        else:
+            want64=False
         cands = []
         # Probe order: if we want x64 -> System32 first, else SysWOW64 first
-        if want64:
+        if em.arch==64:
             cands = [sys32, syswow]
         else:
             cands = [syswow, sys32]
@@ -1530,7 +1438,8 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
                 # remember one as fallback, but keep scanning
                 if best_path is None:
                     best_path, best_pe = cand, tmp
-            except Exception:
+            except Exception as e:
+                print (red,e, traceback.format_exc(),res)
                 continue
 
         if best_path and best_pe:
@@ -1561,7 +1470,9 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
     if isSystem:
         # Ignore classifyImportDll's early path preference for System32;
         # we always pick by PE Magic to match the target bitness.
-        path, pe = _system_probe_by_bitness(dllFile, want64=is64Target)
+        path, pe = _system_probe_by_bitness(dllFile)
+
+        # print ("path", path)
     else:
         # Non-system: use your resolver with target bitness
         path = resolvedPath
@@ -1913,7 +1824,8 @@ def beastLoadDll(name, genPeInfo1, mu ):
         info.setPeName(dllFile)
         info.setModName(dllFile)     # keep exact case
         info.setPe(pe)
-        info.setPath(os.path.dirname(path))
+        # info.setPath(os.path.dirname(path))
+        info.setPath(path)
         info.setIsDLL(True)
         info.setImageBase(int(pe.OPTIONAL_HEADER.ImageBase))
         info.setEntryPoint(int(pe.OPTIONAL_HEADER.AddressOfEntryPoint))
@@ -2387,6 +2299,7 @@ def dllKey(dllName):
 
 
 def padDLL(dllPath, dllName, expandedDLLsPath):
+    print (yel,"padDLL",res)
     with disable_file_system_redirection():
         pe = pefile.PE(dllPath)
 
@@ -2567,67 +2480,6 @@ def findDllInWinSxS(dllName):
 #     return mods, export_dict, mod_high_val
 
 
-def initMods2Backup(uc, em, reverseExports, forwarders, source_path, save_path,fullPath, PE_path): # Backup
-    # print ("export_dict size2", len(export_dict))
-    print ("initMods2")
-
-    global allDlls, peDict,peName, liveExportDict
-    allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
-               "mscoree", "msvcrt", "netapi32", "ole32", "oleaut32", "shell32", "shlwapi", "urlmon", "user32",
-               "wininet", "winmm", "ws2_32", "wsock32", "advpack", "bcrypt", "crypt32", "dnsapi", "mpr", "ncrypt",
-               "netutils", "samcli", "secur32", "setupapi", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","msvcrxx","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform','SSPICLI']
-
-
-    # "SSPICLI"
-
-    path32 = 'C:\\Windows\\SysWOW64\\'
-    path64 = 'C:\\Windows\\System32\\'
-    # allDlls=["kernel32"]
-
-    missing=peDict["main"].IAT-set(allDlls)
-    # print ("missing",missing)
-    subMissing=set()
-    for each in missing:
-        eachL=each.lower()
-        if eachL in allDlls or eachL[:4]:
-            subMissing.add(each)
-    missing=missing-subMissing
-    # print ("missing2",missing)
-    # allDlls = ["ntdll", "kernel32"]
-    
-    mods = {}
-    not_found = []
-
-    for dll_name in allDlls:
-            with disable_file_system_redirection():
-                if os.path.exists(source_path + dll_name + ".dll"):
-                    mods[dll_name] = WinDLL(dll_name, path32+dll_name, path64+dll_name)
-                else:
-                    not_found.append(dll_name)
-    for n in not_found:
-        allDlls.remove(n)
-
-    print ("not_found", not_found)
-    # exit()
-    t0 = time.perf_counter()
-
-    # NEW: resolve non-system DLLs from the primary image's IAT into 'mods'
-    
-    for dllName in missing:
-        absPath2=findDllNearPrimaryNoCorpus(dllName, fullPath, PE_path, mods, maxDepth=2)
-        if absPath2 !=None:
-            # print ("got it", dllName,absPath)
-            mods[dllName] = WinDLL(dllName, absPath2, absPath2)
-            mods[dllName].absPath=absPath2
-
-    reverseExports, forwarders, mods, mod_high_val = iter_and_dump_dlls2_threaded(uc, em, reverseExports, forwarders, source_path, save_path, mods)
-    t1 = time.perf_counter()
-    print("threaded time:", t1 - t0, "s")
-
-    buildModsExportDict(reverseExports)
-    print (len(liveExportDict))
-
-    return mods, reverseExports, forwarders, mod_high_val
 def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPath, PE_path):  #new
     # print ("export_dict size2", len(export_dict))
     print ("initMods2")

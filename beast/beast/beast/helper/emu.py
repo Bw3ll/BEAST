@@ -9,11 +9,14 @@ KERNEL_STACK_ADDR = 0x89000000
 
 class EMU(metaclass=Singleton):
     def __init__(self):
-        self.maxCounter = 500000
+        self.maxCounter = 500000  # actual max updates this from config, which supercedes this - change config.cfg if you need to change this.
         self.arch = 32
         self.debug = False
         self.breakOutOfLoops = True
-        self.maxLoop = 12000
+        self.maxLoop =  500000 #12000
+        self.useBreakLoop2 = False
+        self.loopStates = {}
+        self.stagnantLoopLimit = 5000
         self.useBreakOutLifetimeLimit = True
         self.breakLoopLifetimeLimit = 10000
         self.maxMultiplier = 3
@@ -28,6 +31,8 @@ class EMU(metaclass=Singleton):
         self.ranSigsLoad=False
         self.runSigsBefore=True
         self.ranSigsBefore=False
+        self.verbose = True #replacing emulation options
+        self.comRuntime = None
 
         self.runSigsAfter=False
         self.ranSigsAfter=False
@@ -80,6 +85,21 @@ class EMU(metaclass=Singleton):
 
         # Store C runtime globals
         self.crt = CRT(self)
+
+        # Our beautiful DXGI profile~!
+        self.dxgiProfile = {
+        "description": "NVIDIA GeForce RTX 3070",
+        "vendorId": 0x10DE,
+        "deviceId": 0x2484,
+        "subSysId": 0,
+        "revision": 0xA1,
+        "dedicatedVideoMemory": 8 * 1024 * 1024 * 1024,
+        "dedicatedSystemMemory": 0,
+        "sharedSystemMemory": 8 * 1024 * 1024 * 1024,
+        "adapterLuidLow": 0x1234,
+        "adapterLuidHigh": 0,
+        "flags": 0
+    }
 
     # timer compatibility shims: em.X still works, em.timer.X is the real storage, can migrate later fully
 

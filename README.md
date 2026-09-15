@@ -14,6 +14,8 @@ Traditional dynamic analysis often depends on running malware inside a full OS s
 
 BEAST takes a different approach: emulate the binary, model important parts of Windows that would be used by malware (both obscure and well known), and allow for all code paths to be traversed, so that even hidden malicious functionality can be discovered.
 
+BEAST provides support for numerous WinAPIs connected to network activity and Internet, making sure that downloads can alternatively be simulated or ran live, with WinAPIs acting appropriately. Supported WinAPIs can be found at [Networking and Internet API Support](beast/docs/networking.md).
+
 BEAST is designed around questions like:
 
 - What code did this binary actually execute? What code could it potentially excecute in a real-world setting (with highly significant anti-analysis efforts that would block most analyst dynamic explorations)? 

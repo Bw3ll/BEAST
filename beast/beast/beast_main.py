@@ -7,6 +7,7 @@ import sys
 import binascii
 import copy
 import os
+import collections
 from collections import OrderedDict
 import random	
 import ctypes
@@ -136,6 +137,7 @@ useDirectory = False
 OPENAI_API_KEY=None
 openai_model_4o=True
 openai_model_3_5_turbo=False
+
 
 VP = 0
 VA=""
@@ -357,9 +359,10 @@ def readZipBytes(zipPath, password=None):
 					continue
 
 				data = zf.read(info, pwd=pwd)
-				return data, info.filename
+				if data[:2] == b'\x4d\x5a':
+					return data, info.filename
 
-		raise RuntimeError("ZIP archive contains no files: " + str(zipPath))
+		raise RuntimeError("ZIP archive contains no PE files: " + str(zipPath))
 
 	except NotImplementedError as e:
 		if pyzipper is None:
@@ -377,9 +380,10 @@ def readZipBytes(zipPath, password=None):
 					continue
 
 				data = zf.read(info.filename)
-				return data, info.filename
+				if data[:2] == b'\x4d\x5a':
+					return data, info.filename
 
-		raise RuntimeError("ZIP archive contains no files: " + str(zipPath))
+		raise RuntimeError("ZIP archive contains no PE files: " + str(zipPath))
 
 def readRarBytes(rarPath, password=None):
 	if rarfile is None:
@@ -397,9 +401,10 @@ def readRarBytes(rarPath, password=None):
 				pass
 
 			data = rf.read(info)
-			return data, info.filename
+			if data[:2] == b'\x4d\x5a':
+				return data, info.filename
 
-	raise RuntimeError("RAR archive contains no files: " + str(rarPath))
+	raise RuntimeError("RAR archive contains no PE files: " + str(rarPath))
 
 def getPeBitsFromBytes(data):
 	peOff = struct.unpack_from("<I", data, 0x3C)[0]
@@ -1531,7 +1536,8 @@ def newPE(modName):
 	peDict[modName]=obj
 
 def get_pe_arch(path):
-	pe = pefile.PE(path, fast_load=True)
+	with disable_file_system_redirection(): 
+		pe = pefile.PE(path, fast_load=True)
 	machine = pe.FILE_HEADER.Machine
 	magic = getattr(pe.OPTIONAL_HEADER, "Magic", None)
 	
@@ -1644,7 +1650,8 @@ def Extraction2():
 		myPE = None
 
 		if peDict[n].unzipped:
-			myPE = pefile.PE(data=peDict[n].data)
+			with disable_file_system_redirection(): 
+				myPE = pefile.PE(data=peDict[n].data)
 		else:
 			with disable_file_system_redirection():
 				if skipPath == False:
@@ -2344,14 +2351,14 @@ def Extraction():
 		pass
 	
 	PEtemp = PE_path + "/" + peName
-
-	if unzippedPeBytes is not None:
-		pe = pefile.PE(data=unzippedPeBytes)
-	else:
-		if skipPath == False:
-			pe = pefile.PE(peName)
-		if skipPath == True:
-			pe = pefile.PE(PEtemp)
+	with disable_file_system_redirection(): 
+		if unzippedPeBytes is not None:
+			pe = pefile.PE(data=unzippedPeBytes)
+		else:
+			if skipPath == False:
+				pe = pefile.PE(peName)
+			if skipPath == True:
+				pe = pefile.PE(PEtemp)
 	# print("peName : ", peName, m)
 	old=o
 	m[o].magic = int(pe.OPTIONAL_HEADER.Magic)
@@ -2861,7 +2868,9 @@ def digDeeper(PE_DLL):
 				doneAlready0.append(dll)
 				paths.append(newpath)
 				try:
-					pe = pefile.PE(newpath)
+					with disable_file_system_redirection(): 
+
+						pe = pefile.PE(newpath)
 				except:
 						# print ("Invalid path found for " + dll + "\nResults, thus, will be inaccurate.")
 					peFound=False
@@ -2999,10 +3008,11 @@ def ObtainAndExtractSections():
 	# print ("pename " + peName)
 	print ("peName oe", peName)
 	# pe = pefile.PE(peName)
-	if unzippedPeBytes is not None:
-		pe = pefile.PE(data=unzippedPeBytes)
-	else:
-		pe = pefile.PE(peName)
+	with disable_file_system_redirection(): 
+		if unzippedPeBytes is not None:
+			pe = pefile.PE(data=unzippedPeBytes)
+		else:
+			pe = pefile.PE(peName)
 	# print (pe.OPTIONAL_HEADER.AddressOfEntryPoint)
 
 
@@ -3120,7 +3130,8 @@ def extractDLLNew(dllName):
 			h_module_base = windll.kernel32.GetModuleHandleW(dllName)
 			module_path = ctypes.create_unicode_buffer(255)
 			windll.kernel32.GetModuleFileNameW(h_module_base, module_path, 255)
-			pe = pefile.PE(module_path.value)
+			with disable_file_system_redirection(): 
+				pe = pefile.PE(module_path.value)
 			win32api.FreeLibrary(dllHandle)
 			# print ("2")
 
@@ -3249,7 +3260,8 @@ def extractDLL_MinNew(dll):
 	m[o].modName=dll
 	newpath = extractDLLNew(dll)
 	# print newpath
-	pe = pefile.PE(newpath)
+	with disable_file_system_redirection(): 
+		pe = pefile.PE(newpath)
 	global PE_Protect
 	m[o].sectionName = pe.sections[0].Name
 	m[o].Hash_sha256_section=	 pe.sections[0].get_hash_md5()
@@ -20331,6 +20343,7 @@ def initSysCallSelect(): #Initialize our list of syscalls to print
 			break
 		t-=1
 
+
 def modConf():
 	global bPushRet
 	global bCallPop
@@ -20365,7 +20378,7 @@ def modConf():
 	global stubEnd
 	global minStrLen
 	global maxDistance
-	global sharem_out_dir
+	global output_dir
 	global bPrintEmulation
 	global emulation_verbose
 	global emulation_multiline
@@ -20393,7 +20406,7 @@ def modConf():
 					'fast_mode', 
 					'find_all', 
 					'dist_mode', 
-					'cpu_count', 'nodes_file', 'output_file', 'dec_operation_type', 'decrypt_file', 'stub_file', 'use_same_file', 'stub_entry_point', 'stub_end', 'shellEntry', 'pebpoints', 'minimum_str_length', 'max_callpop_distance', 'default_outdir', 'print_emulation_result', 'emulation_verbose_mode', 'emulation_multiline','max_num_of_instr','iterations_before_break','break_infinite_loops','timeless_debugging',"complete_code_coverage",'current_user','computer_name','temp_file_prefix','default_registry_value','computer_ip_address','timezone','system_time_since_epoch','system_uptime_minutes','clipboard_data','users','drive_letter','start_directory', 'ccctest','ccc_write_to_temp_file_slower']
+					'cpu_count', 'nodes_file', 'output_file', 'dec_operation_type', 'decrypt_file', 'stub_file', 'use_same_file', 'stub_entry_point', 'stub_end', 'shellEntry', 'pebpoints', 'minimum_str_length', 'max_callpop_distance', 'output_dir', 'print_emulation_result', 'emulation_verbose_mode', 'emulation_multiline','max_num_of_instr','iterations_before_break','break_infinite_loops','timeless_debugging',"complete_code_coverage",'current_user','computer_name','temp_file_prefix','default_registry_value','computer_ip_address','timezone','system_time_since_epoch','system_uptime_minutes','clipboard_data','users','drive_letter','start_directory', 'ccctest','ccc_write_to_temp_file_slower']
 
 
 	maxEmuInstr = emuObj.maxEmuInstr
@@ -20401,7 +20414,7 @@ def modConf():
 	numOfIter = em.maxLoop
 
 
-	listofBools = [bPushRet, bCallPop, bFstenv, bSyscall, bHeaven, bPEB, bDisassembly, pebPresent, bit32, bytesForward, bytesBack, linesForward, linesBack,p2screen, bPushStackStrings, bAsciiStrings, bWideCharStrings, dFastMode, dFindAll, dDistr, dCPUcount, dNodesFile, dOutputFile, decryptOpTypes, decryptFile, stubFile, sameFile, stubEntry, stubEnd, shellEntry, pebPoints, minStrLen, maxDistance, sharem_out_dir, bPrintEmulation, emulation_verbose, emulation_multiline, maxEmuInstr, numOfIter, emuObj.breakLoop, emuObj.verbose,em.codeCoverage, conr.simulatedValues_current_user,conr.simulatedValues_computer_name,conr.simulatedValues_temp_file_prefix,conr.simulatedValues_default_registry_value,conr.simulatedValues_computer_ip_address,conr.simulatedValues_timezone,conr.simulatedValues_system_time_since_epoch,conr.simulatedValues_system_uptime_minutes,conr.simulatedValues_clipboard_data,conr.simulatedValues_users,conr.simulatedValues_drive_letter,conr.simulatedValues_start_directory, False]
+	listofBools = [bPushRet, bCallPop, bFstenv, bSyscall, bHeaven, bPEB, bDisassembly, pebPresent, bit32, bytesForward, bytesBack, linesForward, linesBack,p2screen, bPushStackStrings, bAsciiStrings, bWideCharStrings, dFastMode, dFindAll, dDistr, dCPUcount, dNodesFile, dOutputFile, decryptOpTypes, decryptFile, stubFile, sameFile, stubEntry, stubEnd, shellEntry, pebPoints, minStrLen, maxDistance, output_dir, bPrintEmulation, emulation_verbose, emulation_multiline, maxEmuInstr, numOfIter, emuObj.breakLoop, emuObj.verbose,em.codeCoverage, conr.simulatedValues_current_user,conr.simulatedValues_computer_name,conr.simulatedValues_temp_file_prefix,conr.simulatedValues_default_registry_value,conr.simulatedValues_computer_ip_address,conr.simulatedValues_timezone,conr.simulatedValues_system_time_since_epoch,conr.simulatedValues_system_uptime_minutes,conr.simulatedValues_clipboard_data,conr.simulatedValues_users,conr.simulatedValues_drive_letter,conr.simulatedValues_start_directory, False]
 
 	listofSyscalls = []
 	for osv in syscallSelection:
@@ -20430,17 +20443,17 @@ def modConf():
 def disassemblyConf(conr):
 	global shellSizeLimit
 
-	mBool[o].bDoFindHiddenCalls = conr.getboolean('SHAREM DISASSEMBLY','enable_hidden_calls')
-	mBool[o].bDoEnableComments = conr.getboolean('SHAREM DISASSEMBLY','enable_assembly_comments')
-	mBool[o].bDoShowAscii = conr.getboolean('SHAREM DISASSEMBLY','enable_assembly_ascii')
-	mBool[o].bDoFindStrings = conr.getboolean('SHAREM DISASSEMBLY','enable_find_strings')
-	mBool[o].ignoreDisDiscovery = conr.getboolean('SHAREM DISASSEMBLY','ignore_dis_discovery')
-	mBool[o].maxOpDisplay = int(conr['SHAREM DISASSEMBLY']['max_disassembly_operands'])
-	mBool[o].btsV = int(conr['SHAREM DISASSEMBLY']['binary_to_string'])
-	shellSizeLimit = int(conr['SHAREM DISASSEMBLY']['shellcode_size_limit'])
-	mBool[o].bDoShowOffsets = conr.getboolean('SHAREM DISASSEMBLY','show_disassembly_offsets')
-	mBool[o].bDoShowOpcodes = conr.getboolean('SHAREM DISASSEMBLY','show_disassembly_opcodes')
-	mBool[o].bDoShowLabels = conr.getboolean('SHAREM DISASSEMBLY','show_disassembly_labels')
+	mBool[o].bDoFindHiddenCalls = conr.getboolean('beast DISASSEMBLY','enable_hidden_calls')
+	mBool[o].bDoEnableComments = conr.getboolean('beast DISASSEMBLY','enable_assembly_comments')
+	mBool[o].bDoShowAscii = conr.getboolean('beast DISASSEMBLY','enable_assembly_ascii')
+	mBool[o].bDoFindStrings = conr.getboolean('beast DISASSEMBLY','enable_find_strings')
+	mBool[o].ignoreDisDiscovery = conr.getboolean('beast DISASSEMBLY','ignore_dis_discovery')
+	mBool[o].maxOpDisplay = int(conr['beast DISASSEMBLY']['max_disassembly_operands'])
+	mBool[o].btsV = int(conr['beast DISASSEMBLY']['binary_to_string'])
+	shellSizeLimit = int(conr['beast DISASSEMBLY']['shellcode_size_limit'])
+	mBool[o].bDoShowOffsets = conr.getboolean('beast DISASSEMBLY','show_disassembly_offsets')
+	mBool[o].bDoShowOpcodes = conr.getboolean('beast DISASSEMBLY','show_disassembly_opcodes')
+	mBool[o].bDoShowLabels = conr.getboolean('beast DISASSEMBLY','show_disassembly_labels')
 
 
 def emulationConf(conr):
@@ -20455,24 +20468,24 @@ def emulationConf(conr):
 	global openai_model_3_5_turbo
 
 
-	bPrintEmulation = conr.getboolean('SHAREM EMULATION', 'print_emulation_result')
-	emulation_verbose = conr.getboolean('SHAREM EMULATION', 'emulation_verbose_mode')
-	emulation_multiline = conr.getboolean('SHAREM EMULATION', 'emulation_multiline')
-	emuObj.maxEmuInstr = int(conr['SHAREM EMULATION']['max_num_of_instr'])
-	em.maxCounter = int(conr['SHAREM EMULATION']['max_num_of_instr'])
-	emuObj.numOfIter = int(conr['SHAREM EMULATION']['iterations_before_break'])
-	em.maxLoop = int(conr['SHAREM EMULATION']['iterations_before_break'])
+	bPrintEmulation = conr.getboolean('beast EMULATION', 'print_emulation_result')
+	emulation_verbose = conr.getboolean('beast EMULATION', 'emulation_verbose_mode')
+	emulation_multiline = conr.getboolean('beast EMULATION', 'emulation_multiline')
+	emuObj.maxEmuInstr = int(conr['beast EMULATION']['max_num_of_instr'])
+	em.maxCounter = int(conr['beast EMULATION']['max_num_of_instr'])
+	emuObj.numOfIter = int(conr['beast EMULATION']['iterations_before_break'])
+	em.maxLoop = int(conr['beast EMULATION']['iterations_before_break'])
 
-	emuObj.breakLoop = conr.getboolean('SHAREM EMULATION', 'break_infinite_loops')
-	em.breakOutOfLoops = conr.getboolean('SHAREM EMULATION', 'break_infinite_loops')
-	emuObj.verbose = conr.getboolean('SHAREM EMULATION', 'timeless_debugging')
-	em.timeless_debugging_stack = conr.getboolean('SHAREM EMULATION','timeless_debugging_stack')
+	emuObj.breakLoop = conr.getboolean('beast EMULATION', 'break_infinite_loops')
+	em.breakOutOfLoops = conr.getboolean('beast EMULATION', 'break_infinite_loops')
+	emuObj.verbose = conr.getboolean('beast EMULATION', 'timeless_debugging')
+	em.timeless_debugging_stack = conr.getboolean('beast EMULATION','timeless_debugging_stack')
 
-	em.codeCoverage = conr.getboolean('SHAREM EMULATION',"complete_code_coverage")
+	em.codeCoverage = conr.getboolean('beast EMULATION',"complete_code_coverage")
 
-	em.winVersion = conr['SHAREM EMULATION']['windows_version']
-	em.winSP = conr['SHAREM EMULATION']['windows_release_osbuild']
-	emuSyscallCode = conr['SHAREM EMULATION']['windows_syscall_code']
+	em.winVersion = conr['beast EMULATION']['windows_version']
+	em.winSP = conr['beast EMULATION']['windows_release_osbuild']
+	emuSyscallCode = conr['beast EMULATION']['windows_syscall_code']
 
 	OPENAI_API_KEY = conr['AI USAGE']['openai_key']
 
@@ -20511,24 +20524,24 @@ def emulationSimValueConf(conr):
 	global emuSimVals
 	global SimFileSystem
 
-	conr.simulatedValues_current_user = conr['SHAREM EMULATION SIMULATED VALUES']['current_user']
-	conr.simulatedValues_computer_name = conr['SHAREM EMULATION SIMULATED VALUES']['computer_name']
-	conr.simulatedValues_temp_file_prefix = conr['SHAREM EMULATION SIMULATED VALUES']['temp_file_prefix']
-	conr.simulatedValues_default_registry_value = conr['SHAREM EMULATION SIMULATED VALUES']['default_registry_value']
-	conr.simulatedValues_computer_ip_address = conr['SHAREM EMULATION SIMULATED VALUES']['computer_ip_address']
-	conr.simulatedValues_timezone = conr['SHAREM EMULATION SIMULATED VALUES']['timezone']
-	conr.simulatedValues_system_time_since_epoch = int(conr['SHAREM EMULATION SIMULATED VALUES']['system_time_since_epoch'])
-	conr.simulatedValues_system_uptime_minutes = int(conr['SHAREM EMULATION SIMULATED VALUES']['system_uptime_minutes'])
-	conr.simulatedValues_clipboard_data = conr['SHAREM EMULATION SIMULATED VALUES']['clipboard_data']
-	conr.simulatedValues_users = ast.literal_eval(conr['SHAREM EMULATION SIMULATED VALUES']['users'])
-	conr.simulatedValues_drive_letter = conr['SHAREM EMULATION SIMULATED VALUES']['drive_letter']
-	conr.simulatedValues_start_directory = conr['SHAREM EMULATION SIMULATED VALUES']['start_directory']
+	conr.simulatedValues_current_user = conr['beast EMULATION SIMULATED VALUES']['current_user']
+	conr.simulatedValues_computer_name = conr['beast EMULATION SIMULATED VALUES']['computer_name']
+	conr.simulatedValues_temp_file_prefix = conr['beast EMULATION SIMULATED VALUES']['temp_file_prefix']
+	conr.simulatedValues_default_registry_value = conr['beast EMULATION SIMULATED VALUES']['default_registry_value']
+	conr.simulatedValues_computer_ip_address = conr['beast EMULATION SIMULATED VALUES']['computer_ip_address']
+	conr.simulatedValues_timezone = conr['beast EMULATION SIMULATED VALUES']['timezone']
+	conr.simulatedValues_system_time_since_epoch = int(conr['beast EMULATION SIMULATED VALUES']['system_time_since_epoch'])
+	conr.simulatedValues_system_uptime_minutes = int(conr['beast EMULATION SIMULATED VALUES']['system_uptime_minutes'])
+	conr.simulatedValues_clipboard_data = conr['beast EMULATION SIMULATED VALUES']['clipboard_data']
+	conr.simulatedValues_users = ast.literal_eval(conr['beast EMULATION SIMULATED VALUES']['users'])
+	conr.simulatedValues_drive_letter = conr['beast EMULATION SIMULATED VALUES']['drive_letter']
+	conr.simulatedValues_start_directory = conr['beast EMULATION SIMULATED VALUES']['start_directory']
 	
 	# Create Simulated File System
 	SimFileSystem.InitializeFileSystem()
 
 
-def SharemSearchConfig(conr):
+def searchConfig(conr):
 	global bPushRet
 	global bCallPop
 	global bFstenv
@@ -20548,29 +20561,29 @@ def SharemSearchConfig(conr):
 	global print_style
 	global save_bin_file
 	global shellEntry
-	global sharem_out_dir
+	global output_dir
 	global maxDistance
 	global bpEvilImports
 	global maxZeroes
 	#max_num_of_zeroes
 
-	sharem_out_dir = conr['SHAREM SEARCH']['default_outdir']
-	maxDistance = int(conr['SHAREM SEARCH']['max_callpop_distance'])
-	maxZeroes = int(conr['SHAREM SEARCH']['max_num_of_zeroes'])
-	bPushRet= conr.getboolean('SHAREM SEARCH','pushret')
-	bCallPop= conr.getboolean('SHAREM SEARCH','callpop')
-	bFstenv= conr.getboolean('SHAREM SEARCH','fstenv')
-	bSyscall= conr.getboolean('SHAREM SEARCH','syscall')
-	bHeaven= conr.getboolean('SHAREM SEARCH','heaven')
-	bPEB= conr.getboolean('SHAREM SEARCH','peb')
-	save_bin_file = conr.getboolean('SHAREM SEARCH','save_bin_file')
-	bDisassembly= conr.getboolean('SHAREM SEARCH','disassembly')
-	pebPresent = conr.getboolean('SHAREM SEARCH','pebpresent')
+	output_dir = conr['beast SEARCH']['output_dir']
+	maxDistance = int(conr['beast SEARCH']['max_callpop_distance'])
+	maxZeroes = int(conr['beast SEARCH']['max_num_of_zeroes'])
+	bPushRet= conr.getboolean('beast SEARCH','pushret')
+	bCallPop= conr.getboolean('beast SEARCH','callpop')
+	bFstenv= conr.getboolean('beast SEARCH','fstenv')
+	bSyscall= conr.getboolean('beast SEARCH','syscall')
+	bHeaven= conr.getboolean('beast SEARCH','heaven')
+	bPEB= conr.getboolean('beast SEARCH','peb')
+	save_bin_file = conr.getboolean('beast SEARCH','save_bin_file')
+	bDisassembly= conr.getboolean('beast SEARCH','disassembly')
+	pebPresent = conr.getboolean('beast SEARCH','pebpresent')
 	
-	bpEvilImports = conr.getboolean('SHAREM SEARCH', 'imports')
+	bpEvilImports = conr.getboolean('beast SEARCH', 'imports')
 
 	if rawHex and not bit32_argparse:
-		bit32 = conr.getboolean('SHAREM SEARCH','bit32')
+		bit32 = conr.getboolean('beast SEARCH','bit32')
 
 		if bit32:
 			shellBit = 32
@@ -20578,14 +20591,14 @@ def SharemSearchConfig(conr):
 			shellBit = 64
 
 
-	p2screen =  conr.getboolean('SHAREM SEARCH','print_to_screen')
-	pebPoints = int(conr['SHAREM SEARCH']['pebpoints'])
+	p2screen =  conr.getboolean('beast SEARCH','print_to_screen')
+	pebPoints = int(conr['beast SEARCH']['pebpoints'])
 	if pebPoints > 4:
 		pebPoints=4
 	try:
-		shellEntry = int(conr['SHAREM SEARCH']['shellEntry'])
+		shellEntry = int(conr['beast SEARCH']['shellEntry'])
 	except:
-		shellEntry = int(conr['SHAREM SEARCH']['shellEntry'], 16)
+		shellEntry = int(conr['beast SEARCH']['shellEntry'], 16)
 	try:
 		em.entryOffset = shellEntry
 	# except:
@@ -20595,26 +20608,26 @@ def SharemSearchConfig(conr):
 		print (e)
 		print(traceback.format_exc())
 	try:
-		bytesForward = int(conr['SHAREM SEARCH']['max_bytes_forward'])
+		bytesForward = int(conr['beast SEARCH']['max_bytes_forward'])
 	except:
-		bytesForward = int(conr['SHAREM SEARCH']['max_bytes_forward'],16)
+		bytesForward = int(conr['beast SEARCH']['max_bytes_forward'],16)
 
 	try:
-		bytesBack = int(conr['SHAREM SEARCH']['max_lines_backward'])
+		bytesBack = int(conr['beast SEARCH']['max_lines_backward'])
 	except:
-		bytesBack = int(conr['SHAREM SEARCH']['max_lines_backward'],16)
+		bytesBack = int(conr['beast SEARCH']['max_lines_backward'],16)
 
 	try:
-		linesForward = int(conr['SHAREM SEARCH']['max_lines_forward'])
+		linesForward = int(conr['beast SEARCH']['max_lines_forward'])
 	except:
-		linesForward = int(conr['SHAREM SEARCH']['max_lines_forward'],16)
+		linesForward = int(conr['beast SEARCH']['max_lines_forward'],16)
 
 	try:
-		linesBack = int(conr['SHAREM SEARCH']['max_lines_backward'])
+		linesBack = int(conr['beast SEARCH']['max_lines_backward'])
 	except:
-		linesBack = int(conr['SHAREM SEARCH']['max_lines_backward'],16)
+		linesBack = int(conr['beast SEARCH']['max_lines_backward'],16)
 
-	print_style = conr['SHAREM SEARCH']['print_format_style']
+	print_style = conr['beast SEARCH']['print_format_style']
 
 
 def stringsConf(conr):
@@ -20623,11 +20636,11 @@ def stringsConf(conr):
 	global bAsciiStrings
 	global minStrLen
 
-	bPushStackStrings =  conr.getboolean('SHAREM STRINGS','push_stack_strings')
+	bPushStackStrings =  conr.getboolean('beast STRINGS','push_stack_strings')
 
-	bAsciiStrings =  conr.getboolean('SHAREM STRINGS','ascii_strings')
-	bWideCharStrings =  conr.getboolean('SHAREM STRINGS','wide_char_strings')
-	minStrLen = int(conr['SHAREM STRINGS']['minimum_str_length'])
+	bAsciiStrings =  conr.getboolean('beast STRINGS','ascii_strings')
+	bWideCharStrings =  conr.getboolean('beast STRINGS','wide_char_strings')
+	minStrLen = int(conr['beast STRINGS']['minimum_str_length'])
 
 
 
@@ -20645,42 +20658,42 @@ def decryptConf(conr):
 	global stubEntry
 	global stubEnd
 
-	dFastMode = conr.getboolean('SHAREM DECRYPT','fast_mode')
-	dFindAll = conr.getboolean('SHAREM DECRYPT','find_all')
-	dDistr = conr.getboolean('SHAREM DECRYPT','dist_mode')
-	dOutputFile = conr.getboolean('SHAREM DECRYPT','output_file')
+	dFastMode = conr.getboolean('beast DECRYPT','fast_mode')
+	dFindAll = conr.getboolean('beast DECRYPT','find_all')
+	dDistr = conr.getboolean('beast DECRYPT','dist_mode')
+	dOutputFile = conr.getboolean('beast DECRYPT','output_file')
 	try:
-		dCPUcount = int(conr['SHAREM DECRYPT']['cpu_count'])
+		dCPUcount = int(conr['beast DECRYPT']['cpu_count'])
 	except:
 		dCPUcount = "auto"
-	dNodesFile =  conr['SHAREM DECRYPT']['nodes_file']
+	dNodesFile =  conr['beast DECRYPT']['nodes_file']
 	if not (os.path.exists(dNodesFile)):
 		# print(red +"\n\nConfig file Error:", yel + dNodesFile + res, red + "doesn't exist!" + res)
 		pass
-	decryptOpTypes = conr['SHAREM DECRYPT']['dec_operation_type']
+	decryptOpTypes = conr['beast DECRYPT']['dec_operation_type']
 	try:
 		 decryptOpTypes = ast.literal_eval(decryptOpTypes)
 	except:
 		print(yel + "The value of", red + decryptOpTypes, yel + "is not correct or malformed!!"+ res)
 		sys.exit()
-	decryptFile =  conr['SHAREM DECRYPT']['decrypt_file']
+	decryptFile =  conr['beast DECRYPT']['decrypt_file']
 	if not (os.path.exists(decryptFile)):
 		# print(red +"\n\nConfig file Error:", yel + decryptFile + res, red + "doesn't exist!" + res)
 		pass
-	stubFile =  conr['SHAREM DECRYPT']['stub_file']
+	stubFile =  conr['beast DECRYPT']['stub_file']
 	if not (os.path.exists(stubFile)):
 		# print(red +"\n\nConfig file Error:", yel + stubFile + res, red + "doesn't exist!" + res)
 		pass
-	sameFile = conr.getboolean('SHAREM DECRYPT','use_same_file')
+	sameFile = conr.getboolean('beast DECRYPT','use_same_file')
 	try:
-		stubEntry = int(conr['SHAREM DECRYPT']['stub_entry_point'])
+		stubEntry = int(conr['beast DECRYPT']['stub_entry_point'])
 	except:
-		stubEntry = int(conr['SHAREM DECRYPT']['stub_entry_point'],16)
+		stubEntry = int(conr['beast DECRYPT']['stub_entry_point'],16)
 
 	try:
-		stubEnd = int(conr['SHAREM DECRYPT']['stub_end'])
+		stubEnd = int(conr['beast DECRYPT']['stub_end'])
 	except:
-		stubEnd = int(conr['SHAREM DECRYPT']['stub_end'],16)
+		stubEnd = int(conr['beast DECRYPT']['stub_end'],16)
 
 
 
@@ -20690,7 +20703,7 @@ def syscallsConf(conr):
 	
 	initSysCallSelect()
 
-	list_of_syscalls = str(conr['SHAREM SYSCALLS']['selected_syscalls'])
+	list_of_syscalls = str(conr['beast SYSCALLS']['selected_syscalls'])
 
 	try:
 		list_of_syscalls = ast.literal_eval(list_of_syscalls)
@@ -20712,7 +20725,7 @@ def printStyleConf(conr):
 
 
 	#print_format_style = left
-	print_style = str(conr['SHAREM SEARCH']['print_format_style'])
+	print_style = str(conr['beast SEARCH']['print_format_style'])
 	if print_style != "right" and print_style != "left":
 		print(yel + "\n\nError: format style in config file is not correct."+ res, red + print_style+res , yel +"<-- should be either right, or left." +res)
 		sys.exit()
@@ -20720,11 +20733,11 @@ def printStyleConf(conr):
 
 def patternConf(conr):
 	global patt 
-	# patt.setPatterns(int(conr['SHAREM PATTERNS']['path_pattern']))
-	patt.path_pattern = int(conr['SHAREM PATTERNS']['path_pattern'])
-	patt.lang_pattern = int(conr['SHAREM PATTERNS']['lang_code_pattern'])
-	patt.dotted_w_pattern = int(conr['SHAREM PATTERNS']['dotted_word_pattern'])
-	patt.variable_pattern= int(conr['SHAREM PATTERNS']['variable_pattern'])
+	# patt.setPatterns(int(conr['beast PATTERNS']['path_pattern']))
+	patt.path_pattern = int(conr['beast PATTERNS']['path_pattern'])
+	patt.lang_pattern = int(conr['beast PATTERNS']['lang_code_pattern'])
+	patt.dotted_w_pattern = int(conr['beast PATTERNS']['dotted_word_pattern'])
+	patt.variable_pattern= int(conr['beast PATTERNS']['variable_pattern'])
 	
 
 
@@ -20735,7 +20748,7 @@ def readConf():
 	conr = con.readConf()
 
 	decryptConf(conr)
-	SharemSearchConfig(conr)
+	searchConfig(conr)
 	disassemblyConf(conr)
 	emulationConf(conr)
 	emulationSimValueConf(conr)
@@ -20744,7 +20757,7 @@ def readConf():
 	printStyleConf(conr)
 	patternConf(conr)
 	codeCoverageConf(conr)
-	startupBool = conr.getboolean('SHAREM STARTUP','startup_enabled')
+	startupBool = conr.getboolean('beast STARTUP','startup_enabled')
 
 	
 
@@ -20875,14 +20888,14 @@ def discoverStackStrings(max_len=None):
 		print("{:>{x}}{}".format("", red + "[Not Found]"+res, x=15+(max_len-curLen)))
 	
 
-class emulationOptions:
-	def __init__(self):
-		self.verbose = False
-		self.timeless_debugging_stack = False
-		self.maxEmuInstr = 500000
-		self.cpuArch = 32
-		self.breakLoop = True
-		self.numOfIter = 30000
+# class emulationOptions:   = SEE EMU
+# 	def __init__(self):
+# 		self.verbose = False
+# 		self.timeless_debugging_stack = False
+# 		self.maxEmuInstr = 500000
+# 		self.cpuArch = 32
+# 		self.breakLoop = True
+# 		self.numOfIter = 30000
 
 
 class patterns:
@@ -21091,8 +21104,7 @@ def emulationSubmenu():
 		choice = input()
 		if choice == "z":
 			special()
-			# startEmu(m[o].rawData2, emuObj.verbose)
-			# emulation_txt_out(loggedList, logged_syscalls)
+			# startEmu(m[o].rawData2, em.verbose)
 			emuCheckDeobfSuccess()
 		elif choice == "x":
 			return
@@ -21107,12 +21119,13 @@ def emulationSubmenu():
 					print(cya + " Emulation verbose mode enabled.\n" + res)
 
 		elif choice == "h":
-			emulatorUI(emuObj, emulation_multiline, emulation_verbose)
+			emulatorUI(emuObj,em, emulation_multiline, emulation_verbose)  
+			# def emulatorUI(emuObj, em1,emulation_multiline, emulation_verbose):
 		elif choice == "wOld":
 			emulationEntryPoint()
 		elif choice == "v":
 			print ("\tVerbosity changed.\n")
-			emuObj.verbose = not emuObj.verbose
+			em.verbose = not em.verbose
 		elif choice == "t":
 			if em.timeless_debugging_stack == False:
 				print ("\tStack timeless debugging enabled.\n")
@@ -21489,10 +21502,12 @@ def ui(): #UI menu loop
 			elif userIN[0:1] == "l":
 				if rawHex:
 					em.arch=shellBit
-					emulatorUI(emuObj, emulation_multiline, emulation_verbose)
+					
+					emulatorUI(emuObj,em, emulation_multiline, emulation_verbose)  
+
 					emulationSubmenu()
 				else:
-					emulatorUI(emuObj, emulation_multiline, emulation_verbose)
+					emulatorUI(emuObj, em,emulation_multiline, emulation_verbose)
 					emulationSubmenu()
 
 
@@ -21602,7 +21617,8 @@ def uiBits():	#Change the bit mode
 
 def special():
 	global fullPath, PE_path
-	
+	logged_URLs.clear()
+	logged_DNS.clear()
 	print ("special func:", fullPath,PE_path)
 	Extraction2()
 	print ("start sy")
@@ -21613,6 +21629,8 @@ def special():
 	startEmuPE(peDict[n].data, True,fullPath, PE_path,n,sBy,em)
 
 	emulation_txt_out(loggedList, logged_syscalls)
+	printLoggedUrls()
+	printDnsLog()
 
 def discoverEmulation(maxLen=None):
 	global shellBit
@@ -21630,7 +21648,7 @@ def discoverEmulation(maxLen=None):
 		emuArch = shellBit	
 		# em.arch=shellBit
 		# print ("shellBit", shellBit)									# temporary way of invoking emulator - may change later
-		startEmu(m[o].rawData2, emuObj.verbose)
+		startEmu(m[o].rawData2, em.verbose)
 		emuCheckDeobfSuccess()
 		mBool[o].bEmulationFound=True									# if we run it, it is done - if we have not objective way of quantifying how successful it issues
 																		# depending on shellcode, could miss some, a lot, or be perfect. We just run it.
@@ -23674,7 +23692,7 @@ def build_emu_results(apiList):
 
 def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 	
-
+	global logged_defaults
 	#test printing the set of commandline values found inthe hook apis
 
 	# for each in apiList:
@@ -23850,6 +23868,10 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 	txt_output += mag + "*** CONSOLE OUTPUT ***\n" + res
 
 	txt_output += Variables().emu.conout.decode(errors="ignore")
+
+	txt_output += mag + "\n*** HOOK DEFAULTS ***\n" + res
+
+	txt_output += "\n".join(f"{name}: {count}" for name,count in logged_defaults.most_common())
 
 	no_colors_out = Variables.cleanColors(self = Variables, out = txt_output)
 	# print(txt_output)
@@ -25917,6 +25939,7 @@ def SharemMainResetGlobals():
 	global loggedList
 	global logged_syscalls
 	global logged_dlls
+	global logged_defaults
 	global paramValues
 	global network_activity
 	global jmpInstructs
@@ -26155,6 +26178,7 @@ def SharemMainResetGlobals():
 	loggedList = []
 	logged_syscalls = []
 	logged_dlls = []
+	# logged_defaults = collections.Counter()
 	paramValues = []
 	network_activity = {}
 	jmpInstructs = {}

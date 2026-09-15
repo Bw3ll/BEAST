@@ -266,33 +266,24 @@ def filetype_to_label(ft: int) -> str:
 
 
 def get_file_type_from_handle_value(hValue: int) -> int:
-    """
-    The lookup used by your kernel32!GetFileType handler.
-    """
-    h = HandlesDict.get(hValue)
-    if h is None:
-        # If you maintain last-error, set ERROR_INVALID_HANDLE (6) here.
-        try:
-            setLastError(6)  # optional, only if you have a setLastError helper
-        except Exception:
-            pass
+    from .sim_values import emuSimVals
+
+    handle = HandlesDict.get(hValue)
+    if handle is None:
+        emuSimVals.setLastErrorCode(6)
         return FILE_TYPE_UNKNOWN
-
-    # Prefer explicit metadata set at creation time
-    if getattr(h, "data", None) and "fileType" in h.data:
-        return int(h.data["fileType"])
-
-    # Fallback guess based on your existing HandleType values
-    if h.type in (HandleType.ReadPipe, HandleType.WritePipe, HandleType.ReadWritePipe, HandleType.pipeName):
-        return FILE_TYPE_PIPE
-
-
-    if h.type in (HandleType.charName, HandleType.StdInput, HandleType.StdOutput, HandleType.StdError):
+    if isinstance(handle.data, dict) and "fileType" in handle.data:
+        return int(handle.data["fileType"])
+    if getattr(handle, "fileDevice", "") in ("CONIN$", "CONOUT$", "NUL"):
         return FILE_TYPE_CHAR
-    if h.type in (HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2):
+    if handle.type in (HandleType.ReadPipe, HandleType.WritePipe, HandleType.ReadWritePipe, HandleType.pipeName):
+        return FILE_TYPE_PIPE
+    if handle.type in (HandleType.charName, HandleType.StdInput, HandleType.StdOutput, HandleType.StdError):
+        return FILE_TYPE_CHAR
+    if handle.type in (HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2):
         return FILE_TYPE_DISK
-
     return FILE_TYPE_UNKNOWN
+
 def _set_handle_filetype(h, fileType, path=None):
     """
     Ensure h.data is a dict and stash the fileType (and optional path).
@@ -526,8 +517,8 @@ def applySetStdHandle(nStdHandle, hHandle):
 
 def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 0):
     from .sim_values import emuSimVals
-    from ...helper.emu import EMU  # Singleton class
-    em = EMU()
+    # from ...helper.emu import EMU  # Singleton class
+    # em = EMU()   - no we should be using the same em object, not making another to confuse things?
     try:
         hv = int(hValue) & 0xFFFFFFFF
         h = HandlesDict.get(hv)
@@ -594,7 +585,7 @@ def waitForSingleObjectCore(hValue: int, dwMilliseconds: int, bAlertable: int = 
     
 def waitForMultipleObjectsCore(hHandles: list[int], dwMilliseconds: int, bWaitAll: bool, bAlertable: bool = False):
     from .sim_values import emuSimVals
-    em = EMU() # Singleton class
+    # em = EMU() # Singleton class   - no we should be using the same em object, not making another to confuse things?
     try:
         for hValue in hHandles:
             hv = int(hValue) & 0xFFFFFFFF
@@ -937,70 +928,7 @@ def build_process_cmdlineOld():
 
     return exe_full
 
-def resolve_module_path_for_hmodule(hModule):
-    """
-    Best-effort path resolver for GetModuleFileNameW.
-
-    Uses existing globals only:
-        - st.fullPath / st.fullDir / st.peName
-        - peDict (PEInfo.path / peName / modName)
-        - maps.containsAddr
-        - HandlesDict (HandleType.HMODULE, .path / .name)
-    """
-    try:
-        # --- default/fallbacks from global state ---
-        default_name = st.peName
-        default_dir  = st.fullDir
-        default_path = st.fullPath
-
-        try:
-            hv = int(hModule) & 0xFFFFFFFF
-        except Exception:
-            hv = 0
-
-        # --- 1) NULL hModule → current process module (main EXE) ---
-        if hv == 0:
-            fp = getattr(st, "fullPath", "") or ""
-            if fp:
-                return fp.replace("/", "\\")
-            # try main PEInfo entry if present
-            info = peDict.get("main")
-            if info and getattr(info, "path", None):
-                return info.path.replace("/", "\\")
-            # last fallback
-            return default_path.replace("/", "\\")
-
-        # --- 2) If caller is using a Handle object for HMODULE ---
-        h_obj = HandlesDict.get(hv)
-        if h_obj is not None and getattr(h_obj, "type", None) == HandleType.HMODULE:
-            p = getattr(h_obj, "path", "") or getattr(h_obj, "name", "") or ""
-            if p:
-                return str(p).replace("/", "\\")
-
-        # --- 3) Treat hModule as a base address and ask maps/peDict ---
-        entry = maps.containsAddr(hv)
-        if entry:
-            mod_key = entry.get("name") or ""
-            info = (peDict.get(mod_key)
-                    or peDict.get(mod_key.lower())
-                    or peDict.get(mod_key.upper()))
-            if info:
-                # prefer PEInfo.path if you recorded it
-                p = getattr(info, "path", "") or ""
-                if p:
-                    return str(p).replace("/", "\\")
-                # otherwise synthesize from default_dir + peName/modName
-                nm = getattr(info, "peName", "") or getattr(info, "modName", "") or default_name
-                return os.path.join(default_dir, nm).replace("/", "\\")
-
-        # --- 4) Nothing better found → use default_path ---
-        return default_path.replace("/", "\\")
-    except Exception as e:
-        print("_resolve_module_path_for_hmodule error:", e)
-        print(traceback.format_exc())
-        # absolute worst-case fallback
-        return r"C:\Users\Public\Downloads\pe.exe"
-
+    
 
 # print ("Checking STD handles")
 # # A) std handles (should be CHAR)

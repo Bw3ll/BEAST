@@ -21,7 +21,7 @@ from .singleton import Singleton
 #### NOTE : Oddly, the main has some of these same functions - so be careful - main may supercede what is here.
 
 configComments = {
-	"default_outdir =": "Directory for writing out the findings of beast.\n#\tif left blank will default to the logs folder in the beast directory.",
+	"output_dir =": "Directory for writing out the findings of beast.\n#\tif left blank will default to the logs folder in the beast directory.",
 	"pushret =": "Finding common shellcode techniques\n#\tOptions:[True,False]",
 	"pebpoints =": "Will match that amount of lines to the lines needed to do standard PEB walking\n#\tOPTIONS:[1-5]",
 	"shellentry =": "Defines the entry location of the shellcode",
@@ -216,14 +216,14 @@ class Configuration(metaclass=Singleton):
 		
 		
 		# self.decryptConf(conf)
-		# self.searchConf(conf)
-		# # self.disassemblyConf(conf)
-		# self.emulationConf(conf)
-		# self.emulationSimValueConf(conf)
-		# self.stringsConf(conf)
-		# # self.syscallsConf(conf)
-		# # self.patternConf(conf)
-		# # self.startUp(conf)
+		self.searchConf(conf)
+		# self.disassemblyConf(conf)
+		self.emulationConf(conf)
+		self.emulationSimValueConf(conf)
+		self.stringsConf(conf)
+		# self.syscallsConf(conf)
+		# self.patternConf(conf)
+		# self.startUp(conf)
 		return conf
 		
 
@@ -356,7 +356,7 @@ class Configuration(metaclass=Singleton):
 	def searchConf(self,conr):
 		vars = Variables()
 		
-		self.default_outdir = conr['beast SEARCH']['default_outdir']
+		self.output_dir = conr['beast SEARCH']['output_dir']
 		self.search_max_callpop_distance = int(conr['beast SEARCH']['max_callpop_distance'])
 		self.search_max_num_of_zeroes = int(conr['beast SEARCH']['max_num_of_zeroes'])
 		self.search_pushret= conr.getboolean('beast SEARCH','pushret')
@@ -488,8 +488,8 @@ class Configuration(metaclass=Singleton):
 		em.winVersion = self.emulation_windows_version
 		em.winSP = self.emulation_windows_release_osbuild
 		em.timeless_debugging_stack = self.timeless_debugging_stack
-		print ("em.timeless_debugging_stack", em.timeless_debugging_stack)
-		input()
+		# print ("em.timeless_debugging_stack", em.timeless_debugging_stack)
+		# input()
 		
 		#set misc
 		var = Variables()
@@ -510,6 +510,8 @@ class Configuration(metaclass=Singleton):
 		self.simulatedValues_drive_letter = conr['beast EMULATION SIMULATED VALUES']['drive_letter']
 		self.simulatedValues_start_directory = conr['beast EMULATION SIMULATED VALUES']['start_directory']  
 		self.simulatedValues_download_files = conr['beast EMULATION SIMULATED VALUES']['file_download']
+		# print("sim values", self.simulatedValues_download_files)
+
 		self.simulatedValues_adapters = ast.literal_eval(conr['beast EMULATION SIMULATED VALUES']['adapters'])
 
 

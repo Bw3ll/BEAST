@@ -20,6 +20,7 @@ REQUIREMENTS = [
     "toml>=0.9.6",
     "unicorn>=1.0.2",
     "textwrap3>=0.9.2",
+    "dnspython>=2.6.1",
     "urllib3"
 
 ]

@@ -22,6 +22,8 @@ class Process_Info:
         self.permissions = '' #future implementation
         self.seDebugPrivilege = False
 
+        self.processCookie = random.randint(0x10000000, 0x7FFFFFFF)
+
     def setProcessID(self, processID: int):
         self.processID = processID
 
@@ -81,6 +83,7 @@ class Process_Info:
         info['path'] = self.path
         info['permissions'] = self.permissions
         info['debugged'] = self.debugged
+        info['processCookie'] = self.processCookie
         return info
 
 
@@ -216,7 +219,8 @@ class emulationSimulationValues:
         self.drive_letter = "C:"
         self.drive_size = 255 * (1024)**3 # 255 GB
         self.start_directory = "C:\\users\\adminitsrator\\desktop"
-        self.RAM = 8 * (1024)**3 #8 GB
+        # self.RAM = 8 * (1024)**3 #8 GB  #### this is bad -- SOME MALWARE WILL REJECT AS SUPER OBVIOUS FAKERY
+        self.RAM = (8 * (1024)**3) - (128 * (1024)**2)
         self.logicalProcessorCount = 24
         self.debuggers = []
         self.numDebuggers = 0
@@ -361,7 +365,7 @@ class emulationSimulationValues:
 
     def getCurrentProcessId(self):
         return self.currentProcess
-        # return self.currentProcess 
+        # return self.currentProcess
 
     def getProcessCurrentThreadId(self):
         curP= self.pIDProcessDict[self.currentProcess]

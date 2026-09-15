@@ -781,47 +781,100 @@ def constConvert(uc, string):
 def callback(match):
     return next(callback.v)
 
+
+jumpFlagByMnemonic = {"je": "zf", "jz": "zf", "jne": "zf", "jnz": "zf", "jg": "osz", "jnle": "osz", "jle": "osz", "jng": "osz", "jge": "os", "jnl": "os", "jl": "os", "jnge": "os", "jae": "cf", "jnb": "cf", "jb": "cf", "jnae": "cf", "jc": "cf", "jnc": "cf", "jo": "of", "jno": "of", "jp": "pf", "jpe": "pf", "jnp": "pf", "jpo": "pf", "js": "sf", "jns": "sf", "ja": "cz", "jnbe": "cz", "jbe": "cz", "jna": "cz", "jecxz": "cxz", "jcxz": "cxz", "jrcxz": "cxz", "loop": "loop", "loope": "loopz", "loopz": "loopz", "loopne": "loopnz", "loopnz": "loopnz"}
+
+
+addressAwareMnemonics = frozenset(jumpFlagByMnemonic) | {"jmp", "ljmp", "call"}
+controlFlowMnemonics = addressAwareMnemonics | {"syscall"}
+
 @functools.cache
 def getJmpFlag(mnemonic):
-    if re.match("^(je)|(jz)|(jne)|(jnz)", mnemonic, _re_M_I):
-        return "zf"
-    elif re.match("^(jg)|(jnle)|(jle)|(jng)", mnemonic, _re_M_I):
-        return "osz"
-    elif re.match("^(jge)|(jnl)|(jl)|(jnge)", mnemonic, _re_M_I):
-        return "os"
-    elif re.match("^(jae)|(jnb)|(jb)|(jnae)|(jc)|(jnc)", mnemonic, _re_M_I):
-        return "cf"
-    elif re.match("^(jo)|(jno)", mnemonic, _re_M_I):
-        return "of"
-    elif re.match("^(jp)|(jpe)|(jnp)|(jpo)", mnemonic, _re_M_I):
-        return "pf"
-    elif re.match("^(js)|(jns)", mnemonic, _re_M_I):
-        return "sf"
-    elif re.match("^(ja)|(jnbe)", mnemonic, _re_M_I):
-        return "cz"
-    elif re.match("^(jecxz)|(jcxz)", mnemonic, _re_M_I):
-        return "cxz"
-    elif re.match("^(loop)$", mnemonic, _re_M_I):
-        return "loop"
-    elif re.match("^(loope)|(loopz)", mnemonic, _re_M_I):
-        return "loopz"
-    elif re.match("^(loopne)|(loopnz)", mnemonic, _re_M_I):
-        return "loopnz"
-    else:
-        return ""
-
-_control_flow_pattern = re.compile("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", _re_M_I)
-_ptr_pattern = re.compile(r"(byte|word|dword|qword) ptr \[.*\]", re.I)
+    return jumpFlagByMnemonic.get(str(mnemonic).lower(), "")
 
 @functools.cache
-def get_control_flow_mnemonic(mnemonic) -> str | None:
-    cf = _control_flow_pattern.match(mnemonic)
-    if cf:
-        return cf.group(0).lower()
-    return None
-    ...
+def getControlFlowMnemonic(mnemonic):
+    mnemonic = str(mnemonic).lower()
+    return mnemonic if mnemonic in controlFlowMnemonics else None
+
+_ptr_pattern = re.compile(r"(byte|word|dword|qword) ptr \[.*\]", re.I)
+
+
+from unicorn import x86_const
+
+controlFlowRegisterIds = {name: getattr(x86_const, "UC_X86_REG_" + name.upper()) for name in ("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "rip", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eip")}
 
 def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
+    flowMnemonic = mnemonic
+
+    # flowMnemonic = getControlFlowMnemonic(mnemonic)
+
+    if flowMnemonic not in controlFlowMnemonics:
+        return -1
+
+    which = 0
+    address = -1
+
+    if flowMnemonic:
+        ptr = _ptr_pattern.match(op_str)
+
+        if ptr:
+            ptrType = ptr.group(1)
+
+            expr = op_str
+            expr = re.sub(r"^(byte|word|dword|qword) ptr \[", "", expr, flags=re.I)
+            expr = expr.replace("]", "")
+
+            if em.arch == 64 and re.search(r"\brip\b", expr, re.I):
+                nextRip = insnAddr + insnSize
+                expr = re.sub(r"\brip\b", str(nextRip), expr, flags=re.I)
+            else:
+                regs = re.findall(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", expr, re.I)
+
+                for i in range(len(regs)):
+                    regs[i] = constConvert(uc, regs[i])
+
+                callback.v = iter(regs)
+                expr = re.sub(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", callback, expr, flags=re.I)
+
+            address = eval(expr)
+
+            if ptrType == "qword":
+                address = unpack("<Q", uc.mem_read(address, 8))[0]
+            elif ptrType == "dword":
+                address = unpack("<I", uc.mem_read(address, 4))[0]
+            elif ptrType == "word":
+                address = unpack("<H", uc.mem_read(address, 2))[0]
+            elif ptrType == "byte":
+                address = unpack("<B", uc.mem_read(address, 1))[0]
+
+            which = 1
+            
+        elif (regId := controlFlowRegisterIds.get(op_str.lower())) is not None:
+            address = uc.reg_read(regId)
+            which = 2
+        # elif re.match(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", op_str, re.I):
+        #     regs = re.findall(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", op_str, re.I)
+
+        #     for i in range(len(regs)):
+        #         regs[i] = constConvert(uc, regs[i])
+
+        #     callback.v = iter(regs)
+        #     address = int(re.sub(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", callback, op_str, flags=re.I))
+        #     which = 2
+
+        elif re.match(r"^0x[0-9a-fA-F]+$", op_str):
+            address = int(op_str, 16)
+            which = 3
+        elif flowMnemonic == "syscall":
+            address = 0x5000
+
+        elif re.match(r"dword ptr fs:\[0xc0\]", op_str):
+            address = 0x5000            
+
+    return address
+
+def controlFlowOld(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
     controlFlow = get_control_flow_mnemonic(mnemonic)
 
     which = 0
@@ -883,62 +936,10 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
 
     return address
 
-def controlFlowOld(uc, mnemonic, op_str):
-    # print ("cf", mnemonic, op_str)
-    controlFlow = re.match("^((jmp)|(ljmp)|(jo)|(jno)|(jsn)|(js)|(je)|(jz)|(jne)|(jnz)|(jb)|(jnae)|(jc)|(jnb)|(jae)|(jnc)|(jbe)|(jna)|(ja)|(jnben)|(jl)|(jnge)|(jge)|(jnl)|(jle)|(jng)|(jg)|(jnle)|(jp)|(jpe)|(jnp)|(jpo)|(jcxz)|(jecxz)|(jmp)|(jns)|(call)|(syscall)|(loop)|(loope)|(loopz)|(loopne)|(loopnz))", mnemonic, _re_M_I)
-
-    which=0
-    address = -1
-    if controlFlow:
-        # print ("op_str", op_str)
-        ptr = re.match("d*word ptr \\[.*\\]", op_str)
-        if ptr:
-            expr = op_str.replace('dword ptr [', '')
-            expr = expr.replace(']', '')
-
-            # Support for 64 bit as well.
-            # Come up with some more test cases to make sure this works
-            # regs = re.findall('([er][abcdsipx]+|r[8910234]+)', expr)
-            regs = re.findall(r'\b([er][abcdsipx]+|r[89102345]+)\b', expr)
-
-            for i in range(0, len(regs)):
-                regs[i] = constConvert(uc, regs[i])
-            callback.v=iter(regs)
-            # expr = re.sub('([er][abcdsipx]+|r[8910234]+)', callback, expr)
-            expr = re.sub(r'\b([er][abcdsipx]+|r[89102345]+)\b', callback, expr)
-
-            address = eval(expr)
-            # print ("address", hex(address))
-
-            address = unpack("<I", uc.mem_read(address, 4))[0]
-            # print ("address res", hex(address))
-            
-            which=1
-        elif re.match('syscall', mnemonic): # 64bit Windows Syscall
-            address = 0x5000
-        elif re.match('dword ptr fs:\[0xc0]', op_str): # 32bit Windows Syscall
-            address = 0x5000
-        elif re.match('([er][abcdsipx]+|r[8910234]+)', op_str):
-            regs = re.findall('([er][abcdsipx]+|r[8910234]+)', op_str)
-
-            for i in range(0, len(regs)):
-                regs[i] = constConvert(uc, regs[i])
-
-            callback.v=iter(regs)
-            address = int(re.sub('([er][abcdsipx]+|r[8910234]+)', callback, op_str))
-            which=2
-        # elif re.match('0x[(0-9)|(a-f)]+', op_str):
-        elif re.match(r"^0x[0-9a-fA-F]+$", op_str):
-
-            address = int(op_str, 16)
-            which=3
-
-    return address
-
 def exitAPI(funcName):
-    return funcName in {"ExitProcess", "TerminateProcess", "FatalExit", "exit", "_exit", "_Exit"}
+    return funcName in {"ExitProcess", "TerminateProcess", "FatalExit", "exit", "_exit", "_Exit", "CorExitProcess"}
 
-def retEnding(uc, mnemonic):
+def retEndingOld(uc, mnemonic):
     if mnemonic == 'ret':
         esp = reg_read_simple(uc, UC_X86_REG_ESP)
         retLoc = mem_read_fast(uc, esp, 4)
@@ -947,7 +948,18 @@ def retEnding(uc, mnemonic):
     else:
         return False
 
-def boolFollowJump(jmpFlag, jmpType, eflags, uc=None):
+def retEnding(uc, mnemonic,em):
+    if mnemonic != "ret":
+        return False
+
+    if em.arch == 64:
+        rsp = uc.reg_read(UC_X86_REG_RSP)
+        return unpack("<Q", mem_read_fast(uc, rsp, 8))[0] == 0x1000
+
+    esp = reg_read_simple(uc, UC_X86_REG_ESP)
+    return unpack("<I", mem_read_fast(uc, esp, 4))[0] == 0x1000
+def boolFollowJump(jmpFlag, jmpType, eflags, uc=None, arch=None):
+# def boolFollowJump(jmpFlag, jmpType, eflags, uc=None):
     # from unicorn import reg_read
 
     # print ("boolFollowJump jmpFlag", jmpFlag, "jmpType", jmpType )
@@ -1075,51 +1087,37 @@ def boolFollowJump(jmpFlag, jmpType, eflags, uc=None):
         if uc is None:
             return True
 
+        if jmpType == "jrcxz":
+            return uc.reg_read(UC_X86_REG_RCX) != 0
+
         if jmpType == "jecxz":
-            if  myEcx == 0:
-                return False
-            else:
-                return True
+            return (uc.reg_read(UC_X86_REG_ECX) & 0xFFFFFFFF) != 0
 
-        elif jmpType == "jcxz":
-            if (myEcx & 0xFFFF) == 0:
-                return False
-            else:
-                return True
+        if jmpType == "jcxz":
+            return (uc.reg_read(UC_X86_REG_ECX) & 0xFFFF) != 0
 
-    elif jmpFlag == "loop":
+        return True
+
+    elif jmpFlag in {"loop", "loopz", "loopnz"}:
         if uc is None:
             return True
 
-        ecxVal = (myEcx - 1) & 0xFFFFFFFF
-        if ecxVal != 0:
-            return False
+        if arch == 64:
+            counter = uc.reg_read(UC_X86_REG_RCX)
+            counter = (counter - 1) & 0xFFFFFFFFFFFFFFFF
         else:
-            return True
+            counter = uc.reg_read(UC_X86_REG_ECX)
+            counter = (counter - 1) & 0xFFFFFFFF
 
-    elif jmpFlag == "loopz":
-        if uc is None:
-            return True
+        takeJump = counter != 0
 
-        ecxVal = (myEcx - 1) & 0xFFFFFFFF
-        zf = getBit(eflags, 6)
+        if jmpFlag == "loopz":
+            takeJump = takeJump and getBit(eflags, 6) == 1
+        elif jmpFlag == "loopnz":
+            takeJump = takeJump and getBit(eflags, 6) == 0
 
-        if ecxVal != 0 and zf == 1:
-            return False
-        else:
-            return True
+        return not takeJump
 
-    elif jmpFlag == "loopnz":
-        if uc is None:
-            return True
-
-        ecxVal = (myEcx - 1) & 0xFFFFFFFF
-        zf = getBit(eflags, 6)
-
-        if ecxVal != 0 and zf == 0:
-            return False
-        else:
-            return True
     return True
 def bprint(*args):
     brDebugging2=False
