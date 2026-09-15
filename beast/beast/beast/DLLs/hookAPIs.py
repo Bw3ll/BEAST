@@ -70,6 +70,7 @@ apiHookAliases = {
     "initterm": "_initterm",
     "__initterm_e": "_initterm_e",
     "initterm_e": "_initterm_e",
+    "__p__commode": "_p__commode",
 }
 
 def add_alias(alias: str):
@@ -17676,6 +17677,80 @@ class CustomWinAPIs():
             logged_calls = ("_initterm", hex(callAddr), "NONE", 'VOID', [], [], [], False)
             return logged_calls, 0
 
+    def _crt_atexit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['_PVFV']
+            pNames = ['Function']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            callback = int(pVals[0])
+
+            ptrSize = 8 if em.arch == 64 else 4
+            info = peDict.get("main")
+            crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+
+            if "atexitCallbacks" not in crtData:
+                crtData["atexitCallbacks"] = []
+
+            if callback != 0:
+                crtData["atexitCallbacks"].append(callback)
+
+            crtData["atexitCallbackCount"] = len(crtData["atexitCallbacks"])
+
+            pVals[0] = hex(callback)
+
+            crtAtexitDebug = True
+            if crtAtexitDebug:
+                try:
+                    owner = maps.containsAddr(callback)
+                    ownerName = owner["name"] if owner else "none"
+                except Exception:
+                    ownerName = "none"
+                print("[CRT ATEXIT] callback:", hex(callback), "owner:", ownerName, "count:", crtData["atexitCallbackCount"])
+
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("_crt_atexit", hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print("[CRT ATEXIT] exception:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("_crt_atexit", hex(callAddr), hex(0), 'int', [], [], [], False)
+            return logged_calls, 0
+
+    def _p__commode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            ptrSize = 8 if em.arch == 64 else 4
+            info = peDict.get("main")
+
+            crtData = getOrCreateCrtRuntimeData(info, uc, ptrSize)
+            commodeVa = int(crtData["commodeVa"])
+
+            try:
+                uc.mem_write(commodeVa, packDword(int(crtData.get("commode", 0))))
+            except Exception:
+                pass
+
+            regWriteEax(uc, em, commodeVa)
+
+            logged_calls = ("__p__commode", hex(callAddr), hex(commodeVa), 'int *', pVals, pTypes, pNames, False)
+            return logged_calls, 0
+
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, em, 0)
+            logged_calls = ("__p__commode", hex(callAddr), hex(0), 'int *', [], [], [], False)
+            return logged_calls, 0
+
     def IsDebuggerPresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = []
         pNames = []
@@ -18823,7 +18898,7 @@ class CustomWinAPIs():
             print(e,traceback.format_exc())
 
     @add_alias("??2@YAPAXI@Z")
-    def crt_operator_new(self: CustomWinAPIs, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def crt_operator_new(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         # NOTE: ??2@YAPAXI@Z
         try:
@@ -25016,17 +25091,17 @@ class CustomWinAPIs():
         ASFW_ANY = 0xFFFFFFFF
         ERROR_INVALID_PARAMETER = 87
 
-        # Get current simulated PID or default to standard process ID
-        if dwProcessId == ASFW_ANY:
+        current_pid = emuSimVals.getCurrentProcessId()
+
+        # Check if PID exists in simulation dictionary
+        target_proc = emuSimVals.getProcessByPid(dwProcessId) if emuSimVals else None
+
+        # Valid if ASFW_ANY (0xFFFFFFFF), current process PID, or a registered process ID
+        if dwProcessId == ASFW_ANY or dwProcessId == current_pid or target_proc is not None:
             retVal = 1
             retValStr = "1 (TRUE)"
-        elif dwProcessId != 0:
-            currentProcess = emuSimVals.getProcessByPid(dwProcessId)
-            # Valid if ASFW_ANY or matches a active/valid process ID
-            if dwProcessId == ASFW_ANY or dwProcessId == currentProcess.processID or dwProcessId > 0:
-                retVal = 1
-                retValStr = "1 (TRUE)"
         else:
+            # Invalid / non-existent PID
             retVal = 0
             retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
             if hasattr(emuSimVals, 'setLastErrorCode'):
@@ -25171,6 +25246,100 @@ class CustomWinAPIs():
 
         regWriteEax(uc, em, retVal)
         logged_calls = ("GetEnvironmentVariableW", hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CopyAcceleratorTableA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HACCEL", "LPACCEL", "int"]
+        pNames = ["hAccelSrc", "lpAccelDst", "cAccelEntries"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hAccelSrc, lpAccelDst, cAccelEntries = pVals[0], pVals[1], pVals[2]
+
+        ERROR_INVALID_ACCEL_HANDLE = 1403
+
+        # Default accelerator table fallback (fVirt, key, cmd)
+        DEFAULT_ACCEL_TABLE = [
+            {"fVirt": 0x01, "key": 0x4F, "cmd": 1001},  # FVIRTKEY, 'O' (Open)
+            {"fVirt": 0x01, "key": 0x53, "cmd": 1002},  # FVIRTKEY, 'S' (Save)
+        ]
+
+        # Validate HACCEL
+        if hAccelSrc == 0:
+            retVal = 0
+            retValStr = "0 (ERROR_INVALID_ACCEL_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_ACCEL_HANDLE)
+        else:
+            accel_data = getattr(em, 'accel_tables', {}).get(hAccelSrc, DEFAULT_ACCEL_TABLE)
+            total_entries = len(accel_data)
+
+            if lpAccelDst == 0:
+                # Query mode: return total entry count
+                retVal = total_entries
+                retValStr = f"{total_entries} (Total Entries Count)"
+            else:
+                # Copy mode: write ACCEL structs to emulated memory
+                entries_to_copy = min(cAccelEntries, total_entries)
+                offset = 0
+                for i in range(entries_to_copy):
+                    entry = accel_data[i]
+                    # Win32 ACCEL struct: BYTE fVirt (1b), 1b pad, WORD key (2b), WORD cmd (2b) = 6 bytes
+                    packed_accel = struct.pack("<BxHH", entry["fVirt"], entry["key"], entry["cmd"])
+                    uc.mem_write(lpAccelDst + offset, packed_accel)
+                    offset += len(packed_accel)
+
+                retVal = entries_to_copy
+                retValStr = f"{retVal} (Entries Copied)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CopyAcceleratorTableA", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CopyAcceleratorTableW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HACCEL", "LPACCEL", "int"]
+        pNames = ["hAccelSrc", "lpAccelDst", "cAccelEntries"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        hAccelSrc, lpAccelDst, cAccelEntries = pVals[0], pVals[1], pVals[2]
+
+        ERROR_INVALID_ACCEL_HANDLE = 1403
+
+        # Default accelerator table fallback (fVirt, key, cmd)
+        DEFAULT_ACCEL_TABLE = [
+            {"fVirt": 0x01, "key": 0x4F, "cmd": 1001},  # FVIRTKEY, 'O' (Open)
+            {"fVirt": 0x01, "key": 0x53, "cmd": 1002},  # FVIRTKEY, 'S' (Save)
+        ]
+
+        # Validate HACCEL
+        if hAccelSrc == 0:
+            retVal = 0
+            retValStr = "0 (ERROR_INVALID_ACCEL_HANDLE)"
+            if hasattr(emuSimVals, 'setLastErrorCode'):
+                emuSimVals.setLastErrorCode(ERROR_INVALID_ACCEL_HANDLE)
+        else:
+            accel_data = getattr(em, 'accel_tables', {}).get(hAccelSrc, DEFAULT_ACCEL_TABLE)
+            total_entries = len(accel_data)
+
+            if lpAccelDst == 0:
+                # Query mode: return total entry count
+                retVal = total_entries
+                retValStr = f"{total_entries} (Total Entries Count)"
+            else:
+                # Copy mode: write ACCEL structs to emulated memory
+                entries_to_copy = min(cAccelEntries, total_entries)
+                offset = 0
+                for i in range(entries_to_copy):
+                    entry = accel_data[i]
+                    # Win32 ACCEL struct: BYTE fVirt (1b), 1b pad, WORD key (2b), WORD cmd (2b) = 6 bytes
+                    packed_accel = struct.pack("<BxHH", entry["fVirt"], entry["key"], entry["cmd"])
+                    uc.mem_write(lpAccelDst + offset, packed_accel)
+                    offset += len(packed_accel)
+
+                retVal = entries_to_copy
+                retValStr = f"{retVal} (Entries Copied)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CopyAcceleratorTableW", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     # Place Other Function Above Here
