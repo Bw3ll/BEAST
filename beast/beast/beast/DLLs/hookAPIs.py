@@ -22016,7 +22016,7 @@ class CustomWinAPIs():
 
             TRYLEVEL_OFFSET = 0xC
 
-            TryLevel = int.from_bytes(uc.mem_read(xr+TRYLEVEL_OFFSET, 4))
+            TryLevel = int.from_bytes(uc.mem_read(xr+TRYLEVEL_OFFSET, 4), byteorder="little")
 
             # create new exception dispatch
 
@@ -31432,14 +31432,14 @@ def read_unicodeOld(uc: Uc, address: int, raw = False):
     ret = ret.rstrip('\x00')
     return ret
 
-def read_unicode(uc: Uc, address: int):
+def read_unicode(uc: Uc, address: int, raw = False):
     data = bytearray()
     while True:
         value = bytes(uc.mem_read(address + len(data), 2))
         if value == b"\x00\x00":
             break
         data.extend(value)
-    return data.decode("utf-16le", errors="replace") if data else "[NULL]"
+    return data.decode("utf-16le", errors="replace") if data else ("" if raw else "[NULL]")
 
 def read_null_separated_string_array(uc: Uc, address: int) -> list[str]:
     '''Read a null separated string array that is terminated by a double null'''
