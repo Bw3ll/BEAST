@@ -24447,6 +24447,95 @@ class CustomWinAPIs():
 
         logged_calls = ("GlobalAlloc", hex(callAddr), (retValStr), 'HGLOBAL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LocalLock(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            # 'FlushFileBuffers': (1, ['HANDLE'], ['hFile'], 'BOOL')
+            pTypes = ['HLOCAL']
+            pNames = ['hMem']
+            pVals = makeArgVals(uc, em, esp, len(pTypes)) # Needs Reworked A little
+
+            if (pVals[0] in HandlesDict):
+                # return pointer
+                handle = HandlesDict[pVals[0]]
+                # retValStr = hex(retVal)
+
+                if handle.data is not None:
+                    retVal = handle.data
+                else:
+                    allocMemoryVal = emuSimVals.availMem
+                    uc.mem_map(emuSimVals.availMem, 4096)
+                    emuSimVals.availMem += 4096
+                    handle.data = allocMemoryVal
+                    retVal = allocMemoryVal
+                # print(handle.data)
+                # retHandle = Handle(HandleType.HGLOBAL, allocMemoryVal, pVals[0])
+                # uc.mem_write(allocMemoryVal, pack(f'<{len(handle.data)}s', handle.data.encode('ascii')))
+                retValStr = hex(retVal)
+            else:
+                # return pointer
+                #print('test03')
+                allocMemoryVal = emuSimVals.availMem
+                uc.mem_map(emuSimVals.availMem, 4096)
+                emuSimVals.availMem += 4096
+                # retHandle = Handle(HandleType.HGLOBAL, allocMemoryVal, pVals[0])
+                # uc.mem_write(allocMemoryVal, pack(f'<{len()}'))
+                retVal = allocMemoryVal
+                retValStr = hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("LocalLock", hex(callAddr), (retValStr), 'LPVOID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"LocalLock EXCEPTION: {e}")
+            print(traceback.format_exc())
+            breakpoint() # To pause
+
+    def LocalAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['UINT', 'SIZE_T']
+        pNames = ['uFlags', 'dwBytes']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        uFlags_ReverseLookUp = {0x42: 'LHND', 0x0: 'LMEM_FIXED', 0x2: 'LMEM_MOVEABLE', 0x40: 'LMEM_ZEROINIT'}
+
+        if (pVals[0] == 0 or pVals[0] == 0x0040):
+            # LMEM_FIXED
+            # LMEM_ZEROINIT
+            try:
+                retVal = emuSimVals.availMem
+                pVals[1] = ((pVals[1] // 4096) + 1) * 4096
+                uc.mem_map(emuSimVals.availMem, pVals[1])
+                emuSimVals.availMem += pVals[1]
+                retValStr = hex(retVal)
+            except:
+                pass
+        elif (pVals[0] == 0x0002 or pVals[0] == 0x0042):
+            # LMEM_MOVEABLE
+            # LHND
+            try:
+                allocMemoryVal = emuSimVals.availMem
+                pVals[1] = ((pVals[1] // 4096) + 1) * 4096
+                uc.mem_map(emuSimVals.availMem, pVals[1])
+                emuSimVals.availMem += pVals[1]
+                retHandle = Handle(HandleType.HGLOBAL, data=allocMemoryVal)
+                retVal = retHandle.value
+                retValStr = hex(retVal)
+            except:
+                pass
+        else:
+            retVal = 0
+            retValStr = 'NULL'
+
+        pVals[0] = getLookUpVal(pVals[0], uFlags_ReverseLookUp)
+
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+
+        regWriteEax(uc,em,retVal)  ## The return value can be of 4 differnt things, what do i do in this situation?
+
+        logged_calls = ("LocalAlloc", hex(callAddr), (retValStr), 'HLOCAL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         
     def CreateDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
