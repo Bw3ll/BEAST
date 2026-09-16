@@ -266,33 +266,24 @@ def filetype_to_label(ft: int) -> str:
 
 
 def get_file_type_from_handle_value(hValue: int) -> int:
-    """
-    The lookup used by your kernel32!GetFileType handler.
-    """
-    h = HandlesDict.get(hValue)
-    if h is None:
-        # If you maintain last-error, set ERROR_INVALID_HANDLE (6) here.
-        try:
-            setLastError(6)  # optional, only if you have a setLastError helper
-        except Exception:
-            pass
+    from .sim_values import emuSimVals
+
+    handle = HandlesDict.get(hValue)
+    if handle is None:
+        emuSimVals.setLastErrorCode(6)
         return FILE_TYPE_UNKNOWN
-
-    # Prefer explicit metadata set at creation time
-    if getattr(h, "data", None) and "fileType" in h.data:
-        return int(h.data["fileType"])
-
-    # Fallback guess based on your existing HandleType values
-    if h.type in (HandleType.ReadPipe, HandleType.WritePipe, HandleType.ReadWritePipe, HandleType.pipeName):
-        return FILE_TYPE_PIPE
-
-
-    if h.type in (HandleType.charName, HandleType.StdInput, HandleType.StdOutput, HandleType.StdError):
+    if isinstance(handle.data, dict) and "fileType" in handle.data:
+        return int(handle.data["fileType"])
+    if getattr(handle, "fileDevice", "") in ("CONIN$", "CONOUT$", "NUL"):
         return FILE_TYPE_CHAR
-    if h.type in (HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2):
+    if handle.type in (HandleType.ReadPipe, HandleType.WritePipe, HandleType.ReadWritePipe, HandleType.pipeName):
+        return FILE_TYPE_PIPE
+    if handle.type in (HandleType.charName, HandleType.StdInput, HandleType.StdOutput, HandleType.StdError):
+        return FILE_TYPE_CHAR
+    if handle.type in (HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2):
         return FILE_TYPE_DISK
-
     return FILE_TYPE_UNKNOWN
+
 def _set_handle_filetype(h, fileType, path=None):
     """
     Ensure h.data is a dict and stash the fileType (and optional path).

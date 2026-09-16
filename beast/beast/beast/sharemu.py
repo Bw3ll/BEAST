@@ -32,6 +32,9 @@ from dataclasses import dataclass
 from typing import Iterable, Iterator, Sequence
 from . import exceptions as exp
 
+import collections
+from collections import OrderedDict
+
 from . import beastSigPats4 as bsp
 import json
 import re
@@ -59,15 +62,7 @@ finalAddress=0
 #		 # self.winSP = "SP1" # "2004"
 #		 self.winVersion = "Windows 10"
 #		 self.winSP = "2004"
-_NOISY_SYNC_APIS = {
-    "EnterCriticalSection",
-    "LeaveCriticalSection",
-    "InitializeCriticalSectionEx",
-    "InitializeSListHead",
-    "DeleteCriticalSection",
-}
-noisyCounts = {}
-noisyLimit=5
+
 lastAddress=0
 restartAddress=0
 restartCount=0
@@ -95,6 +90,7 @@ usesCrtFromDll=False
 #         self.winSP = "2004"
 
         ############### NOTE: This is not the class any more - the actual EMU class is now in helper/emu.py - this is left here as a placeholder for anyone that needs to add or modify this and is confused.
+logged_defaults = collections.Counter()
 
 
 # genPeInfo=generalPeInfo()
@@ -296,11 +292,7 @@ with open(os.path.join(os.path.dirname(__file__), 'skipAddressesCCC.json'), 'r')
     skipJmpCCC = json.load(jsonCCC)
 
 export_dict = {}
-loggedList = []
-logged_syscalls = []
-logged_dlls = []
-logged_defaults: collections.Counter[str] = collections.Counter()
-paramValues = []
+
 network_activity = {}
 jmpInstructs = {}
 JmpInstructLast = {}
@@ -927,6 +919,16 @@ class CustomThunks():
             return True, 0
             finishInittermCallbacks(uc, em, 0)
             return True, 0
+    def urlmon_continue(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        global stopProcess
+        try:
+            continueUrlMonCallbacks(uc, em)
+            return True, 0
+        except Exception as e:
+            print("[URLMON CALLBACK ERROR]", e, traceback.format_exc())
+            stopProcess = True
+            uc.emu_stop()
+            return True, 0            
     
 
 def handleGuardDispatchLike(uc, callAddr, size, em, valInstruction):
@@ -2758,17 +2760,6 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
         print("Error!", e)
         print(traceback.format_exc())
 
-def logCall(funcName, funcInfo):
-    global paramValues, loggedList, noisyCounts, noisyLimit
-    if funcName in _NOISY_SYNC_APIS:
-        count = noisyCounts.get(funcName, 0)
-        noisyCounts[funcName] = count + 1
-        if count > noisyLimit:   
-            paramValues += funcInfo[4]
-            return
-    loggedList.append(funcInfo)
-    paramValues += funcInfo[4]
-
 
 def logSysCall(syscallName, syscallInfo):
     global paramValues
@@ -3600,6 +3591,7 @@ def restartEmu(mu, mode, code):
     #attempt at pruning stale objects here...
     pruned = 0
     # print ("restartemu: size of coverage_objects", len(coverage_objects))
+
 
     while len(coverage_objects) > 0:
         startLoc = coverage_objects[0].address
@@ -5222,6 +5214,10 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         if didRestart:
             runs += 1
 
+
+    closeWinsockHandles()
+    st.wsaRefCount = 0
+
     # if em.codeCoverage:
     main = peDict.get("main")
     imageBase = int(getattr(main, "emBase", 0))
@@ -5311,6 +5307,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
             print ("done")
         except Exception as e:
             print (e, traceback.format_exc())
+
 
         showAnalytics = True
         execBytes, dataBytes, totalBytes, pctExec, pctData, pctTotal, execCovered, dataCovered, totalCovered, libraryStats = calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges)

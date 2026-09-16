@@ -815,9 +815,6 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
     which = 0
     address = -1
 
-
-
-
     if flowMnemonic:
         ptr = _ptr_pattern.match(op_str)
 
@@ -852,13 +849,7 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
                 address = unpack("<B", uc.mem_read(address, 1))[0]
 
             which = 1
-
-        elif flowMnemonic == "syscall":
-            address = 0x5000
-
-        elif re.match(r"dword ptr fs:\[0xc0\]", op_str):
-            address = 0x5000
-
+            
         elif (regId := controlFlowRegisterIds.get(op_str.lower())) is not None:
             address = uc.reg_read(regId)
             which = 2
@@ -875,6 +866,11 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
         elif re.match(r"^0x[0-9a-fA-F]+$", op_str):
             address = int(op_str, 16)
             which = 3
+        elif flowMnemonic == "syscall":
+            address = 0x5000
+
+        elif re.match(r"dword ptr fs:\[0xc0\]", op_str):
+            address = 0x5000            
 
     return address
 
