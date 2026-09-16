@@ -5227,6 +5227,12 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     totalInt3Bytes, int3Ranges = countInt3BytesInRuns(data, imageBase+VirtualAdd, 2)
 
 
+    #### temp home - move later
+    from beast.beast.DLLs.emu_helpers.binaryArtifacts import exportBinaryArtifacts
+
+
+    # print("Artifacts ZIP:", exportBinaryArtifacts(r"C:\beast\output", binaryPath=peDict["main"].peName))
+
     if em.codeCoverage:
         # 1) Iterate runs without allocating a big list:
         zeroCmt="Detailed Zero Data\n\nZero Runs"
