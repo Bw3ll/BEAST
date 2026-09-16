@@ -24,6 +24,7 @@ from beast.beast.DLLs.emu_helpers.dxgiHelper import *
 import inspect
 import sys
 from ..antidebug_log import AntiDebugLogger
+import codecs
 
 
 from beast.beast.helper.printingOutput import PrintingOutput
@@ -354,6 +355,81 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+    def StrStrA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["PCSTR", "PCSTR"]
+            pNames = ["pszFirst", "pszSrch"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            pszFirst = pVals[0]
+            pszSrch  = pVals[1]
+
+            retVal = 0
+
+            pVals[0] = hex(pszFirst)
+            pVals[1] = hex(pszSrch)
+
+            if pszFirst != 0 and pszSrch != 0:
+                firstStr  = read_string(uc, pszFirst, raw=True)
+                secondStr = read_string(uc, pszSrch,  raw=True)
+
+                pVals[0] += f" -> {firstStr!r}"
+                pVals[1] += f" -> {secondStr!r}"
+                
+                index = firstStr.find(secondStr)
+                if index >= 0:
+                    retVal = pszFirst + index
+
+            regWriteEax(uc, em, retVal)
+            retValStr = "NULL" if retVal == 0 else hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
+
+            logged_calls = ("StrStrA", hex(callAddr), retValStr,
+                          'PCSTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def StrStrW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ["PCWSTR", "PCWSTR"]
+            pNames = ["pszFirst", "pszSrch"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            pszFirst = pVals[0]
+            pszSrch  = pVals[1]
+
+            retVal = 0
+
+            pVals[0] = hex(pszFirst)
+            pVals[1] = hex(pszSrch)
+
+            if pszFirst != 0 and pszSrch != 0:
+                firstStr  = read_unicode(uc, pszFirst, raw=True)
+                secondStr = read_unicode(uc, pszSrch,  raw=True)
+
+                pVals[0] += f" -> {firstStr!r}"
+                pVals[1] += f" -> {secondStr!r}"
+                
+                index = firstStr.find(secondStr)
+                if index >= 0:
+                    retVal = pszFirst + index * 2
+
+            regWriteEax(uc, em, retVal)
+            retValStr = "NULL" if retVal == 0 else hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1])
+
+            logged_calls = ("StrStrW", hex(callAddr), retValStr,
+                          'PCWSTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
 
     ##########Teijen in progress###########################################
     def GetLogicalDrives(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -14753,7 +14829,7 @@ class CustomWinAPIs():
 
             replace = True
 
-            print(origin, "->", destination)
+            #print(origin, "->", destination)
 
             #determine if the origin/dest is a folder or not
             folder = SimFileSystem.fileOrFolder(origin)
@@ -15495,9 +15571,10 @@ class CustomWinAPIs():
                         emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
                         retVal = 0
                     else:
-                        uc.mem_write(dst_ptr, out_bytes)
                         emuSimVals.setLastErrorCode(ERROR_SUCCESS)
                         retVal = required_wchars
+
+                    uc.mem_write(dst_ptr, out_bytes[:cch*2])
             
             cbMulti = int(pVals[3]) & 0xFFFFFFFF
             cchWide = int(pVals[5]) & 0xFFFFFFFF
@@ -21796,6 +21873,101 @@ class CustomWinAPIs():
         logged_calls= ("CryptHashData", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def CryptStringToBinaryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        from .emu_helpers.reverseLookUps import ReverseLookUpEnum
+        try:
+            pTypes= ['LPCSTR', 'DWORD', 'DWORD', 'BYTE', 'DWORD', 'DWORD', 'DWORD']
+            pNames= ['pszString', 'cchString', 'dwFlags', '*pbBinary', '*pcbBinary', '*pdwSkip', '*pdwFlags']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            class CS_FLAGS(ReverseLookUpEnum):
+                CRYPT_STRING_BASE64HEADER           = 0x00000000
+                CRYPT_STRING_BASE64                 = 0x00000001
+                CRYPT_STRING_BINARY                 = 0x00000002
+                CRYPT_STRING_BASE64REQUESTHEADER    = 0x00000003
+                CRYPT_STRING_HEX                    = 0x00000004
+                CRYPT_STRING_HEXASCII               = 0x00000005
+                CRYPT_STRING_BASE64_ANY             = 0x00000006
+                CRYPT_STRING_ANY                    = 0x00000007
+                CRYPT_STRING_HEX_ANY                = 0x00000008
+                CRYPT_STRING_BASE64X509CRLHEADER    = 0x00000009
+                CRYPT_STRING_HEXADDR                = 0x0000000a
+                CRYPT_STRING_HEXASCIIADDR           = 0x0000000b
+                CRYPT_STRING_HEXRAW                 = 0x0000000c
+                CRYPT_STRING_BASE64URI              = 0x0000000d
+                CRYPT_STRING_ENCODEMASK             = 0x000000ff
+                # NOTE: Values below this are bitfield.
+                # TODO: Account for bitfield lookup properly
+                CRYPT_STRING_RESERVED100            = 0x00000100
+                CRYPT_STRING_RESERVED200            = 0x00000200
+                CRYPT_STRING_PERCENTESCAPE          = 0x08000000
+                CRYPT_STRING_HASHDATA               = 0x10000000
+                CRYPT_STRING_STRICT                 = 0x20000000
+                CRYPT_STRING_NOCRLF                 = 0x40000000
+                CRYPT_STRING_NOCR                   = 0x80000000
+            
+            pszString = pVals[0]
+            cchString = pVals[1]
+            dwFlags   = pVals[2]
+            pbBinary  = pVals[3]
+            pcbBinary = pVals[4]
+            pdwSkip   = pVals[5]
+            pdwFlags  = pVals[6]
+
+            pVals[2] = getLookUpVal(dwFlags,CS_FLAGS)
+
+            pVals[3] = hex(pbBinary)
+
+            encodings = {
+                0x00000000: CRYPT_STRING_COLLECTION((CRYPT_STRING_BASE64HEADER,)),
+                0x00000001: CRYPT_STRING_COLLECTION((CRYPT_STRING_BASE64,)),
+                0x00000002: CRYPT_STRING_COLLECTION((CRYPT_STRING_BINARY,)),
+                0x00000003: CRYPT_STRING_COLLECTION((CRYPT_STRING_BASE64HEADER,)),
+                0x00000004: CRYPT_STRING_COLLECTION((CRYPT_STRING_HEX,)),
+                0x00000005: CRYPT_STRING_COLLECTION((CRYPT_STRING_HEXASCII,)),
+                0x00000006: CRYPT_STRING_COLLECTION((CRYPT_STRING_BASE64HEADER, CRYPT_STRING_BASE64)),
+                0x00000007: CRYPT_STRING_COLLECTION((CRYPT_STRING_BASE64HEADER, CRYPT_STRING_BASE64, CRYPT_STRING_BINARY)),
+                0x00000008: CRYPT_STRING_COLLECTION((CRYPT_STRING_HEXADDR, CRYPT_STRING_HEXASCIIADDR, CRYPT_STRING_HEX, CRYPT_STRING_HEXRAW, CRYPT_STRING_HEXASCII)),
+                0x00000009: CRYPT_STRING_COLLECTION((CRYPT_STRING_BASE64HEADER,)),
+                0x0000000a: CRYPT_STRING_COLLECTION((CRYPT_STRING_HEXADDR,)),
+                0x0000000b: CRYPT_STRING_COLLECTION((CRYPT_STRING_HEXASCIIADDR,)),
+                0x0000000c: CRYPT_STRING_COLLECTION((CRYPT_STRING_HEXRAW,)),
+            }
+
+            inputStr = read_encoded_string(uc, pszString, "ansi", maxlength=(-1 if cchString == 0 else cchString))
+            pVals[0] = repr(inputStr)
+
+            dataEncoding = encodings.get(dwFlags & int(CS_FLAGS.CRYPT_STRING_ENCODEMASK))
+
+            if dataEncoding is not None:
+                result, offset, real_encoding = dataEncoding.try_each(inputStr, "ansi", (dwFlags & int(CS_FLAGS.CRYPT_STRING_STRICT)) != 0)
+
+                if result is not None:
+                    with ptr(uc, pcbBinary, type=DWORD) as outputSize:
+                        if outputSize is not None:
+                            # TODO: Check that the size is large enough to hold the data
+                            outputSize.value = len(result)
+                            if pbBinary != NULL:
+                                uc.mem_write(pbBinary, result)
+                                pVals[3] = buildBinaryDataHexDisplay(uc, pbBinary, outputSize.value)
+
+                if offset is not None:
+                    with ptr(uc, pdwSkip, DWORD) as skip:
+                        if skip is not None:
+                            skip.value = offset
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,2,3])
+
+            retVal = 0x1
+            retValStr= 'SUCCESS'
+            regWriteEax(uc,em,retVal)     
+
+            logged_calls= ("CryptStringToBinaryA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e, traceback.format_exc())
+            breakpoint()
+
     def xxCryptDeriveKey(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['HCRYPTPROV', 'ALG_ID', 'HCRYPTHASH', 'DWORD', 'HCRYPTKEY']
         pNames= ['hProv', 'Algid', 'hBaseData', 'dwFlags', '*phKey']
@@ -23350,7 +23522,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def SetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="SetThreadContext", type="API")
+        AntiDebugLogger.log(name="SetThreadContext", type="API", comment="Can be used to disable hardware breakpoints")
         try:
             # BOOL SetThreadContext([in] HANDLE hThread, [in] const CONTEXT *lpContext);
             pTypes= ['HANDLE', 'LPCONTEXT']
@@ -23504,7 +23676,7 @@ class CustomWinAPIs():
             input() # To pause
 
     def GetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="GetThreadContext", type="API")
+        AntiDebugLogger.log(name="GetThreadContext", type="API", comment="Used to check hardware breakpoint registers")
         try:
             #'ResumeThread': (1, ['HANDLE'], ['hThread'], 'DWORD')
             pTypes= ['HANDLE', 'LPCONTEXT']
@@ -30163,6 +30335,24 @@ def read_unicode(uc: Uc, address: int, raw = False):
     ret = ret.rstrip('\x00')
     return ret
 
+def encoded_char_iter(uc: Uc, address: int, encoding: str, errors="strict"):
+    from itertools import count
+    char_width = len(bytes("\0", encoding=encoding, errors=errors))
+    return codecs.iterdecode((uc.mem_read(address+offset, char_width) for offset in count(0,char_width)), encoding, errors=errors)
+
+def read_encoded_string(uc: Uc, address: int, encoding: str, maxlength: int = -1, include_null = False, errors="strict"):
+    def generator():
+        for count, char in enumerate(encoded_char_iter(uc, address, encoding, errors)):
+            if maxlength >= 0 and count >= maxlength:
+                break
+            if char == "\0":
+                break
+            yield char
+        if include_null:
+            yield "\0"
+
+    return "".join(generator())
+
 def read_null_separated_string_array(uc: Uc, address: int) -> list[str]:
     '''Read a null separated string array that is terminated by a double null'''
     ret = ""
@@ -30476,6 +30666,10 @@ def read_utf16le_bytes_z(uc: Uc, addr: int, max_wchars: int = 0x4000) -> bytes:
             break
         out += w
     return bytes(out)
+
+def buildBinaryDataHexDisplay(uc: Uc, addr: int, size: int, maxdisplay: int = 20) -> str:
+    data = uc.mem_read(addr, min(size, maxdisplay))
+    return f'{hex(addr)} -> {data.hex()}{f"..." if size > maxdisplay else ""}'
 
 def composeFQDN(domain: str, path: str, name: str):
     composed_name = ""
@@ -30873,3 +31067,115 @@ def resolve_module_path_for_hmodule(hModule):   # do not move this function
         path = path.rstrip("\\") + "\\" + moduleName
 
     return path
+
+class CRYPT_STRING(Protocol):
+    @staticmethod
+    def locate(input: str, strict=False) -> tuple[Optional[str], Optional[int]]: ...
+
+    @staticmethod
+    def convert(input: str, encoding: str) -> bytes: ...
+
+class CRYPT_STRING_COLLECTION:
+    def __init__(self, crypt_strings: Sequence[CRYPT_STRING]):
+        self.crypt_strings = crypt_strings
+
+    def try_each(self, input: str, encoding: str, strict: bool):
+        for crypt_str in self.crypt_strings:
+            match_, offset = crypt_str.locate(input, strict)
+            if not match_:
+                continue
+
+            return (crypt_str.convert(match_, encoding), offset, crypt_str)
+
+        return (None, None, None)
+
+class CRYPT_STRING_HEXRAW(CRYPT_STRING):
+    @staticmethod
+    def locate(input: str, strict=False) -> tuple[Optional[str], Optional[int]]:
+        results = re.search(r"^[0-9A-Fa-f]{2}+$", input.strip())
+        if results is None:
+            return None, None
+
+        return results[0], None
+
+    @staticmethod
+    def convert(input: str, encoding: str) -> bytes:
+        return bytes.fromhex(input)
+
+class CRYPT_STRING_HEX(CRYPT_STRING_HEXRAW):
+    @staticmethod
+    def locate(input: str, strict=False) -> tuple[Optional[str], Optional[int]]:
+        results = re.search(r"^((?:[0-9a-fA-F]{2} +)*[0-9a-fA-F]{2})$", input.strip())
+        if results is None:
+            return None, None
+    
+        return results[1].replace(" ", ""), None
+
+class CRYPT_STRING_HEXASCIIADDR(CRYPT_STRING_HEXRAW):
+    @staticmethod
+    def locate(input: str, strict=False) -> tuple[Optional[str], Optional[int]]:
+        results = re.search(r"^(?:[0-9a-fA-F]{2})+ +((?:[0-9a-fA-F]{2} +){1,16}).+$", input.strip(), re.MULTILINE)
+        if results is None:
+            return None, None
+
+        return "".join(results.groups()).replace(" ", ""), None
+
+class CRYPT_STRING_HEXADDR(CRYPT_STRING_HEXRAW):
+    @staticmethod
+    def locate(input: str, strict=False) -> tuple[Optional[str], Optional[int]]:
+        results = re.search(r"^(?:[0-9a-fA-F]{2}){2,} +((?:[0-9a-fA-F]{2} +){1,15}[0-9a-fA-F]{2})$", input.strip(), re.MULTILINE)
+        if results is None:
+            return None, None
+    
+        return "".join(results.groups()).replace(" ", ""), None
+
+class CRYPT_STRING_HEXASCII(CRYPT_STRING_HEXRAW):
+    @staticmethod
+    def locate(input: str, strict=False) -> tuple[Optional[str], Optional[int]]:
+        results = re.search(r"^((?:[0-9a-fA-F]{2} +){1,15}[0-9a-fA-F]{2}) +.+$", input.strip(), re.MULTILINE)
+        if results is None:
+            return None, None
+    
+        return "".join(results.groups()).replace(" ", ""), None
+
+class CRYPT_STRING_BASE64(CRYPT_STRING):
+    @staticmethod
+    def locate(input: str, strict=False) -> tuple[Optional[str], Optional[int]]:
+        if strict:
+            pattern = re.compile(r"^((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$")
+        else:
+            pattern = re.compile(r"^((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)=*$")
+
+        results = pattern.search(input.strip())
+        if results is None:
+            return None, None
+
+        return results.group(1), None
+
+    @staticmethod
+    def convert(input: str, encoding: str) -> bytes:
+        import base64
+        return base64.standard_b64decode(input)
+
+class CRYPT_STRING_BASE64HEADER(CRYPT_STRING_BASE64):
+    @staticmethod
+    def locate(input: str, strict=False) -> tuple[Optional[str], Optional[int]]:
+        if strict:
+            pattern = re.compile(r"^-----BEGIN [A-Z0-9\s-]+-----\s*((?:[A-Za-z0-9+/]{4}\r?\n?)*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)\s*-----END [A-Z0-9\s-]+-----$", re.MULTILINE)
+        else:
+            pattern = re.compile(r"^-----BEGIN [A-Z0-9\s-]+-----\s*((?:[A-Za-z0-9+/]{4}\r?\n?)*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)=*\s*-----END [A-Z0-9\s-]+-----$", re.MULTILINE)
+
+        results = pattern.search(input.strip())
+        if results is None:
+            return None, None
+        
+        return results.group(1), results.start()
+
+class CRYPT_STRING_BINARY(CRYPT_STRING):
+    @staticmethod
+    def locate(input: str, strict=False) -> tuple[Optional[str], Optional[int]]:
+        return input, None
+
+    @staticmethod
+    def convert(input: str, encoding: str) -> bytes:
+        return bytes(input, encoding)
