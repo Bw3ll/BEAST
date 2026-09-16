@@ -20,6 +20,8 @@ from beast.beast.DLLs.emu_helpers.reverseLookUps import ReverseLookUps
 from beast.beast.DLLs.emu_helpers.fibers import *
 from beast.beast.DLLs.emu_helpers.handles import *
 from beast.beast.DLLs.emu_helpers.comHelper import *
+from beast.beast.DLLs.emu_helpers.handles import *
+from beast.beast.DLLs.emu_helpers.sectionHelpers import *
 import errno
 import ipaddress
 from beast.beast.DLLs.emu_helpers.dxgiHelper import *
@@ -5979,40 +5981,51 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
+
     def NtCreateSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PHANDLE", "ACCESS_MASK", "POBJECT_ATTRIBUTES", "PLARGE_INTEGER", "ULONG", "ULONG", "HANDLE"]
+        pNames = ["SectionHandle", "DesiredAccess", "ObjectAttributes", "MaximumSize", "SectionPageProtection", "AllocationAttributes", "FileHandle"]
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
         try:
-            pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'PLARGE_INTEGER', 'ULONG', 'ULONG', 'HANDLE']
-            pNames = ['SectionHandle', 'DesiredAccess', 'ObjectAttributes', 'MaximumSize', 'SectionPageProtection', 'AllocationAttributes', 'FileHandle']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            pSectionHandle, desiredAccess, pObjAttr, pMaxSize, pageProtect, allocAttr, fileHandle = pVals
-
-            max_size = 0
-            if pMaxSize != 0:
-                li = get_LARGE_INTEGER(uc, pMaxSize, em)
-                max_size = li.QuadPart
-
-            handle = Handle(HandleType.Section, data={
-                "max_size": max_size,
-                "page_protect": pageProtect,
-                "alloc_attr": allocAttr,
-                "file_handle": fileHandle,
-                "backing_addr": None,
-            })
-
-            if pSectionHandle != 0:
-                ptr_size = 8 if em.arch == 64 else 4
-                uc.mem_write(pSectionHandle, handle.value.to_bytes(ptr_size, 'little'))
-
-            retVal = 0  # STATUS_SUCCESS
-            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-            regWriteEax(uc, em, retVal)
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            logged_calls = ("NtCreateSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(createSection, uc, em, args, pVals, native=True)
         except Exception as e:
-            print(e)
-            print(traceback.format_exc())
-            breakpoint()
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("NtCreateSection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        
+    def NtOpenSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["PHANDLE", "ACCESS_MASK", "POBJECT_ATTRIBUTES"]
+        pNames = ["SectionHandle", "DesiredAccess", "ObjectAttributes"]
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
+        try:
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(openSection, uc, em, args, pVals, native=True)
+        except Exception as e:
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("NtOpenSection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def NtQuerySection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HANDLE", "SECTION_INFORMATION_CLASS", "PVOID", "SIZE_T", "PSIZE_T"]
+        pNames = ["SectionHandle", "SectionInformationClass", "SectionInformation", "SectionInformationLength", "ReturnLength"]
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
+        try:
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(querySection, uc, em, args, pVals, native=True)
+        except Exception as e:
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("NtQuerySection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
     def NtMapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -14903,65 +14916,69 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateFileMappingA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'LPSECURITY_ATTRIBUTES', 'DWORD', 'DWORD', 'DWORD', 'LPCSTR']
-        pNames = ['hFile', 'lpFileMappingAttributes', 'flProtect', 'dwMaximumSizeHigh', 'dwMaximumSizeLow', 'lpName']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        flProtectReverseLookUp = {2: 'PAGE_READONLY', 64: 'PAGE_EXECUTE_READWRITE', 128: 'PAGE_EXECUTE_WRITECOPY',
-                                  4: 'PAGE_READWRITE', 8: 'PAGE_WRITECOPY', 134217728: 'SEC_COMMIT',
-                                  16777216: 'SEC_IMAGE',
-                                  285212672: 'SEC_IMAGE_NO_EXECUTE', 2147483648: 'SEC_LARGE_PAGES',
-                                  268435456: 'SEC_NOCACHE', 67108864: 'SEC_RESERVE', 1073741824: 'SEC_WRITECOMBINE'}
-
-        pVals[2] = getLookUpVal(pVals[2], flProtectReverseLookUp)
-
-        if pVals[1] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[1], em)
-            pVals[1] = makeStructVals(uc, sa, pVals[1])
-        else:
-            hex(pVals[1])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-        
-        handle = Handle(HandleType.CreateFileMappingA) # Might Add Name
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateFileMappingA", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+        pTypes = ["HANDLE", "LPSECURITY_ATTRIBUTES", "DWORD", "DWORD", "DWORD", "LPCSTR"]
+        pNames = ["hFile", "lpFileMappingAttributes", "flProtect", "dwMaximumSizeHigh", "dwMaximumSizeLow", "lpName"]
+        pVals = [0] * len(pTypes)
+        retVal = 0
+        try:
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(createFileMapping, uc, em, args, False, pVals, _codepage_to_python_enc(0))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            emuSimVals.setLastErrorCode(31)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CreateFileMappingA", hex(callAddr), hex(retVal) if retVal else "NULL", "HANDLE", pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateFileMappingW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'LPSECURITY_ATTRIBUTES', 'DWORD', 'DWORD', 'DWORD', 'LPCWSTR']
-        pNames = ['hFile', 'lpFileMappingAttributes', 'flProtect', 'dwMaximumSizeHigh', 'dwMaximumSizeLow', 'lpName']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        flProtectReverseLookUp = {2: 'PAGE_READONLY', 64: 'PAGE_EXECUTE_READWRITE', 128: 'PAGE_EXECUTE_WRITECOPY',
-                                  4: 'PAGE_READWRITE', 8: 'PAGE_WRITECOPY', 134217728: 'SEC_COMMIT',
-                                  16777216: 'SEC_IMAGE',
-                                  285212672: 'SEC_IMAGE_NO_EXECUTE', 2147483648: 'SEC_LARGE_PAGES',
-                                  268435456: 'SEC_NOCACHE', 67108864: 'SEC_RESERVE', 1073741824: 'SEC_WRITECOMBINE'}
-
-        pVals[2] = getLookUpVal(pVals[2], flProtectReverseLookUp)
-
-        if pVals[1] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[1], em)
-            pVals[1] = makeStructVals(uc, sa, pVals[1])
-        else:
-            hex(pVals[1])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-        
-        handle = Handle(HandleType.CreateFileMappingW) # Might Add Name
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateFileMappingW", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+        pTypes = ["HANDLE", "LPSECURITY_ATTRIBUTES", "DWORD", "DWORD", "DWORD", "LPCWSTR"]
+        pNames = ["hFile", "lpFileMappingAttributes", "flProtect", "dwMaximumSizeHigh", "dwMaximumSizeLow", "lpName"]
+        pVals = [0] * len(pTypes)
+        retVal = 0
+        try:
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(createFileMapping, uc, em, args, True, pVals, _codepage_to_python_enc(0))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            emuSimVals.setLastErrorCode(31)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CreateFileMappingW", hex(callAddr), hex(retVal) if retVal else "NULL", "HANDLE", pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
+    def OpenFileMappingA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["DWORD", "BOOL", "LPCSTR"]
+        pNames = ["dwDesiredAccess", "bInheritHandle", "lpName"]
+        pVals = [0] * len(pTypes)
+        retVal = 0
+        try:
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(openFileMapping, uc, em, args, False, pVals, _codepage_to_python_enc(0))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            emuSimVals.setLastErrorCode(31)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("OpenFileMappingA", hex(callAddr), hex(retVal) if retVal else "NULL", "HANDLE", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def OpenFileMappingW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["DWORD", "BOOL", "LPCWSTR"]
+        pNames = ["dwDesiredAccess", "bInheritHandle", "lpName"]
+        pVals = [0] * len(pTypes)
+        retVal = 0
+        try:
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(openFileMapping, uc, em, args, True, pVals, _codepage_to_python_enc(0))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            emuSimVals.setLastErrorCode(31)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("OpenFileMappingW", hex(callAddr), hex(retVal) if retVal else "NULL", "HANDLE", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))        
     def CryptAcquireContextA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HCRYPTPROV', 'LPCSTR', 'LPCSTR', 'DWORD', 'DWORD']
         pNames = ['phProv', 'szContainer', 'szProvider', 'dwProvType', 'dwFlags']
@@ -15996,42 +16013,34 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def DuplicateHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'HANDLE', 'HANDLE', 'LPHANDLE', 'DWORD', 'BOOL', 'DWORD']
-        pNames = ['hSourceProcessHandle', 'hSourceHandle', 'hTargetProcessHandle', 'lpTargetHandle', 'dwDesiredAccess',
-                  'bInheritHandle', 'dwOptions']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pTypes = ["HANDLE", "HANDLE", "HANDLE", "LPHANDLE", "DWORD", "BOOL", "DWORD"]
+        pNames = ["hSourceProcessHandle", "hSourceHandle", "hTargetProcessHandle", "lpTargetHandle", "dwDesiredAccess", "bInheritHandle", "dwOptions"]
+        pVals = [0] * len(pTypes)
+        retVal = 0
+        try:
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(duplicateHandle, uc, em, args, pVals, False, native=False)
+        except Exception as e:
+            print(e, traceback.format_exc())
+            emuSimVals.setLastErrorCode(31)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("DuplicateHandle", hex(callAddr), "TRUE" if retVal else "FALSE", "BOOL", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-        dwDesiredAccessReverseLookUp = {65536: 'DELETE', 131072: 'READ_CONTROL', 262144: 'WRITE_DAC',
-                                        524288: 'WRITE_OWNER',
-                                        1048576: 'SYNCHRONIZE', 983040: 'STANDARD_RIGHTS_REQUIRED',
-                                        2031616: 'STANDARD_RIGHTS_ALL'}
-        dwOptionsReverseLookUp = {1: 'DUPLICATE_CLOSE_SOURCE', 2: 'DUPLICATE_SAME_ACCESS'}
-
-        pVals[4] = getLookUpVal(pVals[4], dwDesiredAccessReverseLookUp)
-        pVals[6] = getLookUpVal(pVals[6], dwOptionsReverseLookUp)
-
-        try: 
-            rawSourceHandle   = pVals[1]
-            rawTargetHandlePt = pVals[3]
-            rawDesiredAccess  = pVals[4]
-            rawInherit        = pVals[5]
-            rawOptions        = pVals[6]
-            retVal, newHandleVal = duplicateHandleCore(rawSourceHandle, rawDesiredAccess, rawInherit, rawOptions)
-
-            if retVal and rawTargetHandlePt != 0:
-                try:
-                    uc.mem_write(rawTargetHandlePt, pack('<I', newHandleVal))
-                except Exception as e:
-                    print("DuplicateHandle: mem_write failed:", e, traceback.format_exc())
-        except:
-            pass
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4,6])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("DuplicateHandle", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+    def NtDuplicateObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HANDLE", "HANDLE", "HANDLE", "PHANDLE", "ACCESS_MASK", "ULONG", "ULONG"]
+        pNames = ["SourceProcessHandle", "SourceHandle", "TargetProcessHandle", "TargetHandle", "DesiredAccess", "HandleAttributes", "Options"]
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
+        try:
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(duplicateHandle, uc, em, args, pVals, True, native=True)
+        except Exception as e:
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("NtDuplicateObject", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateFileMappingNumaA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -17877,23 +17886,23 @@ class CustomWinAPIs():
         logged_calls = ("CloseHandle", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    
     def CloseHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["HANDLE"]
+        pNames = ["hObject"]
+        pVals = [0] * len(pTypes)
+        retVal = 0
         try:
-            pTypes = ["HANDLE"]
-            pNames = ["hObject"]
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            handle = HandlesDict.get(pVals[0])
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            retVal = 0
-            if handle is not None and handle.type not in (HandleType.HINTERNET, HandleType.HKEY, HandleType.Socket):
-                retVal = 1 if handle.relinquishHandle() else 0
-            if not retVal:
-                emuSimVals.setLastErrorCode(6)
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("CloseHandle", hex(callAddr), "TRUE" if retVal else "FALSE", "BOOL", pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            args = tuple(makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(closeHandle, args[0], False, native=False)
         except Exception as e:
             print(e, traceback.format_exc())
+            emuSimVals.setLastErrorCode(31)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("CloseHandle", hex(callAddr), "TRUE" if retVal else "FALSE", "BOOL", pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def GetFileSizeEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'PLARGE_INTEGER']
         pNames = ['hFile', 'lpFileSize']
@@ -30636,23 +30645,79 @@ class CustomWinSysCalls():
         logged_calls = ['NtLockFile', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
+    def NtCreateSection(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        pTypes = ["PHANDLE", "ACCESS_MASK", "POBJECT_ATTRIBUTES", "PLARGE_INTEGER", "ULONG", "ULONG", "HANDLE"]
+        pNames = ["SectionHandle", "DesiredAccess", "ObjectAttributes", "MaximumSize", "SectionPageProtection", "AllocationAttributes", "FileHandle"]
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
+        try:
+            args = tuple(self.makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(createSection, uc, em, args, pVals, native=True)
+        except Exception as e:
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ["NtCreateSection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False]
+        return logged_calls
+
+    def NtOpenSection(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        pTypes = ["PHANDLE", "ACCESS_MASK", "POBJECT_ATTRIBUTES"]
+        pNames = ["SectionHandle", "DesiredAccess", "ObjectAttributes"]
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
+        try:
+            args = tuple(self.makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(openSection, uc, em, args, pVals, native=True)
+        except Exception as e:
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ["NtOpenSection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False]
+        return logged_calls
+
+    def NtQuerySection(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        pTypes = ["HANDLE", "SECTION_INFORMATION_CLASS", "PVOID", "SIZE_T", "PSIZE_T"]
+        pNames = ["SectionHandle", "SectionInformationClass", "SectionInformation", "SectionInformationLength", "ReturnLength"]
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
+        try:
+            args = tuple(self.makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(querySection, uc, em, args, pVals, native=True)
+        except Exception as e:
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ["NtQuerySection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False]
+        return logged_calls
+
+    def NtDuplicateObject(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        pTypes = ["HANDLE", "HANDLE", "HANDLE", "PHANDLE", "ACCESS_MASK", "ULONG", "ULONG"]
+        pNames = ["SourceProcessHandle", "SourceHandle", "TargetProcessHandle", "TargetHandle", "DesiredAccess", "HandleAttributes", "Options"]
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
+        try:
+            args = tuple(self.makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(duplicateHandle, uc, em, args, pVals, True, native=True)
+        except Exception as e:
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ["NtDuplicateObject", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False]
+        return logged_calls
+
     def NtClose(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes = ['HANDLE']
-        pNames = ['Handle']
-        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        handle = pVals[0]
-        
-        pTypes,pVals= findStringsParms(uc, pTypes, pVals, skip=[])
-
-        if handle in HandlesDict:
-            HandlesDict.pop(handle)
-    
-        retVal = 0
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls = ["NtClose", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        pTypes = ["HANDLE"]
+        pNames = ["Handle"]
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
+        try:
+            args = tuple(self.makeArgVals(uc, em, esp, len(pTypes)))
+            pVals = [hex(value) for value in args]
+            retVal = runHandleOperation(closeHandle, args[0], True, native=True)
+        except Exception as e:
+            print(e, traceback.format_exc())
+        regWriteEax(uc, em, retVal)
+        logged_calls = ["NtClose", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtQuerySystemTime(self, uc, eip, esp, callAddr, em):

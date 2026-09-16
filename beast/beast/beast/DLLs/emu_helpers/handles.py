@@ -8,8 +8,6 @@ from ...helper.emu import EMU
 from unicorn import Uc
 from typing import Literal, Union
 
-#from beast.beast.DLLs.emu_helpers.heap import HeapsDict, Heap, emuSimVals   # adjust import to your layout
-
 # from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals  # already used by Heap
 
 # Cached addresses for the process command line
@@ -18,6 +16,14 @@ _CMDLINE_W_ADDR = 0
 _CMDLINE_TEXT   = None
 
 HandlesDict: 'dict[int,Handle]' = {}  # Dictionary of All Handles
+
+
+handleErrorCodes = {0xC0000001: 31, 0xC0000005: 998, 0xC0000008: 6, 0xC000000D: 87, 0xC0000017: 8, 0xC0000022: 5, 0xC0000024: 6, 0xC00000BB: 50, 0xC0000235: 5}
+handleAccessNames = {0x10000: "DELETE", 0x20000: "READ_CONTROL", 0x40000: "WRITE_DAC", 0x80000: "WRITE_OWNER", 0x100000: "SYNCHRONIZE", 0x1000000: "ACCESS_SYSTEM_SECURITY", 0x2000000: "MAXIMUM_ALLOWED", 0x10000000: "GENERIC_ALL", 0x20000000: "GENERIC_EXECUTE", 0x40000000: "GENERIC_WRITE", 0x80000000: "GENERIC_READ"}
+fileHandleAccessNames = {**handleAccessNames, 1: "FILE_READ_DATA", 2: "FILE_WRITE_DATA", 4: "FILE_APPEND_DATA", 8: "FILE_READ_EA", 16: "FILE_WRITE_EA", 32: "FILE_EXECUTE", 64: "FILE_DELETE_CHILD", 128: "FILE_READ_ATTRIBUTES", 256: "FILE_WRITE_ATTRIBUTES"}
+processHandleAccessNames = {**handleAccessNames, 1: "PROCESS_TERMINATE", 2: "PROCESS_CREATE_THREAD", 8: "PROCESS_VM_OPERATION", 16: "PROCESS_VM_READ", 32: "PROCESS_VM_WRITE", 64: "PROCESS_DUP_HANDLE", 128: "PROCESS_CREATE_PROCESS", 256: "PROCESS_SET_QUOTA", 512: "PROCESS_SET_INFORMATION", 1024: "PROCESS_QUERY_INFORMATION", 2048: "PROCESS_SUSPEND_RESUME", 4096: "PROCESS_QUERY_LIMITED_INFORMATION", 8192: "PROCESS_SET_LIMITED_INFORMATION"}
+duplicateHandleFlags = {1: "DUPLICATE_CLOSE_SOURCE", 2: "DUPLICATE_SAME_ACCESS", 4: "DUPLICATE_SAME_ATTRIBUTES"}
+fileHandleGenericAccess = {0x80000000: 0x120089, 0x40000000: 0x120116, 0x20000000: 0x1200A0, 0x10000000: 0x1F01FF}
 
 
 # --- Wait result codes (kernel32) ---
@@ -304,67 +310,236 @@ def _set_handle_filetype(h, fileType, path=None):
     return h
 
 def duplicateHandleCore(hSourceHandle: int, dwDesiredAccess: int, bInheritHandle: int, dwOptions: int):
-    """
-    Core logic for DuplicateHandle.
-
-    hSourceHandle  : original HANDLE value
+    """ hSourceHandle  : original HANDLE value
     dwDesiredAccess: requested access (may be ignored if DUPLICATE_SAME_ACCESS)
     bInheritHandle : BOOL
     dwOptions      : bitmask; we care about:
                       0x1 = DUPLICATE_CLOSE_SOURCE
                       0x2 = DUPLICATE_SAME_ACCESS
 
-    Returns (retValBOOL, newHandleValue).
-    """
+    Returns (retValBOOL, newHandleValue)."""
+
+    import beast.beast.DLLs.emu_helpers.sim_values as sv
+    duplicate = None
     try:
-        src = HandlesDict.get(hSourceHandle)
-        if src is None:
-            # invalid handle
-            try:
-                setLastError(6)  # ERROR_INVALID_HANDLE, if you have this helper
-            except Exception:
-                pass
-            return 0, 0
-
-        # Clone metadata
-        if isinstance(src.data, dict):
-            newData = src.data.copy()
-        else:
-            newData = {"origData": src.data}
-
-        # Track that this was duplicated from another handle
-        newData.setdefault("duplicatedFrom", hSourceHandle)
-
-        # Handle DUPLICATE_SAME_ACCESS flag (0x2)
-        if not (dwOptions & 0x2):
-            newData["desiredAccess"] = dwDesiredAccess
-
-        # Inherit flag (we just store it for now)
-        newData["inherit"] = bool(bInheritHandle)
-
-        # Create new handle with same type/name/path, aliasing the original
-        newHandle = Handle(
-            src.type,
-            data=newData,
-            name=src.name,
-            handleValue=0,              # auto-assign next value
-            path=getattr(src, "path", None),
-            aliasOf=src.value
-        )
-
-        # If DUPLICATE_CLOSE_SOURCE (0x1), mark and remove the original
-        if dwOptions & 0x1:
-            try:
-                if isinstance(src.data, dict):
-                    src.data["closed"] = True
-                del HandlesDict[src.value]
-            except Exception:
-                pass
-
-        return 1, newHandle.value
+        source = getHandle(hSourceHandle)
+        if source.type in (HandleType.HINTERNET, HandleType.Socket):
+            raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
+        try:
+            if dwOptions & ~3:
+                raise HandleOperationError(0xC000000D, "invalid duplicate options")
+            if dwOptions & 1 and getattr(source, "protectFromClose", False):
+                raise HandleOperationError(0xC0000235, "source handle is protected from closing")
+            duplicate = copyHandle(source, dwDesiredAccess, bInheritHandle, dwOptions, sv.emuSimVals.currentProcess)
+        finally:
+            if dwOptions & 1 and not getattr(source, "protectFromClose", False):
+                if not source.relinquishHandle():
+                    raise HandleOperationError(0xC0000008, "source handle could not be closed")
+        return 1, duplicate.value
+    except HandleOperationError as error:
+        if duplicate is not None:
+            duplicate.forceHandleRelease()
+        sv.emuSimVals.setLastErrorCode(error.winError)
+        return 0, 0
     except Exception as e:
         print(e, traceback.format_exc())
+        if duplicate is not None:
+            duplicate.forceHandleRelease()
+        sv.emuSimVals.setLastErrorCode(31)
         return 0, 0
+
+
+class HandleOperationError(Exception):
+    def __init__(self, status, message, winError=None):
+        super().__init__(message)
+        self.status = status
+        self.winError = handleErrorCodes.get(status, 31) if winError is None else winError
+
+
+def describeHandleFlags(value, names):
+    value, result = int(value) & 0xFFFFFFFF, []
+    for flag, name in names.items():
+        if flag and value & flag == flag:
+            result.append(name)
+            value &= ~flag
+    if value:
+        result.append(hex(value))
+    return " | ".join(result) if result else "0"
+
+
+def describeHandleAccess(handle, access):
+    if handle is None:
+        names = handleAccessNames
+    else:
+        names = getattr(handle, "accessNames", fileHandleAccessNames if hasattr(handle, "fileAccess") else processHandleAccessNames if handle.type == HandleType.Process else handleAccessNames)
+    return describeHandleFlags(access, names)
+
+
+def getHandle(value, processID=None):
+    import beast.beast.DLLs.emu_helpers.sim_values as sv
+    if processID is None:
+        processID = sv.emuSimVals.currentProcess
+    handle = HandlesDict.get(value)
+    if handle is None or processID not in handle.owners:
+        raise HandleOperationError(0xC0000008, "handle is not owned by process " + str(processID))
+    return handle
+
+
+def getProcessIdFromHandle(value, em):
+    import beast.beast.DLLs.emu_helpers.sim_values as sv
+    mask = (1 << em.arch) - 1
+    if value & mask == mask:
+        return sv.emuSimVals.currentProcess
+    handle = getHandle(value)
+    if handle.type != HandleType.Process:
+        raise HandleOperationError(0xC0000024, "expected a process handle")
+    target = handle.target
+    processID = target.getProcessID() if hasattr(target, "getProcessID") else target
+    if processID is None or sv.emuSimVals.getProcessByPid(processID) is None:
+        raise HandleOperationError(0xC0000008, "process handle has no existing target")
+    access = getattr(handle, "grantedAccess", getattr(handle, "processAccess", None))
+    if access is not None and not access & (0x40 | 0x10000000):
+        raise HandleOperationError(0xC0000022, "process handle lacks PROCESS_DUP_HANDLE")
+    return processID
+
+
+def checkOutputBuffer(uc, address, size):
+    if not address or size < 0:
+        raise HandleOperationError(0xC0000005, "invalid output pointer")
+    position, end = address, address + size
+    for begin, last, perms in sorted(uc.mem_regions()):
+        if last < position:
+            continue
+        if begin > position or not perms & 2:
+            break
+        position = min(end, last + 1)
+        if position == end:
+            return
+    raise HandleOperationError(0xC0000005, "output buffer is not writable")
+
+
+def mapHandleAccess(handle, access):
+    access &= 0xFFFFFFFF
+    mapping = getattr(handle, "genericAccess", fileHandleGenericAccess if hasattr(handle, "fileAccess") else {})
+    for generic, specific in mapping.items():
+        if access & generic:
+            access = (access & ~generic) | specific
+    valid = getattr(handle, "validAccess", 0xFFFFFFFF)
+    if access & ~valid:
+        raise HandleOperationError(0xC0000022, "invalid access for this object type")
+    return access
+
+
+def copyHandle(source, desiredAccess, inherit, options, targetProcessID, attributes=0):
+    if source.type in (HandleType.HINTERNET, HandleType.Socket):
+        raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
+    oldAccess = getattr(source, "grantedAccess", getattr(source, "fileAccess", getattr(source, "processAccess", 0x1FFFFF)))
+    access = oldAccess if options & 2 else mapHandleAccess(source, desiredAccess)
+    if not options & 2 and access & ~mapHandleAccess(source, oldAccess):
+        raise HandleOperationError(0xC0000022, "duplicate requests access not held by the source")
+    duplicate = Handle(source.type, data=source.data, name=source.name, path=source.path, aliasOf=source.value, target=source.target, exclusive=source.exclusive)
+    try:
+        for key, value in source.__dict__.items():
+            if key not in ("value", "owners", "aliasOf", "grantedAccess", "inherit", "protectFromClose"):
+                setattr(duplicate, key, value)
+        duplicate.owners, duplicate.grantedAccess = [targetProcessID], access
+        duplicate.inherit = bool(getattr(source, "inherit", False)) if options & 4 else bool(inherit)
+        duplicate.protectFromClose = bool(getattr(source, "protectFromClose", False)) if options & 4 else bool(attributes & 1)
+        if hasattr(source, "fileAccess"):
+            duplicate.fileAccess = access
+        if hasattr(source, "processAccess"):
+            duplicate.processAccess = access
+        if duplicate.onDuplicate is not None:
+            duplicate.onDuplicate(duplicate)
+        return duplicate
+    except Exception:
+        duplicate.forceHandleRelease()
+        raise
+
+def duplicateHandle(uc, em, args, display, native=False):
+    import beast.beast.DLLs.emu_helpers.sim_values as sv
+    sourceProcess, sourceValue, targetProcess, output, access, attributes, options = args
+    width, mask = em.arch // 8, (1 << em.arch) - 1
+    access, attributes, options = access & 0xFFFFFFFF, attributes & 0xFFFFFFFF, options & 0xFFFFFFFF
+    display[4], display[5], display[6] = describeHandleAccess(HandlesDict.get(sourceValue), access), describeHandleFlags(attributes, {1: "OBJ_PROTECT_CLOSE", 2: "OBJ_INHERIT"}) if native else "TRUE" if attributes else "FALSE", describeHandleFlags(options, duplicateHandleFlags)
+    sourceProcessID = getProcessIdFromHandle(sourceProcess, em)
+    temporary, duplicate = None, None
+    if sourceValue & mask == mask:
+        if sourceProcessID != sv.emuSimVals.currentProcess:
+            raise HandleOperationError(0xC0000008, "current-process pseudo handle requires the calling process")
+        temporary = Handle(HandleType.Process, name="Current process", target=sourceProcessID, path="")
+        temporary.grantedAccess = 0x1FFFFF
+        sourceValue = temporary.value
+    source = getHandle(sourceValue, sourceProcessID)
+    if source.type in (HandleType.HINTERNET, HandleType.Socket):
+        raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
+    try:
+        try:
+            if options & ~(7 if native else 3) or native and attributes & ~3:
+                raise HandleOperationError(0xC000000D, "invalid duplicate options or attributes")
+            if options & 1 and getattr(source, "protectFromClose", False):
+                raise HandleOperationError(0xC0000235, "source handle is protected from closing")
+            if targetProcess:
+                targetProcessID = getProcessIdFromHandle(targetProcess, em)
+                if output:
+                    checkOutputBuffer(uc, output, width)
+                duplicate = copyHandle(source, access, bool(attributes & 2) if native else bool(attributes), options, targetProcessID, attributes if native else 0)
+            elif not options & 1:
+                raise HandleOperationError(0xC000000D, "NULL target process requires DUPLICATE_CLOSE_SOURCE")
+        finally:
+            if temporary is not None:
+                temporary.forceHandleRelease()
+            elif options & 1 and not getattr(source, "protectFromClose", False):
+                if not source.relinquishHandle(sourceProcessID):
+                    raise HandleOperationError(0xC0000008, "source handle could not be closed")
+        if duplicate is not None and output:
+            uc.mem_write(output, duplicate.value.to_bytes(width, "little"))
+            display[3] = hex(output) + " (handle " + hex(duplicate.value) + ")"
+        return 0 if native else 1
+    except Exception:
+        if duplicate is not None:
+            duplicate.forceHandleRelease()
+        raise
+
+
+def closeHandle(value, native=False):
+    handle = getHandle(value)
+    if handle.type in (HandleType.HINTERNET, HandleType.Socket) or handle.type == HandleType.HKEY and not native:
+        raise HandleOperationError(0xC0000008, "handle requires its own close API")
+    if getattr(handle, "protectFromClose", False):
+        raise HandleOperationError(0xC0000235, "handle is protected from closing")
+    if not handle.relinquishHandle():
+        raise HandleOperationError(0xC0000008, "handle could not be closed")
+    return 0 if native else 1
+
+
+def runHandleOperation(operation, *args, native=False):
+    import beast.beast.DLLs.emu_helpers.sim_values as sv
+    try:
+        return operation(*args)
+    except HandleOperationError as error:
+        if native:
+            return error.status
+        sv.emuSimVals.setLastErrorCode(error.winError)
+        return 0
+    except Exception as e:
+        print(e, traceback.format_exc())
+        status = 0xC0000017 if isinstance(e, MemoryError) else 0xC0000005 if isinstance(e, UcError) else 0xC0000001
+        if native:
+            return status
+        sv.emuSimVals.setLastErrorCode(handleErrorCodes[status])
+        return 0
+
+
+def resetHandleState():
+    if HandlesDict:
+        raise RuntimeError("clear HandlesDict before resetHandleState; export binary artifacts first")
+    Handle.sectionObjects.clear()
+    Handle.sectionNames.clear()
+    Handle.binaryArtifacts.clear()
+    Handle.nextSectionId, Handle.nextBinaryArtifactId = 1, 1
+
+
 
 def _normalize_std_selector(n: int):
     try:
@@ -721,99 +896,96 @@ def rtlWaitOnAddress(uc: Uc, em: EMU, address: int, compareAddress: int, address
     return STATUS_UNSUCCESSFUL
 
 
+
 class Handle:
-    nextValue = 0x24  # Start of Handle IDs
-    def __init__(self, type: HandleType, data=None, name='', handleValue=0,path=None, aliasOf=None, target=None, exclusive=False):
+    nextValue = 0x24
+    sectionObjects = {}
+    sectionNames = {}
+    binaryArtifacts = {}
+    nextSectionId = 1
+    nextBinaryArtifactId = 1
+    sectionSessionId = 0
+
+    def __init__(self, type: HandleType, data=None, name='', handleValue=0, path=None, aliasOf=None, target=None, exclusive=False):
         import beast.beast.DLLs.emu_helpers.sim_values as sv
         if handleValue == 0:
-            # Generate Handle Value
+            while Handle.nextValue in HandlesDict:
+                Handle.nextValue += 8
             handleValue = Handle.nextValue
             Handle.nextValue += 8
         self.value = handleValue
         self.type = type
-        self.name = str(name) if name else ''
-        if self.name=="":
-            self.name="pe.exe"
-        self.data = data 
-        self.path = path
-        if self.path==None:
-            self.path="C:\\Users\\Public\\Downloads\\"+self.name
+        self.name = str(name) if name else 'pe.exe'
+        self.data = data
+        self.path = path if path is not None else "C:\\Users\\Public\\Downloads\\" + self.name
         self.aliasOf = aliasOf
         self.exclusive = exclusive
-        self.owners = []
-        
-        self.owners.append(sv.emuSimVals.currentProcess)
-        
-        if target == None:
-            if type == HandleType.Process:
-                self.target = sv.emuSimVals.currentProcess 
-            else:
-                self.target = target
-        else:
-            self.target = target
+        self.owners = [sv.emuSimVals.currentProcess]
+        self.target = sv.emuSimVals.currentProcess if target is None and type == HandleType.Process else target
+        self.filePositionState = {"position": 0}
+        # Only object types with additional bookkeeping set these callbacks.
+        self.onClose = None
+        self.onDuplicate = None
+        HandlesDict[self.value] = self
 
-        HandlesDict.update({self.value: self})
+    @property
+    def filePos(self):
+        return self.filePositionState["position"]
 
-    def relinquishHandle(self, processID=None) -> bool:
-        import beast.beast.DLLs.emu_helpers.sim_values as sv
-        """
-        Remove a process from owners. If no processID given, uses current process.
-        Returns True on success, False on failure.
-        """
-        if processID is None:
-            processID = sv.emuSimVals.currentProcess
-        
-        if processID in self.owners:
-            self.owners.remove(processID)
-            
-            if not self.owners and self.value in HandlesDict:
-                del HandlesDict[self.value]
-            
-            return True
-        else:
-            print(f"Cannot relinquish handle - process {processID} does not own it")
-            return False
+    @filePos.setter
+    def filePos(self, position):
+        self.filePositionState["position"] = position
 
     def relinquishHandle(self, processID=None):
+        """Remove a process from owners; default to the current process. Return True or False."""
         import beast.beast.DLLs.emu_helpers.sim_values as sv
         if processID is None:
             processID = sv.emuSimVals.currentProcess
-        
-        if processID in self.owners:
-            self.owners.remove(processID)
-            
-            if not self.owners and self.value in HandlesDict:
-                del HandlesDict[self.value]
-            
-            return True
-        else:
+        if processID not in self.owners:
             print(f"Cannot relinquish handle - process {processID} does not own it")
             return False
+        if HandlesDict.get(self.value) is not self:
+            print("Cannot relinquish handle - handle is no longer registered")
+            return False
+        if getattr(self, "protectFromClose", False):
+            print("Cannot relinquish handle - handle is protected from closing")
+            return False
+        # A failed object cleanup leaves the generic ownership and handle entry intact.
+        if len(self.owners) == 1 and self.onClose is not None:
+            self.onClose(self)
+        self.owners.remove(processID)
+        if not self.owners:
+            del HandlesDict[self.value]
+        return True
 
     def forceHandleRelease(self):
-        self.owners = []
-        if self.value in HandlesDict:
-            del HandlesDict[self.value]
+        """Release every owner, including a protected handle, during explicit cleanup."""
+        if HandlesDict.get(self.value) is not self:
+            self.owners.clear()
+            return False
+        if self.onClose is not None:
+            self.onClose(self)
+        self.owners.clear()
+        del HandlesDict[self.value]
+        return True
 
-    def setOwner(self, processID: int, exclusive:bool):
+    def setOwner(self, processID: int, exclusive: bool):
         import beast.beast.DLLs.emu_helpers.sim_values as sv
-        exists = sv.emuSimVals.doesProcessIDExist(processID)
-        if exists:
-            if self.owner and exclusive:
-                self.owner = []
-            self.owner.append(processID)
-            return 0
-        else:
-            return -1 
+        if not sv.emuSimVals.doesProcessIDExist(processID):
+            return -1
+        if exclusive:
+            self.owners.clear()
+        if processID not in self.owners:
+            self.owners.append(processID)
+        self.exclusive = exclusive
+        return 0
 
     def setTargetProcess(self, processID: int):
         import beast.beast.DLLs.emu_helpers.sim_values as sv
-        exists = sv.emuSimVals.doesProcessIDExist(processID)
-        if exists:
-            self.target = processID
-            return 0
-        else:
-            return -1 
+        if not sv.emuSimVals.doesProcessIDExist(processID):
+            return -1
+        self.target = processID
+        return 0
 
 
 # Cached process‑wide state

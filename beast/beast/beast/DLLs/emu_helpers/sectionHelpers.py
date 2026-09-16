@@ -1,0 +1,410 @@
+import struct
+from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType, HandlesDict, HandleOperationError, getHandle, checkOutputBuffer, describeHandleFlags
+from beast.beast.DLLs.emu_helpers.binaryArtifacts import isWindowsPath, recordBinaryArtifact
+
+sectionMaxFileBytes = 800 * 1024 * 1024
+sectionPageNames = {1: "PAGE_NOACCESS", 2: "PAGE_READONLY", 4: "PAGE_READWRITE", 8: "PAGE_WRITECOPY", 16: "PAGE_EXECUTE", 32: "PAGE_EXECUTE_READ", 64: "PAGE_EXECUTE_READWRITE", 128: "PAGE_EXECUTE_WRITECOPY"}
+sectionAttributeNames = {0x00800000: "SEC_FILE", 0x01000000: "SEC_IMAGE", 0x04000000: "SEC_RESERVE", 0x08000000: "SEC_COMMIT", 0x10000000: "SEC_NOCACHE", 0x40000000: "SEC_WRITECOMBINE", 0x80000000: "SEC_LARGE_PAGES"}
+sectionAccessNames = {1: "SECTION_QUERY", 2: "SECTION_MAP_WRITE", 4: "SECTION_MAP_READ", 8: "SECTION_MAP_EXECUTE", 16: "SECTION_EXTEND_SIZE", 32: "SECTION_MAP_EXECUTE_EXPLICIT", 0x10000: "DELETE", 0x20000: "READ_CONTROL", 0x40000: "WRITE_DAC", 0x80000: "WRITE_OWNER", 0x100000: "SYNCHRONIZE", 0x1000000: "ACCESS_SYSTEM_SECURITY", 0x2000000: "MAXIMUM_ALLOWED", 0x10000000: "GENERIC_ALL", 0x20000000: "GENERIC_EXECUTE", 0x40000000: "GENERIC_WRITE", 0x80000000: "GENERIC_READ"}
+sectionFileMapNames = {1: "FILE_MAP_COPY", 2: "FILE_MAP_WRITE", 4: "FILE_MAP_READ", 0x20: "FILE_MAP_EXECUTE", 0x20000000: "FILE_MAP_LARGE_PAGES", 0x40000000: "FILE_MAP_TARGETS_INVALID"}
+sectionObjectAttributeNames = {2: "OBJ_INHERIT", 0x10: "OBJ_PERMANENT", 0x20: "OBJ_EXCLUSIVE", 0x40: "OBJ_CASE_INSENSITIVE", 0x80: "OBJ_OPENIF", 0x100: "OBJ_OPENLINK", 0x200: "OBJ_KERNEL_HANDLE", 0x400: "OBJ_FORCE_ACCESS_CHECK", 0x800: "OBJ_IGNORE_IMPERSONATED_DEVICEMAP", 0x1000: "OBJ_DONT_REPARSE"}
+sectionStatusNames = {0: "STATUS_SUCCESS", 0x40000000: "STATUS_OBJECT_NAME_EXISTS", 0xC0000001: "STATUS_UNSUCCESSFUL", 0xC0000003: "STATUS_INVALID_INFO_CLASS", 0xC0000004: "STATUS_INFO_LENGTH_MISMATCH", 0xC0000005: "STATUS_ACCESS_VIOLATION", 0xC0000008: "STATUS_INVALID_HANDLE", 0xC000000D: "STATUS_INVALID_PARAMETER", 0xC0000017: "STATUS_NO_MEMORY", 0xC000001F: "STATUS_INVALID_VIEW_SIZE", 0xC0000022: "STATUS_ACCESS_DENIED", 0xC0000024: "STATUS_OBJECT_TYPE_MISMATCH", 0xC0000030: "STATUS_INVALID_PARAMETER_MIX", 0xC0000033: "STATUS_OBJECT_NAME_INVALID", 0xC0000034: "STATUS_OBJECT_NAME_NOT_FOUND", 0xC0000035: "STATUS_OBJECT_NAME_COLLISION", 0xC000003A: "STATUS_OBJECT_PATH_NOT_FOUND", 0xC0000040: "STATUS_SECTION_TOO_BIG", 0xC0000045: "STATUS_INVALID_PAGE_PROTECTION", 0xC000007B: "STATUS_INVALID_IMAGE_FORMAT", 0xC0000098: "STATUS_FILE_INVALID", 0xC00000BB: "STATUS_NOT_SUPPORTED", 0xC000011E: "STATUS_MAPPED_FILE_SIZE_ZERO", 0xC0000235: "STATUS_HANDLE_NOT_CLOSABLE"}
+sectionWinErrors = {0xC0000001: 31, 0xC0000003: 87, 0xC0000004: 122, 0xC0000005: 998, 0xC0000008: 6, 0xC000000D: 87, 0xC0000017: 8, 0xC0000022: 5, 0xC0000024: 6, 0xC0000030: 87, 0xC0000033: 123, 0xC0000034: 2, 0xC0000035: 183, 0xC000003A: 3, 0xC0000040: 223, 0xC0000045: 87, 0xC000007B: 193, 0xC0000098: 1006, 0xC00000BB: 50, 0xC000011E: 1006, 0xC0000235: 5}
+
+
+class SectionOperationError(HandleOperationError):
+    def __init__(self, status, message, winError=None):
+        super().__init__(status, message, sectionWinErrors.get(status, 31) if winError is None else winError)
+
+
+def createSectionHandle(obj, handleType, access, inherit=False):
+    access = mapSectionAccess(access)
+    handle = Handle(handleType, data=obj, name=obj["objectName"] or "Unnamed section", path=obj["filePath"] or "")
+    handle.grantedAccess, handle.inherit = access, bool(inherit)
+    handle.genericAccess = {0x80000000: 0x20005, 0x40000000: 0x20012, 0x20000000: 0x20008, 0x10000000: 0xF001F, 0x02000000: 0xF001F}
+    handle.validAccess, handle.accessNames = 0xF003F, {0xF001F: "SECTION_ALL_ACCESS", **sectionAccessNames}
+    handle.onClose, handle.onDuplicate = releaseSectionHandle, addSectionHandle
+    addSectionHandle(handle)
+    return handle
+
+
+def addSectionHandle(handle):
+    handle.data["handles"].add(handle.value)
+
+
+def releaseSectionHandle(handle):
+    obj = handle.data
+    obj["handles"].discard(handle.value)
+    if not obj["handles"] and not obj["viewCount"]:
+        Handle.sectionObjects.pop(obj["sectionId"], None)
+        if Handle.sectionNames.get(obj["objectName"]) is obj:
+            Handle.sectionNames.pop(obj["objectName"], None)
+
+
+
+def describeSectionAttributes(value):
+    value &= 0xFFFFFFFF
+    if value & 0x11000000 == 0x11000000:
+        rest = describeHandleFlags(value & ~0x11000000, sectionAttributeNames)
+        return "SEC_IMAGE_NO_EXECUTE" + (" | " + rest if rest != "0" else "")
+    return describeHandleFlags(value, sectionAttributeNames)
+
+
+def describeSectionProtection(value):
+    page = value & 0xFF
+    rest = describeSectionAttributes(value & ~0xFF)
+    return sectionPageNames.get(page, hex(page)) + (" | " + rest if rest != "0" else "")
+
+
+def describeSectionAccess(value):
+    return "SECTION_ALL_ACCESS" if value == 0xF001F else describeHandleFlags(value, sectionAccessNames)
+
+
+def readSectionName(uc, address, wide, ansiEncoding):
+    if not address:
+        return None
+    width, data = (2 if wide else 1), bytearray()
+    for index in range(32768):
+        part = bytes(uc.mem_read(address + index * width, width))
+        if part == bytes(width):
+            return data.decode("utf-16le" if wide else ansiEncoding, errors="surrogatepass" if wide else "replace")
+        data.extend(part)
+    raise SectionOperationError(0xC0000033, "unterminated object name")
+
+
+def readObjectName(uc, address, em):
+    size = (em.arch // 8)
+    data = bytes(uc.mem_read(address, 16 if size == 8 else 8))
+    length, maximum = struct.unpack_from("<HH", data)
+    pointer = int.from_bytes(data[8:16] if size == 8 else data[4:8], "little")
+    if length & 1 or length > maximum or (length and not pointer):
+        raise SectionOperationError(0xC000000D, "invalid UNICODE_STRING")
+    return bytes(uc.mem_read(pointer, length)).decode("utf-16le", errors="surrogatepass") if length else ""
+
+
+def readObjectAttributes(uc, address, em):
+    if not address:
+        return {"name": None, "attributes": 0, "inherit": False}
+    size = (em.arch // 8)
+    data = bytes(uc.mem_read(address, 48 if size == 8 else 24))
+    if struct.unpack_from("<I", data)[0] != len(data):
+        raise SectionOperationError(0xC000000D, "incorrect OBJECT_ATTRIBUTES.Length")
+    root, nameVa = struct.unpack_from("<QQ" if size == 8 else "<II", data, 8 if size == 8 else 4)
+    attributes = struct.unpack_from("<I", data, 24 if size == 8 else 12)[0]
+    descriptor, qos = struct.unpack_from("<QQ" if size == 8 else "<II", data, 32 if size == 8 else 16)
+    if attributes & ~(2 | 0x40 | 0x80):
+        raise SectionOperationError(0xC00000BB, "unsupported object attributes: " + describeHandleFlags(attributes, sectionObjectAttributeNames))
+    if descriptor or qos:
+        raise SectionOperationError(0xC00000BB, "explicit object security is not implemented")
+    name = readObjectName(uc, nameVa, em) if nameVa else None
+    if root:
+        raise SectionOperationError(0xC00000BB, "RootDirectory object handles are not implemented in this batch")
+    if name is not None and (not name or not name.startswith("\\") or "\0" in name):
+        raise SectionOperationError(0xC0000033, "native section names must be absolute object names")
+    return {"name": name, "attributes": attributes, "inherit": bool(attributes & 2)}
+
+
+def readSectionSecurity(uc, address, em):
+    if not address:
+        return False
+    size = (em.arch // 8)
+    data = bytes(uc.mem_read(address, 24 if size == 8 else 12))
+    if struct.unpack_from("<I", data)[0] != len(data):
+        raise SectionOperationError(0xC000000D, "incorrect SECURITY_ATTRIBUTES.nLength")
+    descriptor = int.from_bytes(data[8:16] if size == 8 else data[4:8], "little")
+    if descriptor:
+        raise SectionOperationError(0xC00000BB, "explicit security descriptors are not implemented")
+    return bool(struct.unpack_from("<I", data, 16 if size == 8 else 8)[0])
+
+
+def getSectionDirectory():
+    return "\\BaseNamedObjects" if Handle.sectionSessionId == 0 else "\\Sessions\\" + str(Handle.sectionSessionId) + "\\BaseNamedObjects"
+
+
+def getFileMappingName(name):
+    if name is None:
+        return None
+    if not name or len(name.encode("utf-16le", errors="surrogatepass")) // 2 >= 260 or "\0" in name:
+        raise SectionOperationError(0xC0000033, "invalid file-mapping name")
+    directory = getSectionDirectory()
+    if name.startswith("Global\\"):
+        directory, name = "\\BaseNamedObjects", name[7:]
+    elif name.startswith("Local\\"):
+        name = name[6:]
+    if not name or "\\" in name:
+        raise SectionOperationError(0xC0000033, "invalid file-mapping name")
+    return directory + "\\" + name
+
+
+def normalizeSectionName(name):
+    if name is None:
+        return None
+    directory, separator, leaf = name.rpartition("\\")
+    if not separator or not leaf or "\0" in name:
+        raise SectionOperationError(0xC0000033, "invalid section object name")
+    for known in ("", "\\BaseNamedObjects", getSectionDirectory()):
+        if directory.casefold() == known.casefold():
+            return known + "\\" + leaf
+    raise SectionOperationError(0xC000003A, "object directory is not available: " + directory)
+
+
+def findSection(name, insensitive=False):
+    if name is None:
+        return None
+    if not insensitive:
+        return Handle.sectionNames.get(name)
+    return next((obj for key, obj in Handle.sectionNames.items() if key.casefold() == name.casefold()), None)
+
+
+def checkSectionName(name, insensitive=False):
+    if name is None:
+        return
+    for handle in HandlesDict.values():
+        if handle.type not in (HandleType.Event, HandleType.Mutex, HandleType.Timer):
+            continue
+        rawName = handle.data.get("name", handle.name) if isinstance(handle.data, dict) else handle.name
+        if not rawName:
+            continue
+        try:
+            otherName = normalizeSectionName(rawName) if rawName.startswith("\\") else getFileMappingName(rawName)
+        except SectionOperationError:
+            continue
+        if otherName == name or insensitive and otherName.casefold() == name.casefold():
+            raise SectionOperationError(0xC0000024, "name belongs to a different object type")
+
+
+def mapSectionAccess(access):
+    access &= 0xFFFFFFFF
+    for generic, specific in ((0x80000000, 0x20005), (0x40000000, 0x20012), (0x20000000, 0x20008), (0x10000000, 0xF001F), (0x02000000, 0xF001F)):
+        if access & generic:
+            access = (access & ~generic) | specific
+    if access & ~0xF003F:
+        raise SectionOperationError(0xC0000022, "unsupported section access mask")
+    return access
+
+
+def readSectionFile(handle):
+    if handle.type not in (HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2):
+        raise SectionOperationError(0xC0000024, "handle is not a disk file")
+    if not hasattr(handle.data, "files") or handle.name not in handle.data.files:
+        raise SectionOperationError(0xC0000008, "file handle has no simulated backing file")
+    data = handle.data.files[handle.name]
+    if isinstance(data, str):
+        if data == "EMPTY":
+            raise SectionOperationError(0xC0000098, "file contains a legacy placeholder without known bytes")
+        return data.encode("utf-8", errors="surrogateescape")
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise SectionOperationError(0xC0000098, "unsupported backing-file data")
+    return bytes(data)
+
+
+def readSectionImage(data):
+    # Parse only the PE metadata needed for section creation. Do not map or load it.
+    try:
+        if len(data) < 64 or data[:2] != b"MZ":
+            raise ValueError("missing DOS header")
+        offset = struct.unpack_from("<I", data, 60)[0]
+        if offset < 64 or data[offset:offset + 4] != b"PE\0\0":
+            raise ValueError("missing PE header")
+        machine, count = struct.unpack_from("<HH", data, offset + 4)
+        optionalSize = struct.unpack_from("<H", data, offset + 20)[0]
+        optional = offset + 24
+        magic = struct.unpack_from("<H", data, optional)[0]
+        if magic not in (0x10B, 0x20B) or optionalSize < (96 if magic == 0x10B else 112):
+            raise ValueError("invalid optional header")
+        imageSize, headerSize = struct.unpack_from("<II", data, optional + 56)
+        alignment = struct.unpack_from("<I", data, optional + 32)[0]
+        if not count or not imageSize or not alignment or alignment & (alignment - 1) or headerSize > len(data) or headerSize > imageSize:
+            raise ValueError("invalid image dimensions")
+        table = optional + optionalSize
+        if table + count * 40 > len(data):
+            raise ValueError("truncated section table")
+        for index in range(count):
+            virtualSize, rva, rawSize, rawOffset = struct.unpack_from("<IIII", data, table + index * 40 + 8)
+            if rva + max(virtualSize, rawSize) > imageSize or rawSize and rawOffset + rawSize > len(data):
+                raise ValueError("invalid PE section bounds")
+        return {"machine": machine, "magic": magic, "sizeOfImage": imageSize, "sizeOfHeaders": headerSize}
+    except (ValueError, struct.error) as error:
+        raise SectionOperationError(0xC000007B, str(error)) from error
+
+
+def createSectionObject(name, maximum, protect, attributes, fileValue, access, inherit, handleType, openExisting, insensitive=False, apiName=""):
+    name = normalizeSectionName(name)
+    existing = findSection(name, insensitive)
+    if existing is not None:
+        if not openExisting:
+            raise SectionOperationError(0xC0000035, "section name already exists")
+        return createSectionHandle(existing, handleType, access, inherit), True
+    checkSectionName(name, insensitive)
+    access = mapSectionAccess(access)
+    if maximum < 0 or maximum > 0x7FFFFFFFFFFFF000:
+        raise SectionOperationError(0xC0000040, "section maximum size is outside the supported integer range")
+    if protect not in (2, 4, 8, 16, 32, 64, 128):
+        raise SectionOperationError(0xC0000045, "invalid section page protection")
+    image = bool(attributes & 0x01000000)
+    if attributes & 0x80000000:
+        raise SectionOperationError(0xC00000BB, "large-page sections are not implemented")
+    if attributes & ~0x5D000000 or attributes & 0x0C000000 == 0x0C000000:
+        raise SectionOperationError(0xC000000D, "invalid section allocation attributes")
+    if image and attributes not in (0x01000000, 0x11000000):
+        raise SectionOperationError(0xC000000D, "invalid image section attributes")
+    if attributes == 0x11000000 and protect != 2:
+        raise SectionOperationError(0xC0000045, "SEC_IMAGE_NO_EXECUTE requires PAGE_READONLY")
+    if not image and not attributes & 0x0C000000:
+        attributes |= 0x08000000
+    fileHandle, fileData, filePath, imageInfo = None, None, "", None
+    if fileValue:
+        fileHandle = getHandle(fileValue)
+        fileData = readSectionFile(fileHandle)
+        fileAccess = getattr(fileHandle, "fileAccess", 0xC0000000)
+        if not fileAccess & 0x90000001:
+            raise SectionOperationError(0xC0000022, "file was not opened for reading")
+        if not image and protect in (4, 64) and not fileAccess & 0x50000002:
+            raise SectionOperationError(0xC0000022, "writable mapping requires file write access")
+        if not image and protect in (16, 32, 64, 128) and not fileAccess & 0x30000020:
+            raise SectionOperationError(0xC0000022, "executable mapping requires file execute access")
+        if image:
+            imageInfo = readSectionImage(fileData)
+            maximum = imageInfo["sizeOfImage"]
+        elif not maximum:
+            maximum = len(fileData)
+        if not maximum:
+            raise SectionOperationError(0xC000011E, "cannot create a zero-sized file section")
+        if not image and maximum > len(fileData):
+            if protect not in (4, 64):
+                raise SectionOperationError(0xC0000040, "read-only section cannot extend its backing file")
+            if maximum > sectionMaxFileBytes:
+                raise SectionOperationError(0xC0000040, "file extension exceeds sectionMaxFileBytes")
+            fileData += bytes(maximum - len(fileData))
+        filePath = fileHandle.path or fileHandle.name
+    else:
+        if image or not maximum:
+            raise SectionOperationError(0xC000000D, "pagefile sections require a positive size and cannot use SEC_IMAGE")
+        maximum = (maximum + 4095) & ~4095
+    sectionId = Handle.nextSectionId
+    Handle.nextSectionId += 1
+    obj = {"kind": "section", "sectionId": sectionId, "objectName": name, "maxSize": maximum, "pageProtect": protect, "allocationAttributes": attributes, "filePath": filePath, "fileNode": fileHandle.data if fileHandle else None, "fileName": fileHandle.name if fileHandle else "", "fileBytes": fileData, "imageInfo": imageInfo, "handles": set(), "viewCount": 0, "max_size": maximum, "page_protect": protect, "alloc_attr": attributes, "file_handle": fileValue, "backing_addr": None}
+    Handle.sectionObjects[sectionId] = obj
+    if name is not None:
+        Handle.sectionNames[name] = obj
+    try:
+        handle = createSectionHandle(obj, handleType, access, inherit)
+    except Exception:
+        Handle.sectionObjects.pop(sectionId, None)
+        if name is not None:
+            Handle.sectionNames.pop(name, None)
+        raise
+    try:
+        if fileData is not None:
+            obj["captureId"] = None if isWindowsPath(filePath) else recordBinaryArtifact(fileData, obj["fileName"], api=apiName, sectionId=sectionId, sourcePath=filePath)
+            if not image and maximum > len(readSectionFile(fileHandle)):
+                fileHandle.data.files[fileHandle.name] = fileData
+    except Exception:
+        handle.forceHandleRelease()
+        raise
+    return handle, False
+
+
+def openSectionObject(name, access, inherit=False, insensitive=False):
+    name = normalizeSectionName(name)
+    if name is None:
+        raise SectionOperationError(0xC0000033, "section name is required")
+    obj = findSection(name, insensitive)
+    if obj is None:
+        checkSectionName(name, insensitive)
+        raise SectionOperationError(0xC0000034, "section name does not exist")
+    return createSectionHandle(obj, HandleType.Section, access, inherit)
+
+
+def querySection(uc, em, args, display):
+    value, infoClass, output, length, returnLength = args
+    infoClass &= 0xFFFFFFFF
+    width = (em.arch // 8)
+    length &= (1 << (width * 8)) - 1
+    handle = getHandle(value)
+    obj = handle.data
+    if not isinstance(obj, dict) or obj.get("kind") != "section":
+        raise SectionOperationError(0xC0000024, "expected a section handle")
+    if not getattr(handle, "grantedAccess", 0) & 1:
+        raise SectionOperationError(0xC0000022, "section handle lacks SECTION_QUERY")
+    display[1] = "SectionBasicInformation" if infoClass == 0 else "SectionImageInformation" if infoClass == 1 else str(infoClass)
+    if infoClass != 0:
+        raise SectionOperationError(0xC0000003, "only SectionBasicInformation is implemented in this batch")
+    allocation = obj["allocationAttributes"] | (0x00800000 if obj["fileNode"] is not None else 0)
+    payload = struct.pack("<QI4xq", 0, allocation, obj["maxSize"]) if em.arch == 64 else struct.pack("<IIq", 0, allocation, obj["maxSize"])
+    if returnLength:
+        checkOutputBuffer(uc, returnLength, width)
+        uc.mem_write(returnLength, len(payload).to_bytes(width, "little"))
+        display[4] = hex(returnLength) + " (" + str(len(payload)) + " bytes)"
+    if length < len(payload):
+        raise SectionOperationError(0xC0000004, "section-information buffer is too small")
+    checkOutputBuffer(uc, output, len(payload))
+    uc.mem_write(output, payload)
+    display[2] = hex(output) + " (BaseAddress=NULL, AllocationAttributes=" + describeSectionAttributes(allocation) + ", MaximumSize=" + str(obj["maxSize"]) + ")"
+    return 0
+
+
+
+def createFileMapping(uc, em, args, wide, display, ansiEncoding="cp1252"):
+    from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
+    fileValue, securityVa, protect, high, low, nameVa = args
+    protect, mask = protect & 0xFFFFFFFF, (1 << em.arch) - 1
+    name = readSectionName(uc, nameVa, wide, ansiEncoding)
+    inherit = readSectionSecurity(uc, securityVa, em)
+    display[1], display[2], display[5] = (hex(securityVa) + " (bInheritHandle=" + str(inherit) + ")" if securityVa else "NULL"), describeSectionProtection(protect), repr(name) if name is not None else "NULL"
+    if protect & 0xFF == 16:
+        raise SectionOperationError(0xC0000045, "CreateFileMapping requires a supported file-mapping protection")
+    fileValue = 0 if fileValue & mask == mask else fileValue
+    if not fileValue and args[0] & mask != mask:
+        raise SectionOperationError(0xC0000008, "NULL is not a pagefile handle in CreateFileMapping")
+    apiName = "CreateFileMappingW" if wide else "CreateFileMappingA"
+    handle, exists = createSectionObject(getFileMappingName(name), ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF), protect & 0xFF, protect & 0xFFFFFF00, fileValue, 0xF001F, inherit, HandleType.CreateFileMappingW if wide else HandleType.CreateFileMappingA, True, apiName=apiName)
+    emuSimVals.setLastErrorCode(183 if exists else 0)
+    return handle.value
+
+
+def openFileMapping(uc, em, args, wide, display, ansiEncoding="cp1252"):
+    access, inherit, nameVa = args
+    access &= 0xFFFFFFFF
+    name = readSectionName(uc, nameVa, wide, ansiEncoding)
+    display[0], display[1], display[2] = ("FILE_MAP_ALL_ACCESS" if access == 0xF001F else describeHandleFlags(access, sectionFileMapNames)), "TRUE" if inherit else "FALSE", repr(name) if name is not None else "NULL"
+    if access != 0xF001F and access & ~0x27:
+        raise SectionOperationError(0xC000000D, "unsupported FILE_MAP access")
+    nativeAccess = 0xF001F if access == 0xF001F else (access & 6) | (4 if access & 1 else 0) | (8 if access & 0x20 else 0)
+    return openSectionObject(getFileMappingName(name), nativeAccess, bool(inherit)).value
+
+
+def createSection(uc, em, args, display):
+    output, access, attributesVa, maximumVa, protect, allocation, fileValue = args
+    width = em.arch // 8
+    checkOutputBuffer(uc, output, width)
+    attributes = readObjectAttributes(uc, attributesVa, em)
+    maximum = int.from_bytes(uc.mem_read(maximumVa, 8), "little", signed=True) if maximumVa else 0
+    display[1] = describeSectionAccess(access)
+    display[2] = hex(attributesVa) + " (ObjectName=" + repr(attributes["name"]) + ", Attributes=" + describeHandleFlags(attributes["attributes"], sectionObjectAttributeNames) + ")" if attributesVa else "NULL"
+    display[3], display[4], display[5] = hex(maximumVa) + " (" + str(maximum) + ")" if maximumVa else "NULL", describeSectionProtection(protect), describeSectionAttributes(allocation)
+    handle, exists = createSectionObject(attributes["name"], maximum, protect & 0xFFFFFFFF, allocation & 0xFFFFFFFF, fileValue, access, attributes["inherit"], HandleType.Section, bool(attributes["attributes"] & 0x80), bool(attributes["attributes"] & 0x40), "NtCreateSection")
+    try:
+        uc.mem_write(output, handle.value.to_bytes(width, "little"))
+    except Exception:
+        handle.forceHandleRelease()
+        raise
+    display[0] = hex(output) + " (handle " + hex(handle.value) + ")"
+    return 0x40000000 if exists else 0
+
+
+def openSection(uc, em, args, display):
+    output, access, attributesVa = args
+    width = em.arch // 8
+    checkOutputBuffer(uc, output, width)
+    attributes = readObjectAttributes(uc, attributesVa, em)
+    display[1] = describeSectionAccess(access)
+    display[2] = hex(attributesVa) + " (ObjectName=" + repr(attributes["name"]) + ", Attributes=" + describeHandleFlags(attributes["attributes"], sectionObjectAttributeNames) + ")" if attributesVa else "NULL"
+    handle = openSectionObject(attributes["name"], access, attributes["inherit"], bool(attributes["attributes"] & 0x40))
+    try:
+        uc.mem_write(output, handle.value.to_bytes(width, "little"))
+    except Exception:
+        handle.forceHandleRelease()
+        raise
+    display[0] = hex(output) + " (handle " + hex(handle.value) + ")"
+    return 0
