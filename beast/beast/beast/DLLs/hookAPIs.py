@@ -6072,7 +6072,7 @@ class CustomWinAPIs():
         regWriteEax(uc, em, retVal)
         logged_calls = ("NtCreateSection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        
+
     def NtOpenSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["PHANDLE", "ACCESS_MASK", "POBJECT_ATTRIBUTES"]
         pNames = ["SectionHandle", "DesiredAccess", "ObjectAttributes"]
@@ -18328,6 +18328,9 @@ class CustomWinAPIs():
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForSingleObject)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
+    def NtOpenProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtOpenProcess)
+        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
     def SetWaitableTimer(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -24897,40 +24900,71 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     
+    
     def OpenProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['DWORD', 'BOOL', 'DWORD']
         pNames = ['dwDesiredAccess', 'bInheritHandle', 'dwProcessId']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-    
-        dwDesiredAccess_ReverseLookUp = {
-            65536: 'DELETE', 131072: 'READ_CONTROL', 1048576: 'SYNCHRONIZE', 
-            262144: 'WRITE_DAC', 983040: 'STANDARD_RIGHTS_REQUIRED', 
-            128: 'PROCESS_CREATE_PROCESS', 2: 'PROCESS_CREATE_THREAD', 
-            64: 'PROCESS_DUP_HANDLE', 1024: 'PROCESS_QUERY_INFORMATION', 
-            4096: 'PROCESS_QUERY_LIMITED_INFORMATION', 512: 'PROCESS_SET_INFORMATION', 
-            256: 'PROCESS_SET_QUOTA', 2048: 'PROCESS_SUSPEND_RESUME', 
-            1: 'PROCESS_TERMINATE', 8: 'PROCESS_VM_OPERATION', 
-            16: 'PROCESS_VM_READ', 32: 'PROCESS_VM_WRITE'
-        }
-
-        dwProcessId = pVals[2]
-        pVals[0] = getLookUpVal(pVals[0], dwDesiredAccess_ReverseLookUp)
-        process = emuSimVals.getProcessByPid(pVals[2])
-        procInfo = process.getProcessInfo()
-        if procInfo["name"] == "Csrss.exe":
-            if emuSimVals.seDebugPrivilege:
-                retVal = Handle(HandleType.Process, name="Csrss.exe")
-            else:
-                retVal = 0
-        else:
-            retVal = FakeProcess # Should be changed to a handle to the process
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-        
-        retValStr=hex(retVal)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("OpenProcess", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-
+        pVals = [0] * len(pTypes)
+        retVal = 0
+        processHandle = None
+        try:
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            dwDesiredAccessReverseLookUp = {
+                65536: 'DELETE', 131072: 'READ_CONTROL', 1048576: 'SYNCHRONIZE',
+                262144: 'WRITE_DAC', 983040: 'STANDARD_RIGHTS_REQUIRED',
+                128: 'PROCESS_CREATE_PROCESS', 2: 'PROCESS_CREATE_THREAD',
+                64: 'PROCESS_DUP_HANDLE', 1024: 'PROCESS_QUERY_INFORMATION',
+                4096: 'PROCESS_QUERY_LIMITED_INFORMATION', 512: 'PROCESS_SET_INFORMATION',
+                256: 'PROCESS_SET_QUOTA', 2048: 'PROCESS_SUSPEND_RESUME',
+                1: 'PROCESS_TERMINATE', 8: 'PROCESS_VM_OPERATION',
+                16: 'PROCESS_VM_READ', 32: 'PROCESS_VM_WRITE'
+            }
+            dwDesiredAccessReverseLookUp.update(processHandleAccessNames)
+            dwDesiredAccess = pVals[0] & 0xFFFFFFFF
+            bInheritHandle = bool(pVals[1] & 0xFFFFFFFF)
+            dwProcessId = pVals[2] & 0xFFFFFFFF
+            pVals[0] = 'PROCESS_ALL_ACCESS' if dwDesiredAccess == 0x1FFFFF else describeHandleFlags(dwDesiredAccess, dwDesiredAccessReverseLookUp)
+            pVals[1] = int(bInheritHandle)
+            pVals[2] = dwProcessId
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            process = emuSimVals.getProcessByPid(dwProcessId)
+            if dwProcessId == 0 or process is None:
+                raise HandleOperationError(0xC000000B, 'process ID does not exist', winError=87)
+            procInfo = process.getProcessInfo()
+            if procInfo['name'].lower() == 'csrss.exe' and not emuSimVals.seDebugPrivilege:
+                raise HandleOperationError(0xC0000022, 'CSRSS requires debug privilege')
+            if dwDesiredAccess & ~0xF31FFFFF:
+                raise HandleOperationError(0xC000000D, 'invalid process access mask')
+            if dwDesiredAccess & 0x01000000:
+                raise HandleOperationError(0xC0000061, 'security privilege is not modeled', winError=1314)
+            access = dwDesiredAccess
+            if access & 0x02000000:
+                access = (access & ~0x02000000) | 0x1FFFFF
+            processHandle = Handle(HandleType.Process, name=procInfo['name'], target=process, path=procInfo['path'] or '')
+            processHandle.genericAccess = processHandleGenericAccess
+            processHandle.validAccess = 0x1FFFFF
+            processHandle.accessNames = processHandleAccessNames
+            processHandle.grantedAccess = mapHandleAccess(processHandle, access)
+            processHandle.processAccess = processHandle.grantedAccess
+            processHandle.inherit = bInheritHandle
+            processHandle.protectFromClose = False
+            retVal = processHandle.value
+        except HandleOperationError as error:
+            if processHandle is not None:
+                processHandle.forceHandleRelease()
+            emuSimVals.setLastErrorCode(error.winError)
+        except MemoryError:
+            if processHandle is not None:
+                processHandle.forceHandleRelease()
+            emuSimVals.setLastErrorCode(8)
+        except Exception as e:
+            if processHandle is not None:
+                processHandle.forceHandleRelease()
+            print(e, traceback.format_exc())
+            emuSimVals.setLastErrorCode(31)
+        retValStr = hex(retVal)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('OpenProcess', hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     
     def CreateEventA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -29401,7 +29435,105 @@ class CustomWinSysCalls():
                 arg = uc.mem_read(esp + (4 * loc), 4)
                 arg = unpack('<I', arg)[0]
         return arg
-
+    
+    def NtOpenProcess(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name="NtOpenProcess", type="API")
+        pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'PCLIENT_ID']
+        pNames = ['ProcessHandle', 'DesiredAccess', 'ObjectAttributes', 'ClientId']
+        pVals = [0] * len(pTypes)
+        retVal = 0xC0000001
+        processHandle = None
+        try:
+            args = self.makeArgVals(uc, em, esp, len(pTypes))
+            pVals = [hex(value) for value in args]
+            output, desiredAccess, objectAttributes, clientIdAddress = args
+            desiredAccess &= 0xFFFFFFFF
+            width = em.arch // 8
+            maxUserAddress = 0x7FFFFFFF if em.arch == 32 else 0x00007FFFFFFFFFFF
+            pVals[1] = 'PROCESS_ALL_ACCESS' if desiredAccess == 0x1FFFFF else describeHandleFlags(desiredAccess, processHandleAccessNames)
+            checkOutputBuffer(uc, output, width)
+            if not objectAttributes:
+                raise HandleOperationError(0xC0000005, 'NULL OBJECT_ATTRIBUTES')
+            objectSize = 48 if em.arch == 64 else 24
+            length = int.from_bytes(uc.mem_read(objectAttributes, 4), 'little')
+            if length != objectSize:
+                raise HandleOperationError(0xC000000D, 'incorrect OBJECT_ATTRIBUTES.Length')
+            objectData = uc.mem_read(objectAttributes, objectSize)
+            rootOffset = 8 if em.arch == 64 else 4
+            nameOffset = 16 if em.arch == 64 else 8
+            attributeOffset = 24 if em.arch == 64 else 12
+            securityOffset = 32 if em.arch == 64 else 16
+            rootDirectory = int.from_bytes(objectData[rootOffset:rootOffset + width], 'little')
+            objectName = int.from_bytes(objectData[nameOffset:nameOffset + width], 'little')
+            attributes = int.from_bytes(objectData[attributeOffset:attributeOffset + 4], 'little')
+            securityDescriptor = int.from_bytes(objectData[securityOffset:securityOffset + width], 'little')
+            securityQualityOfService = int.from_bytes(objectData[securityOffset + width:securityOffset + width * 2], 'little')
+            attributeNames = {1: 'OBJ_PROTECT_CLOSE', 2: 'OBJ_INHERIT', 0x10: 'OBJ_PERMANENT', 0x20: 'OBJ_EXCLUSIVE', 0x40: 'OBJ_CASE_INSENSITIVE', 0x80: 'OBJ_OPENIF', 0x100: 'OBJ_OPENLINK', 0x200: 'OBJ_KERNEL_HANDLE', 0x400: 'OBJ_FORCE_ACCESS_CHECK', 0x800: 'OBJ_IGNORE_IMPERSONATED_DEVICEMAP', 0x1000: 'OBJ_DONT_REPARSE'}
+            pVals[2] = hex(objectAttributes) + ' (Length=' + str(length) + ', RootDirectory=' + hex(rootDirectory) + ', ObjectName=' + hex(objectName) + ', Attributes=' + describeHandleFlags(attributes, attributeNames) + ')'
+            if objectName or not clientIdAddress:
+                raise HandleOperationError(0xC0000030, 'process opening requires CLIENT_ID and no object name')
+            if attributes & ~0x1FF3:
+                raise HandleOperationError(0xC000000D, 'invalid object attributes')
+            if rootDirectory or securityDescriptor or securityQualityOfService or attributes & (0x10 | 0x20 | 0x100 | 0x200):
+                raise HandleOperationError(0xC00000BB, 'unsupported process object attributes')
+            if clientIdAddress < 0x10000 or clientIdAddress > maxUserAddress - width * 2 + 1:
+                raise HandleOperationError(0xC0000005, 'CLIENT_ID is outside user address space')
+            clientId = get_CLIENT_ID(uc, clientIdAddress, em)
+            processId = int(clientId.UniqueProcess)
+            threadId = int(clientId.UniqueThread)
+            pVals[3] = makeStructVals(uc, clientId, clientIdAddress)
+            process = emuSimVals.getProcessByPid(processId) if processId else None
+            if threadId:
+                if processId == 0:
+                    for candidate in emuSimVals.getProcessList():
+                        if candidate.getThreadID() == threadId:
+                            process = candidate
+                            break
+                if process is None or process.getThreadID() != threadId:
+                    raise HandleOperationError(0xC000000B, 'client process/thread IDs do not match')
+            if process is None or process.getProcessID() == 0:
+                raise HandleOperationError(0xC000000B, 'client process ID does not exist')
+            procInfo = process.getProcessInfo()
+            if procInfo['name'].lower() == 'csrss.exe' and not emuSimVals.seDebugPrivilege:
+                raise HandleOperationError(0xC0000022, 'CSRSS requires debug privilege')
+            if desiredAccess & ~0xF31FFFFF:
+                raise HandleOperationError(0xC000000D, 'invalid process access mask')
+            if desiredAccess & 0x01000000:
+                raise HandleOperationError(0xC0000061, 'security privilege is not modeled', winError=1314)
+            access = desiredAccess
+            if access & 0x02000000:
+                access = (access & ~0x02000000) | 0x1FFFFF
+            processHandle = Handle(HandleType.Process, name=procInfo['name'], target=process, path=procInfo['path'] or '')
+            processHandle.genericAccess = processHandleGenericAccess
+            processHandle.validAccess = 0x1FFFFF
+            processHandle.accessNames = processHandleAccessNames
+            processHandle.grantedAccess = mapHandleAccess(processHandle, access)
+            processHandle.processAccess = processHandle.grantedAccess
+            processHandle.inherit = bool(attributes & 2)
+            processHandle.protectFromClose = bool(attributes & 1)
+            uc.mem_write(output, processHandle.value.to_bytes(width, 'little'))
+            pVals[0] = hex(output) + ' (handle ' + hex(processHandle.value) + ')'
+            retVal = 0
+        except HandleOperationError as error:
+            if processHandle is not None:
+                processHandle.forceHandleRelease()
+            retVal = error.status
+        except UcError:
+            if processHandle is not None:
+                processHandle.forceHandleRelease()
+            retVal = 0xC0000005
+        except MemoryError:
+            if processHandle is not None:
+                processHandle.forceHandleRelease()
+            retVal = 0xC0000017
+        except Exception as e:
+            if processHandle is not None:
+                processHandle.forceHandleRelease()
+            print(e, traceback.format_exc())
+            retVal = 0xC0000001
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtOpenProcess', hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False]
+        return logged_calls
     def NtWaitForSingleObject(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="NtWaitForSingleObject", type="API")
         try:
