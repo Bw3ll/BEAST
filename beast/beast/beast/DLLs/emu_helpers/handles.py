@@ -1,5 +1,5 @@
 from __future__ import annotations
-
+from unicorn import UcError
 from enum import Enum, auto
 import traceback
 import os
@@ -22,6 +22,7 @@ handleErrorCodes = {0xC0000001: 31, 0xC0000005: 998, 0xC0000008: 6, 0xC000000D: 
 handleAccessNames = {0x10000: "DELETE", 0x20000: "READ_CONTROL", 0x40000: "WRITE_DAC", 0x80000: "WRITE_OWNER", 0x100000: "SYNCHRONIZE", 0x1000000: "ACCESS_SYSTEM_SECURITY", 0x2000000: "MAXIMUM_ALLOWED", 0x10000000: "GENERIC_ALL", 0x20000000: "GENERIC_EXECUTE", 0x40000000: "GENERIC_WRITE", 0x80000000: "GENERIC_READ"}
 fileHandleAccessNames = {**handleAccessNames, 1: "FILE_READ_DATA", 2: "FILE_WRITE_DATA", 4: "FILE_APPEND_DATA", 8: "FILE_READ_EA", 16: "FILE_WRITE_EA", 32: "FILE_EXECUTE", 64: "FILE_DELETE_CHILD", 128: "FILE_READ_ATTRIBUTES", 256: "FILE_WRITE_ATTRIBUTES"}
 processHandleAccessNames = {**handleAccessNames, 1: "PROCESS_TERMINATE", 2: "PROCESS_CREATE_THREAD", 8: "PROCESS_VM_OPERATION", 16: "PROCESS_VM_READ", 32: "PROCESS_VM_WRITE", 64: "PROCESS_DUP_HANDLE", 128: "PROCESS_CREATE_PROCESS", 256: "PROCESS_SET_QUOTA", 512: "PROCESS_SET_INFORMATION", 1024: "PROCESS_QUERY_INFORMATION", 2048: "PROCESS_SUSPEND_RESUME", 4096: "PROCESS_QUERY_LIMITED_INFORMATION", 8192: "PROCESS_SET_LIMITED_INFORMATION"}
+processHandleGenericAccess = {0x80000000: 0x20410, 0x40000000: 0x20BEB, 0x20000000: 0x120000, 0x10000000: 0x1FFFFF}
 duplicateHandleFlags = {1: "DUPLICATE_CLOSE_SOURCE", 2: "DUPLICATE_SAME_ACCESS", 4: "DUPLICATE_SAME_ATTRIBUTES"}
 fileHandleGenericAccess = {0x80000000: 0x120089, 0x40000000: 0x120116, 0x20000000: 0x1200A0, 0x10000000: 0x1F01FF}
 
@@ -384,22 +385,22 @@ def getHandle(value, processID=None):
         raise HandleOperationError(0xC0000008, "handle is not owned by process " + str(processID))
     return handle
 
-
-def getProcessIdFromHandle(value, em):
-    import beast.beast.DLLs.emu_helpers.sim_values as sv
+def getProcessIdFromHandle(value, em, requireDuplicateAccess=False):
+    from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
     mask = (1 << em.arch) - 1
     if value & mask == mask:
-        return sv.emuSimVals.currentProcess
+        return emuSimVals.currentProcess
     handle = getHandle(value)
     if handle.type != HandleType.Process:
         raise HandleOperationError(0xC0000024, "expected a process handle")
     target = handle.target
     processID = target.getProcessID() if hasattr(target, "getProcessID") else target
-    if processID is None or sv.emuSimVals.getProcessByPid(processID) is None:
+    if processID is None or emuSimVals.getProcessByPid(processID) is None:
         raise HandleOperationError(0xC0000008, "process handle has no existing target")
-    access = getattr(handle, "grantedAccess", getattr(handle, "processAccess", None))
-    if access is not None and not access & (0x40 | 0x10000000):
-        raise HandleOperationError(0xC0000022, "process handle lacks PROCESS_DUP_HANDLE")
+    if requireDuplicateAccess:
+        access = getattr(handle, "grantedAccess", getattr(handle, "processAccess", None))
+        if access is not None and not access & (0x40 | 0x10000000):
+            raise HandleOperationError(0xC0000022, "process handle lacks PROCESS_DUP_HANDLE")
     return processID
 
 
@@ -420,11 +421,16 @@ def checkOutputBuffer(uc, address, size):
 
 def mapHandleAccess(handle, access):
     access &= 0xFFFFFFFF
-    mapping = getattr(handle, "genericAccess", fileHandleGenericAccess if hasattr(handle, "fileAccess") else {})
+    mapping = getattr(handle, "genericAccess", fileHandleGenericAccess if hasattr(handle, "fileAccess") else processHandleGenericAccess if handle.type == HandleType.Process else {})
     for generic, specific in mapping.items():
         if access & generic:
             access = (access & ~generic) | specific
-    valid = getattr(handle, "validAccess", 0xFFFFFFFF)
+    if handle.type == HandleType.Process:
+        if access & 0x400:
+            access |= 0x1000
+        if access & 0x200:
+            access |= 0x2000
+    valid = getattr(handle, "validAccess", 0x1FFFFF if handle.type == HandleType.Process else 0xFFFFFFFF)
     if access & ~valid:
         raise HandleOperationError(0xC0000022, "invalid access for this object type")
     return access
@@ -459,6 +465,8 @@ def copyHandle(source, desiredAccess, inherit, options, targetProcessID, attribu
 def duplicateHandle(uc, em, args, display, native=False):
     import beast.beast.DLLs.emu_helpers.sim_values as sv
     sourceProcess, sourceValue, targetProcess, output, access, attributes, options = args
+    sourceProcessID = getProcessIdFromHandle(sourceProcess, em, requireDuplicateAccess=True)
+    
     width, mask = em.arch // 8, (1 << em.arch) - 1
     access, attributes, options = access & 0xFFFFFFFF, attributes & 0xFFFFFFFF, options & 0xFFFFFFFF
     display[4], display[5], display[6] = describeHandleAccess(HandlesDict.get(sourceValue), access), describeHandleFlags(attributes, {1: "OBJ_PROTECT_CLOSE", 2: "OBJ_INHERIT"}) if native else "TRUE" if attributes else "FALSE", describeHandleFlags(options, duplicateHandleFlags)
@@ -480,7 +488,7 @@ def duplicateHandle(uc, em, args, display, native=False):
             if options & 1 and getattr(source, "protectFromClose", False):
                 raise HandleOperationError(0xC0000235, "source handle is protected from closing")
             if targetProcess:
-                targetProcessID = getProcessIdFromHandle(targetProcess, em)
+                targetProcessID = getProcessIdFromHandle(targetProcess, em, requireDuplicateAccess=True)
                 if output:
                     checkOutputBuffer(uc, output, width)
                 duplicate = copyHandle(source, access, bool(attributes & 2) if native else bool(attributes), options, targetProcessID, attributes if native else 0)
