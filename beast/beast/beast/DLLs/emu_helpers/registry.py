@@ -82,6 +82,7 @@ class RegKey:
     def setValue(self, valueType: RegValueTypes, data, valueName = '(Default)'):
         val = KeyValue(valueType, data, valueName)
         self.values.update({val.name: val})
+        return self # To chain setting values
 
     def getValue(self, valueName: str = '(Default)'):
         if valueName in self.values:
@@ -257,3 +258,6 @@ class KeyValue():
 
 # Create Default Registry Keys
 RegKey.createPreDefinedKeys()
+
+import uuid
+RegKey("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography").setValue(RegValueTypes.REG_SZ, str(uuid.uuid4()), "MachineGuid")
