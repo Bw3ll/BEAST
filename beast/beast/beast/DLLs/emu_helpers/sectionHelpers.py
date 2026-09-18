@@ -1,6 +1,11 @@
 import struct
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType, HandlesDict, HandleOperationError, getHandle, checkOutputBuffer, describeHandleFlags
 from beast.beast.DLLs.emu_helpers.binaryArtifacts import isWindowsPath, recordBinaryArtifact
+import ctypes
+import hashlib
+import ntpath
+
+sectionMaxBackingBytes = 800 * 1024 * 1024 *2
 
 sectionMaxFileBytes = 800 * 1024 * 1024
 sectionPageNames = {1: "PAGE_NOACCESS", 2: "PAGE_READONLY", 4: "PAGE_READWRITE", 8: "PAGE_WRITECOPY", 16: "PAGE_EXECUTE", 32: "PAGE_EXECUTE_READ", 64: "PAGE_EXECUTE_READWRITE", 128: "PAGE_EXECUTE_WRITECOPY"}
@@ -36,11 +41,117 @@ def releaseSectionHandle(handle):
     obj = handle.data
     obj["handles"].discard(handle.value)
     if not obj["handles"] and not obj["viewCount"]:
+        finalizeSectionArtifact(obj, "SectionDestroyed")
         Handle.sectionObjects.pop(obj["sectionId"], None)
         if Handle.sectionNames.get(obj["objectName"]) is obj:
             Handle.sectionNames.pop(obj["objectName"], None)
 
 
+def getFileViewProtection(access):
+    access &= 0xFFFFFFFF
+    if access & ~0x20 == 0xF001F:
+        access = 2 | (access & 0x20)
+    if access & 0x60000000:
+        raise SectionOperationError(0xC00000BB, 'large-page and CFG-target views are not implemented')
+    if access & ~0x27 or not access:
+        raise SectionOperationError(0xC000000D, 'invalid FILE_MAP access')
+    if access & 1:
+        raise SectionOperationError(0xC00000BB, 'copy-on-write views are not implemented')
+    if access & 2:
+        return 0x40 if access & 0x20 else 4
+    if access & 4:
+        return 0x20 if access & 0x20 else 2
+    return 0x10
+
+
+def getSectionArtifactBytes(obj):
+    maximum = obj['maxSize']
+    if obj.get('fileNode') is not None:
+        return ctypes.string_at(obj['viewBackingAddress'], maximum), maximum
+    end = maximum
+    while end:
+        start = max(0, end - 1024 * 1024)
+        chunk = ctypes.string_at(obj['viewBackingAddress'] + start, end - start)
+        meaningful = len(chunk.rstrip(b'\0'))
+        if meaningful:
+            capturedSize = min(maximum, (start + meaningful + 0xFFF) & ~0xFFF)
+            return ctypes.string_at(obj['viewBackingAddress'], capturedSize), capturedSize
+        end = start
+    return b'', 0
+
+
+def getSectionArtifactName(obj, views):
+    rawName = obj.get('fileName') or obj.get('objectName') or ''
+    rawName = ntpath.basename(str(rawName).rstrip('\\/'))
+    if rawName:
+        rawName = ntpath.splitext(rawName)[0]
+        if rawName:
+            return rawName + '.bin'
+    if views:
+        return 'unnamed_section_' + hex(min(view['baseAddress'] for view in views)) + '.bin'
+    return 'unnamed_section_id_' + str(obj['sectionId']) + '.bin'
+
+
+
+
+def finalizeSectionArtifact(obj, reason):
+    if isWindowsPath(obj.get('filePath') or '') or obj.get('viewBacking') is None:
+        return None
+
+    data, capturedSize = getSectionArtifactBytes(obj)
+    digest = hashlib.sha256(data).hexdigest()
+
+    if obj.get('finalArtifactHash') == digest and obj.get('finalArtifactSize') == capturedSize:
+        return obj.get('finalCaptureId')
+
+    obj['finalArtifactHash'] = digest
+    obj['finalArtifactSize'] = capturedSize
+
+    if not capturedSize:
+        obj['finalCaptureId'] = None
+        return None
+
+    views = list(obj.get('viewHistory', []))
+
+    if not views:
+        views = [{'baseAddress': view['base'], 'viewSize': view['size'], 'sectionOffset': view['sectionOffset'], 'initialProtection': view['allocationProtect'], 'api': view['source']} for view in obj.get('views', {}).values()]
+
+    artifactName = getSectionArtifactName(obj, views)
+    sectionSource = {'sectionId': obj['sectionId'], 'sectionName': obj['objectName'], 'fileName': obj['fileName'], 'sourcePath': obj['filePath'], 'reason': reason, 'sectionSize': obj['maxSize'], 'capturedSize': capturedSize, 'truncatedTrailingBytes': obj['maxSize'] - capturedSize, 'views': views, 'suggestedArtifactName': artifactName}
+
+    for captureId, entry in Handle.binaryArtifacts.items():
+        entryData = entry.get('data', b'')
+        entryDigest = entry.get('sha256')
+
+        if entryDigest is None:
+            entryDigest = hashlib.sha256(entryData).hexdigest()
+            entry['sha256'] = entryDigest
+
+        if entryDigest == digest and len(entryData) == capturedSize and entryData == data:
+            sectionSources = entry.setdefault('sectionSources', [])
+
+            if sectionSource not in sectionSources:
+                sectionSources.append(sectionSource)
+
+            obj['finalCaptureId'] = captureId
+            return captureId
+
+    captureId = recordBinaryArtifact(data, artifactName, api=reason, artifactType='sectionFinal', sectionId=obj['sectionId'], sectionName=obj['objectName'], sourcePath=obj['filePath'], sectionSize=obj['maxSize'], capturedSize=capturedSize, truncatedTrailingBytes=obj['maxSize'] - capturedSize, sectionOffset=0, views=views, sha256=digest, sectionSources=[sectionSource])
+    obj['finalCaptureId'] = captureId
+    return captureId
+
+def captureSectionContents(obj, reason):
+    if isWindowsPath(obj['filePath']) or obj.get('viewBacking') is None:
+        return None
+    data = ctypes.string_at(obj['viewBackingAddress'], obj['maxSize'])
+    previousId = obj.get('viewCaptureId')
+    previous = Handle.binaryArtifacts.get(previousId)
+    if previous is not None and previous['data'] == data:
+        return previousId
+    views = [{'baseAddress': view['base'], 'viewSize': view['size'], 'sectionOffset': view['sectionOffset'], 'initialProtection': view['allocationProtect'], 'api': view['source']} for view in obj.get('views', {}).values()]
+    captureId = recordBinaryArtifact(data, obj['fileName'] or 'section_' + str(obj['sectionId']) + '.bin', api=reason, sectionId=obj['sectionId'], sectionName=obj['objectName'], sourcePath=obj['filePath'], sectionSize=obj['maxSize'], sectionOffset=0, views=views)
+    obj['viewCaptureId'] = captureId
+    return captureId
 
 def describeSectionAttributes(value):
     value &= 0xFFFFFFFF
