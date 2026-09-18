@@ -2395,9 +2395,15 @@ def buildModsExportDict(reverseExports):
             b = int(e["base"])
             baseCache[dllName] = b
 
+        reverseExportsByNameDict = state.reverseExportsByName.get(dllName)
+        if reverseExportsByNameDict is None:
+            reverseExportsByNameDict = {}
+            state.reverseExportsByName[dllName] = reverseExportsByNameDict
+
         r = int(rva)
         va = b + r
         setItem(va, {"dllName": dllName, "apiName": apiName, "rva": r})
+        reverseExportsByNameDict[apiName] = {'va': va, 'rva': rva, 'dllName': dllName, 'apiName': apiName}
 
 
 
