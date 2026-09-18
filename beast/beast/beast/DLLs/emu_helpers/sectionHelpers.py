@@ -407,7 +407,7 @@ def createSectionObject(name, maximum, protect, attributes, fileValue, access, i
         raise
     try:
         if fileData is not None:
-            obj["captureId"] = None if isWindowsPath(filePath) else recordBinaryArtifact(fileData, obj["fileName"], api=apiName, sectionId=sectionId, sourcePath=filePath)
+            obj["captureId"] = captureSectionFile(obj, fileData, apiName)
             if not image and maximum > len(readSectionFile(fileHandle)):
                 fileHandle.data.files[fileHandle.name] = fileData
     except Exception:
@@ -519,3 +519,154 @@ def openSection(uc, em, args, display):
         raise
     display[0] = hex(output) + " (handle " + hex(handle.value) + ")"
     return 0
+def captureSectionFile(obj, data, apiName):
+    if isWindowsPath(obj.get('filePath') or ''):
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    source = {'sectionId': obj['sectionId'], 'sectionName': obj['objectName'], 'fileName': obj['fileName'], 'sourcePath': obj['filePath'], 'reason': apiName, 'artifactStage': 'sectionCreation', 'sectionSize': obj['maxSize'], 'capturedSize': len(data)}
+    for captureId, entry in Handle.binaryArtifacts.items():
+        entryData = entry.get('data', b'')
+        if len(entryData) != len(data):
+            continue
+        entryDigest = entry.get('sha256')
+        if entryDigest is None:
+            entryDigest = hashlib.sha256(entryData).hexdigest()
+            entry['sha256'] = entryDigest
+        if entryDigest == digest and entryData == data:
+            sources = entry.setdefault('sectionSources', [])
+            if source not in sources:
+                sources.append(source)
+            return captureId
+    return recordBinaryArtifact(data, getSectionArtifactName(obj, []), api=apiName, artifactType='sectionOriginal', sectionId=obj['sectionId'], sourcePath=obj['filePath'], sha256=digest, sectionSources=[source])
+
+
+def readMappedFileBytes(obj):
+    if obj['fileName'] not in obj['fileNode'].files:
+        raise SectionOperationError(0xC0000098, 'mapped file no longer has simulated storage')
+    data = obj['fileNode'].files[obj['fileName']]
+    if isinstance(data, str):
+        if data == 'EMPTY':
+            raise SectionOperationError(0xC0000098, 'mapped file has unknown placeholder bytes')
+        return data.encode('utf-8', errors='surrogateescape')
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise SectionOperationError(0xC0000098, 'unsupported mapped-file storage')
+    return bytes(data)
+
+
+def prepareFileSectionBacking(uc, obj):
+    from unicorn import UcError, UC_ERR_NOMEM
+    data = readMappedFileBytes(obj)
+    if len(data) < obj['maxSize']:
+        raise SectionOperationError(0xC0000098, 'backing file is smaller than the section')
+    maximum = (len(data) + 0xFFF) & ~0xFFF
+    if maximum > sectionMaxBackingBytes:
+        raise SectionOperationError(0xC0000017, 'file backing exceeds sectionMaxBackingBytes')
+    peers = [other for other in Handle.sectionObjects.values() if other.get('fileNode') is obj['fileNode'] and other.get('fileName') == obj['fileName'] and other.get('fileBacking') is not None]
+    for other in peers:
+        if other.get('views') and getattr(uc, 'beastSectionBackings', {}).get(other['sectionId']) is not other:
+            raise SectionOperationError(0xC00000BB, 'file views belong to another Unicorn instance')
+    backing = peers[0]['fileBacking'] if peers else None
+    if any(other['fileBacking'] is not backing for other in peers):
+        raise RuntimeError('file sections have inconsistent shared backing')
+    if backing is None or maximum > backing['capacity']:
+        try:
+            buffer = ctypes.create_string_buffer(maximum + 0xFFF)
+            address = (ctypes.addressof(buffer) + 0xFFF) & ~0xFFF
+            ctypes.memmove(address, data, len(data))
+            if backing is not None:
+                ctypes.memmove(address, backing['address'], backing['fileSize'])
+            hashes = [hashlib.sha256(ctypes.string_at(address + offset, 0x1000)).digest() for offset in range(0, maximum, 0x1000)]
+            if backing is not None:
+                hashes[:len(backing['pageHashes'])] = backing['pageHashes']
+            replacement = {'buffer': buffer, 'address': address, 'capacity': maximum, 'fileSize': len(data), 'pageHashes': hashes}
+        except MemoryError as error:
+            raise SectionOperationError(0xC0000017, 'cannot allocate file section backing') from error
+        if backing is not None:
+            regions = list(uc.mem_regions())
+            moved = []
+            try:
+                for other in peers:
+                    for view in other.get('views', {}).values():
+                        for begin, last, permissions in regions:
+                            start, end = max(begin, view['base']), min(last + 1, view['end'])
+                            if start >= end:
+                                continue
+                            offset = view['sectionOffset'] + start - view['base']
+                            uc.mem_unmap(start, end - start)
+                            try:
+                                uc.mem_map_ptr(start, end - start, permissions, address + offset)
+                            except Exception:
+                                uc.mem_map_ptr(start, end - start, permissions, backing['address'] + offset)
+                                raise
+                            moved.append((start, end - start, permissions, offset))
+            except Exception as error:
+                for start, size, permissions, offset in reversed(moved):
+                    uc.mem_unmap(start, size)
+                    uc.mem_map_ptr(start, size, permissions, backing['address'] + offset)
+                if isinstance(error, UcError) and error.errno == UC_ERR_NOMEM:
+                    raise SectionOperationError(0xC0000017, 'cannot grow mapped file backing') from error
+                raise
+        backing = replacement
+        for other in peers:
+            other['fileBacking'] = backing
+            other['viewBacking'] = backing['buffer']
+            other['viewBackingAddress'] = backing['address']
+    elif len(data) > backing['fileSize']:
+        start = backing['fileSize']
+        ctypes.memmove(backing['address'] + start, data[start:], len(data) - start)
+        backing['fileSize'] = len(data)
+    obj['fileBacking'] = backing
+    obj['viewBacking'] = backing['buffer']
+    obj['viewBackingAddress'] = backing['address']
+    obj.setdefault('views', {})
+
+
+def flushFileSection(obj, offset, size):
+    backing = obj.get('fileBacking')
+    if backing is None or not size:
+        return 0
+    data = readMappedFileBytes(obj)
+    start = offset & ~0xFFF
+    end = min((offset + size + 0xFFF) & ~0xFFF, backing['capacity'])
+    changes = []
+    updated = None
+    written = 0
+    try:
+        for position in range(start, end, 0x1000):
+            page = ctypes.string_at(backing['address'] + position, 0x1000)
+            digest = hashlib.sha256(page).digest()
+            if digest == backing['pageHashes'][position // 0x1000]:
+                continue
+            count = min(0x1000, max(0, len(data) - position))
+            if count:
+                if updated is None:
+                    updated = bytearray(data)
+                updated[position:position + count] = page[:count]
+                written += count
+            changes.append((position // 0x1000, digest))
+        if updated is not None:
+            obj['fileNode'].files[obj['fileName']] = bytes(updated)
+    except MemoryError as error:
+        raise SectionOperationError(0xC0000017, 'cannot flush simulated mapped file') from error
+    for index, digest in changes:
+        backing['pageHashes'][index] = digest
+    return written
+
+
+def flushMappedFileHandle(fileValue):
+    handle = getHandle(fileValue)
+    if handle.type not in (HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2):
+        raise SectionOperationError(0xC0000008, 'flush requires a disk file handle')
+    if not hasattr(handle.data, 'files') or handle.name not in handle.data.files:
+        raise SectionOperationError(0xC0000008, 'file handle has no simulated backing file')
+    access = getattr(handle, 'grantedAccess', getattr(handle, 'fileAccess', 0))
+    if not access & 0x50000006:
+        raise SectionOperationError(0xC0000022, 'file handle lacks write access')
+    flushed = set()
+    for obj in Handle.sectionObjects.values():
+        backing = obj.get('fileBacking')
+        if obj.get('fileNode') is handle.data and obj.get('fileName') == handle.name and backing is not None and id(backing) not in flushed:
+            flushFileSection(obj, 0, backing['capacity'])
+            flushed.add(id(backing))
+    return 0
+

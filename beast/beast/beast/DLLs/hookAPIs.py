@@ -5289,7 +5289,7 @@ class CustomWinAPIs():
             allocType = pVals[2]
             retVal, allocSizeInt = maps.allocateVirtualMemory(uc, em, allocBaseInt, allocSizeInt, allocType, protectInt, 'VirtualAlloc')
             pVals[0] = hex(allocBaseInt)
-            pVals[1] = allocSizeInt
+            # pVals[1] = allocSizeInt
             pVals[2] = getLookUpVal(allocType & 0xFFFFFFFF, ReverseLookUps.Memmory)
             pVals[3] = getLookUpVal(protectInt & 0xFFFFFFFF, ReverseLookUps.flProtect)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 2, 3])
@@ -5948,6 +5948,44 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
             breakpoint()
+
+    def FlushViewOfFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCVOID', 'SIZE_T']
+            pNames = ['lpBaseAddress', 'dwNumberOfBytesToFlush']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            maps.flushSectionView(uc, em, pVals[0], pVals[1])
+            pVals = [hex(value) for value in pVals]
+            regWriteEax(uc, em, 1)
+            logged_calls = ('FlushViewOfFile', hex(callAddr), 'TRUE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('FlushViewOfFile', hex(callAddr), 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
+
+    def FlushFileBuffers(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE']
+            pNames = ['hFile']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            flushMappedFileHandle(pVals[0])
+            pVals[0] = hex(pVals[0])
+            regWriteEax(uc, em, 1)
+            logged_calls = ('FlushFileBuffers', hex(callAddr), 'TRUE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('FlushFileBuffers', hex(callAddr), 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
     def MapViewOfFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -18265,6 +18303,25 @@ class CustomWinAPIs():
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForSingleObject)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
     
+    def NtFlushVirtualMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtFlushVirtualMemory)
+            if logged_calls is None:
+                return
+            return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def NtFlushBuffersFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtFlushBuffersFile)
+            if logged_calls is None:
+                return
+            return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+
     def NtMapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtMapViewOfSection)
@@ -18973,20 +19030,6 @@ class CustomWinAPIs():
         logged_calls = ("LocalFree", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def FlushFileBuffers(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # 'FlushFileBuffers': (1, ['HANDLE'], ['hFile'], 'BOOL')
-        pTypes = ['HANDLE']
-        pNames = ['hFile']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("FlushFileBuffers", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def _onexit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -31227,7 +31270,60 @@ class CustomWinSysCalls():
                 return logged_calls
             print(e, traceback.format_exc())
 
+    def NtFlushVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'PPVOID', 'PSIZE_T', 'PIO_STATUS_BLOCK']
+            pNames = ['ProcessHandle', 'BaseAddress', 'RegionSize', 'IoStatus']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            processHandle, basePointer, sizePointer, ioStatus = pVals
+            checkVirtualProcess(em, processHandle, 8)
+            width = em.arch // 8
+            checkVirtualBuffer(uc, em, basePointer, width, 3)
+            checkVirtualBuffer(uc, em, sizePointer, width, 3)
+            checkVirtualBuffer(uc, em, ioStatus, width * 2, 2)
+            baseAddress = int.from_bytes(uc.mem_read(basePointer, width), 'little')
+            size = int.from_bytes(uc.mem_read(sizePointer, width), 'little')
+            baseAddress, size = maps.flushSectionView(uc, em, baseAddress, size)
+            uc.mem_write(basePointer, baseAddress.to_bytes(width, 'little'))
+            uc.mem_write(sizePointer, size.to_bytes(width, 'little'))
+            uc.mem_write(ioStatus, bytes(width * 2))
+            pVals[0] = hex(processHandle)
+            pVals[1] = hex(basePointer) + ' (' + hex(baseAddress) + ')'
+            pVals[2] = hex(sizePointer) + ' (' + hex(size) + ')'
+            pVals[3] = hex(ioStatus) + ' (Status=STATUS_SUCCESS, Information=0)'
+            regWriteEax(uc, em, 0)
+            logged_calls = ['NtFlushVirtualMemory', hex(callAddr), getLookUpVal(0, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                regWriteEax(uc, em, e.status)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ['NtFlushVirtualMemory', hex(callAddr), getLookUpVal(e.status, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
+            print(e, traceback.format_exc())
 
+    def NtFlushBuffersFile(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'PIO_STATUS_BLOCK']
+            pNames = ['FileHandle', 'IoStatusBlock']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            fileHandle, ioStatus = pVals
+            width = em.arch // 8
+            checkVirtualBuffer(uc, em, ioStatus, width * 2, 2)
+            flushMappedFileHandle(fileHandle)
+            uc.mem_write(ioStatus, bytes(width * 2))
+            pVals[0] = hex(fileHandle)
+            pVals[1] = hex(ioStatus) + ' (Status=STATUS_SUCCESS, Information=0)'
+            regWriteEax(uc, em, 0)
+            logged_calls = ['NtFlushBuffersFile', hex(callAddr), getLookUpVal(0, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                regWriteEax(uc, em, e.status)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ['NtFlushBuffersFile', hex(callAddr), getLookUpVal(e.status, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
+            print(e, traceback.format_exc())
 
 
     def NtDuplicateObject(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
