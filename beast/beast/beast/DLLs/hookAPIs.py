@@ -5280,172 +5280,92 @@ class CustomWinAPIs():
 
     def VirtualAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # print ("VirtualAlloc input test")
-            ### need to make VirtualAlloc test
             pTypes = ['LPVOID', 'SIZE_T', 'DWORD', 'DWORD']
             pNames = ['lpAddress', 'dwSize', 'flAllocationType', 'flProtect']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            allocBaseInt=pVals[0]
-            allocSizeInt=pVals[1]
-            protectInt=pVals[3]
-
-            # Round up to next page (4096)
-            pVals[1] = (-(pVals[1] // -4096)) * 4096
-            #Get Allocation Type
+            allocBaseInt = pVals[0]
+            allocSizeInt = pVals[1]
+            protectInt = pVals[3]
             allocType = pVals[2]
-
-            if allocBaseInt == 0:
-                allocLoc = emuSimVals.availMem
-                emuSimVals.availMem += pVals[1]
-            else:
-                allocLoc = pVals[0]
-
-            retVal = 0 # Default to erroring
-
-            reserved = maps.perms.getInfo(allocLoc) is not None
-
-            failed = False
-            if allocType & 8192 or allocBaseInt == 0:
-                if not reserved:
-                    maps.perms.addRegion("kernel32", allocLoc, pVals[1], protectInt, label="VirtualAlloc", kind="alloc", source="VirtualAlloc")
-                    reserved = True
-                    retVal = allocLoc
-                else:
-                    retVal = 0
-                    print("VirtualAlloc: Already reserved")
-                    breakpoint()
-                    failed = True
-
-
-            if (allocType & 4096) and not failed:
-                if reserved:
-                    try:
-                        uc.mem_map(allocLoc, pVals[1])
-                        retVal = allocLoc
-                    except UcError as e:
-                        if e.errno == UC_ERR_MAP:
-                            retVal = allocLoc
-                        else:
-                            retVal = 0x0
-                            print("VirtualAlloc: commit failure")
-                            breakpoint()
-                            failed = True
-                else:
-                    retVal = 0x0
-                    print("VirtualAlloc: Committing without reserve")
-                    breakpoint()
-                    failed = True
-
-
-
-
-            pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Memmory)
-            pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.flProtect)
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3])
-            regWriteEax(uc,em,retVal)
-
-            logged_calls = ("VirtualAlloc", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
+            retVal, allocSizeInt = maps.allocateVirtualMemory(uc, em, allocBaseInt, allocSizeInt, allocType, protectInt, 'VirtualAlloc')
+            pVals[0] = hex(allocBaseInt)
+            pVals[1] = allocSizeInt
+            pVals[2] = getLookUpVal(allocType & 0xFFFFFFFF, ReverseLookUps.Memmory)
+            pVals[3] = getLookUpVal(protectInt & 0xFFFFFFFF, ReverseLookUps.flProtect)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 2, 3])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('VirtualAlloc', hex(callAddr), hex(retVal), 'LPVOID', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
         except Exception as e:
-            print(e,traceback.format_exc())
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('VirtualAlloc', hex(callAddr), '0x0', 'LPVOID', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def VirtualAllocEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'LPVOID', 'SIZE_T', 'DWORD', 'DWORD']
             pNames = ['hProcess', 'lpAddress', 'dwSize', 'flAllocationType', 'flProtect']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-            allocBaseInt=pVals[1]
-            allocSizeInt=pVals[2]
-            protectInt=pVals[4]
-
-            # Round up to next page (4096)
-            pVals[2] = (-(pVals[2] // -4096)) * 4096
-            #Get Allocation Type
+            hProcess = pVals[0]
+            allocBaseInt = pVals[1]
+            allocSizeInt = pVals[2]
+            protectInt = pVals[4]
             allocType = pVals[3]
-
-            if allocBaseInt == 0:
-                allocLoc = emuSimVals.availMem
-                emuSimVals.availMem += pVals[2]
-            else:
-                allocLoc = pVals[1]
-
-            retVal = 0 # Default to erroring
-
-            reserved = maps.perms.getInfo(allocLoc) is not None
-
-            failed = False
-            if allocType & 8192 or allocBaseInt == 0:
-                if not reserved:
-                    maps.perms.addRegion("kernel32", allocLoc, pVals[2], protectInt, label="VirtualAllocEx", kind="alloc", source="VirtualAllocEx")
-                    reserved = True
-                    retVal = allocLoc
-                else:
-                    retVal = 0
-                    print("VirtualAllocEx: Already reserved")
-                    breakpoint()
-                    failed = True
-
-
-            if (allocType & 4096) and not failed:
-                if reserved:
-                    try:
-                        uc.mem_map(allocLoc, pVals[2])
-                        retVal = allocLoc
-                    except UcError as e:
-                        if e.errno == UC_ERR_MAP:
-                            retVal = allocLoc
-                        else:
-                            retVal = 0x0
-                            print("VirtualAllocEx: commit failure")
-                            breakpoint()
-                            failed = True
-                else:
-                    retVal = 0x0
-                    print("VirtualAllocEx: Committing without reserve")
-                    breakpoint()
-                    failed = True
-
-
-
-            pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.Memmory)
-            pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.flProtect)
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3,4])
-            regWriteEax(uc,em,retVal)
-
-            logged_calls = ("VirtualAllocEx", hex(callAddr), hex(retVal), 'INT',pVals, pTypes, pNames, False)
+            checkVirtualProcess(em, hProcess, 8)
+            retVal, allocSizeInt = maps.allocateVirtualMemory(uc, em, allocBaseInt, allocSizeInt, allocType, protectInt, 'VirtualAllocEx')
+            pVals[0] = hex(hProcess)
+            pVals[1] = hex(allocBaseInt)
+            pVals[2] = allocSizeInt
+            pVals[3] = getLookUpVal(allocType & 0xFFFFFFFF, ReverseLookUps.Memmory)
+            pVals[4] = getLookUpVal(protectInt & 0xFFFFFFFF, ReverseLookUps.flProtect)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 3, 4])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('VirtualAllocEx', hex(callAddr), hex(retVal), 'LPVOID', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(e,traceback.format_exc())
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('VirtualAllocEx', hex(callAddr), '0x0', 'LPVOID', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
+    
     def VirtualQuery(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['LPCVOID', 'PMEMORY_BASIC_INFORMATION', 'SIZE_T']
             pNames = ['lpAddress', 'lpBuffer', 'dwLength']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-
             lpAddress = pVals[0]
             lpBuffer = pVals[1]
             dwLength = pVals[2]
-
             mem_info = _virtualquery(uc, em, lpAddress)
-
-            data = bytes(mem_info)[:dwLength]
-
+            data = bytes(mem_info)
+            if dwLength < len(data):
+                raise HandleOperationError(0xC0000004, 'MEMORY_BASIC_INFORMATION buffer is too small', winError=87)
+            checkVirtualBuffer(uc, em, lpBuffer, len(data))
             uc.mem_write(lpBuffer, data)
-
+            pVals[0] = hex(lpAddress)
             pVals[1] = makeStructVals(uc, mem_info, lpBuffer)
-
-            retVal = min(dwLength, sizeof(mem_info))
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-            regWriteEax(uc,em,retVal)
-
-            logged_calls = ("VirtualQuery", hex(callAddr), hex(retVal), 'SIZE_T',pVals, pTypes, pNames, False)
+            retVal = len(data)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('VirtualQuery', hex(callAddr), hex(retVal), 'SIZE_T', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(e,traceback.format_exc())
-            breakpoint()
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('VirtualQuery', hex(callAddr), '0x0', 'SIZE_T', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def VirtualQueryEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -5456,25 +5376,31 @@ class CustomWinAPIs():
             lpAddress = pVals[1]
             lpBuffer = pVals[2]
             dwLength = pVals[3]
-
+            checkVirtualProcess(em, hProcess, 0x400)
             mem_info = _virtualquery(uc, em, lpAddress)
-
-            data = bytes(mem_info)[:dwLength]
-
+            data = bytes(mem_info)
+            if dwLength < len(data):
+                raise HandleOperationError(0xC0000004, 'MEMORY_BASIC_INFORMATION buffer is too small', winError=87)
+            checkVirtualBuffer(uc, em, lpBuffer, len(data))
             uc.mem_write(lpBuffer, data)
-
+            pVals[0] = hex(hProcess)
+            pVals[1] = hex(lpAddress)
             pVals[2] = makeStructVals(uc, mem_info, lpBuffer)
-
-            retVal = min(dwLength, sizeof(mem_info))
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-            regWriteEax(uc,em,retVal)
-
-            logged_calls = ("VirtualQueryEx", hex(callAddr), hex(retVal), 'SIZE_T',pVals, pTypes, pNames, False)
+            retVal = len(data)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('VirtualQueryEx', hex(callAddr), hex(retVal), 'SIZE_T', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(e,traceback.format_exc())
-            breakpoint()
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('VirtualQueryEx', hex(callAddr), '0x0', 'SIZE_T', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
 
     def ExitProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['UINT']
@@ -5982,22 +5908,34 @@ class CustomWinAPIs():
             return loggedCalls, 0
                                 
     def VirtualProtect(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL VirtualProtect([in]  LPVOID lpAddress,[in]  SIZE_T dwSize, [in]  DWORD  flNewProtect, [out] PDWORD lpflOldProtect)
-        pTypes = ['LPVOID', 'SIZE_T', 'DWORD', 'PDWORD']
-        pNames = ['lpAddress', 'dwSize', 'flNewProtect', 'lpflOldProtect']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        newProtectInt = pVals[2]
-        baseAddress =pVals[0]
-        regionSize = pVals[1]
-
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.Memmory)
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-        retVal = 0x1
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-        maps.perms.protectRange(baseAddress, regionSize, newProtectInt,source="VirtualProtect")
-        logged_calls = ("VirtualProtect", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPVOID', 'SIZE_T', 'DWORD', 'PDWORD']
+            pNames = ['lpAddress', 'dwSize', 'flNewProtect', 'lpflOldProtect']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            newProtectInt = pVals[2]
+            baseAddress = pVals[0]
+            regionSize = pVals[1]
+            oldProtectPtr = pVals[3]
+            checkVirtualBuffer(uc, em, oldProtectPtr, 4)
+            alignedBase, alignedSize, oldProtectInt = maps.protectVirtualMemory(uc, em, baseAddress, regionSize, newProtectInt, 'VirtualProtect')
+            uc.mem_write(oldProtectPtr, oldProtectInt.to_bytes(4, 'little'))
+            pVals[0] = hex(baseAddress)
+            pVals[2] = getLookUpVal(newProtectInt & 0xFFFFFFFF, ReverseLookUps.flProtect)
+            pVals[3] = hex(oldProtectPtr) + ' (' + getLookUpVal(oldProtectInt, ReverseLookUps.flProtect) + ')'
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 2, 3])
+            retVal = 1
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('VirtualProtect', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('VirtualProtect', hex(callAddr), '0x0', 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
     def OleUninitialize(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -6010,6 +5948,76 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
             breakpoint()
+
+    def MapViewOfFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'DWORD', 'DWORD', 'DWORD', 'SIZE_T']
+            pNames = ['hFileMappingObject', 'dwDesiredAccess', 'dwFileOffsetHigh', 'dwFileOffsetLow', 'dwNumberOfBytesToMap']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hFileMappingObject, dwDesiredAccess, dwFileOffsetHigh, dwFileOffsetLow, dwNumberOfBytesToMap = pVals
+            protect = getFileViewProtection(dwDesiredAccess)
+            sectionOffset = ((dwFileOffsetHigh & 0xFFFFFFFF) << 32) | (dwFileOffsetLow & 0xFFFFFFFF)
+            retVal, mappedSize, sectionOffset = maps.mapSectionView(uc, em, hFileMappingObject, 0, sectionOffset, dwNumberOfBytesToMap, protect, 'MapViewOfFile', win32=True)
+            pVals[0] = hex(hFileMappingObject)
+            pVals[1] = getLookUpVal(dwDesiredAccess & 0xFFFFFFFF, {0xF001F: 'FILE_MAP_ALL_ACCESS', 1: 'FILE_MAP_COPY', 2: 'FILE_MAP_WRITE', 4: 'FILE_MAP_READ', 0x20: 'FILE_MAP_EXECUTE'})
+            pVals[2], pVals[3] = hex(dwFileOffsetHigh & 0xFFFFFFFF), hex(dwFileOffsetLow & 0xFFFFFFFF)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('MapViewOfFile', hex(callAddr), hex(retVal), 'LPVOID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('MapViewOfFile', hex(callAddr), '0x0', 'LPVOID', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
+
+    def MapViewOfFileEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'DWORD', 'DWORD', 'DWORD', 'SIZE_T', 'LPVOID']
+            pNames = ['hFileMappingObject', 'dwDesiredAccess', 'dwFileOffsetHigh', 'dwFileOffsetLow', 'dwNumberOfBytesToMap', 'lpBaseAddress']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hFileMappingObject, dwDesiredAccess, dwFileOffsetHigh, dwFileOffsetLow, dwNumberOfBytesToMap, lpBaseAddress = pVals
+            protect = getFileViewProtection(dwDesiredAccess)
+            sectionOffset = ((dwFileOffsetHigh & 0xFFFFFFFF) << 32) | (dwFileOffsetLow & 0xFFFFFFFF)
+            retVal, mappedSize, sectionOffset = maps.mapSectionView(uc, em, hFileMappingObject, lpBaseAddress, sectionOffset, dwNumberOfBytesToMap, protect, 'MapViewOfFileEx', win32=True)
+            pVals[0] = hex(hFileMappingObject)
+            pVals[1] = getLookUpVal(dwDesiredAccess & 0xFFFFFFFF, {0xF001F: 'FILE_MAP_ALL_ACCESS', 1: 'FILE_MAP_COPY', 2: 'FILE_MAP_WRITE', 4: 'FILE_MAP_READ', 0x20: 'FILE_MAP_EXECUTE'})
+            pVals[2], pVals[3], pVals[5] = hex(dwFileOffsetHigh & 0xFFFFFFFF), hex(dwFileOffsetLow & 0xFFFFFFFF), hex(lpBaseAddress)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 5])
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('MapViewOfFileEx', hex(callAddr), hex(retVal), 'LPVOID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('MapViewOfFileEx', hex(callAddr), '0x0', 'LPVOID', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
+
+    def UnmapViewOfFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCVOID']
+            pNames = ['lpBaseAddress']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            maps.unmapSectionView(uc, pVals[0], source='UnmapViewOfFile')
+            pVals[0] = hex(pVals[0])
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('UnmapViewOfFile', hex(callAddr), 'TRUE', 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('UnmapViewOfFile', hex(callAddr), 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
     def VirtualProtectEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL VirtualProtectEx([in]  HANDLE hProcess, [in]  LPVOID lpAddress, [in]  SIZE_T dwSize, [in]  DWORD  flNewProtect, [out] PDWORD lpflOldProtect);
@@ -6033,30 +6041,31 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def VirtualFree(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # 'VirtualFree': (3, ['LPVOID', 'SIZE_T', 'DWORD'], ['lpAddress', 'dwSize', 'dwFreeType'], 'BOOL'),
-        pTypes = ['LPVOID', 'SIZE_T', 'DWORD']
-        pNames = ['lpAddress', 'dwSize', 'dwFreeType']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        memReleaseReverseLookUp = {16384: 'MEM_DECOMMIT', 32768: 'MEM_RELEASE', 1: 'MEM_COALESCE_PLACEHOLDERS',
-                                   2: 'MEM_PRESERVE_PLACEHOLDER',
-                                   0x00004001: 'MEM_DECOMMIT | MEM_COALESCE_PLACEHOLDERS',
-                                   0x00004002: 'MEM_DECOMMIT | MEM_PRESERVE_PLACEHOLDER',
-                                   0x00008001: 'MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS',
-                                   0x00008002: 'MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER'}
-        
-        pVals[2] = getLookUpVal(pVals[2],memReleaseReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-
-        
-        retVal = 0x1
-        retValStr = 'True'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("VirtualFree", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-
+        try:
+            pTypes = ['LPVOID', 'SIZE_T', 'DWORD']
+            pNames = ['lpAddress', 'dwSize', 'dwFreeType']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            baseAddress = pVals[0]
+            regionSize = pVals[1]
+            freeType = pVals[2]
+            memReleaseReverseLookUp = {16384: 'MEM_DECOMMIT', 32768: 'MEM_RELEASE', 1: 'MEM_COALESCE_PLACEHOLDERS', 2: 'MEM_PRESERVE_PLACEHOLDER', 0x4001: 'MEM_DECOMMIT | MEM_COALESCE_PLACEHOLDERS', 0x4002: 'MEM_DECOMMIT | MEM_PRESERVE_PLACEHOLDER', 0x8001: 'MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS', 0x8002: 'MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER'}
+            maps.freeVirtualMemory(uc, em, baseAddress, regionSize, freeType)
+            pVals[0] = hex(baseAddress)
+            pVals[2] = getLookUpVal(freeType & 0xFFFFFFFF, memReleaseReverseLookUp)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 2])
+            retVal = 1
+            retValStr = 'True'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('VirtualFree', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('VirtualFree', hex(callAddr), 'False', 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def NtCreateSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["PHANDLE", "ACCESS_MASK", "POBJECT_ATTRIBUTES", "PLARGE_INTEGER", "ULONG", "ULONG", "HANDLE"]
@@ -6104,80 +6113,8 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
-    def NtMapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = ['HANDLE', 'HANDLE', 'PPVOID', 'ULONG_PTR', 'SIZE_T', 'PLARGE_INTEGER', 'PSIZE_T', 'DWORD', 'ULONG', 'ULONG']
-            pNames = ['SectionHandle', 'ProcessHandle', 'BaseAddress', 'ZeroBits', 'CommitSize', 'SectionOffset', 'ViewSize', 'InheritDisposition', 'AllocationType', 'Win32Protect']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            sectionHandle, processHandle, pBaseAddr, zeroBits, commitSize, pSecOffset, pViewSize, inheritDisp, allocType, protect = pVals
+    
 
-            sec = HandlesDict.get(sectionHandle)
-            if sec is None or sec.type != HandleType.Section:
-                retVal = 0xC0000008  # STATUS_INVALID_HANDLE
-                regWriteEax(uc, em, retVal)
-                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-                logged_calls = ("NtMapViewOfSection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False)
-                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-            CURRENT_PROCESS_PSEUDO_HANDLE = 0xFFFFFFFFFFFFFFFF if em.arch == 64 else 0xFFFFFFFF
-            if processHandle not in (CURRENT_PROCESS_PSEUDO_HANDLE, 0):
-                print(f"[NtMapViewOfSection] WARNING: ProcessHandle=0x{processHandle:x} is not "
-                      f"the current process pseudo-handle — BEAST only models one process; "
-                      f"mapping into the current address space regardless.")
-
-            requested_size = 0
-            if pViewSize != 0:
-                ptr_size = 8 if em.arch == 64 else 4
-                requested_size = int.from_bytes(uc.mem_read(pViewSize, ptr_size), 'little')
-            view_size = requested_size if requested_size != 0 else sec.data["max_size"]
-            if view_size == 0:
-                view_size = 0x1000
-
-            PAGE_SIZE = 0x1000
-            mapped_size = (view_size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
-
-            if sec.data["backing_addr"] is None:
-                from beast.beast.exceptions import exceptionAlloc
-                sec.data["backing_addr"] = exceptionAlloc(uc, mapped_size)
-            base_addr = sec.data["backing_addr"]
-
-            if pBaseAddr != 0:
-                ptr_size = 8 if em.arch == 64 else 4
-                uc.mem_write(pBaseAddr, base_addr.to_bytes(ptr_size, 'little'))
-            if pViewSize != 0:
-                ptr_size = 8 if em.arch == 64 else 4
-                uc.mem_write(pViewSize, mapped_size.to_bytes(ptr_size, 'little'))
-
-            retVal = 0
-            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-            regWriteEax(uc, em, retVal)
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            logged_calls = ("NtMapViewOfSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(e)
-            print(traceback.format_exc())
-            breakpoint()
-
-
-    def NtUnmapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = ['HANDLE', 'PVOID']
-            pNames = ['ProcessHandle', 'BaseAddress']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            processHandle, baseAddress = pVals
-
-            # Matches VirtualFree's existing behavior - no actual unmapping.
-            retVal = 0
-            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-            regWriteEax(uc, em, retVal)
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-            logged_calls = ("NtUnmapViewOfSection", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(e)
-            print(traceback.format_exc())
-            breakpoint()
 
     
     def WSAStartup(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -18327,6 +18264,24 @@ class CustomWinAPIs():
         AntiDebugLogger.log(name="NtWaitForSingleObject", type="API")
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForSingleObject)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+    
+    def NtMapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtMapViewOfSection)
+            if logged_calls is None:
+                return
+            return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def NtUnmapViewOfSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtUnmapViewOfSection)
+            if logged_calls is None:
+                return
+            return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def NtOpenProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtOpenProcess)
@@ -29236,9 +29191,26 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
     def NtAllocateVirtualMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtAllocateVirtualMemory)
-        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        try:
+            logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtAllocateVirtualMemory)
+            return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
+    def NtFreeVirtualMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtFreeVirtualMemory)
+            return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def NtQueryVirtualMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueryVirtualMemory)
+            return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        except Exception as e:
+            print(e, traceback.format_exc())
+   
     def NtProtectVirtualMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtProtectVirtualMemory)
 
@@ -29919,157 +29891,260 @@ class CustomWinSysCalls():
         return logged_calls
 
     def NtAllocateVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'PVOID', 'ULONG_PTR', 'PSIZE_T', 'ULONG', 'ULONG']
-        pNames = ['ProcessHandle', '*BaseAddress', 'ZeroBits', 'RegionSize', 'AllocationType', 'Protect']
-        #print ("NtAllocateVirtualMemory")
-        # input()
-        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-        # Get pointer values
-        allocLoc = getPointerVal(uc, pVals[1])
-        size = getPointerVal(uc, pVals[3])
-        protectInt=pVals[5]
-        # Round up to next page (4096)
-        size = ((size // 4096) + 1) * 4096
-
-        retVal = 0
         try:
-            uc.mem_map(allocLoc, size)
-            regWriteEax(uc,em,retVal)
+            pTypes = ['HANDLE', 'PVOID', 'ULONG_PTR', 'PSIZE_T', 'ULONG', 'ULONG']
+            pNames = ['ProcessHandle', '*BaseAddress', 'ZeroBits', 'RegionSize', 'AllocationType', 'Protect']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            processHandle = pVals[0]
+            baseAddressPtr = pVals[1]
+            zeroBits = pVals[2]
+            regionSizePtr = pVals[3]
+            allocationType = pVals[4]
+            protectInt = pVals[5]
+            checkVirtualProcess(em, processHandle, 8)
+            width = em.arch // 8
+            checkVirtualBuffer(uc, em, baseAddressPtr, width, 3)
+            checkVirtualBuffer(uc, em, regionSizePtr, width, 3)
+            allocLoc = int.from_bytes(uc.mem_read(baseAddressPtr, width), 'little')
+            size = int.from_bytes(uc.mem_read(regionSizePtr, width), 'little')
+            allocLoc, size = maps.allocateVirtualMemory(uc, em, allocLoc, size, allocationType, protectInt, 'NtAllocateVirtualMemory', zeroBits)
+            uc.mem_write(baseAddressPtr, allocLoc.to_bytes(width, 'little'))
+            uc.mem_write(regionSizePtr, size.to_bytes(width, 'little'))
+            pVals[0] = hex(processHandle)
+            pVals[1] = hex(baseAddressPtr) + ' (' + hex(allocLoc) + ')'
+            pVals[3] = hex(regionSizePtr) + ' (' + hex(size) + ')'
+            pVals[4] = getLookUpVal(allocationType & 0xFFFFFFFF, ReverseLookUps.Memmory)
+            pVals[5] = getLookUpVal(protectInt & 0xFFFFFFFF, ReverseLookUps.flProtect)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 3, 4, 5])
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            logged_calls = ['NtAllocateVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
         except Exception as e:
-            # print("Error: ", e)
-            # print(traceback.format_exc())
-            try:
-                allocLoc = emuSimVals.availMem
-                uc.mem_map(allocLoc, size)
-                uc.mem_write(pVals[3], pack('<Q',size)) # Write Size
-                emuSimVals.availMem += size
-                regWriteEax(uc,em,retVal)
-                uc.mem_write(pVals[1], pack("<Q", allocLoc)) # Write Allocation Location
-
-            except Exception as e:
-                print("Error: ", e)
-                print(traceback.format_exc())
-                print("NtAllocateVirtualMemory Function Failed")
-                retVal = 0xbadd0000
-                regWriteEax(uc,em,retVal)
-        maps.perms.addRegion("ntdll", allocLoc, size, protectInt, label="NtAllocateVirtualMemory", kind="alloc", source="NtAllocateVirtualMemory")
-
-
-        pVals[4] = getLookUpVal(pVals[4], ReverseLookUps.Memmory)
-        pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.flProtect)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[4,5])
-
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ["NtAllocateVirtualMemory", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
-        return logged_calls
-
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                retVal = e.status
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                regWriteEax(uc, em, retVal)
+                retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+                logged_calls = ['NtAllocateVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
+    
+    def NtFreeVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'PVOID', 'PSIZE_T', 'ULONG']
+            pNames = ['ProcessHandle', '*BaseAddress', 'RegionSize', 'FreeType']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            processHandle = pVals[0]
+            baseAddressPtr = pVals[1]
+            regionSizePtr = pVals[2]
+            freeType = pVals[3]
+            checkVirtualProcess(em, processHandle, 8)
+            width = em.arch // 8
+            checkVirtualBuffer(uc, em, baseAddressPtr, width, 3)
+            checkVirtualBuffer(uc, em, regionSizePtr, width, 3)
+            baseAddress = int.from_bytes(uc.mem_read(baseAddressPtr, width), 'little')
+            regionSize = int.from_bytes(uc.mem_read(regionSizePtr, width), 'little')
+            entry = maps.containsAddr(baseAddress)
+            if entry is not None:
+                freeStart = entry['base'] if freeType & 0xFFFFFFFF == 0x8000 or regionSize == 0 else baseAddress & ~0xFFF
+                freeEnd = entry['end'] if freeType & 0xFFFFFFFF == 0x8000 or regionSize == 0 else maps.alignUp(baseAddress + regionSize, 0x1000)
+                if baseAddressPtr < freeEnd and baseAddressPtr + width > freeStart or regionSizePtr < freeEnd and regionSizePtr + width > freeStart:
+                    raise HandleOperationError(0xC0000005, 'free operation would remove its output buffers')
+            baseAddress, regionSize = maps.freeVirtualMemory(uc, em, baseAddress, regionSize, freeType)
+            uc.mem_write(baseAddressPtr, baseAddress.to_bytes(width, 'little'))
+            uc.mem_write(regionSizePtr, regionSize.to_bytes(width, 'little'))
+            pVals[0] = hex(processHandle)
+            pVals[1] = hex(baseAddressPtr) + ' (' + hex(baseAddress) + ')'
+            pVals[2] = hex(regionSizePtr) + ' (' + hex(regionSize) + ')'
+            pVals[3] = getLookUpVal(freeType & 0xFFFFFFFF, {0x4000: 'MEM_DECOMMIT', 0x8000: 'MEM_RELEASE'})
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            logged_calls = ['NtFreeVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                retVal = e.status
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                regWriteEax(uc, em, retVal)
+                retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+                logged_calls = ['NtFreeVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
+    
+    def NtQueryVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'PVOID', 'MEMORY_INFORMATION_CLASS', 'PVOID', 'SIZE_T', 'PSIZE_T']
+            pNames = ['ProcessHandle', 'BaseAddress', 'MemoryInformationClass', 'MemoryInformation', 'MemoryInformationLength', 'ReturnLength']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            processHandle = pVals[0]
+            baseAddress = pVals[1]
+            informationClass = pVals[2]
+            output = pVals[3]
+            outputSize = pVals[4]
+            returnLength = pVals[5]
+            informationClass &= 0xFFFFFFFF
+            checkVirtualProcess(em, processHandle, 0x400)
+            if informationClass != 0:
+                raise HandleOperationError(0xC0000003, 'unsupported memory information class', winError=87)
+            memInfo = _virtualquery(uc, em, baseAddress)
+            data = bytes(memInfo)
+            if outputSize < len(data):
+                raise HandleOperationError(0xC0000004, 'MEMORY_BASIC_INFORMATION buffer is too small', winError=87)
+            checkVirtualBuffer(uc, em, output, len(data))
+            if returnLength:
+                checkVirtualBuffer(uc, em, returnLength, em.arch // 8)
+            uc.mem_write(output, data)
+            if returnLength:
+                uc.mem_write(returnLength, len(data).to_bytes(em.arch // 8, 'little'))
+            retVal = 0
+            pVals[0] = hex(processHandle)
+            pVals[1] = hex(baseAddress)
+            pVals[2] = 'MemoryBasicInformation'
+            pVals[3] = makeStructVals(uc, memInfo, output)
+            pVals[5] = hex(returnLength)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 5])
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            logged_calls = ['NtQueryVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                retVal = e.status
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                regWriteEax(uc, em, retVal)
+                retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+                logged_calls = ['NtQueryVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
+    
     def NtProtectVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'PVOID', 'PSIZE_T', 'ULONG', 'PULONG']
-        pNames = ['ProcessHandle', '*BaseAddress', 'RegionSize', 'NewProtection', '*OldProtection']
-        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        processHandle = pVals[0]
-        baseAddressPtr = pVals[1]
-        regionSizePtr = pVals[2]
-        newProtectInt = pVals[3]
-        oldProtectPtr = pVals[4]
-
-        baseAddress = getPointerVal(uc, baseAddressPtr)
-        regionSize = getPointerVal(uc, regionSizePtr)
-
         try:
-            oldProtectInt = maps.perms.getProtect(baseAddress)
-        except:
-            oldProtectInt=0
-        # keep Unicorn memory RWX; only update logical permission metadata
-        if regionSize > 0:
-            maps.perms.protectRange(baseAddress, regionSize, newProtectInt,source="NtProtectVirtualMemory")
-
-        # Windows rounds this to pages; write back aligned values
-        alignedBase = int(baseAddress) & ~0xFFF
-        alignedEnd = (int(baseAddress) + int(regionSize) + 0xFFF) & ~0xFFF
-        alignedSize = alignedEnd - alignedBase
-
-        retVal = 0x0  # STATUS_SUCCESS
-        regWriteEax(uc, em, retVal)
-
-        try:
-            if baseAddressPtr:
-                writePtrVal(uc, baseAddressPtr, alignedBase, em)
-        except Exception:
-            pass
-
-        try:
-            if regionSizePtr:
-                writePtrVal(uc, regionSizePtr, alignedSize, em)
-        except Exception:
-            pass
-
-        try:
-            if oldProtectPtr:
-                uc.mem_write(int(oldProtectPtr), pack("<I", int(oldProtectInt)))
-        except Exception:
-            pass
-
-        pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.flProtect)
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
-
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        logged_calls = ["NtProtectVirtualMemory", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
-        return logged_calls
+            pTypes = ['HANDLE', 'PVOID', 'PSIZE_T', 'ULONG', 'PULONG']
+            pNames = ['ProcessHandle', '*BaseAddress', 'RegionSize', 'NewProtection', '*OldProtection']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            processHandle = pVals[0]
+            baseAddressPtr = pVals[1]
+            regionSizePtr = pVals[2]
+            newProtectInt = pVals[3]
+            oldProtectPtr = pVals[4]
+            checkVirtualProcess(em, processHandle, 8)
+            width = em.arch // 8
+            checkVirtualBuffer(uc, em, baseAddressPtr, width, 3)
+            checkVirtualBuffer(uc, em, regionSizePtr, width, 3)
+            checkVirtualBuffer(uc, em, oldProtectPtr, 4)
+            baseAddress = int.from_bytes(uc.mem_read(baseAddressPtr, width), 'little')
+            regionSize = int.from_bytes(uc.mem_read(regionSizePtr, width), 'little')
+            alignedBase, alignedSize, oldProtectInt = maps.protectVirtualMemory(uc, em, baseAddress, regionSize, newProtectInt, 'NtProtectVirtualMemory')
+            uc.mem_write(baseAddressPtr, alignedBase.to_bytes(width, 'little'))
+            uc.mem_write(regionSizePtr, alignedSize.to_bytes(width, 'little'))
+            uc.mem_write(oldProtectPtr, oldProtectInt.to_bytes(4, 'little'))
+            pVals[0] = hex(processHandle)
+            pVals[1] = hex(baseAddressPtr) + ' (' + hex(alignedBase) + ')'
+            pVals[2] = hex(regionSizePtr) + ' (' + hex(alignedSize) + ')'
+            pVals[3] = getLookUpVal(newProtectInt & 0xFFFFFFFF, ReverseLookUps.flProtect)
+            pVals[4] = hex(oldProtectPtr) + ' (' + getLookUpVal(oldProtectInt, ReverseLookUps.flProtect) + ')'
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            logged_calls = ['NtProtectVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                retVal = e.status
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                regWriteEax(uc, em, retVal)
+                retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+                logged_calls = ['NtProtectVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
+            print(e, traceback.format_exc())
 
     def NtReadVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'PVOID', 'PVOID', 'ULONG', 'PULONG']
-        pNames = ['ProcessHandle', 'BaseAddress', 'Buffer', 'NumberOfBytesToRead', 'NumberOfBytesReaded']
-        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        baseAddress = getPointerVal(uc, pVals[1])
-        buffer = getPointerVal(uc, pVals[2])
-
         try:
-            memory = uc.mem_read(baseAddress, pVals[3])
-            uc.mem_write(buffer, pack(f'<{len(memory)}s', memory))
-            uc.mem_write(pVals[4], pack('<Q',len(memory)))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0
-        regWriteEax(uc,em,retVal)
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        logged_calls = ["NtReadVirtualMemory", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
-        return logged_calls
+            pTypes = ['HANDLE', 'PVOID', 'PVOID', 'SIZE_T', 'PSIZE_T']
+            pNames = ['ProcessHandle', 'BaseAddress', 'Buffer', 'NumberOfBytesToRead', 'NumberOfBytesRead']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            processHandle = pVals[0]
+            baseAddress = pVals[1]
+            buffer = pVals[2]
+            byteCount = pVals[3]
+            countPointer = pVals[4]
+            checkVirtualProcess(em, processHandle, 0x10)
+            if countPointer:
+                checkVirtualBuffer(uc, em, countPointer, em.arch // 8)
+            copySize = min(maps.getVirtualAccessSize(uc, em, baseAddress, byteCount, 1), maps.getVirtualAccessSize(uc, em, buffer, byteCount, 2))
+            bytesRead = 0
+            while bytesRead < copySize:
+                chunkSize = min(0x10000, copySize - bytesRead)
+                memory = bytes(uc.mem_read(baseAddress + bytesRead, chunkSize))
+                uc.mem_write(buffer + bytesRead, memory)
+                bytesRead += chunkSize
+            if countPointer:
+                uc.mem_write(countPointer, bytesRead.to_bytes(em.arch // 8, 'little'))
+            retVal = 0 if bytesRead == byteCount else 0x8000000D
+            pVals[0] = hex(processHandle)
+            pVals[1] = hex(baseAddress)
+            pVals[2] = hex(buffer)
+            pVals[4] = hex(countPointer)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 4])
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            logged_calls = ['NtReadVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                retVal = e.status
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                regWriteEax(uc, em, retVal)
+                retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+                logged_calls = ['NtReadVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
 
     def NtWriteVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'PVOID', 'PVOID', 'ULONG', 'PULONG']
-        pNames = ['ProcessHandle', 'BaseAddress', 'Buffer', 'NumberOfBytesToWrite', 'NumberOfBytesWritten']
-        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        baseAddress = getPointerVal(uc, pVals[1])
-        buffer = getPointerVal(uc, pVals[2])
-
         try:
-            memory = uc.mem_read(buffer, pVals[3])
-            uc.mem_write(baseAddress, pack(f'<{len(memory)}s', memory))
-            uc.mem_write(pVals[4], pack('<Q',len(memory)))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0
-        regWriteEax(uc,em,retVal)
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        logged_calls = ["NtWriteVirtualMemory", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
-        return logged_calls
+            AntiDebugLogger.log(name='NtWriteVirtualMemory', type='API')
+            pTypes = ['HANDLE', 'PVOID', 'PVOID', 'SIZE_T', 'PSIZE_T']
+            pNames = ['ProcessHandle', 'BaseAddress', 'Buffer', 'NumberOfBytesToWrite', 'NumberOfBytesWritten']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            processHandle = pVals[0]
+            baseAddress = pVals[1]
+            buffer = pVals[2]
+            byteCount = pVals[3]
+            countPointer = pVals[4]
+            checkVirtualProcess(em, processHandle, 0x20)
+            if countPointer:
+                checkVirtualBuffer(uc, em, countPointer, em.arch // 8)
+            copySize = min(maps.getVirtualAccessSize(uc, em, buffer, byteCount, 1), maps.getVirtualAccessSize(uc, em, baseAddress, byteCount, 2))
+            bytesWritten = 0
+            while bytesWritten < copySize:
+                chunkSize = min(0x10000, copySize - bytesWritten)
+                memory = bytes(uc.mem_read(buffer + bytesWritten, chunkSize))
+                uc.mem_write(baseAddress + bytesWritten, memory)
+                bytesWritten += chunkSize
+            if countPointer:
+                uc.mem_write(countPointer, bytesWritten.to_bytes(em.arch // 8, 'little'))
+            retVal = 0 if bytesWritten == byteCount else 0x8000000D
+            pVals[0] = hex(processHandle)
+            pVals[1] = hex(baseAddress)
+            pVals[2] = hex(buffer)
+            pVals[4] = hex(countPointer)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 4])
+            regWriteEax(uc, em, retVal)
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            logged_calls = ['NtWriteVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                retVal = e.status
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                regWriteEax(uc, em, retVal)
+                retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+                logged_calls = ['NtWriteVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
 
     def NtShutdownSystem(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['SHUTDOWN_ACTION']
@@ -31082,6 +31157,78 @@ class CustomWinSysCalls():
         regWriteEax(uc, em, retVal)
         logged_calls = ["NtQuerySection", hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), "NTSTATUS", pVals, pTypes, pNames, False]
         return logged_calls
+    
+    def NtMapViewOfSection(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            AntiDebugLogger.log(name='NtMapViewOfSection', type='API')
+            pTypes = ['HANDLE', 'HANDLE', 'PPVOID', 'ULONG_PTR', 'SIZE_T', 'PLARGE_INTEGER', 'PSIZE_T', 'DWORD', 'ULONG', 'ULONG']
+            pNames = ['SectionHandle', 'ProcessHandle', 'BaseAddress', 'ZeroBits', 'CommitSize', 'SectionOffset', 'ViewSize', 'InheritDisposition', 'AllocationType', 'Win32Protect']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            sectionHandle, processHandle, pBaseAddr, zeroBits, commitSize, pSecOffset, pViewSize, inheritDisp, allocType, protect = pVals
+            checkVirtualProcess(em, processHandle, 8)
+            ptrSize = 8 if em.arch == 64 else 4
+            checkVirtualBuffer(uc, em, pBaseAddr, ptrSize, 3)
+            checkVirtualBuffer(uc, em, pViewSize, ptrSize, 3)
+            if pSecOffset:
+                checkVirtualBuffer(uc, em, pSecOffset, 8, 3)
+            baseAddr = int.from_bytes(uc.mem_read(pBaseAddr, ptrSize), 'little')
+            requestedSize = int.from_bytes(uc.mem_read(pViewSize, ptrSize), 'little')
+            sectionOffset = int.from_bytes(uc.mem_read(pSecOffset, 8), 'little', signed=True) if pSecOffset else 0
+            baseAddr, mappedSize, sectionOffset = maps.mapSectionView(uc, em, sectionHandle, baseAddr, sectionOffset, requestedSize, protect, 'NtMapViewOfSection', zeroBits, commitSize, inheritDisp, allocType)
+            uc.mem_write(pBaseAddr, baseAddr.to_bytes(ptrSize, 'little'))
+            uc.mem_write(pViewSize, mappedSize.to_bytes(ptrSize, 'little'))
+            if pSecOffset:
+                uc.mem_write(pSecOffset, sectionOffset.to_bytes(8, 'little'))
+            pVals[0], pVals[1] = hex(sectionHandle), hex(processHandle)
+            pVals[2] = hex(pBaseAddr) + ' (' + hex(baseAddr) + ')'
+            pVals[5] = hex(pSecOffset) + ' (' + hex(sectionOffset) + ')' if pSecOffset else 'NULL'
+            pVals[6] = hex(pViewSize) + ' (' + hex(mappedSize) + ')'
+            pVals[7] = getLookUpVal(inheritDisp & 0xFFFFFFFF, {1: 'ViewShare', 2: 'ViewUnmap'})
+            pVals[8] = getLookUpVal(allocType & 0xFFFFFFFF, ReverseLookUps.Memmory)
+            pVals[9] = getLookUpVal(protect & 0xFFFFFFFF, ReverseLookUps.flProtect)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 5, 6, 7, 8, 9])
+            retVal = 0
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ['NtMapViewOfSection', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                retVal = e.status
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                regWriteEax(uc, em, retVal)
+                retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+                logged_calls = ['NtMapViewOfSection', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
+            print(e, traceback.format_exc())
+
+    def NtUnmapViewOfSection(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            AntiDebugLogger.log(name='NtUnmapViewOfSection', type='API')
+            pTypes = ['HANDLE', 'PVOID']
+            pNames = ['ProcessHandle', 'BaseAddress']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            processHandle, baseAddress = pVals
+            checkVirtualProcess(em, processHandle, 8)
+            maps.unmapSectionView(uc, baseAddress)
+            pVals[0], pVals[1] = hex(processHandle), hex(baseAddress)
+            retVal = 0
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ['NtUnmapViewOfSection', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+            return logged_calls
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                retVal = e.status
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                regWriteEax(uc, em, retVal)
+                retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+                logged_calls = ['NtUnmapViewOfSection', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+                return logged_calls
+            print(e, traceback.format_exc())
+
+
+
 
     def NtDuplicateObject(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ["HANDLE", "HANDLE", "HANDLE", "PHANDLE", "ACCESS_MASK", "ULONG", "ULONG"]
@@ -32492,64 +32639,91 @@ def _rtlgetversion(uc: Uc, address: int, unicode: bool):
 
 
 def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
-    from operator import attrgetter
-
-    uc_mem_region = NamedTuple('uc_mem_region', (('base', int), ('end', int), ('perms', int)))
-
-    # Round down to next page (4096)
+    from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
+    maxAddress = 0xFFFEFFFF if em.arch == 32 else 0x00007FFFFFFFFFFF
+    if lpAddress < 0 or lpAddress > maxAddress:
+        raise HandleOperationError(0xC000000D, 'query address is outside user address space')
     lpAddress = (lpAddress // 4096) * 4096
+    memInfo = (MEMORY_BASIC_INFORMATION.ARCH32 if em.arch == 32 else MEMORY_BASIC_INFORMATION.ARCH64)(BaseAddress=lpAddress)
+    committedRegions = sorted(uc.mem_regions())
+    entries = maps.all()
+    boundaries = {lpAddress, maxAddress + 1}
+    for begin, last, permissions in committedRegions:
+        boundaries.update((begin, last + 1))
+    for entry in entries:
+        boundaries.update((entry['base'], entry['end']))
+    for record in maps.perms.baseRanges:
+        boundaries.update((record['emu_va_start'] & ~0xFFF, maps.alignUp(record['emu_va_end'], 0x1000)))
+    for page in maps.perms.mappedPages:
+        boundaries.update((page, page + 0x1000))
+    for page in maps.perms.pageOverrides:
+        boundaries.update((page, page + 0x1000))
+    boundaries = sorted(address for address in boundaries if lpAddress <= address <= maxAddress + 1)
+    regionIndex = 0
+    firstAttributes = None
+    for index in range(len(boundaries) - 1):
+        address = boundaries[index]
+        while regionIndex < len(committedRegions) and committedRegions[regionIndex][1] < address:
+            regionIndex += 1
+        commitRegion = committedRegions[regionIndex] if regionIndex < len(committedRegions) and committedRegions[regionIndex][0] <= address else None
+        entry = maps.containsAddr(address)
+        backing = maps.perms.mappedPages.get(address) or maps.perms._findBaseRange(address)
+        if entry is not None:
+            allocationBase = entry['base']
+            allocationProtect = entry.get('allocationProtect')
+            memoryType = entry.get('memoryType', 0x20000)
+            if entry.get('kind') != 'private' and any(record['emu_va_start'] < entry['end'] and record['emu_va_end'] > entry['base'] for record in maps.perms.baseRanges):
+                memoryType = 0x1000000
+            if allocationProtect is None:
+                initial = maps.perms.mappedPages.get(allocationBase) or maps.perms._findBaseRange(allocationBase)
+                allocationProtect = (initial.get('native_protect') if initial else None)
+                if allocationProtect is None:
+                    allocationProtect = maps.perms._permBitsToProtect(initial['perm_bits']) if initial else 0x40
+        elif backing is not None:
+            allocationBase = (backing.get('requested_start') or backing['emu_va_start']) & ~0xFFF
+            allocationProtect = backing.get('native_protect')
+            if allocationProtect is None:
+                allocationProtect = maps.perms._permBitsToProtect(backing.get('perm_bits', 0))
+            memoryType = 0x1000000 if backing.get('kind') == 'section' else 0x20000
+        elif commitRegion is not None:
+            allocationBase = commitRegion[0]
+            allocationProtect = maps.perms._ucToProtect(commitRegion[2])
+            memoryType = 0x20000
+        else:
+            allocationBase, allocationProtect, memoryType = 0, 0, 0
+        if commitRegion is not None:
+            state = 0x1000
+            protect = maps.perms.getProtect(address, maps.perms._ucToProtect(commitRegion[2]))
+        elif entry is not None or backing is not None:
+            state, protect = 0x2000, 0
+        else:
+            state, protect = 0x10000, 0
+        attributes = (allocationBase, allocationProtect, state, protect, memoryType)
+        if firstAttributes is None:
+            firstAttributes = attributes
+        elif attributes != firstAttributes:
+            break
+        memInfo.RegionSize = boundaries[index + 1] - lpAddress
+    memInfo.AllocationBase, memInfo.AllocationProtect, memInfo.State, memInfo.Protect, memInfo.Type = firstAttributes
+    return memInfo
 
-    mem_info = (MEMORY_BASIC_INFORMATION.ARCH32 if em.arch == 32 else MEMORY_BASIC_INFORMATION.ARCH64)(
-        BaseAddress = lpAddress
-    )
-
-    committed = False
-    reserved = False
-    image = False
-    free = True
-
-    max_address = 0xFFFEFFFF if em.arch == 32 else 0x0000FFFFFFFFFFFF
-
-    perm_bits = 0
-
-    committed_regions = [uc_mem_region(*reg) for reg in uc.mem_regions() if reg[1] >= lpAddress]
-    committed_regions.sort(key=attrgetter("base"))
-
-    next_commit = None
-    if len(committed_regions) >= 2:
-        next_commit = committed_regions[1].base - 1
-
-    region, next_region = maps.perms.getRegion(lpAddress)
-
-    if len(committed_regions) > 0 and (commit_reg := committed_regions[0]).base <= lpAddress:
-        protect = maps.perms._ucToProtect(commit_reg.perms)
-        mem_info.AllocationBase = commit_reg.base
-        mem_info.AllocationProtect = protect
-        mem_info.Protect = protect
-        mem_info.State = 0x1000 # MEM_COMMIT
-        mem_info.RegionSize = (commit_reg.end - commit_reg.base) + 1
-        mem_info.Type = 0x20000 # MEM_PRIVATE
-        # mem_info.Type = 0x40000 # MEM_MAPPED
-    elif region:
-        mem_info.AllocationProtect = maps.perms._permBitsToProtect(region.get('perm_bits', 0))
-        mem_info.AllocationBase = region.get('emu_va_start')
-        mem_info.RegionSize = region.get('size')
-        mem_info.Protect = mem_info.AllocationProtect
-        mem_info.State = 0x2000 # MEM_RESERVE
-        mem_info.Type = 0x20000 # MEM_PRIVATE
-        # mem_info.Type = 0x40000 # MEM_MAPPED
-    else:
-        next_region = next_region - 1 if next_region else max_address
-        final_address = min(next_region, next_commit or max_address)
-        mem_info.RegionSize = (final_address - lpAddress) + 1
-        mem_info.State = 0x10000 # MEM_FREE
-
-    if region:
-        mem_info.AllocationProtect = maps.perms._permBitsToProtect(region.get('perm_bits', 0))
-
-    return mem_info
+def checkVirtualProcess(em, processHandle, requiredAccess):
+    processId = getProcessIdFromHandle(processHandle, em)
+    if processHandle & ((1 << em.arch) - 1) != (1 << em.arch) - 1:
+        handle = getHandle(processHandle)
+        access = getattr(handle, 'grantedAccess', getattr(handle, 'processAccess', None))
+        if access is None:
+            raise HandleOperationError(0xC0000022, 'process handle has no recorded access rights')
+        access = mapHandleAccess(handle, access)
+        if access & requiredAccess != requiredAccess:
+            raise HandleOperationError(0xC0000022, 'process handle lacks required memory access')
+    if processId != emuSimVals.currentProcess:
+        raise HandleOperationError(0xC00000BB, 'remote process memory is not implemented')
 
 
+def checkVirtualBuffer(uc, em, address, size, access=2):
+    if size < 0 or maps.getVirtualAccessSize(uc, em, address, size, access) != size:
+        raise HandleOperationError(0xC0000005, 'memory buffer is not accessible')
 
 def internetFailure(code, message):
     emuSimVals.setLastErrorCode(code)

@@ -58,10 +58,17 @@ def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, b
                 archive.setpassword(b"infected")
                 archive.setencryption(pyzipper.WZ_AES, nbits=256)
                 manifest = []
+                usedMembers = set()
                 for captureId, entry in Handle.binaryArtifacts.items():
-                    original = ntpath.basename(entry.get("fileName") or "memory.bin")
-                    safeName = "".join(char if char.isalnum() or char in "._-" else "_" for char in original)[:120] or "memory.bin"
-                    member = str(captureId).zfill(8) + "_" + safeName
+                    original = ntpath.basename(entry.get("fileName") or "artifact.bin")
+                    safeName = "".join(char if char.isalnum() or char in "._-" else "_" for char in original)[:120] or "artifact.bin"
+                    member = safeName
+                    number = 2
+                    while member in usedMembers:
+                        name, extension = ntpath.splitext(safeName)
+                        member = name + "_" + str(number) + extension
+                        number += 1
+                    usedMembers.add(member)
                     data = memoryview(entry["data"])
                     with archive.open(member, "w", force_zip64=True) as captured:
                         for offset in range(0, len(data), 1024 * 1024):

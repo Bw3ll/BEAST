@@ -5158,7 +5158,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     if em.arch == 32:
         mu = test_i386PE(UC_MODE_32, data,fullPath, PE_path,ourEntryPoint,em)
     elif em.arch == 64:
-        mu2 = test_i386PE(UC_MODE_64, data,fullPath, PE_path,ourEntryPoint,em)
+        mu = test_i386PE(UC_MODE_64, data,fullPath, PE_path,ourEntryPoint,em)
     # print (red,"done startEmuPE",res)
     runs = 0
     # maps.perms.show()
@@ -5206,15 +5206,17 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         if em.arch == 32:
             didRestart=restartEmu(mu, UC_MODE_32, data)
         elif em.arch == 64:
-            didRestart=restartEmu(mu2,UC_MODE_64, data)
+            didRestart=restartEmu(mu,UC_MODE_64, data)
 
         if runs > 10000:
             didRestart=print ("break right here!!!")
             break
         if didRestart:
             runs += 1
-
-
+      
+        
+    maps.finalizeSectionArtifacts(mu)
+    maps.clearSectionViews(mu)      
     closeWinsockHandles()
     st.wsaRefCount = 0
 
