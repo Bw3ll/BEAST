@@ -29373,6 +29373,238 @@ class CustomWinAPIs():
         regWriteEax(uc, em, retVal)
         logged_calls = ("StrStrA", hex(callAddr), retValStr, 'PCSTR', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ConvertStringSidToSidW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCWSTR", "PSID*"]
+        pNames = ["StringSid", "Sid"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pStringSid = pVals[0]
+        pSidOut = pVals[1]
+
+        TRUE = 1
+        FALSE = 0
+        ERROR_INVALID_PARAMETER = 87
+        ERROR_INVALID_SID = 1337
+
+        if pStringSid == 0 or pSidOut == 0:
+            emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            regWriteEax(uc, em, FALSE)
+            logged_calls = ("ConvertStringSidToSidW", hex(callAddr), "FALSE (ERROR_INVALID_PARAMETER)", 'BOOL', pVals,
+                            pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        try:
+            raw_bytes = bytearray()
+            ptr = pStringSid
+            while True:
+                char_b = uc.mem_read(ptr, 2)
+                if char_b == b"\x00\x00":
+                    break
+                raw_bytes.extend(char_b)
+                ptr += 2
+                if len(raw_bytes) > 1024:
+                    break
+            string_sid = raw_bytes.decode("utf-16-le", errors="ignore").strip()
+        except Exception:
+            emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            regWriteEax(uc, em, FALSE)
+            logged_calls = ("ConvertStringSidToSidW", hex(callAddr), "FALSE (Read Fault)", 'BOOL', pVals, pTypes,
+                            pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        sddl_shorthands = {
+            "BA": "S-1-5-32-544",  # Built-in Administrators
+            "BU": "S-1-5-32-545",  # Built-in Users
+            "BG": "S-1-5-32-546",  # Built-in Guests
+            "PU": "S-1-5-32-547",  # Power Users
+            "WD": "S-1-1-0",  # Everyone / World
+            "SY": "S-1-5-18",  # Local System
+            "LS": "S-1-5-19",  # Local Service
+            "NS": "S-1-5-20",  # Network Service
+            "AU": "S-1-5-11",  # Authenticated Users
+            "IU": "S-1-5-4",  # Interactive Users
+            "LA": "S-1-5-21-0-0-0-500",  # Local Administrator
+        }
+
+        string_sid = sddl_shorthands.get(string_sid.upper(), string_sid)
+
+        parts = string_sid.split("-")
+        if len(parts) < 3 or parts[0].upper() != "S":
+            emuSimVals.setLastErrorCode(ERROR_INVALID_SID)
+            regWriteEax(uc, em, FALSE)
+            logged_calls = ("ConvertStringSidToSidW", hex(callAddr),
+                            f"FALSE (ERROR_INVALID_SID - Format '{string_sid}')", 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        try:
+            revision = int(parts[1])
+
+            id_auth_str = parts[2]
+            id_auth_val = int(id_auth_str, 16) if id_auth_str.startswith("0x") else int(id_auth_str)
+            id_auth_bytes = id_auth_val.to_bytes(6, byteorder="big")
+
+            sub_authorities = [int(p, 16) if p.startswith("0x") else int(p) for p in parts[3:]]
+            sub_auth_count = len(sub_authorities)
+
+            if sub_auth_count > 15:
+                raise ValueError("Exceeds max subauthorities")
+
+
+            sid_bytes = struct.pack("BB", revision, sub_auth_count) + id_auth_bytes
+            for sub_auth in sub_authorities:
+                sid_bytes += struct.pack("<I", sub_auth & 0xFFFFFFFF)
+
+        except Exception:
+            emuSimVals.setLastErrorCode(ERROR_INVALID_SID)
+            regWriteEax(uc, em, FALSE)
+            logged_calls = ("ConvertStringSidToSidW", hex(callAddr),
+                            f"FALSE (ERROR_INVALID_SID - Parse error '{string_sid}')", 'BOOL', pVals, pTypes, pNames,
+                            False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        if not hasattr(em, "securityHeap"):
+            if hasattr(em, "securityDescriptorWHeap"):
+                em.securityHeap = em.securityDescriptorWHeap
+            elif hasattr(em, "heap"):
+                em.securityHeap = em.heap
+            else:
+                uc.mem_map(0x70000000, 10 * 1024 * 1024)
+                em.securityHeap = EmulatorHeap(uc, base_address=0x70000000)
+
+        try:
+            alloc_addr = em.securityHeap.write_bytes(bytes(sid_bytes), align=8)
+
+            ptr_size = 8 if em.arch == 64 else 4
+            uc.mem_write(pSidOut, alloc_addr.to_bytes(ptr_size, "little"))
+
+            retVal = TRUE
+            retValStr = f"TRUE (SID: '{string_sid}' -> Heap: 0x{alloc_addr:X})"
+        except Exception:
+            emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            retVal = FALSE
+            retValStr = "FALSE (Heap Write Fault)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("ConvertStringSidToSidW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    import struct
+
+    def ConvertStringSidToSidA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ["LPCSTR", "PSID*"]
+        pNames = ["StringSid", "Sid"]
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+        pStringSid = pVals[0]
+        pSidOut = pVals[1]
+
+        TRUE = 1
+        FALSE = 0
+        ERROR_INVALID_PARAMETER = 87
+        ERROR_INVALID_SID = 1337
+
+        if pStringSid == 0 or pSidOut == 0:
+            emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            regWriteEax(uc, em, FALSE)
+            logged_calls = ("ConvertStringSidToSidA", hex(callAddr), "FALSE (ERROR_INVALID_PARAMETER)", 'BOOL', pVals,
+                            pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        try:
+            raw_bytes = bytearray()
+            ptr = pStringSid
+            while True:
+                char_b = uc.mem_read(ptr, 1)
+                if char_b == b"\x00":
+                    break
+                raw_bytes.extend(char_b)
+                ptr += 1
+                if len(raw_bytes) > 512:
+                    break
+            string_sid = raw_bytes.decode("ascii", errors="ignore").strip()
+        except Exception:
+            emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            regWriteEax(uc, em, FALSE)
+            logged_calls = ("ConvertStringSidToSidA", hex(callAddr), "FALSE (Read Fault)", 'BOOL', pVals, pTypes,
+                            pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        sddl_shorthands = {
+            "BA": "S-1-5-32-544",  # Built-in Administrators
+            "BU": "S-1-5-32-545",  # Built-in Users
+            "BG": "S-1-5-32-546",  # Built-in Guests
+            "PU": "S-1-5-32-547",  # Power Users
+            "WD": "S-1-1-0",  # Everyone / World
+            "SY": "S-1-5-18",  # Local System
+            "LS": "S-1-5-19",  # Local Service
+            "NS": "S-1-5-20",  # Network Service
+            "AU": "S-1-5-11",  # Authenticated Users
+            "IU": "S-1-5-4",  # Interactive Users
+            "LA": "S-1-5-21-0-0-0-500",  # Local Administrator
+        }
+
+        string_sid = sddl_shorthands.get(string_sid.upper(), string_sid)
+
+        parts = string_sid.split("-")
+        if len(parts) < 3 or parts[0].upper() != "S":
+            emuSimVals.setLastErrorCode(ERROR_INVALID_SID)
+            regWriteEax(uc, em, FALSE)
+            logged_calls = ("ConvertStringSidToSidA", hex(callAddr),
+                            f"FALSE (ERROR_INVALID_SID - Format '{string_sid}')", 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        try:
+            revision = int(parts[1])
+
+            id_auth_str = parts[2]
+            id_auth_val = int(id_auth_str, 16) if id_auth_str.startswith("0x") else int(id_auth_str)
+            id_auth_bytes = id_auth_val.to_bytes(6, byteorder="big")
+
+            sub_authorities = [int(p, 16) if p.startswith("0x") else int(p) for p in parts[3:]]
+            sub_auth_count = len(sub_authorities)
+
+            if sub_auth_count > 15:
+                raise ValueError("Exceeds max subauthorities")
+
+            sid_bytes = struct.pack("BB", revision, sub_auth_count) + id_auth_bytes
+            for sub_auth in sub_authorities:
+                sid_bytes += struct.pack("<I", sub_auth & 0xFFFFFFFF)
+
+        except Exception:
+            emuSimVals.setLastErrorCode(ERROR_INVALID_SID)
+            regWriteEax(uc, em, FALSE)
+            logged_calls = ("ConvertStringSidToSidA", hex(callAddr),
+                            f"FALSE (ERROR_INVALID_SID - Parse error '{string_sid}')", 'BOOL', pVals, pTypes, pNames,
+                            False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        if not hasattr(em, "securityHeap"):
+            if hasattr(em, "securityDescriptorWHeap"):
+                em.securityHeap = em.securityDescriptorWHeap
+            elif hasattr(em, "heap"):
+                em.securityHeap = em.heap
+            else:
+                uc.mem_map(0x70000000, 10 * 1024 * 1024)
+                em.securityHeap = EmulatorHeap(uc, base_address=0x70000000)
+
+        try:
+            alloc_addr = em.securityHeap.write_bytes(bytes(sid_bytes), align=8)
+
+            ptr_size = 8 if em.arch == 64 else 4
+            uc.mem_write(pSidOut, alloc_addr.to_bytes(ptr_size, "little"))
+
+            retVal = TRUE
+            retValStr = f"TRUE (SID: '{string_sid}' -> Heap: 0x{alloc_addr:X})"
+        except Exception:
+            emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+            retVal = FALSE
+            retValStr = "FALSE (Heap Write Fault)"
+
+        regWriteEax(uc, em, retVal)
+        logged_calls = ("ConvertStringSidToSidA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     # Place Other Function Above Here
 
 
