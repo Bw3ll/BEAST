@@ -2062,11 +2062,12 @@ class MemoryMap:
         return alignedBase, alignedSize, oldProtect
 
 
+    
     def mapSectionView(self, uc, em, sectionHandle, baseAddress, sectionOffset, viewSize, protect, source, zeroBits=0, commitSize=0, inheritDisposition=2, allocationType=0, win32=False):
         import ctypes
         from unicorn import UcError, UC_ERR_NOMEM
         from beast.beast.DLLs.emu_helpers.handles import getHandle
-        from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, mapSectionAccess, sectionMaxBackingBytes
+        from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, mapSectionAccess, sectionMaxBackingBytes, prepareFileSectionBacking
         from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
         sec = getHandle(sectionHandle)
         obj = sec.data
@@ -2086,8 +2087,8 @@ class MemoryMap:
             raise SectionOperationError(0xC000000D, 'MEM_COMMIT is not a valid section mapping flag')
         if allocationType & ~0x100000:
             raise SectionOperationError(0xC00000BB, 'only ordinary committed views and MEM_TOP_DOWN are implemented')
-        if obj['fileNode'] is not None or obj['allocationAttributes'] & 0x05000000:
-            raise SectionOperationError(0xC00000BB, 'file-backed, image and SEC_RESERVE views are not implemented')
+        if obj['allocationAttributes'] & 0x05000000:
+            raise SectionOperationError(0xC00000BB, 'image and SEC_RESERVE views are not implemented')
         if protect & 0xFF in (8, 0x80) or obj['pageProtect'] in (8, 0x80) or protect & 0x100:
             raise SectionOperationError(0xC00000BB, 'copy-on-write and guard-page views are not implemented')
         if protect & 0xFF not in (1, 2, 4, 0x10, 0x20, 0x40) or protect & ~0x7FF or protect & 0x600 == 0x600 or protect & 0xFF == 1 and protect & 0x600:
@@ -2110,7 +2111,7 @@ class MemoryMap:
             raise SectionOperationError(0xC000001F, 'section offset is beyond the end of the section', winError=87)
         requestedSize = viewSize if viewSize else maximum - sectionOffset
         mappedSize = (requestedSize + 0xFFF) & ~0xFFF
-        if mappedSize <= 0 or mappedSize >= limit or sectionOffset + mappedSize > maximum or commitSize > mappedSize:
+        if mappedSize <= 0 or mappedSize >= limit or sectionOffset + requestedSize > maximum or commitSize > mappedSize:
             raise SectionOperationError(0xC000001F, 'view extends beyond the section', winError=87)
         if maximum > sectionMaxBackingBytes:
             raise SectionOperationError(0xC0000017, 'section backing exceeds sectionMaxBackingBytes')
@@ -2149,7 +2150,9 @@ class MemoryMap:
             raise SectionOperationError(0xC0000017, 'no suitable address range for the view')
         if obj.get('views') and getattr(uc, 'beastSectionBackings', {}).get(obj['sectionId']) is not obj:
             raise SectionOperationError(0xC00000BB, 'section views belong to another Unicorn instance')
-        if obj.get('viewBacking') is None:
+        if obj['fileNode'] is not None:
+            prepareFileSectionBacking(uc, obj)
+        elif obj.get('viewBacking') is None:
             try:
                 obj['viewBacking'] = ctypes.create_string_buffer(maximum + 0xFFF)
             except MemoryError as error:
@@ -2192,7 +2195,7 @@ class MemoryMap:
 
     def unmapSectionView(self, uc, baseAddress, source='NtUnmapViewOfSection', finalize=True):
         from beast.beast.DLLs.emu_helpers.handles import Handle
-        from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, finalizeSectionArtifact
+        from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, finalizeSectionArtifact, flushFileSection
         entry = self.containsAddr(baseAddress)
         if entry is not None and entry.get('kind') != 'mapped' and any(record['emu_va_start'] < entry['end'] and record['emu_va_end'] > entry['base'] for record in self.perms.baseRanges):
             raise SectionOperationError(0xC00000BB, 'loaded-image unmapping is not implemented')
@@ -2201,6 +2204,8 @@ class MemoryMap:
         obj = getattr(uc, 'beastSectionBackings', {}).get(entry['sectionId'])
         if obj is None or obj['views'].get(entry['base']) is not entry:
             raise RuntimeError('section view and backing registry disagree')
+        if obj.get('fileBacking') is not None:
+            flushFileSection(obj, entry['sectionOffset'], entry['size'])
         if finalize and len(obj['views']) == 1 and not obj['handles']:
             finalizeSectionArtifact(obj, source)
         uc.mem_unmap(entry['base'], entry['size'])
@@ -2215,6 +2220,25 @@ class MemoryMap:
                 if Handle.sectionNames.get(obj['objectName']) is obj:
                     Handle.sectionNames.pop(obj['objectName'], None)
         return entry['base'], entry['size']
+
+    def flushSectionView(self, uc, em, baseAddress, size):
+        from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, flushFileSection
+        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        if baseAddress < 0x10000 or baseAddress >= limit or size < 0 or size > limit - baseAddress:
+            raise SectionOperationError(0xC00000F0, 'invalid flush address or size', winError=87)
+        entry = self.containsAddr(baseAddress)
+        if entry is None or entry.get('kind') != 'mapped':
+            raise SectionOperationError(0xC0000019, 'flush address is not a mapped view', winError=487)
+        start = baseAddress & ~0xFFF
+        end = (baseAddress + size + 0xFFF) & ~0xFFF if size else entry['end']
+        if end > entry['end'] or start < entry['base']:
+            raise SectionOperationError(0xC00000F0, 'flush range extends beyond the view', winError=87)
+        obj = getattr(uc, 'beastSectionBackings', {}).get(entry['sectionId'])
+        if obj is None or obj['views'].get(entry['base']) is not entry:
+            raise RuntimeError('section view and backing registry disagree')
+        if obj.get('fileBacking') is not None:
+            flushFileSection(obj, entry['sectionOffset'] + start - entry['base'], end - start)
+        return start, end - start
 
     def finalizeSectionArtifacts(self, uc):
         from beast.beast.DLLs.emu_helpers.handles import Handle
