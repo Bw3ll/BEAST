@@ -549,6 +549,9 @@ apiHookAliases = {
     "__p__pgmptr" : "_p__pgmptr",
     "__p__wpgmptr" : "_p__wpgmptr",
     "__p__fmode" :"_p__fmode",
+    '__acrt_iob_func': '_acrt_iob_func',
+    '__stdio_common_vfprintf': '_stdio_common_vfprintf',
+    '__stdio_common_vfwprintf': '_stdio_common_vfwprintf',
 }
 
 
@@ -4338,101 +4341,8 @@ class CustomWinAPIs():
 
     ###########################July 2026 APIs############################
 
-    def NtQueryInformationThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = ['HANDLE', 'THREADINFOCLASS', 'PVOID', 'ULONG', 'PULONG']
-            pNames = ['ThreadHandle', 'ThreadInformationClass', 'ThreadInformation',
-                      'ThreadInformationLength', 'ReturnLength']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            handle        = pVals[0]
-            infoClass     = pVals[1]
-            buffer        = pVals[2]
-            bufferLength  = pVals[3]
-            pReturnLength = pVals[4]
+    
 
-            currentPID    = emuSimVals.getCurrentProcessId()
-            currentProcess = emuSimVals.getProcessByPid(currentPID)
-            debugged, _   = currentProcess.getDebugState()
-
-            currentTID    = emuSimVals.currentThread
-            teb_addr      = getTIBAddr(em.arch)
-
-            ptr_size = 8 if em.arch == 64 else 4
-
-            def write_ptr(addr: int, value: int):
-                uc.mem_write(addr, value.to_bytes(ptr_size, 'little'))
-
-            def write_dword(addr: int, value: int):
-                uc.mem_write(addr, value.to_bytes(4, 'little'))
-
-            def set_return_length(n: int):
-                if pReturnLength != 0:
-                    write_dword(pReturnLength, n)
-
-            STATUS_SUCCESS           = 0x00000000
-            STATUS_INFO_LEN_MISMATCH = 0xC0000004
-            STATUS_NOT_IMPLEMENTED   = 0xC0000002
-            STILL_ACTIVE             = 259
-
-            retVal = STATUS_SUCCESS
-
-            # ── ThreadBasicInformation (0) ──────────────────────────────────────────
-            if infoClass == 0:
-                # THREAD_BASIC_INFORMATION:
-                #   NTSTATUS ExitStatus;      4 bytes (+4 pad on x64 before next ptr field)
-                #   PVOID    TebBaseAddress;  ptr_size
-                #   CLIENT_ID ClientId;       2 * ptr_size  (UniqueProcess, UniqueThread)
-                #   KAFFINITY AffinityMask;   ptr_size
-                #   KPRIORITY Priority;       4 bytes
-                #   LONG      BasePriority;   4 bytes
-                if em.arch == 64:
-                    needed = 4 + 4 + 8 + 16 + 8 + 4 + 4   # = 48, matches real x64 padding/alignment
-                else:
-                    needed = 4 + 4 + 8 + 4 + 4 + 4          # = 28, no padding needed on x86
-
-                set_return_length(needed)
-                if buffer == 0 or bufferLength < needed:
-                    retVal = STATUS_INFO_LEN_MISMATCH
-                else:
-                    off = buffer
-                    write_dword(off, STILL_ACTIVE); off += 4
-                    if em.arch == 64:
-                        off += 4  # padding to align TebBaseAddress on 8-byte boundary
-                    write_ptr(off, teb_addr); off += ptr_size
-                    write_ptr(off, currentPID); off += ptr_size   # ClientId.UniqueProcess
-                    write_ptr(off, currentTID); off += ptr_size   # ClientId.UniqueThread
-                    write_ptr(off, 1); off += ptr_size             # AffinityMask (dummy: 1 CPU)
-                    write_dword(off, 8); off += 4                  # Priority (THREAD_PRIORITY_NORMAL-ish)
-                    write_dword(off, 0); off += 4                  # BasePriority
-
-            # ── ThreadHideFromDebugger (0x11) ───────────────────────────────────────
-            elif infoClass == 0x11:
-                # Real Windows: ThreadInformation is ignored on query; returns a BOOLEAN
-                # (1 byte) indicating whether NtSetInformationThread(..HideFromDebugger..)
-                # was previously called on this thread.
-                needed = 1
-                set_return_length(needed)
-                if buffer == 0 or bufferLength < needed:
-                    retVal = STATUS_INFO_LEN_MISMATCH
-                else:
-                    hidden = getattr(currentProcess, 'thread_hidden_from_debugger', False)
-                    uc.mem_write(buffer, (1 if hidden else 0).to_bytes(1, 'little'))
-
-            # ── Unimplemented ────────────────────────────────────────────────────────
-            else:
-                set_return_length(0)
-                retVal = STATUS_NOT_IMPLEMENTED
-
-            retValStr = hex(retVal)
-            pVals[1]  = getLookUpVal(pVals[1], ReverseLookUps.ThreadInformationClass.lookups)
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 4])
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("NtQueryInformationThread", hex(callAddr), retValStr,
-                            'NTSTATUS', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(f"NtQueryInformationThread EXCEPTION: {e}")
-            print(traceback.format_exc())
 
 
     def NtDelayExecution(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -4869,7 +4779,7 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc()) 
 
-    def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def NtQueryInformationProcessOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="NtQueryInformationProcess", type="API")
         try:
             pTypes = ['HANDLE', 'PROCESSINFOCLASS', 'PVOID', 'ULONG', 'PULONG']
@@ -5239,8 +5149,8 @@ class CustomWinAPIs():
             allocSizeInt = pVals[2]
             protectInt = pVals[4]
             allocType = pVals[3]
-            checkVirtualProcess(em, hProcess, 8)
-            retVal, allocSizeInt = maps.allocateVirtualMemory(uc, em, allocBaseInt, allocSizeInt, allocType, protectInt, 'VirtualAllocEx')
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, hProcess, 8)
+            retVal, allocSizeInt = targetMaps.allocateVirtualMemory(targetUc, targetEm, allocBaseInt, allocSizeInt, allocType, protectInt, 'VirtualAllocEx')
             pVals[0] = hex(hProcess)
             pVals[1] = hex(allocBaseInt)
             pVals[2] = allocSizeInt
@@ -5261,35 +5171,7 @@ class CustomWinAPIs():
 
 
     
-    def VirtualQuery(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = ['LPCVOID', 'PMEMORY_BASIC_INFORMATION', 'SIZE_T']
-            pNames = ['lpAddress', 'lpBuffer', 'dwLength']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            lpAddress = pVals[0]
-            lpBuffer = pVals[1]
-            dwLength = pVals[2]
-            mem_info = _virtualquery(uc, em, lpAddress)
-            data = bytes(mem_info)
-            if dwLength < len(data):
-                raise HandleOperationError(0xC0000004, 'MEMORY_BASIC_INFORMATION buffer is too small', winError=87)
-            checkVirtualBuffer(uc, em, lpBuffer, len(data))
-            uc.mem_write(lpBuffer, data)
-            pVals[0] = hex(lpAddress)
-            pVals[1] = makeStructVals(uc, mem_info, lpBuffer)
-            retVal = len(data)
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
-            regWriteEax(uc, em, retVal)
-            logged_calls = ('VirtualQuery', hex(callAddr), hex(retVal), 'SIZE_T', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(e, traceback.format_exc())
-            if isinstance(e, HandleOperationError):
-                emuSimVals.setLastErrorCode(e.winError)
-                regWriteEax(uc, em, 0)
-                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
-                logged_calls = ('VirtualQuery', hex(callAddr), '0x0', 'SIZE_T', pVals, pTypes, pNames, False)
-                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
 
     def VirtualQueryEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -5300,8 +5182,8 @@ class CustomWinAPIs():
             lpAddress = pVals[1]
             lpBuffer = pVals[2]
             dwLength = pVals[3]
-            checkVirtualProcess(em, hProcess, 0x400)
-            mem_info = _virtualquery(uc, em, lpAddress)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, hProcess, 0x400)
+            mem_info = _virtualquery(targetUc, targetEm, lpAddress)
             data = bytes(mem_info)
             if dwLength < len(data):
                 raise HandleOperationError(0xC0000004, 'MEMORY_BASIC_INFORMATION buffer is too small', winError=87)
@@ -5324,7 +5206,16 @@ class CustomWinAPIs():
                 logged_calls = ('VirtualQueryEx', hex(callAddr), '0x0', 'SIZE_T', pVals, pTypes, pNames, False)
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-
+    def FatalExit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['INT']
+        pNames = ['ExitCode']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        exitCode = pVals[0] & 0xFFFFFFFF
+        pVals[0] = exitCode - 0x100000000 if exitCode & 0x80000000 else exitCode
+        regWriteEax(uc, em, 0)
+        loggedCalls = ('FatalExit', hex(callAddr), 'None', 'void',
+                       pVals, pTypes, pNames, False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
     def ExitProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['UINT']
@@ -5873,6 +5764,23 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+    def FlushInstructionCache(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HANDLE', 'LPCVOID', 'SIZE_T']
+        pNames = ['hProcess', 'lpBaseAddress', 'dwSize']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        try:
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, pVals[0], 0)
+            targetMaps.flushInstructionCache(targetUc, targetEm, pVals[1], pVals[2])
+            retVal = 1
+        except HandleOperationError as error:
+            emuSimVals.setLastErrorCode(error.winError)
+        pVals[0], pVals[1] = hex(pVals[0]), hex(pVals[1])
+        regWriteEax(uc, em, retVal)
+        loggedCalls = ('FlushInstructionCache', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))            
+
+
     def FlushViewOfFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['LPCVOID', 'SIZE_T']
@@ -5981,26 +5889,39 @@ class CustomWinAPIs():
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
             print(e, traceback.format_exc())
 
+    
     def VirtualProtectEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL VirtualProtectEx([in]  HANDLE hProcess, [in]  LPVOID lpAddress, [in]  SIZE_T dwSize, [in]  DWORD  flNewProtect, [out] PDWORD lpflOldProtect);
-        pTypes = ['HANDLE', 'LPVOID', 'SIZE_T', 'DWORD', 'PDWORD']
-        pNames = ['hProcess', 'lpAddress', 'dwSize', 'flNewProtect', 'lpflOldProtect']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-
-        newProtectInt = pVals[3]
-        baseAddress =pVals[1]
-        regionSize = pVals[2]
-        pVals[3] = getLookUpVal(pVals[3], ReverseLookUps.Memmory)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
-        
-        retVal = 0x1
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-        maps.perms.protectRange(baseAddress, regionSize, newProtectInt,source="VirtualProtectEx")
-        logged_calls = ("VirtualProtectEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HANDLE', 'LPVOID', 'SIZE_T', 'DWORD', 'PDWORD']
+            pNames = ['hProcess', 'lpAddress', 'dwSize', 'flNewProtect', 'lpflOldProtect']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess = pVals[0]
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, hProcess, 8)
+            newProtectInt = pVals[3]
+            baseAddress = pVals[1]
+            regionSize = pVals[2]
+            oldProtectPtr = pVals[4]
+            checkVirtualBuffer(uc, em, oldProtectPtr, 4)
+            alignedBase, alignedSize, oldProtectInt = targetMaps.protectVirtualMemory(targetUc, targetEm, baseAddress, regionSize, newProtectInt, 'VirtualProtectEx')
+            uc.mem_write(oldProtectPtr, oldProtectInt.to_bytes(4, 'little'))
+            pVals[0] = hex(hProcess)
+            pVals[1] = hex(baseAddress)
+            pVals[3] = getLookUpVal(newProtectInt & 0xFFFFFFFF, ReverseLookUps.flProtect)
+            pVals[4] = hex(oldProtectPtr) + ' (' + getLookUpVal(oldProtectInt, ReverseLookUps.flProtect) + ')'
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 3, 4])
+            retVal = 1
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('VirtualProtectEx', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('VirtualProtectEx', hex(callAddr), '0x0', 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
     def VirtualFree(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -6029,6 +5950,35 @@ class CustomWinAPIs():
                 logged_calls = ('VirtualFree', hex(callAddr), 'False', 'BOOL', pVals, pTypes, pNames, False)
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def VirtualFreeEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'LPVOID', 'SIZE_T', 'DWORD']
+            pNames = ['hProcess', 'lpAddress', 'dwSize', 'dwFreeType']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess = pVals[0]
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, hProcess, 8)
+            baseAddress = pVals[1]
+            regionSize = pVals[2]
+            freeType = pVals[3]
+            memReleaseReverseLookUp = {16384: 'MEM_DECOMMIT', 32768: 'MEM_RELEASE', 1: 'MEM_COALESCE_PLACEHOLDERS', 2: 'MEM_PRESERVE_PLACEHOLDER', 0x4001: 'MEM_DECOMMIT | MEM_COALESCE_PLACEHOLDERS', 0x4002: 'MEM_DECOMMIT | MEM_PRESERVE_PLACEHOLDER', 0x8001: 'MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS', 0x8002: 'MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER'}
+            targetMaps.freeVirtualMemory(targetUc, targetEm, baseAddress, regionSize, freeType)
+            pVals[0] = hex(hProcess)
+            pVals[1] = hex(baseAddress)
+            pVals[3] = getLookUpVal(freeType & 0xFFFFFFFF, memReleaseReverseLookUp)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 3])
+            retVal = 1
+            retValStr = 'True'
+            regWriteEax(uc, em, retVal)
+            logged_calls = ('VirtualFreeEx', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            if isinstance(e, HandleOperationError):
+                emuSimVals.setLastErrorCode(e.winError)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                logged_calls = ('VirtualFreeEx', hex(callAddr), 'False', 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     def NtCreateSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["PHANDLE", "ACCESS_MASK", "POBJECT_ATTRIBUTES", "PLARGE_INTEGER", "ULONG", "ULONG", "HANDLE"]
         pNames = ["SectionHandle", "DesiredAccess", "ObjectAttributes", "MaximumSize", "SectionPageProtection", "AllocationAttributes", "FileHandle"]
@@ -6614,7 +6564,25 @@ class CustomWinAPIs():
         logged_calls = ("CreateThread", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def CreateRemoteThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def CreateRemoteThread(self, uc, eip, esp, export_dict, callAddr, em):
+        from beast.beast import processThreads
+
+        pTypes = ['HANDLE', 'LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPDWORD']
+        pNames = ['hProcess', 'lpThreadAttributes', 'dwStackSize', 'lpStartAddress', 'lpParameter', 'dwCreationFlags', 'lpThreadId']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        result = processThreads.runThreadApiOperation(processThreads.createRemoteProcessThread, uc, em, pVals)
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'CreateRemoteThread', pTypes, pNames, pVals, result, 'HANDLE')
+
+    def CreateRemoteThreadEx(self, uc, eip, esp, export_dict, callAddr, em):
+        from beast.beast import processThreads
+
+        pTypes = ['HANDLE', 'LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPPROC_THREAD_ATTRIBUTE_LIST', 'LPDWORD']
+        pNames = ['hProcess', 'lpThreadAttributes', 'dwStackSize', 'lpStartAddress', 'lpParameter', 'dwCreationFlags', 'lpAttributeList', 'lpThreadId']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        result = processThreads.runThreadApiOperation(processThreads.createRemoteProcessThread, uc, em, pVals)
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'CreateRemoteThreadEx', pTypes, pNames, pVals, result, 'HANDLE')
+
+    def CreateRemoteThreadOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPDWORD']
         pNames = ['hProcess', 'lpThreadAttributes', 'dwStackSize', 'lpStartAddress', 'lpParameter', 'dwCreationFlags',
                   'lpThreadId']
@@ -6644,7 +6612,7 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
-    def CreateRemoteThreadEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def CreateRemoteThreadExOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPPROC_THREAD_ATTRIBUTE_LIST', 'LPDWORD']
         pNames = ['hProcess', 'lpThreadAttributes', 'dwStackSize', 'lpStartAddress', 'lpParameter', 'dwCreationFlags', 'lpAttributeList', 'lpThreadId']
         dwCreationFlagsReverseLookUp = {4: 'CREATE_SUSPENDED', 65536: 'STACK_SIZE_PARAM_IS_A_RESERVATION'}
@@ -8428,185 +8396,45 @@ class CustomWinAPIs():
         pTypes = ['HANDLE', 'LPPROCESSENTRY32']
         pNames = ['hSnapshot', 'lppe']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        # Get Handle
-        if pVals[0] in HandlesDict:
-            handle = HandlesDict[pVals[0]]
-            if handle.type != HandleType.CreateToolhelp32Snapshot:
-                handle.data = System_SnapShot(True, True, arch=em.arch)  # FIX: Add arch
-                handle.type = HandleType.CreateToolhelp32Snapshot
-        else:
-            SnapShot = System_SnapShot(True, True, arch=em.arch)  # FIX: Add arch
-            handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot, handleValue=pVals[0])
-
-        # Get First Process
-        process = None
-        if handle.data.processOffset in handle.data.processDict:
-            process = handle.data.processDict[handle.data.processOffset]
-            process.writeToMemory(uc, pVals[1])
-            retVal = 0x1
-            retValStr = 'TRUE'
-        else:
-            retVal = 0x0
-            retValStr = 'FALSE'
-            emuSimVals.lastErrorCode = 18  # ERROR_NO_MORE_FILES
-
-
-        if process is not None:
-            pVals[1] = makeStructVals(uc, process, pVals[1])
-        
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])  # FIX: Skip both params
-        
+        retVal = writeSnapshotProcess(uc, em, pVals[0], pVals[1], True, False, pVals)
         regWriteEax(uc, em, retVal)
-        logged_calls = ("Process32First", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        retValStr = 'TRUE' if retVal else 'FALSE'
+        loggedCalls = ('Process32First', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
     def Process32Next(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = ['HANDLE', 'LPPROCESSENTRY32']
-            pNames = ['hSnapshot', 'lppe']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-            #print(f"DEBUG Process32Next: handle={hex(pVals[0])}")
-
-            # Get Handle
-            if pVals[0] not in HandlesDict:
-                #print(f"ERROR: Handle {hex(pVals[0])} not in HandlesDict")
-                regWriteEax(uc, em, 0)
-                emuSimVals.lastErrorCode = 6
-                logged_calls = ("Process32Next", hex(callAddr), "FALSE", 'BOOL', pVals, pTypes, pNames, False)
-                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-            handle = HandlesDict[pVals[0]]
-            #print(f"DEBUG: Handle type={handle.type}")
-
-            if handle.type != HandleType.CreateToolhelp32Snapshot:
-                #print("ERROR: Wrong handle type, creating new snapshot")
-                handle.data = System_SnapShot(True, True, arch=em.arch)
-                handle.type = HandleType.CreateToolhelp32Snapshot
-
-            # Get current state
-            #print(f"DEBUG: Current processOffset={handle.data.processOffset}")
-            #print(f"DEBUG: Process dict keys={list(handle.data.processDict.keys())}")
-
-            # Advance to next process
-            try:
-                processList = list(handle.data.processDict.keys())
-                currentIndex = processList.index(handle.data.processOffset)
-                #print(f"DEBUG: Current index={currentIndex}, total={len(processList)}")
-
-                if currentIndex + 1 < len(processList):
-                    handle.data.processOffset = processList[currentIndex + 1]
-                    #print(f"DEBUG: Advanced to {handle.data.processOffset}")
-                else:
-                    #print("DEBUG: Reached end of list")
-                    handle.data.processOffset = None
-            except (ValueError, IndexError) as e:
-                #print(f"ERROR: Exception advancing: {e}")
-                handle.data.processOffset = None
-
-            # Write process entry
-            if handle.data.processOffset is not None and handle.data.processOffset in handle.data.processDict:
-                process = handle.data.processDict[handle.data.processOffset]
-                #print(f"DEBUG: Writing process to memory")
-                process.writeToMemory(uc, pVals[1])
-                retVal = 0x1
-                retValStr = 'TRUE'
-            else:
-                #print("DEBUG: No more processes")
-                emuSimVals.lastErrorCode = 18  # ERROR_NO_MORE_FILES
-                retVal = 0x0
-                retValStr = 'FALSE'
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
-            regWriteEax(uc, em, retVal)
-
-            #print(f"DEBUG: Returning {retValStr}")
-
-            logged_calls = ("Process32Next", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-        except Exception as e:
-            print(f"EXCEPTION in Process32Next: {e}")
-            print(traceback.format_exc())
-            regWriteEax(uc, em, 0)
-            input("Exception - press enter...")
-            logged_calls = ("Process32Next", hex(callAddr), "FALSE", 'BOOL', [], pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        pTypes = ['HANDLE', 'LPPROCESSENTRY32']
+        pNames = ['hSnapshot', 'lppe']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = writeSnapshotProcess(uc, em, pVals[0], pVals[1], False, False, pVals)
+        regWriteEax(uc, em, retVal)
+        retValStr = 'TRUE' if retVal else 'FALSE'
+        loggedCalls = ('Process32Next', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
     def Process32FirstW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL Process32FirstW([in] HANDLE hSnapshot,[in, out] LPPROCESSENTRY32W lppe);
         pTypes = ['HANDLE', 'LPPROCESSENTRY32W']
         pNames = ['hSnapshot', 'lppe']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        # Get Handle
-        if pVals[0] in HandlesDict:
-            handle = HandlesDict[pVals[0]]
-            if handle.type != HandleType.CreateToolhelp32Snapshot:
-                handle.data = System_SnapShot(True, True)
-                handle.type = HandleType.CreateToolhelp32Snapshot
-        else:
-            SnapShot = System_SnapShot(True, True)
-            handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot, handleValue=pVals[0])
-
-        # Get First Process
-        if handle.data.processOffset in handle.data.processDict:
-            process = handle.data.processDict[handle.data.processOffset]
-            process.writeToMemoryW(uc, pVals[1])
-            retVal = 0x1
-            retValStr = 'TRUE'
-        else:
-            retVal = 0x0
-            retValStr = 'FALSE'
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("Process32FirstW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        retVal = writeSnapshotProcess(uc, em, pVals[0], pVals[1], True, True, pVals)
+        regWriteEax(uc, em, retVal)
+        retValStr = 'TRUE' if retVal else 'FALSE'
+        loggedCalls = ('Process32FirstW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
     def Process32NextW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL Process32NextW([in]  HANDLE hSnapshot,[out] LPPROCESSENTRY32W lppe);
         pTypes = ['HANDLE', 'LPPROCESSENTRY32W']
         pNames = ['hSnapshot', 'lppe']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = writeSnapshotProcess(uc, em, pVals[0], pVals[1], False, True, pVals)
+        regWriteEax(uc, em, retVal)
+        retValStr = 'TRUE' if retVal else 'FALSE'
+        loggedCalls = ('Process32NextW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        # Get Handle
-        if pVals[0] in HandlesDict:
-            handle = HandlesDict[pVals[0]]
-            if handle.type != HandleType.CreateToolhelp32Snapshot:
-                handle.data = System_SnapShot(True, True)
-                handle.type = HandleType.CreateToolhelp32Snapshot
-        else:
-            SnapShot = System_SnapShot(True, True)
-            handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot, handleValue=pVals[0])
 
-        # Get Next Process
-        try:
-            processList = list(handle.data.processDict)
-            handle.data.processOffset = processList[processList.index(handle.data.processOffset) + 1]
-        except:
-            handle.data.processOffset = None
-            pass
 
-        if handle.data.processOffset in handle.data.processDict:
-            process = handle.data.processDict[handle.data.processOffset]
-            process.writeToMemoryW(uc, pVals[1])
-            retVal = 0x1
-            retValStr = 'TRUE'
-        else:
-            retVal = 0x0
-            retValStr = 'FALSE'
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("Process32NextW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def Thread32First(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL Thread32First([in] HANDLE hSnapshot,[in, out] LPTHREADENTRY32 lpte);
@@ -9029,28 +8857,34 @@ class CustomWinAPIs():
 
     # Memory Functions
     def WriteProcessMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL WriteProcessMemory([in]  HANDLE  hProcess,[in]  LPVOID  lpBaseAddress,[in]  LPCVOID lpBuffer,[in]  SIZE_T  nSize,[out] SIZE_T  *lpNumberOfBytesWritten);
-        pTypes = ['HANDLE', 'LPVOID', 'LPCVOID', 'SIZE_T', 'SIZE_T']
-        pNames = ['hProcess', 'lpBaseAddress', 'lpBuffer', 'nSize', '*lpNumberOfBytesWritten']
+        pTypes = ['HANDLE', 'LPVOID', 'LPVOID', 'SIZE_T', 'PSIZE_T']
+        pNames = ['hProcess', 'lpBaseAddress', 'lpBuffer', 'nSize', 'lpNumberOfBytesWritten']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        hProcess, baseAddress, buffer, byteCount, countPointer = pVals
+        retVal = 0
         try:
-            buffer = uc.mem_read(pVals[2], pVals[3])
-            fmt = '<' + str(pVals[3]) + 's'
-            uc.mem_write(pVals[1], pack(fmt, buffer))
-            uc.mem_write(pVals[4], pack('<I',pVals[3]))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("WriteProcessMemory", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, hProcess, 0x28)
+            if countPointer:
+                checkVirtualBuffer(uc, em, countPointer, em.arch // 8)
+                uc.mem_write(countPointer, bytes(em.arch // 8))
+            if maps.getVirtualAccessSize(uc, em, buffer, byteCount, 1) != byteCount or targetMaps.getVirtualAccessSize(targetUc, targetEm, baseAddress, byteCount, 2) != byteCount:
+                raise HandleOperationError(0x8000000D, 'requested memory range is not fully accessible', winError=299)
+            copied = 0
+            while copied < byteCount:
+                chunkSize = min(0x10000, byteCount - copied)
+                memory = bytes(uc.mem_read(buffer + copied, chunkSize))
+                targetUc.mem_write(baseAddress + copied, memory)
+                copied += chunkSize
+            if countPointer:
+                uc.mem_write(countPointer, copied.to_bytes(em.arch // 8, 'little'))
+            retVal = 1
+        except HandleOperationError as error:
+            emuSimVals.setLastErrorCode(error.winError)
+        pVals[0], pVals[1], pVals[2], pVals[4] = hex(hProcess), hex(baseAddress), hex(buffer), hex(countPointer)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 4])
+        regWriteEax(uc, em, retVal)
+        loggedCalls = ('WriteProcessMemory', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
 
     def memcpy_s(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -9224,28 +9058,34 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def ReadProcessMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL ReadProcessMemory([in]  HANDLE  hProcess,[in]  LPCVOID lpBaseAddress,[out] LPVOID  lpBuffer,[in]  SIZE_T  nSize,[out] SIZE_T  *lpNumberOfBytesRead);
-        pTypes = ['HANDLE', 'LPCVOID', 'LPVOID', 'SIZE_T', 'SIZE_T']
-        pNames = ['hProcess', 'lpBaseAddress', 'lpBuffer', 'nSize', '*lpNumberOfBytesRead']
+        pTypes = ['HANDLE', 'LPVOID', 'LPVOID', 'SIZE_T', 'PSIZE_T']
+        pNames = ['hProcess', 'lpBaseAddress', 'lpBuffer', 'nSize', 'lpNumberOfBytesRead']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
+        hProcess, baseAddress, buffer, byteCount, countPointer = pVals
+        retVal = 0
         try:
-            buffer = uc.mem_read(pVals[1], pVals[3])
-            fmt = '<' + str(pVals[3]) + 's'
-            uc.mem_write(pVals[2], pack(fmt, buffer))
-            if pVals[4] != 0x0:
-                uc.mem_write(pVals[4], pack('<I', len(buffer)))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("ReadProcessMemory", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, hProcess, 0x10)
+            if countPointer:
+                checkVirtualBuffer(uc, em, countPointer, em.arch // 8)
+                uc.mem_write(countPointer, bytes(em.arch // 8))
+            if maps.getVirtualAccessSize(uc, em, buffer, byteCount, 2) != byteCount or targetMaps.getVirtualAccessSize(targetUc, targetEm, baseAddress, byteCount, 1) != byteCount:
+                raise HandleOperationError(0x8000000D, 'requested memory range is not fully accessible', winError=299)
+            copied = 0
+            while copied < byteCount:
+                chunkSize = min(0x10000, byteCount - copied)
+                memory = bytes(targetUc.mem_read(baseAddress + copied, chunkSize))
+                uc.mem_write(buffer + copied, memory)
+                copied += chunkSize
+            if countPointer:
+                uc.mem_write(countPointer, copied.to_bytes(em.arch // 8, 'little'))
+            retVal = 1
+        except HandleOperationError as error:
+            emuSimVals.setLastErrorCode(error.winError)
+        pVals[0], pVals[1], pVals[2], pVals[4] = hex(hProcess), hex(baseAddress), hex(buffer), hex(countPointer)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 4])
+        regWriteEax(uc, em, retVal)
+        loggedCalls = ('ReadProcessMemory', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateProcessA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPCSTR', 'LPSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD', 'LPVOID',
@@ -18172,6 +18012,10 @@ class CustomWinAPIs():
             pTypes = ['HANDLE', 'DWORD', 'BOOL']
             pNames = ['hHandle', 'dwMilliseconds', 'bAlertable']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            from beast.beast import processThreads
+            if processThreads.usesProcessThreadWait(em, pVals[0]):
+                result = processThreads.runThreadApiOperation(processThreads.waitForProcessThread, uc, em, *pVals, failure=0xFFFFFFFF)
+                return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'WaitForSingleObjectEx', pTypes, pNames, pVals, result, 'DWORD', False)
             hValue       = int(pVals[0])
             dwTimeout    = int(pVals[1])
             bAlertable   = int(pVals[2])
@@ -18199,6 +18043,10 @@ class CustomWinAPIs():
             pTypes = ['HANDLE', 'DWORD']
             pNames = ['hHandle', 'dwMilliseconds']
             pVals  = makeArgVals(uc, em, esp, len(pTypes))
+            from beast.beast import processThreads
+            if processThreads.usesProcessThreadWait(em, pVals[0]):
+                result = processThreads.runThreadApiOperation(processThreads.waitForProcessThread, uc, em, pVals[0], pVals[1], failure=0xFFFFFFFF)
+                return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'WaitForSingleObject', pTypes, pNames, pVals, result, 'DWORD', False)
 
             hValue    = int(pVals[0])
             dwTimeout = int(pVals[1])
@@ -18226,6 +18074,14 @@ class CustomWinAPIs():
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForSingleObject)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
     
+    def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueryInformationProcess)
+        return loggedCalls, stackCleanup(uc, em, esp, len(loggedCalls[5]))
+
+    def NtFlushInstructionCache(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtFlushInstructionCache)
+        return loggedCalls, stackCleanup(uc, em, esp, len(loggedCalls[5]))
+        
     def NtFlushVirtualMemory(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtFlushVirtualMemory)
@@ -18952,6 +18808,47 @@ class CustomWinAPIs():
 
         logged_calls = ("LocalFree", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def _acrt_iob_func(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['unsigned int']
+        pNames = ['index']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        index = pVals[0] & 0xFFFFFFFF
+        try:
+            retVal = getCrtStandardStream(uc, em, index)
+        except CrtStdioError as error:
+            em.crt.errno = error.code
+            retVal = 0
+        except (UcError, HandleOperationError):
+            em.crt.errno = 14
+            retVal = 0
+        except (MemoryError, RuntimeError):
+            em.crt.errno = 12
+            retVal = 0
+        pVals[0] = str(index)
+        regWriteEax(uc, em, retVal)
+        loggedCalls = ('__acrt_iob_func', hex(callAddr), hex(retVal), 'FILE *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def _stdio_common_vfprintf(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['unsigned __int64', 'FILE *', 'const char *', '_locale_t', 'va_list']
+        pNames = ['options', 'stream', 'format', 'locale', 'argList']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        retVal = writeCrtStdio(uc, em, pVals, False)
+        regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('__stdio_common_vfprintf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def _stdio_common_vfwprintf(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['unsigned __int64', 'FILE *', 'const wchar_t *', '_locale_t', 'va_list']
+        pNames = ['options', 'stream', 'format', 'locale', 'argList']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        retVal = writeCrtStdio(uc, em, pVals, True)
+        regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('__stdio_common_vfwprintf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
 
 
     def _onexit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -21303,6 +21200,67 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             pdb.post_mortem()
 
+    def wcscmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['const wchar_t *', 'const wchar_t *']
+        pNames = ['string1', 'string2']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        firstAddress, secondAddress = pVals
+        offset = 0
+        while True:
+            first = unpack('<H', uc.mem_read(firstAddress + offset, 2))[0]
+            second = unpack('<H', uc.mem_read(secondAddress + offset, 2))[0]
+            if first != second:
+                retVal = -1 if first < second else 1
+                break
+            if first == 0:
+                retVal = 0
+                break
+            offset += 2
+        pVals = [hex(firstAddress), hex(secondAddress)]
+        regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('wcscmp', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def wcsstr(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['const wchar_t *', 'const wchar_t *']
+        pNames = ['str', 'strSearch']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        stringAddress, searchAddress = pVals
+        searchUnits = []
+        while True:
+            value = unpack('<H', uc.mem_read(searchAddress + len(searchUnits) * 2, 2))[0]
+            if value == 0:
+                break
+            searchUnits.append(value)
+        retVal = stringAddress
+        if searchUnits:
+            prefixLengths = [0] * len(searchUnits)
+            matched = 0
+            for index in range(1, len(searchUnits)):
+                while matched and searchUnits[index] != searchUnits[matched]:
+                    matched = prefixLengths[matched - 1]
+                if searchUnits[index] == searchUnits[matched]:
+                    matched += 1
+                prefixLengths[index] = matched
+            matched = 0
+            offset = 0
+            retVal = 0
+            while True:
+                value = unpack('<H', uc.mem_read(stringAddress + offset, 2))[0]
+                if value == 0:
+                    break
+                while matched and value != searchUnits[matched]:
+                    matched = prefixLengths[matched - 1]
+                if value == searchUnits[matched]:
+                    matched += 1
+                    if matched == len(searchUnits):
+                        retVal = stringAddress + offset - (len(searchUnits) - 1) * 2
+                        break
+                offset += 2
+        pVals = [hex(stringAddress), hex(searchAddress)]
+        regWriteEax(uc, em, retVal)
+        loggedCalls = ('wcsstr', hex(callAddr), hex(retVal), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
     def strcmp(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
@@ -23790,19 +23748,17 @@ class CustomWinAPIs():
         logged_calls= ("GetCurrentThreadId", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def GetThreadId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['HANDLE'] 
-        pNames = ['Thread'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+    def GetThreadId(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            from beast.beast import processThreads
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'SUCCESS'
-        regWriteEax(uc,em,retVal)
+            pTypes, pNames = ['HANDLE'], ['Thread']
+            pVals = makeArgVals(uc, em, esp, 1)
+            result = processThreads.runThreadApiOperation(processThreads.getProcessThreadIdentity, uc, em, pVals[0])
+            return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'GetThreadId', pTypes, pNames, pVals, result, 'DWORD')
+        except Exception as e:
+            print (e,traceback.format_exc())
 
-        logged_calls= ("GetThreadID", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['HANDLE'] 
@@ -23818,19 +23774,13 @@ class CustomWinAPIs():
         logged_calls= ("GetProcessID", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def GetProcessIdOfThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['HANDLE'] 
-        pNames = ['Thread'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+    def GetProcessIdOfThread(self, uc, eip, esp, export_dict, callAddr, em):
+        from beast.beast import processThreads
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = 'SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("GetProcessIdOfThread", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        pTypes, pNames = ['HANDLE'], ['Thread']
+        pVals = makeArgVals(uc, em, esp, 1)
+        result = processThreads.runThreadApiOperation(processThreads.getProcessThreadIdentity, uc, em, pVals[0], True)
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'GetProcessIdOfThread', pTypes, pNames, pVals, result, 'DWORD')
 
     def GetThreadInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['HANDLE', 'THREAD_INFORMATION_CLASS', 'LPVOID', 'DWORD'] 
@@ -24351,20 +24301,22 @@ class CustomWinAPIs():
         logged_calls= ("RemoveDirectoryA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def ResumeThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'ResumeThread': (1, ['HANDLE'], ['hThread'], 'DWORD')
-        pTypes= ['HANDLE']
-        pNames= ['hThread']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+    def ResumeThread(self, uc, eip, esp, export_dict, callAddr, em):
+        from beast.beast import processThreads
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+        pTypes, pNames = ['HANDLE'], ['hThread']
+        pVals = makeArgVals(uc, em, esp, 1)
+        result = processThreads.runThreadApiOperation(processThreads.resumeManagedProcessThread, uc, em, pVals[0], failure=0xFFFFFFFF)
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'ResumeThread', pTypes, pNames, pVals, result, 'DWORD')
 
-        retVal = 0x1
-        retValStr=hex(retVal)
-        regWriteEax(uc,em,retVal)     
+    def GetExitCodeThread(self, uc, eip, esp, export_dict, callAddr, em):
+        from beast.beast import processThreads
 
-        logged_calls= ("ResumeThread", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        pTypes, pNames = ['HANDLE', 'LPDWORD'], ['hThread', 'lpExitCode']
+        pVals = makeArgVals(uc, em, esp, 2)
+        result = processThreads.runThreadApiOperation(processThreads.getProcessThreadExitCode, uc, em, *pVals)
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'GetExitCodeThread', pTypes, pNames, pVals, result, 'BOOL')
+
 
     def SetThreadContext(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="SetThreadContext", type="API")
@@ -29006,6 +28958,18 @@ class CustomWinAPIs():
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtReadVirtualMemory)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
+    def NtResumeThread(self, uc, eip, esp, export_dict, callAddr, em):
+        native = CustomWinSysCalls()
+        loggedCalls = native.winApiToSyscall(uc, eip, esp, callAddr, em, native.NtResumeThread)
+        return loggedCalls, stackCleanup(uc, em, esp, len(loggedCalls[5]))
+
+    def NtQueryInformationThread(self, uc, eip, esp, export_dict, callAddr, em):
+        try:
+            native = CustomWinSysCalls()
+            loggedCalls = native.winApiToSyscall(uc, eip, esp, callAddr, em, native.NtQueryInformationThread)
+            return loggedCalls, stackCleanup(uc, em, esp, len(loggedCalls[5]))        
+        except Exception as e:
+            print (e, traceback.format_exc())
     def NtShutdownSystem(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtShutdownSystem)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
@@ -29288,12 +29252,30 @@ class CustomWinSysCalls():
         regWriteEax(uc, em, retVal)
         logged_calls = ['NtOpenProcess', hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
+
+    def NtQueryInformationThread(self, uc, eip, esp, callAddr, em):
+        print ("\n\n here!!! \n\n")
+        try:    
+            from beast.beast import processThreads
+
+            pTypes = ['HANDLE', 'THREADINFOCLASS', 'PVOID', 'ULONG', 'PULONG']
+            pNames = ['ThreadHandle', 'ThreadInformationClass', 'ThreadInformation', 'ThreadInformationLength', 'ReturnLength']
+            pVals = self.makeArgVals(uc, em, esp, 5)
+            result = processThreads.runThreadApiOperation(processThreads.queryProcessThreadInformation, uc, em, pVals, native=True)
+            return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtQueryInformationThread', pTypes, pNames, pVals, result, 'NTSTATUS', True)
+        except Exception as e:
+            print (e, traceback.format_exc())    
+                
     def NtWaitForSingleObject(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="NtWaitForSingleObject", type="API")
         try:
             pTypes = ['HANDLE', 'BOOLEAN', 'PLARGE_INTEGER']
             pNames = ['Handle', 'Alertable', 'Timeout']
             pVals  = self.makeArgVals(uc, em, esp, len(pTypes))
+            from beast.beast import processThreads
+            if processThreads.usesProcessThreadWait(em, pVals[0]):
+                result = processThreads.runThreadApiOperation(processThreads.waitForNativeProcessThread, uc, em, *pVals, native=True)
+                return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtWaitForSingleObject', pTypes, pNames, pVals, result, 'NTSTATUS', True)
 
             hValue    = pVals[0]
             Alertable = pVals[1]
@@ -29672,6 +29654,25 @@ class CustomWinSysCalls():
 
         return logged_calls
 
+    def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:            
+            pTypes = ['HANDLE', 'PROCESSINFOCLASS', 'PVOID', 'ULONG', 'PULONG']
+            pNames = ['ProcessHandle', 'ProcessInformationClass', 'ProcessInformation', 'ProcessInformationLength', 'ReturnLength']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            informationClass = pVals[1] & 0xFFFFFFFF
+            if informationClass in (7, 30, 31):
+                AntiDebugLogger.log(name='NtQueryInformationProcess', type='API')
+            try:
+                retVal = queryProcessInformation(uc, em, pVals)
+            except HandleOperationError as error:
+                retVal = error.status
+            pVals[1] = getLookUpVal(informationClass, ReverseLookUps.ProcessInformationClass.lookups)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3, 4])
+            regWriteEax(uc, em, retVal)
+            return ('NtQueryInformationProcess', hex(callAddr), hex(retVal), 'NTSTATUS', pVals, pTypes, pNames, False)
+        except Exception as e:
+            print (e, traceback.format_exc())
+
     def NtAllocateVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'PVOID', 'ULONG_PTR', 'PSIZE_T', 'ULONG', 'ULONG']
@@ -29683,13 +29684,13 @@ class CustomWinSysCalls():
             regionSizePtr = pVals[3]
             allocationType = pVals[4]
             protectInt = pVals[5]
-            checkVirtualProcess(em, processHandle, 8)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 8)
             width = em.arch // 8
             checkVirtualBuffer(uc, em, baseAddressPtr, width, 3)
             checkVirtualBuffer(uc, em, regionSizePtr, width, 3)
             allocLoc = int.from_bytes(uc.mem_read(baseAddressPtr, width), 'little')
             size = int.from_bytes(uc.mem_read(regionSizePtr, width), 'little')
-            allocLoc, size = maps.allocateVirtualMemory(uc, em, allocLoc, size, allocationType, protectInt, 'NtAllocateVirtualMemory', zeroBits)
+            allocLoc, size = targetMaps.allocateVirtualMemory(targetUc, targetEm, allocLoc, size, allocationType, protectInt, 'NtAllocateVirtualMemory', zeroBits)
             uc.mem_write(baseAddressPtr, allocLoc.to_bytes(width, 'little'))
             uc.mem_write(regionSizePtr, size.to_bytes(width, 'little'))
             pVals[0] = hex(processHandle)
@@ -29713,6 +29714,7 @@ class CustomWinSysCalls():
                 logged_calls = ['NtAllocateVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
                 return logged_calls
     
+    
     def NtFreeVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'PVOID', 'PSIZE_T', 'ULONG']
@@ -29722,19 +29724,19 @@ class CustomWinSysCalls():
             baseAddressPtr = pVals[1]
             regionSizePtr = pVals[2]
             freeType = pVals[3]
-            checkVirtualProcess(em, processHandle, 8)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 8)
             width = em.arch // 8
             checkVirtualBuffer(uc, em, baseAddressPtr, width, 3)
             checkVirtualBuffer(uc, em, regionSizePtr, width, 3)
             baseAddress = int.from_bytes(uc.mem_read(baseAddressPtr, width), 'little')
             regionSize = int.from_bytes(uc.mem_read(regionSizePtr, width), 'little')
-            entry = maps.containsAddr(baseAddress)
-            if entry is not None:
+            entry = targetMaps.containsAddr(baseAddress)
+            if targetUc is uc and entry is not None:
                 freeStart = entry['base'] if freeType & 0xFFFFFFFF == 0x8000 or regionSize == 0 else baseAddress & ~0xFFF
-                freeEnd = entry['end'] if freeType & 0xFFFFFFFF == 0x8000 or regionSize == 0 else maps.alignUp(baseAddress + regionSize, 0x1000)
+                freeEnd = entry['end'] if freeType & 0xFFFFFFFF == 0x8000 or regionSize == 0 else targetMaps.alignUp(baseAddress + regionSize, 0x1000)
                 if baseAddressPtr < freeEnd and baseAddressPtr + width > freeStart or regionSizePtr < freeEnd and regionSizePtr + width > freeStart:
                     raise HandleOperationError(0xC0000005, 'free operation would remove its output buffers')
-            baseAddress, regionSize = maps.freeVirtualMemory(uc, em, baseAddress, regionSize, freeType)
+            baseAddress, regionSize = targetMaps.freeVirtualMemory(targetUc, targetEm, baseAddress, regionSize, freeType)
             uc.mem_write(baseAddressPtr, baseAddress.to_bytes(width, 'little'))
             uc.mem_write(regionSizePtr, regionSize.to_bytes(width, 'little'))
             pVals[0] = hex(processHandle)
@@ -29754,7 +29756,8 @@ class CustomWinSysCalls():
                 regWriteEax(uc, em, retVal)
                 retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
                 logged_calls = ['NtFreeVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-                return logged_calls
+                return logged_calls    
+    
     
     def NtQueryVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
@@ -29768,10 +29771,10 @@ class CustomWinSysCalls():
             outputSize = pVals[4]
             returnLength = pVals[5]
             informationClass &= 0xFFFFFFFF
-            checkVirtualProcess(em, processHandle, 0x400)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 0x400)
             if informationClass != 0:
                 raise HandleOperationError(0xC0000003, 'unsupported memory information class', winError=87)
-            memInfo = _virtualquery(uc, em, baseAddress)
+            memInfo = _virtualquery(targetUc, targetEm, baseAddress)
             data = bytes(memInfo)
             if outputSize < len(data):
                 raise HandleOperationError(0xC0000004, 'MEMORY_BASIC_INFORMATION buffer is too small', winError=87)
@@ -29800,7 +29803,7 @@ class CustomWinSysCalls():
                 regWriteEax(uc, em, retVal)
                 retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
                 logged_calls = ['NtQueryVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-                return logged_calls
+                return logged_calls    
     
     def NtProtectVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
@@ -29812,14 +29815,14 @@ class CustomWinSysCalls():
             regionSizePtr = pVals[2]
             newProtectInt = pVals[3]
             oldProtectPtr = pVals[4]
-            checkVirtualProcess(em, processHandle, 8)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 8)
             width = em.arch // 8
             checkVirtualBuffer(uc, em, baseAddressPtr, width, 3)
             checkVirtualBuffer(uc, em, regionSizePtr, width, 3)
             checkVirtualBuffer(uc, em, oldProtectPtr, 4)
             baseAddress = int.from_bytes(uc.mem_read(baseAddressPtr, width), 'little')
             regionSize = int.from_bytes(uc.mem_read(regionSizePtr, width), 'little')
-            alignedBase, alignedSize, oldProtectInt = maps.protectVirtualMemory(uc, em, baseAddress, regionSize, newProtectInt, 'NtProtectVirtualMemory')
+            alignedBase, alignedSize, oldProtectInt = targetMaps.protectVirtualMemory(targetUc, targetEm, baseAddress, regionSize, newProtectInt, 'NtProtectVirtualMemory')
             uc.mem_write(baseAddressPtr, alignedBase.to_bytes(width, 'little'))
             uc.mem_write(regionSizePtr, alignedSize.to_bytes(width, 'little'))
             uc.mem_write(oldProtectPtr, oldProtectInt.to_bytes(4, 'little'))
@@ -29841,8 +29844,9 @@ class CustomWinSysCalls():
                 retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
                 logged_calls = ['NtProtectVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
                 return logged_calls
-            print(e, traceback.format_exc())
+            print(e, traceback.format_exc())    
 
+    
     def NtReadVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'PVOID', 'PVOID', 'SIZE_T', 'PSIZE_T']
@@ -29853,14 +29857,14 @@ class CustomWinSysCalls():
             buffer = pVals[2]
             byteCount = pVals[3]
             countPointer = pVals[4]
-            checkVirtualProcess(em, processHandle, 0x10)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 0x10)
             if countPointer:
                 checkVirtualBuffer(uc, em, countPointer, em.arch // 8)
-            copySize = min(maps.getVirtualAccessSize(uc, em, baseAddress, byteCount, 1), maps.getVirtualAccessSize(uc, em, buffer, byteCount, 2))
+            copySize = min(targetMaps.getVirtualAccessSize(targetUc, targetEm, baseAddress, byteCount, 1), maps.getVirtualAccessSize(uc, em, buffer, byteCount, 2))
             bytesRead = 0
             while bytesRead < copySize:
                 chunkSize = min(0x10000, copySize - bytesRead)
-                memory = bytes(uc.mem_read(baseAddress + bytesRead, chunkSize))
+                memory = bytes(targetUc.mem_read(baseAddress + bytesRead, chunkSize))
                 uc.mem_write(buffer + bytesRead, memory)
                 bytesRead += chunkSize
             if countPointer:
@@ -29883,11 +29887,10 @@ class CustomWinSysCalls():
                 regWriteEax(uc, em, retVal)
                 retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
                 logged_calls = ['NtReadVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-                return logged_calls
+                return logged_calls    
 
     def NtWriteVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
-            AntiDebugLogger.log(name='NtWriteVirtualMemory', type='API')
             pTypes = ['HANDLE', 'PVOID', 'PVOID', 'SIZE_T', 'PSIZE_T']
             pNames = ['ProcessHandle', 'BaseAddress', 'Buffer', 'NumberOfBytesToWrite', 'NumberOfBytesWritten']
             pVals = self.makeArgVals(uc, em, esp, len(pTypes))
@@ -29896,15 +29899,15 @@ class CustomWinSysCalls():
             buffer = pVals[2]
             byteCount = pVals[3]
             countPointer = pVals[4]
-            checkVirtualProcess(em, processHandle, 0x20)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 0x20)
             if countPointer:
                 checkVirtualBuffer(uc, em, countPointer, em.arch // 8)
-            copySize = min(maps.getVirtualAccessSize(uc, em, buffer, byteCount, 1), maps.getVirtualAccessSize(uc, em, baseAddress, byteCount, 2))
+            copySize = min(maps.getVirtualAccessSize(uc, em, buffer, byteCount, 1), targetMaps.getVirtualAccessSize(targetUc, targetEm, baseAddress, byteCount, 2))
             bytesWritten = 0
             while bytesWritten < copySize:
                 chunkSize = min(0x10000, copySize - bytesWritten)
                 memory = bytes(uc.mem_read(buffer + bytesWritten, chunkSize))
-                uc.mem_write(baseAddress + bytesWritten, memory)
+                targetUc.mem_write(baseAddress + bytesWritten, memory)
                 bytesWritten += chunkSize
             if countPointer:
                 uc.mem_write(countPointer, bytesWritten.to_bytes(em.arch // 8, 'little'))
@@ -29926,7 +29929,7 @@ class CustomWinSysCalls():
                 regWriteEax(uc, em, retVal)
                 retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
                 logged_calls = ['NtWriteVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-                return logged_calls
+                return logged_calls   
 
     def NtShutdownSystem(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['SHUTDOWN_ACTION']
@@ -29945,6 +29948,15 @@ class CustomWinSysCalls():
         logged_calls = ["NtShutdownSystem", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
 
         return logged_calls
+
+    def NtResumeThread(self, uc, eip, esp, callAddr, em):
+        from beast.beast import processThreads
+
+        pTypes, pNames = ['HANDLE', 'PULONG'], ['ThreadHandle', 'PreviousSuspendCount']
+        pVals = self.makeArgVals(uc, em, esp, 2)
+        result = processThreads.runThreadApiOperation(processThreads.resumeManagedProcessThread, uc, em, *pVals, True, native=True)
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtResumeThread', pTypes, pNames, pVals, result, 'NTSTATUS', True)
+
 
     def NtCreateThread(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'HANDLE', 'PCLIENT_ID', 'PCONTEXT', 'PINITIAL_TEB', 'BOOLEAN']
@@ -29982,43 +29994,16 @@ class CustomWinSysCalls():
 
         return logged_calls
 
-    def NtCreateThreadEx(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'HANDLE', 'PVOID', 'PVOID', 'ULONG', 'ULONG', 'ULONG', 'ULONG', 'PVOID']
-        pNames = ['ThreadHandle', 'DesiredAccess', 'ObjectAttributes', 'ProcessHandle', 'StartR__OUTine', 'Argument', 'CreateFlags', 'ZeroBits', 'StackSize', 'MaximumStackSize', 'AttributeList']
+    
+    def NtCreateThreadEx(self, uc, eip, esp, callAddr, em):
+        from beast.beast import processThreads
+
+        pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'HANDLE', 'PVOID', 'PVOID', 'ULONG', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'PPS_ATTRIBUTE_LIST']
+        pNames = ['ThreadHandle', 'DesiredAccess', 'ObjectAttributes', 'ProcessHandle', 'StartRoutine', 'Argument', 'CreateFlags', 'ZeroBits', 'StackSize', 'MaximumStackSize', 'AttributeList']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+        result = processThreads.runThreadApiOperation(processThreads.createNativeProcessThread, uc, em, pVals, native=True)
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtCreateThreadEx', pTypes, pNames, pVals, result, 'NTSTATUS', True)
 
-        dwDesiredAccessReverseLookUp = {2147483648: 'GENERIC_READ', 1073741824: 'GENERIC_WRITE', 536870912: 'GENERIC_EXECUTE', 268435456: 'GENERIC_ALL', 0xC0000000: 'GENERIC_READ | GENERIC_WRITE'}
-        dwCreateFlagsReverseLookUp = {4: 'CREATE_SUSPENDED', 65536: 'STACK_SIZE_PARAM_IS_A_RESERVATION'}
-
-        if pVals[2] != 0x0:
-            oa = get_OBJECT_ATTRIBUTES(uc,pVals[2],em)
-            us = get_UNICODE_STRING(uc, oa.ObjectName, em)
-            name = read_unicode(uc, us.Buffer)
-            pVals[2] = makeStructVals(uc, oa, pVals[2])
-            pVals[2][2][2] = name
-        else:
-            pVals[2] = hex(pVals[2])
-
-        handle = Handle(HandleType.Thread)
-
-        try:
-            uc.mem_write(pVals[0], pack('<I', handle.value))
-            # uc.mem_write(pVals[4], PCLIENT_ID)
-            # Maybe create PCLIENT_ID need to determing how to generate process and thread IDs
-        except:
-            pass
-
-        pVals[1] = getLookUpVal(pVals[1], dwDesiredAccessReverseLookUp)
-        pVals[6] = getLookUpVal(pVals[6], dwCreateFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,6])
-        
-        retVal = 0
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ["NtCreateThreadEx", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
-        return logged_calls
 
     def NtTerminateThread(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'NTSTATUS']
@@ -30942,12 +30927,11 @@ class CustomWinSysCalls():
     
     def NtMapViewOfSection(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
-            AntiDebugLogger.log(name='NtMapViewOfSection', type='API')
             pTypes = ['HANDLE', 'HANDLE', 'PPVOID', 'ULONG_PTR', 'SIZE_T', 'PLARGE_INTEGER', 'PSIZE_T', 'DWORD', 'ULONG', 'ULONG']
             pNames = ['SectionHandle', 'ProcessHandle', 'BaseAddress', 'ZeroBits', 'CommitSize', 'SectionOffset', 'ViewSize', 'InheritDisposition', 'AllocationType', 'Win32Protect']
             pVals = self.makeArgVals(uc, em, esp, len(pTypes))
             sectionHandle, processHandle, pBaseAddr, zeroBits, commitSize, pSecOffset, pViewSize, inheritDisp, allocType, protect = pVals
-            checkVirtualProcess(em, processHandle, 8)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 8)
             ptrSize = 8 if em.arch == 64 else 4
             checkVirtualBuffer(uc, em, pBaseAddr, ptrSize, 3)
             checkVirtualBuffer(uc, em, pViewSize, ptrSize, 3)
@@ -30956,7 +30940,7 @@ class CustomWinSysCalls():
             baseAddr = int.from_bytes(uc.mem_read(pBaseAddr, ptrSize), 'little')
             requestedSize = int.from_bytes(uc.mem_read(pViewSize, ptrSize), 'little')
             sectionOffset = int.from_bytes(uc.mem_read(pSecOffset, 8), 'little', signed=True) if pSecOffset else 0
-            baseAddr, mappedSize, sectionOffset = maps.mapSectionView(uc, em, sectionHandle, baseAddr, sectionOffset, requestedSize, protect, 'NtMapViewOfSection', zeroBits, commitSize, inheritDisp, allocType)
+            baseAddr, mappedSize, sectionOffset = targetMaps.mapSectionView(targetUc, targetEm, sectionHandle, baseAddr, sectionOffset, requestedSize, protect, 'NtMapViewOfSection', zeroBits, commitSize, inheritDisp, allocType)
             uc.mem_write(pBaseAddr, baseAddr.to_bytes(ptrSize, 'little'))
             uc.mem_write(pViewSize, mappedSize.to_bytes(ptrSize, 'little'))
             if pSecOffset:
@@ -30984,15 +30968,15 @@ class CustomWinSysCalls():
                 return logged_calls
             print(e, traceback.format_exc())
 
+   
     def NtUnmapViewOfSection(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
-            AntiDebugLogger.log(name='NtUnmapViewOfSection', type='API')
             pTypes = ['HANDLE', 'PVOID']
             pNames = ['ProcessHandle', 'BaseAddress']
             pVals = self.makeArgVals(uc, em, esp, len(pTypes))
             processHandle, baseAddress = pVals
-            checkVirtualProcess(em, processHandle, 8)
-            maps.unmapSectionView(uc, baseAddress)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 8)
+            targetMaps.unmapSectionView(targetUc, baseAddress)
             pVals[0], pVals[1] = hex(processHandle), hex(baseAddress)
             retVal = 0
             retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
@@ -31015,14 +30999,14 @@ class CustomWinSysCalls():
             pNames = ['ProcessHandle', 'BaseAddress', 'RegionSize', 'IoStatus']
             pVals = self.makeArgVals(uc, em, esp, len(pTypes))
             processHandle, basePointer, sizePointer, ioStatus = pVals
-            checkVirtualProcess(em, processHandle, 8)
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 8)
             width = em.arch // 8
             checkVirtualBuffer(uc, em, basePointer, width, 3)
             checkVirtualBuffer(uc, em, sizePointer, width, 3)
             checkVirtualBuffer(uc, em, ioStatus, width * 2, 2)
             baseAddress = int.from_bytes(uc.mem_read(basePointer, width), 'little')
             size = int.from_bytes(uc.mem_read(sizePointer, width), 'little')
-            baseAddress, size = maps.flushSectionView(uc, em, baseAddress, size)
+            baseAddress, size = targetMaps.flushSectionView(targetUc, targetEm, baseAddress, size)
             uc.mem_write(basePointer, baseAddress.to_bytes(width, 'little'))
             uc.mem_write(sizePointer, size.to_bytes(width, 'little'))
             uc.mem_write(ioStatus, bytes(width * 2))
@@ -31039,7 +31023,22 @@ class CustomWinSysCalls():
                 pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
                 logged_calls = ['NtFlushVirtualMemory', hex(callAddr), getLookUpVal(e.status, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False]
                 return logged_calls
-            print(e, traceback.format_exc())
+            print(e, traceback.format_exc())    
+    
+    def NtFlushInstructionCache(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        pTypes = ['HANDLE', 'PVOID', 'ULONG']
+        pNames = ['ProcessHandle', 'BaseAddress', 'NumberOfBytesToFlush']
+        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        try:
+            targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, pVals[0], 0)
+            targetMaps.flushInstructionCache(targetUc, targetEm, pVals[1], pVals[2] & 0xFFFFFFFF)
+        except HandleOperationError as error:
+            retVal = error.status
+        pVals[0], pVals[1], pVals[2] = hex(pVals[0]), hex(pVals[1]), pVals[2] & 0xFFFFFFFF
+        regWriteEax(uc, em, retVal)
+        loggedCalls = ['NtFlushInstructionCache', hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False]
+        return loggedCalls
 
     def NtFlushBuffersFile(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
@@ -32451,25 +32450,27 @@ def _rtlgetversion(uc: Uc, address: int, unicode: bool):
     return STATUS_SUCCESS, versionStructure
 
 
-def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
+def _virtualquery(uc: Uc, em: EMU, lpAddress: int, processMaps=None):
     from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
+    if processMaps is None:
+        processMaps = em.process.maps if em.process is not None else maps
     maxAddress = 0xFFFEFFFF if em.arch == 32 else 0x00007FFFFFFFFFFF
     if lpAddress < 0 or lpAddress > maxAddress:
         raise HandleOperationError(0xC000000D, 'query address is outside user address space')
     lpAddress = (lpAddress // 4096) * 4096
     memInfo = (MEMORY_BASIC_INFORMATION.ARCH32 if em.arch == 32 else MEMORY_BASIC_INFORMATION.ARCH64)(BaseAddress=lpAddress)
     committedRegions = sorted(uc.mem_regions())
-    entries = maps.all()
+    entries = processMaps.all()
     boundaries = {lpAddress, maxAddress + 1}
     for begin, last, permissions in committedRegions:
         boundaries.update((begin, last + 1))
     for entry in entries:
         boundaries.update((entry['base'], entry['end']))
-    for record in maps.perms.baseRanges:
-        boundaries.update((record['emu_va_start'] & ~0xFFF, maps.alignUp(record['emu_va_end'], 0x1000)))
-    for page in maps.perms.mappedPages:
+    for record in processMaps.perms.baseRanges:
+        boundaries.update((record['emu_va_start'] & ~0xFFF, processMaps.alignUp(record['emu_va_end'], 0x1000)))
+    for page in processMaps.perms.mappedPages:
         boundaries.update((page, page + 0x1000))
-    for page in maps.perms.pageOverrides:
+    for page in processMaps.perms.pageOverrides:
         boundaries.update((page, page + 0x1000))
     boundaries = sorted(address for address in boundaries if lpAddress <= address <= maxAddress + 1)
     regionIndex = 0
@@ -32479,34 +32480,34 @@ def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
         while regionIndex < len(committedRegions) and committedRegions[regionIndex][1] < address:
             regionIndex += 1
         commitRegion = committedRegions[regionIndex] if regionIndex < len(committedRegions) and committedRegions[regionIndex][0] <= address else None
-        entry = maps.containsAddr(address)
-        backing = maps.perms.mappedPages.get(address) or maps.perms._findBaseRange(address)
+        entry = processMaps.containsAddr(address)
+        backing = processMaps.perms.mappedPages.get(address) or processMaps.perms._findBaseRange(address)
         if entry is not None:
             allocationBase = entry['base']
             allocationProtect = entry.get('allocationProtect')
             memoryType = entry.get('memoryType', 0x20000)
-            if entry.get('kind') != 'private' and any(record['emu_va_start'] < entry['end'] and record['emu_va_end'] > entry['base'] for record in maps.perms.baseRanges):
+            if entry.get('kind') != 'private' and any(record['emu_va_start'] < entry['end'] and record['emu_va_end'] > entry['base'] for record in processMaps.perms.baseRanges):
                 memoryType = 0x1000000
             if allocationProtect is None:
-                initial = maps.perms.mappedPages.get(allocationBase) or maps.perms._findBaseRange(allocationBase)
+                initial = processMaps.perms.mappedPages.get(allocationBase) or processMaps.perms._findBaseRange(allocationBase)
                 allocationProtect = (initial.get('native_protect') if initial else None)
                 if allocationProtect is None:
-                    allocationProtect = maps.perms._permBitsToProtect(initial['perm_bits']) if initial else 0x40
+                    allocationProtect = processMaps.perms._permBitsToProtect(initial['perm_bits']) if initial else 0x40
         elif backing is not None:
             allocationBase = (backing.get('requested_start') or backing['emu_va_start']) & ~0xFFF
             allocationProtect = backing.get('native_protect')
             if allocationProtect is None:
-                allocationProtect = maps.perms._permBitsToProtect(backing.get('perm_bits', 0))
+                allocationProtect = processMaps.perms._permBitsToProtect(backing.get('perm_bits', 0))
             memoryType = 0x1000000 if backing.get('kind') == 'section' else 0x20000
         elif commitRegion is not None:
             allocationBase = commitRegion[0]
-            allocationProtect = maps.perms._ucToProtect(commitRegion[2])
+            allocationProtect = processMaps.perms._ucToProtect(commitRegion[2])
             memoryType = 0x20000
         else:
             allocationBase, allocationProtect, memoryType = 0, 0, 0
         if commitRegion is not None:
             state = 0x1000
-            protect = maps.perms.getProtect(address, maps.perms._ucToProtect(commitRegion[2]))
+            protect = processMaps.perms.getProtect(address, processMaps.perms._ucToProtect(commitRegion[2]))
         elif entry is not None or backing is not None:
             state, protect = 0x2000, 0
         else:
@@ -32520,6 +32521,108 @@ def _virtualquery(uc: Uc, em: EMU, lpAddress: int):
     memInfo.AllocationBase, memInfo.AllocationProtect, memInfo.State, memInfo.Protect, memInfo.Type = firstAttributes
     return memInfo
 
+def queryProcessInformation(uc, em, arguments):
+    processHandle, informationClass, output, outputSize, returnLength = arguments
+    informationClass &= 0xFFFFFFFF
+    outputSize &= 0xFFFFFFFF
+    processId = checkVirtualProcess(em, processHandle, 0x400)
+    processInfo = emuSimVals.getProcessByPid(processId)
+    if processInfo is None:
+        raise HandleOperationError(0xC0000008, 'target process does not exist')
+    width = em.arch // 8
+    sizes = {0: 24 if width == 4 else 48, 7: width, 30: width, 31: 4}
+    needed = sizes.get(informationClass, 0)
+    if returnLength:
+        checkVirtualBuffer(uc, em, returnLength, 4)
+        uc.mem_write(returnLength, needed.to_bytes(4, 'little'))
+    if informationClass not in sizes:
+        return 0xC0000002
+    if outputSize < needed:
+        return 0xC0000004
+    checkVirtualBuffer(uc, em, output, needed)
+    debugged, debuggerId = processInfo.getDebugState()
+    if informationClass == 0:
+        if processId == emuSimVals.currentProcess:
+            if em.process is not None and em.process.winStructs is not None:
+                pebAddress = em.process.winStructs.peb_addr
+            else:
+                from beast.beast.modules import getPEBAddr
+                pebAddress = getPEBAddr(em.arch)
+        else:
+            target = st.prepareProcessEnvironment(processId, em)
+            pebAddress = target.winStructs.peb_addr
+        writeProcessBasicInformation(uc, output, outputSize, debugged, em.arch, pebAddress, processId, processInfo.getPPID())
+    elif informationClass == 7:
+        uc.mem_write(output, (((1 << em.arch) - 1) if debugged else 0).to_bytes(width, 'little'))
+    elif informationClass == 30:
+        uc.mem_write(output, (0xDEB00004 if debugged else 0).to_bytes(width, 'little'))
+        if not debugged:
+            return 0xC0000353
+    elif informationClass == 31:
+        uc.mem_write(output, (0 if debugged else 1).to_bytes(4, 'little'))
+    return 0
+
+def writeSnapshotProcess(uc, em, snapshotHandle, output, first, wide, pVals):
+    pVals[0] = hex(snapshotHandle)
+    pVals[1] = hex(output)
+    entrySize = (556 if em.arch == 32 else 568) if wide else (296 if em.arch == 32 else 304)
+    try:
+        handle = getHandle(snapshotHandle)
+        if handle.type != HandleType.CreateToolhelp32Snapshot or not isinstance(handle.data, System_SnapShot):
+            emuSimVals.setLastErrorCode(6)
+            return 0
+        snapshot = handle.data
+        checkVirtualBuffer(uc, em, output, 4, access=1)
+        if int.from_bytes(uc.mem_read(output, 4), 'little') < entrySize:
+            emuSimVals.setLastErrorCode(24)
+            return 0
+        processList = list(snapshot.processDict)
+        if first:
+            processId = processList[0] if processList else None
+        else:
+            try:
+                index = processList.index(snapshot.processOffset) + 1
+                processId = processList[index] if index < len(processList) else None
+            except ValueError:
+                processId = None
+        if processId is None:
+            snapshot.processOffset = None
+            emuSimVals.setLastErrorCode(18)
+            return 0
+        checkVirtualBuffer(uc, em, output, entrySize)
+        process = snapshot.processDict[processId]
+        header = pack('<IIIIIIIiI' if em.arch == 32 else '<III4xQIIIiI',
+                      entrySize, process.cntUsage, process.th32ProcessID, process.th32DefaultHeapID,
+                      process.th32ModuleID, process.cntThreads, process.th32ParentProcessID,
+                      process.pcPriClassBase, process.dwFlags)
+        name = bytes(process.szExeFile).split(b'\0', 1)[0].decode('utf-8', errors='replace')
+        encoding = 'utf-16-le' if wide else _codepage_to_python_enc(0)
+        characterSize = 2 if wide else 1
+        nameData = name.encode(encoding, errors='replace')[:(MAX_PATH - 1) * characterSize]
+        if wide:
+            if nameData and 0xD800 <= int.from_bytes(nameData[-2:], 'little') <= 0xDBFF:
+                nameData = nameData[:-2]
+        else:
+            nameData = nameData.decode(encoding, errors='ignore').encode(encoding)
+        data = (header + nameData.ljust(MAX_PATH * characterSize, b'\0')).ljust(entrySize, b'\0')
+        fieldTypes, fieldNames, fieldValues, fieldAddress = makeStructVals(uc, process, output)
+        fieldTypes = list(fieldTypes)
+        fieldTypes[-1] = 'WCHAR' if wide else 'CHAR'
+        fieldValues[0] = hex(entrySize)
+        fieldValues[-1] = nameData.decode(encoding) or '[NULL]'
+        uc.mem_write(output, data)
+        snapshot.processOffset = processId
+        pVals[1] = (fieldTypes, fieldNames, fieldValues, fieldAddress)
+        return 1
+    except HandleOperationError as error:
+        emuSimVals.setLastErrorCode(error.winError)
+        return 0
+    except UcError:
+        emuSimVals.setLastErrorCode(998)
+        return 0
+
+
+
 def checkVirtualProcess(em, processHandle, requiredAccess):
     processId = getProcessIdFromHandle(processHandle, em)
     if processHandle & ((1 << em.arch) - 1) != (1 << em.arch) - 1:
@@ -32530,12 +32633,21 @@ def checkVirtualProcess(em, processHandle, requiredAccess):
         access = mapHandleAccess(handle, access)
         if access & requiredAccess != requiredAccess:
             raise HandleOperationError(0xC0000022, 'process handle lacks required memory access')
-    if processId != emuSimVals.currentProcess:
-        raise HandleOperationError(0xC00000BB, 'remote process memory is not implemented')
+    return processId
 
+def getVirtualProcess(uc, em, processHandle, requiredAccess):
+    processId = checkVirtualProcess(em, processHandle, requiredAccess)
+    if em.process is not None:
+        if em.process.uc is not uc or em.process.processInfo.getProcessID() != emuSimVals.currentProcess:
+            raise RuntimeError('caller engine and process state disagree')
+    if processId == emuSimVals.currentProcess:
+        return uc, em, em.process.maps if em.process is not None else maps
+    processState = st.prepareProcessMemory(processId, em)
+    return processState.uc, processState.em, processState.maps
 
 def checkVirtualBuffer(uc, em, address, size, access=2):
-    if size < 0 or maps.getVirtualAccessSize(uc, em, address, size, access) != size:
+    processMaps = em.process.maps if em.process is not None else maps
+    if size < 0 or processMaps.getVirtualAccessSize(uc, em, address, size, access) != size:
         raise HandleOperationError(0xC0000005, 'memory buffer is not accessible')
 
 def internetFailure(code, message):
@@ -38719,6 +38831,272 @@ def simFileSeek(value, distance, method, maxPosition):
     if position > maxPosition:
         raise FileOperationError(87, "file position is outside the supported integer range")
     return handle, position
+
+class CrtStdioError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+crtStdioMaxUnits = 1048576
+crtStdioPattern = re.compile(r'%([-+ #0]*)(\*|[0-9]*)(?:\.(\*|[0-9]*))?(I64|I32|hh|ll|[hljztLIw])?([diuoxXfFeEgGaAcCsSpn])')
+
+
+def getCrtStandardStream(uc, em, index):
+    if index not in (0, 1, 2):
+        raise CrtStdioError(22, 'invalid standard stream index')
+    crtData, ptrSize = getCrtStateForHook(uc, em)
+    if 'stdioStreams' not in crtData:
+        base = storeRuntimeBlob(uc, crtData, bytes(ptrSize * 3), ptrSize)
+        crtData['stdioStreams'] = {base + offset * ptrSize: offset for offset in range(3)}
+    return next(address for address, streamIndex in crtData['stdioStreams'].items() if streamIndex == index)
+
+
+def readCrtStdioString(uc, em, address, wide, limit=None):
+    unit = 2 if wide else 1
+    maximum = crtStdioMaxUnits if limit is None else min(limit, crtStdioMaxUnits)
+    if not maximum:
+        return b''
+    if not address:
+        return '(null)'.encode('utf-16-le' if wide else 'ascii')[:maximum * unit]
+    result = bytearray()
+    while len(result) < maximum * unit:
+        position = address + len(result)
+        count = min(256, maximum * unit - len(result), 0x1000 - (position & 0xFFF))
+        count -= count % unit
+        if not count:
+            count = unit
+        checkVirtualBuffer(uc, em, position, count, access=1)
+        chunk = bytes(uc.mem_read(position, count))
+        if wide:
+            end = next((index for index in range(0, len(chunk), 2) if chunk[index:index + 2] == b'\0\0'), -1)
+        else:
+            end = chunk.find(b'\0')
+        if end >= 0:
+            result.extend(chunk[:end])
+            return bytes(result)
+        result.extend(chunk)
+    if limit is None or limit > crtStdioMaxUnits:
+        raise CrtStdioError(34, 'unterminated or oversized CRT string')
+    return bytes(result)
+
+
+def readCrtStdioArgument(uc, em, cursor, size):
+    checkVirtualBuffer(uc, em, cursor, size, access=1)
+    value = int.from_bytes(uc.mem_read(cursor, size), 'little')
+    return value, cursor + (8 if em.arch == 64 else max(4, size))
+
+
+def formatCrtStdioInteger(value, spec, flags, width, precision):
+    negative = value < 0
+    value = abs(value)
+    sign = '-' if negative else '+' if '+' in flags else ' ' if ' ' in flags else ''
+    if spec in 'uoxXp':
+        sign = ''
+    digits = format(value, 'o' if spec == 'o' else 'x' if spec in 'xp' else 'X' if spec == 'X' else 'd')
+    if precision == 0 and value == 0:
+        digits = ''
+    if precision is not None:
+        digits = digits.rjust(precision, '0')
+    prefix = ''
+    if '#' in flags:
+        if spec in 'xX' and value:
+            prefix = '0x' if spec == 'x' else '0X'
+        elif spec == 'o' and not digits.startswith('0'):
+            prefix = '0'
+    if '0' in flags and '-' not in flags and precision is None:
+        digits = digits.rjust(max(0, width - len(sign) - len(prefix)), '0')
+    text = sign + prefix + digits
+    return text.ljust(width) if '-' in flags else text.rjust(width)
+
+
+def formatCrtStdioFloat(value, spec, flags, width, precision, options):
+    import decimal
+    import math
+
+    sign = '-' if math.copysign(1.0, value) < 0 else '+' if '+' in flags else ' ' if ' ' in flags else ''
+    value = abs(value)
+    lower = spec.lower()
+    if not math.isfinite(value):
+        body = 'nan' if math.isnan(value) else 'inf'
+    elif lower == 'a':
+        mantissa, exponent = value.hex().split('p')
+        whole, fraction = mantissa[2:].split('.')
+        if precision is None:
+            fraction = fraction.rstrip('0')
+        elif precision < len(fraction):
+            full = int(whole + fraction, 16)
+            divisor = 16 ** (len(fraction) - precision)
+            rounded, remainder = divmod(full, divisor)
+            if remainder * 2 > divisor or remainder * 2 == divisor and (not options & 0x20 or rounded & 1):
+                rounded += 1
+            digits = format(rounded, 'x').rjust(precision + 1, '0')
+            whole, fraction = digits[:-precision] if precision else digits, digits[-precision:] if precision else ''
+        else:
+            fraction = fraction.ljust(precision, '0')
+        body = '0x' + whole + ('.' if fraction or '#' in flags else '') + fraction + 'p' + exponent
+    else:
+        precision = 6 if precision is None else precision
+        if lower == 'g':
+            precision = max(1, precision)
+        with decimal.localcontext() as context:
+            context.prec = max(1100, precision + 1100)
+            context.rounding = decimal.ROUND_HALF_EVEN if options & 0x20 else decimal.ROUND_HALF_UP
+            number = decimal.Decimal.from_float(value)
+            if lower == 'f':
+                body = format(number, '.' + str(precision) + 'f')
+            elif lower == 'e':
+                body = format(number, '.' + str(precision) + 'e')
+            else:
+                exponent = number.adjusted() if number else 0
+                number = number.quantize(decimal.Decimal(1).scaleb(exponent - precision + 1))
+                exponent = number.adjusted() if number else 0
+                body = format(number, '.' + str(precision - 1) + 'e') if exponent < -4 or exponent >= precision else format(number, '.' + str(max(0, precision - exponent - 1)) + 'f')
+                if '#' not in flags:
+                    pieces = body.split('e')
+                    pieces[0] = pieces[0].rstrip('0').rstrip('.') if '.' in pieces[0] else pieces[0]
+                    body = 'e'.join(pieces)
+        pieces = body.split('e')
+        if '#' in flags and '.' not in pieces[0]:
+            pieces[0] += '.'
+        if len(pieces) == 2:
+            exponent = int(pieces[1])
+            pieces[1] = ('+' if exponent >= 0 else '-') + str(abs(exponent)).rjust(3 if options & 0x10 else 2, '0')
+        body = 'e'.join(pieces)
+    if spec.isupper():
+        body = body.upper()
+    if '0' in flags and '-' not in flags and math.isfinite(value):
+        prefix = body[:2] if lower == 'a' else ''
+        body = prefix + body[len(prefix):].rjust(max(0, width - len(sign) - len(prefix)), '0')
+    text = sign + body
+    return text.ljust(width) if '-' in flags else text.rjust(width)
+
+
+def formatCrtStdio(uc, em, formatAddress, cursor, wide, options):
+    unit = 2 if wide else 1
+    outputEncoding = 'utf-16-le' if wide else 'latin-1'
+    ansiEncoding = _codepage_to_python_enc(0)
+    formatData = readCrtStdioString(uc, em, formatAddress, wide)
+    formatText = formatData.decode(outputEncoding, errors='surrogatepass')
+    parts = []
+    total = 0
+    position = 0
+    while position < len(formatText):
+        if formatText[position] != '%':
+            end = formatText.find('%', position)
+            end = len(formatText) if end < 0 else end
+            data = formatText[position:end].encode(outputEncoding, errors='surrogatepass')
+            position = end
+        elif formatText[position:position + 2] == '%%':
+            data = '%'.encode(outputEncoding)
+            position += 2
+        else:
+            match = crtStdioPattern.match(formatText, position)
+            if match is None:
+                raise CrtStdioError(22, 'invalid or unsupported printf conversion')
+            flags, widthText, precisionText, length, spec = match.groups()
+            position = match.end()
+            if len(widthText) > 7 or precisionText is not None and len(precisionText) > 7:
+                raise CrtStdioError(34, 'printf width or precision exceeds the output limit')
+            width = 0
+            if widthText == '*':
+                width, cursor = readCrtStdioArgument(uc, em, cursor, 4)
+                width = width if width < 0x80000000 else width - 0x100000000
+                if width < 0:
+                    flags += '-'
+                    width = -width
+            elif widthText:
+                width = int(widthText)
+            precision = None
+            if precisionText == '*':
+                precision, cursor = readCrtStdioArgument(uc, em, cursor, 4)
+                if precision >= 0x80000000:
+                    precision = None
+            elif precisionText is not None:
+                precision = int(precisionText or '0')
+            if width > crtStdioMaxUnits or precision is not None and precision > crtStdioMaxUnits:
+                raise CrtStdioError(34, 'printf width or precision exceeds the output limit')
+            if spec == 'n':
+                raise CrtStdioError(22, '%n is disabled by the CRT default')
+            if spec in 'sScC':
+                if length not in (None, 'h', 'l', 'w'):
+                    raise CrtStdioError(22, 'invalid character size modifier')
+                inputWide = length in ('l', 'w') if length else (spec.islower() if wide and options & 4 else spec.isupper())
+                if length == 'h':
+                    inputWide = False
+                value, cursor = readCrtStdioArgument(uc, em, cursor, em.arch // 8 if spec in 'sS' else 4)
+                if spec in 'sS':
+                    raw = readCrtStdioString(uc, em, value, inputWide, precision)
+                else:
+                    raw = (value & (0xFFFF if inputWide else 0xFF)).to_bytes(2 if inputWide else 1, 'little')
+                if inputWide == wide:
+                    data = raw
+                elif wide:
+                    data = raw.decode(ansiEncoding).encode('utf-16-le')
+                else:
+                    data = raw.decode('utf-16-le').encode(ansiEncoding)
+                if spec in 'sS' and precision is not None:
+                    data = data[:precision * unit]
+                padding = ' '.encode(outputEncoding) * max(0, width - len(data) // unit)
+                data = data + padding if '-' in flags else padding + data
+            elif spec in 'diuoxXp':
+                if length not in (None, 'hh', 'h', 'l', 'll', 'I', 'I32', 'I64', 'j', 'z', 't'):
+                    raise CrtStdioError(22, 'invalid integer size modifier')
+                bits = em.arch if spec == 'p' or length in ('I', 'z', 't') else 64 if length in ('ll', 'I64', 'j') else 8 if length == 'hh' else 16 if length == 'h' else 32
+                value, cursor = readCrtStdioArgument(uc, em, cursor, max(4, bits // 8))
+                value &= (1 << bits) - 1
+                if spec in 'di' and value & (1 << (bits - 1)):
+                    value -= 1 << bits
+                if spec == 'p':
+                    data = formatCrtStdioInteger(value, 'X', flags.replace('#', ''), width, em.arch // 4).encode(outputEncoding)
+                else:
+                    data = formatCrtStdioInteger(value, spec, flags, width, precision).encode(outputEncoding)
+            else:
+                if length not in (None, 'l', 'L'):
+                    raise CrtStdioError(22, 'invalid floating-point size modifier')
+                value, cursor = readCrtStdioArgument(uc, em, cursor, 8)
+                number = unpack('<d', value.to_bytes(8, 'little'))[0]
+                data = formatCrtStdioFloat(number, spec, flags, width, precision, options).encode(outputEncoding)
+        total += len(data) // unit
+        if total > crtStdioMaxUnits:
+            raise CrtStdioError(34, 'formatted output exceeds the output limit')
+        parts.append(data)
+    return b''.join(parts), total, formatText
+
+
+def writeCrtStdio(uc, em, pVals, wide):
+    options, stream, formatAddress, locale, arguments = pVals
+    pVals[:] = [hex(value) for value in pVals]
+    try:
+        if not stream or not formatAddress:
+            raise CrtStdioError(22, 'null stream or format')
+        if locale:
+            raise CrtStdioError(40, 'explicit CRT locale objects are not implemented')
+        if options & ~0x37:
+            raise CrtStdioError(40, 'unsupported printf options: ' + hex(options & ~0x37))
+        crtData, ptrSize = getCrtStateForHook(uc, em)
+        index = crtData.get('stdioStreams', {}).get(stream)
+        if index not in (1, 2):
+            raise CrtStdioError(9, 'stream is not an open stdout or stderr stream')
+        checkVirtualBuffer(uc, em, stream, ptrSize, access=1)
+        data, count, formatText = formatCrtStdio(uc, em, formatAddress, arguments, wide, options)
+        pVals[1] = hex(stream) + (' -> stdout' if index == 1 else ' -> stderr')
+        pVals[2] = hex(formatAddress) + ' -> ' + repr(formatText)
+        em.conout += data.decode('utf-16-le', errors='replace').encode('utf-8') if wide else data
+        return count
+    except CrtStdioError as error:
+        em.crt.errno = error.code
+        print('[CRT STDIO]', str(error))
+        return -1
+    except (UcError, HandleOperationError):
+        em.crt.errno = 14
+        return -1
+    except UnicodeError:
+        em.crt.errno = 42
+        return -1
+    except (MemoryError, RuntimeError):
+        em.crt.errno = 12
+        return -1
 
 def resolve_module_path_for_hmodule2(hModule):   # do not move this function
     try:

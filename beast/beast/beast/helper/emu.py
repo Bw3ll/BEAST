@@ -3,17 +3,19 @@ from beast.beast.singleton.helpers import Singleton
 from .kernelstack import KERNELSTACK
 from .systemevents import SystemTimer, MessageQueue, sysEvents, ScrollManager
 from ..DLLs.emu_helpers.crt import CRT
+import copy
 
 KERNEL_STACK_ADDR = 0x89000000
 
 
-class EMU(metaclass=Singleton):
+class EmulationState:
     def __init__(self):
-        self.maxCounter = 500000  # actual max updates this from config, which supercedes this - change config.cfg if you need to change this.
+        self.process = None
+        self.maxCounter = 500000
         self.arch = 32
         self.debug = False
         self.breakOutOfLoops = True
-        self.maxLoop =  500000 #12000
+        self.maxLoop = 500000
         self.useBreakLoop2 = False
         self.loopStates = {}
         self.stagnantLoopLimit = 5000
@@ -23,21 +25,16 @@ class EMU(metaclass=Singleton):
         self.entryOffset = 0
         self.codeCoverage = True
         self.beginCoverage = False
-        self.pid = 223 
-        self.timelessDebugging = False  # todo: bramwell
-        # self.winVersion = "Windows 7" # "Windows 10" ## Should make these value config. 
-        # self.winSP = "SP1" # "2004"
-        self.restartSeen=set()
-        self.ranSigsLoad=False
-        self.runSigsBefore=True
-        self.ranSigsBefore=False
-        self.verbose = True #replacing emulation options
+        self.pid = 223
+        self.timelessDebugging = False
+        self.restartSeen = set()
+        self.ranSigsLoad = False
+        self.runSigsBefore = True
+        self.ranSigsBefore = False
+        self.verbose = True
         self.comRuntime = None
-
-        self.runSigsAfter=False
-        self.ranSigsAfter=False
-        #self.winVersion = "Windows 10"
-        #self.winSP = "2004"
+        self.runSigsAfter = False
+        self.ranSigsAfter = False
         self.timeless_debugging_stack = False
         self.restartCCInProgress = False
         self.codeCoverageStackAmt = 4000
@@ -49,15 +46,13 @@ class EMU(metaclass=Singleton):
         self.excludeJmpCallCoverage = False
         self.showCCDebugInfo = False
 
-        # Events
-        self.timer     = SystemTimer()
-        self.msgQueue  = MessageQueue()
+        self.timer = SystemTimer()
+        self.msgQueue = MessageQueue()
         self.scroll = ScrollManager()
         self.dialogStack = []
         self.events = sysEvents
         self.seedScrollActivity()
 
-        # Exception Trackers
         self.unhandled_exception_filter = 0
         self.api_control_transferred = False
         self.esp_override = None
@@ -74,34 +69,28 @@ class EMU(metaclass=Singleton):
         self.verbose_exceptions = False
         self.handling_exception = False
 
-        # Console output
         self.conout = bytes()
         self.consoleCtrlHandlers = []
         self.ctrlCDisabled = False
 
         self.kernelStack = KERNELSTACK(KERNEL_STACK_ADDR)
         self.errorMode = 0
-        self.werFlags  = 0
-
-        # Store C runtime globals
+        self.werFlags = 0
         self.crt = CRT(self)
 
-        # Our beautiful DXGI profile~!
         self.dxgiProfile = {
-        "description": "NVIDIA GeForce RTX 3070",
-        "vendorId": 0x10DE,
-        "deviceId": 0x2484,
-        "subSysId": 0,
-        "revision": 0xA1,
-        "dedicatedVideoMemory": 8 * 1024 * 1024 * 1024,
-        "dedicatedSystemMemory": 0,
-        "sharedSystemMemory": 8 * 1024 * 1024 * 1024,
-        "adapterLuidLow": 0x1234,
-        "adapterLuidHigh": 0,
-        "flags": 0
-    }
-
-    # timer compatibility shims: em.X still works, em.timer.X is the real storage, can migrate later fully
+            "description": "NVIDIA GeForce RTX 3070",
+            "vendorId": 0x10DE,
+            "deviceId": 0x2484,
+            "subSysId": 0,
+            "revision": 0xA1,
+            "dedicatedVideoMemory": 8 * 1024 * 1024 * 1024,
+            "dedicatedSystemMemory": 0,
+            "sharedSystemMemory": 8 * 1024 * 1024 * 1024,
+            "adapterLuidLow": 0x1234,
+            "adapterLuidHigh": 0,
+            "flags": 0
+        }
 
     @property
     def programCounter(self):
@@ -181,6 +170,29 @@ class EMU(metaclass=Singleton):
         self.scroll.seedScrollActivity(self)
 
 
+class EMU(EmulationState, metaclass=Singleton):
+    pass
+
+
+class ProcessEMU(EmulationState):
+    def __init__(self, settings=None):
+        super().__init__()
+
+        if settings is not None:
+            for name in (
+                'arch', 'maxCounter', 'debug', 'breakOutOfLoops', 'maxLoop',
+                'useBreakLoop2', 'stagnantLoopLimit', 'useBreakOutLifetimeLimit',
+                'breakLoopLifetimeLimit', 'maxMultiplier', 'verbose',
+                'timelessDebugging', 'timeless_debugging_stack', 'winVersion',
+                'winSP', 'clock_speed', 'dxgiProfile'
+            ):
+                if hasattr(settings, name):
+                    setattr(self, name, copy.deepcopy(getattr(settings, name)))
+
+        self.pid = 0
+        self.codeCoverage = False
+        self.runSigsBefore = False
+        self.runSigsAfter = False
 class emulationOptions(metaclass=Singleton):
     def __init__(self):
         self.verbose = False
