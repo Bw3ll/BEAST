@@ -101,9 +101,6 @@ def finalizeSectionArtifact(obj, reason):
     data, capturedSize = getSectionArtifactBytes(obj)
     digest = hashlib.sha256(data).hexdigest()
 
-    if obj.get('finalArtifactHash') == digest and obj.get('finalArtifactSize') == capturedSize:
-        return obj.get('finalCaptureId')
-
     obj['finalArtifactHash'] = digest
     obj['finalArtifactSize'] = capturedSize
 
@@ -114,7 +111,7 @@ def finalizeSectionArtifact(obj, reason):
     views = list(obj.get('viewHistory', []))
 
     if not views:
-        views = [{'baseAddress': view['base'], 'viewSize': view['size'], 'sectionOffset': view['sectionOffset'], 'initialProtection': view['allocationProtect'], 'api': view['source']} for view in obj.get('views', {}).values()]
+        views = [{'baseAddress': view['base'], 'viewSize': view['size'], 'sectionOffset': view['sectionOffset'], 'initialProtection': view['allocationProtect'], 'api': view['source'], 'processId': view.get('processId'), 'processName': view.get('processName', '')} for view in obj.get('views', {}).values()]
 
     artifactName = getSectionArtifactName(obj, views)
     sectionSource = {'sectionId': obj['sectionId'], 'sectionName': obj['objectName'], 'fileName': obj['fileName'], 'sourcePath': obj['filePath'], 'reason': reason, 'sectionSize': obj['maxSize'], 'capturedSize': capturedSize, 'truncatedTrailingBytes': obj['maxSize'] - capturedSize, 'views': views, 'suggestedArtifactName': artifactName}
@@ -133,6 +130,10 @@ def finalizeSectionArtifact(obj, reason):
             if sectionSource not in sectionSources:
                 sectionSources.append(sectionSource)
 
+            for view in views:
+                if view not in entry.setdefault('views', []):
+                    entry['views'].append(dict(view))
+
             obj['finalCaptureId'] = captureId
             return captureId
 
@@ -148,11 +149,11 @@ def captureSectionContents(obj, reason):
     previous = Handle.binaryArtifacts.get(previousId)
     if previous is not None and previous['data'] == data:
         return previousId
-    views = [{'baseAddress': view['base'], 'viewSize': view['size'], 'sectionOffset': view['sectionOffset'], 'initialProtection': view['allocationProtect'], 'api': view['source']} for view in obj.get('views', {}).values()]
+    views = [{'baseAddress': view['base'], 'viewSize': view['size'], 'sectionOffset': view['sectionOffset'], 'initialProtection': view['allocationProtect'], 'api': view['source'], 'processId': view.get('processId'), 'processName': view.get('processName', '')} for view in obj.get('views', {}).values()]
     captureId = recordBinaryArtifact(data, obj['fileName'] or 'section_' + str(obj['sectionId']) + '.bin', api=reason, sectionId=obj['sectionId'], sectionName=obj['objectName'], sourcePath=obj['filePath'], sectionSize=obj['maxSize'], sectionOffset=0, views=views)
     obj['viewCaptureId'] = captureId
     return captureId
-
+    
 def describeSectionAttributes(value):
     value &= 0xFFFFFFFF
     if value & 0x11000000 == 0x11000000:
@@ -519,6 +520,7 @@ def openSection(uc, em, args, display):
         raise
     display[0] = hex(output) + " (handle " + hex(handle.value) + ")"
     return 0
+
 def captureSectionFile(obj, data, apiName):
     if isWindowsPath(obj.get('filePath') or ''):
         return None
@@ -562,9 +564,6 @@ def prepareFileSectionBacking(uc, obj):
     if maximum > sectionMaxBackingBytes:
         raise SectionOperationError(0xC0000017, 'file backing exceeds sectionMaxBackingBytes')
     peers = [other for other in Handle.sectionObjects.values() if other.get('fileNode') is obj['fileNode'] and other.get('fileName') == obj['fileName'] and other.get('fileBacking') is not None]
-    for other in peers:
-        if other.get('views') and getattr(uc, 'beastSectionBackings', {}).get(other['sectionId']) is not other:
-            raise SectionOperationError(0xC00000BB, 'file views belong to another Unicorn instance')
     backing = peers[0]['fileBacking'] if peers else None
     if any(other['fileBacking'] is not backing for other in peers):
         raise RuntimeError('file sections have inconsistent shared backing')
@@ -582,27 +581,27 @@ def prepareFileSectionBacking(uc, obj):
         except MemoryError as error:
             raise SectionOperationError(0xC0000017, 'cannot allocate file section backing') from error
         if backing is not None:
-            regions = list(uc.mem_regions())
+            regions = {engine: list(engine.mem_regions()) for other in peers for engine, address in other.get('views', {})}
             moved = []
             try:
                 for other in peers:
-                    for view in other.get('views', {}).values():
-                        for begin, last, permissions in regions:
+                    for (engine, viewBase), view in other.get('views', {}).items():
+                        for begin, last, permissions in regions[engine]:
                             start, end = max(begin, view['base']), min(last + 1, view['end'])
                             if start >= end:
                                 continue
                             offset = view['sectionOffset'] + start - view['base']
-                            uc.mem_unmap(start, end - start)
+                            engine.mem_unmap(start, end - start)
                             try:
-                                uc.mem_map_ptr(start, end - start, permissions, address + offset)
+                                engine.mem_map_ptr(start, end - start, permissions, address + offset)
                             except Exception:
-                                uc.mem_map_ptr(start, end - start, permissions, backing['address'] + offset)
+                                engine.mem_map_ptr(start, end - start, permissions, backing['address'] + offset)
                                 raise
-                            moved.append((start, end - start, permissions, offset))
+                            moved.append((engine, start, end - start, permissions, offset))
             except Exception as error:
-                for start, size, permissions, offset in reversed(moved):
-                    uc.mem_unmap(start, size)
-                    uc.mem_map_ptr(start, size, permissions, backing['address'] + offset)
+                for engine, start, size, permissions, offset in reversed(moved):
+                    engine.mem_unmap(start, size)
+                    engine.mem_map_ptr(start, size, permissions, backing['address'] + offset)
                 if isinstance(error, UcError) and error.errno == UC_ERR_NOMEM:
                     raise SectionOperationError(0xC0000017, 'cannot grow mapped file backing') from error
                 raise

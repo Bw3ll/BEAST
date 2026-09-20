@@ -3529,7 +3529,7 @@ class RTL_USER_PROCESS_PARAMETERS:
             DesktopInfo: UNICODE_STRING.ARCH64
             ShellInfo: UNICODE_STRING.ARCH64
             RuntimeData: UNICODE_STRING.ARCH64
-            CurrentDirectories: RTL_DRIVE_LETTER_CURDIR.ARCH32*RTL_MAX_DRIVE_LETTERS
+            CurrentDirectories: RTL_DRIVE_LETTER_CURDIR.ARCH64*RTL_MAX_DRIVE_LETTERS
 
             EnvironmentSize: ULONG_PTR_64BIT
             EnvironmentVersion: ULONG_PTR_64BIT

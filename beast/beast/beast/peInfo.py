@@ -1787,6 +1787,8 @@ class MemoryMap:
         self._hook_enabled = True
         self.perms = MemoryPermMap()
         self.peName=""
+        self.allocationCursor = None
+
 
     def alignUp(self, x, a):
         return (int(x) + (int(a) - 1)) & ~(int(a) - 1)
@@ -1904,7 +1906,7 @@ class MemoryMap:
                         break
                     allocLoc = (begin - alignedSize) & ~0xFFFF
             else:
-                allocLoc = self.alignUp(max(0x10000, emuSimVals.availMem), 0x10000)
+                allocLoc = self.alignUp(max(0x10000, emuSimVals.availMem if self.allocationCursor is None else self.allocationCursor), 0x10000)
                 for begin, end in occupied:
                     if end <= allocLoc:
                         continue
@@ -1949,7 +1951,7 @@ class MemoryMap:
         oldLogLength = len(self.perms.changeLog)
         try:
             for begin, size in newRanges:
-                uc.mem_map(begin, size, 7)
+                uc.mem_map(begin, size, self.perms._protectToPermBits(protect) & 7)
                 mappedRanges.append((begin, size))
             if reserve:
                 entry = self.add(source.lower() + '_' + format(allocLoc, 'x'), allocLoc, alignedSize)
@@ -1975,7 +1977,10 @@ class MemoryMap:
                 self.removeByName(entry['name'])
             raise
         if baseAddress == 0 and not allocationType & 0x100000:
-            emuSimVals.availMem = allocLoc + alignedSize
+            if self.allocationCursor is None:
+                emuSimVals.availMem = allocLoc + alignedSize
+            else:
+                self.allocationCursor = allocLoc + alignedSize
         return allocLoc, alignedSize
 
     def freeVirtualMemory(self, uc, em, baseAddress, regionSize, freeType):
@@ -2139,7 +2144,7 @@ class MemoryMap:
                     break
                 baseAddr = (begin - mappedSize) & ~0xFFFF
         else:
-            baseAddr = self.alignUp(max(0x10000, emuSimVals.availMem), 0x10000)
+            baseAddr = self.alignUp(max(0x10000, emuSimVals.availMem if self.allocationCursor is None else self.allocationCursor), 0x10000)
             for begin, end in mergedRanges:
                 if end <= baseAddr:
                     continue
@@ -2148,8 +2153,6 @@ class MemoryMap:
                 baseAddr = self.alignUp(end, 0x10000)
         if baseAddr < 0x10000 or baseAddr + mappedSize > limit:
             raise SectionOperationError(0xC0000017, 'no suitable address range for the view')
-        if obj.get('views') and getattr(uc, 'beastSectionBackings', {}).get(obj['sectionId']) is not obj:
-            raise SectionOperationError(0xC00000BB, 'section views belong to another Unicorn instance')
         if obj['fileNode'] is not None:
             prepareFileSectionBacking(uc, obj)
         elif obj.get('viewBacking') is None:
@@ -2162,10 +2165,14 @@ class MemoryMap:
         if not hasattr(uc, 'beastSectionBackings'):
             uc.beastSectionBackings = {}
         uc.beastSectionBackings[obj['sectionId']] = obj
+        viewKey = (uc, baseAddr)
+        processId = em.process.processInfo.getProcessID() if em.process is not None else emuSimVals.currentProcess
+        processInfo = emuSimVals.getProcessByPid(processId)
+        processName = processInfo.getName() if processInfo is not None else ''
         try:
-            uc.mem_map_ptr(baseAddr, mappedSize, 7, obj['viewBackingAddress'] + sectionOffset)
+            uc.mem_map_ptr(baseAddr, mappedSize, viewPermissions, obj['viewBackingAddress'] + sectionOffset)
         except UcError as error:
-            if not obj['views']:
+            if not any(engine is uc for engine, address in obj['views']):
                 uc.beastSectionBackings.pop(obj['sectionId'], None)
             if error.errno == UC_ERR_NOMEM:
                 raise SectionOperationError(0xC0000017, 'Unicorn cannot allocate the section view') from error
@@ -2174,24 +2181,29 @@ class MemoryMap:
         try:
             cacheProtect = (0x200 if obj['allocationAttributes'] & 0x10000000 else 0) | (0x400 if obj['allocationAttributes'] & 0x40000000 else 0)
             entry = self.add('section_' + str(obj['sectionId']) + '_' + format(baseAddr, 'x'), baseAddr, mappedSize)
-            entry.update(kind='mapped', memoryType=0x40000, allocationProtect=(protect & 0xFF) | cacheProtect, source=source, sectionId=obj['sectionId'], sectionOffset=sectionOffset, viewAccess=viewPermissions, inheritDisposition=inheritDisposition)
+            entry.update(kind='mapped', memoryType=0x40000, allocationProtect=(protect & 0xFF) | cacheProtect, source=source, sectionId=obj['sectionId'], sectionOffset=sectionOffset, viewAccess=viewPermissions, inheritDisposition=inheritDisposition, processId=processId, processName=processName)
             self.perms.addRegion(entry['name'], baseAddr, mappedSize, entry['allocationProtect'], label=obj['objectName'] or source, kind='mapped', source=source)
-            obj['views'][baseAddr] = entry
+            obj['views'][viewKey] = entry
             obj['viewCount'] = len(obj['views'])
-            obj.setdefault('viewHistory', []).append({'baseAddress': baseAddr, 'viewSize': mappedSize, 'sectionOffset': sectionOffset, 'initialProtection': entry['allocationProtect'], 'api': source})
+            obj.setdefault('viewHistory', []).append({'baseAddress': baseAddr, 'viewSize': mappedSize, 'sectionOffset': sectionOffset, 'initialProtection': entry['allocationProtect'], 'api': source, 'processId': processId, 'processName': processName})
         except Exception:
             uc.mem_unmap(baseAddr, mappedSize)
             self.perms.removeRange(baseAddr, mappedSize)
             if entry is not None:
                 self.removeByName(entry['name'])
-            obj['views'].pop(baseAddr, None)
+            obj['views'].pop(viewKey, None)
             obj['viewCount'] = len(obj['views'])
-            if not obj['views']:
+            if not any(engine is uc for engine, address in obj['views']):
                 uc.beastSectionBackings.pop(obj['sectionId'], None)
             raise
         if not baseAddress and not allocationType & 0x100000:
-            emuSimVals.availMem = baseAddr + mappedSize
+            if self.allocationCursor is None:
+                emuSimVals.availMem = baseAddr + mappedSize
+            else:
+                self.allocationCursor = baseAddr + mappedSize
         return baseAddr, mappedSize, sectionOffset
+
+
 
     def unmapSectionView(self, uc, baseAddress, source='NtUnmapViewOfSection', finalize=True):
         from beast.beast.DLLs.emu_helpers.handles import Handle
@@ -2202,7 +2214,7 @@ class MemoryMap:
         if entry is None or entry.get('kind') != 'mapped':
             raise SectionOperationError(0xC0000019, 'address is not a supported mapped view', winError=487)
         obj = getattr(uc, 'beastSectionBackings', {}).get(entry['sectionId'])
-        if obj is None or obj['views'].get(entry['base']) is not entry:
+        if obj is None or obj['views'].get((uc, entry['base'])) is not entry:
             raise RuntimeError('section view and backing registry disagree')
         if obj.get('fileBacking') is not None:
             flushFileSection(obj, entry['sectionOffset'], entry['size'])
@@ -2211,10 +2223,11 @@ class MemoryMap:
         uc.mem_unmap(entry['base'], entry['size'])
         self.perms.removeRange(entry['base'], entry['size'])
         self.removeByName(entry['name'])
-        obj['views'].pop(entry['base'])
+        obj['views'].pop((uc, entry['base']))
         obj['viewCount'] = len(obj['views'])
-        if not obj['views']:
+        if not any(engine is uc for engine, address in obj['views']):
             uc.beastSectionBackings.pop(obj['sectionId'])
+        if not obj['views']:
             if not obj['handles']:
                 Handle.sectionObjects.pop(obj['sectionId'], None)
                 if Handle.sectionNames.get(obj['objectName']) is obj:
@@ -2234,11 +2247,23 @@ class MemoryMap:
         if end > entry['end'] or start < entry['base']:
             raise SectionOperationError(0xC00000F0, 'flush range extends beyond the view', winError=87)
         obj = getattr(uc, 'beastSectionBackings', {}).get(entry['sectionId'])
-        if obj is None or obj['views'].get(entry['base']) is not entry:
+        if obj is None or obj['views'].get((uc, entry['base'])) is not entry:
             raise RuntimeError('section view and backing registry disagree')
         if obj.get('fileBacking') is not None:
             flushFileSection(obj, entry['sectionOffset'] + start - entry['base'], end - start)
         return start, end - start
+
+    def flushInstructionCache(self, uc, em, baseAddress=0, size=0):
+        from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
+        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        if baseAddress < 0 or baseAddress >= limit or size < 0 or baseAddress and size > limit - baseAddress:
+            raise HandleOperationError(0xC000000D, 'invalid instruction-cache range')
+        if not baseAddress:
+            for begin, last, permissions in uc.mem_regions():
+                if permissions & 4:
+                    uc.ctl_remove_cache(begin, last + 1)
+        elif size:
+            uc.ctl_remove_cache(baseAddress, baseAddress + size)
 
     def finalizeSectionArtifacts(self, uc):
         from beast.beast.DLLs.emu_helpers.handles import Handle
@@ -2253,7 +2278,7 @@ class MemoryMap:
         return captureIds
 
     def clearSectionViews(self, uc):
-        views = [view for obj in getattr(uc, 'beastSectionBackings', {}).values() for view in obj['views'].values()]
+        views = [view for obj in getattr(uc, 'beastSectionBackings', {}).values() for (engine, address), view in obj['views'].items() if engine is uc]
         for view in views:
             self.unmapSectionView(uc, view['base'], finalize=False)
         return len(views)
