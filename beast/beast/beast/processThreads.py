@@ -66,7 +66,14 @@ def newProcessThreadHandle(thread, access, inherit):
 
 def discardUnpublishedThread(thread, previousOut, previousStack, previousRanges):
 	process = thread.process
-	execution.closeProcessExecution(process)
+	if thread.owner is not None:
+		pending = getattr(thread.owner.em, 'pendingProcessThreads', [])
+		if thread in pending:
+			pending.remove(thread)
+		thread.owner.em.processExecutionPending = any(item.state == 'ready' for item in pending)
+		thread.owner = None
+	if thread.createdExecution:
+		execution.closeProcessExecution(process)
 	for name, base, size in reversed(process.loader.mappedRanges[previousRanges:]):
 		process.uc.mem_unmap(base, size)
 		process.maps.removeByName(name)
@@ -74,9 +81,13 @@ def discardUnpublishedThread(thread, previousOut, previousStack, previousRanges)
 		process.maps.perms.clearOwner(name)
 	del process.loader.mappedRanges[previousRanges:]
 	process.threads.pop(thread.threadId, None)
-	process.execution = None
-	process.outFile = previousOut
-	process.stackFile = previousStack
+	execution.processThreadState.releaseThreadId(thread)
+	if thread.createdExecution:
+		process.execution = None
+		process.outFile = previousOut
+		process.stackFile = previousStack
+	else:
+		process.execution.thread = next(iter(process.threads.values()), None)
 
 
 def createQueuedProcessThread(uc, em, processHandle, startAddress, argument, suspended, access, inherit, outputs, requiredAccess):
@@ -226,7 +237,7 @@ def queryProcessThreadInformation(uc, em, arguments):
 	processInfo = thread.process.processInfo if thread is not None else sv.emuSimVals.getProcessByPid(sv.emuSimVals.currentProcess)
 	if infoClass == 0:
 		exitCode = processThreadExitCode(thread)
-		teb = thread.process.winStructs.tib_addr if thread is not None else getTIBAddr(em.arch)
+		teb = thread.tebAddress if thread is not None else getTIBAddr(em.arch)
 		tid = thread.threadId if thread is not None else sv.emuSimVals.currentThread
 		data = pack('<I4xQQQQii' if width == 8 else '<IIIIIii', exitCode, teb, processInfo.getProcessID(), tid, 1, 8, 0)
 	elif infoClass == 9:
@@ -276,15 +287,17 @@ def waitForNativeProcessThread(uc, em, value, alertable, timeout):
 def runThreadApiOperation(operation, *arguments, native=False, failure=0):
 	try:
 		return operation(*arguments)
-	except HandleOperationError as error:
-		print('[THREAD API] ' + str(error))
+	except HandleOperationError as e:
+		print(e)
+		print(traceback.format_exc())
 		if native:
-			return error.status
-		sv.emuSimVals.setLastErrorCode(error.winError)
+			return e.status
+		sv.emuSimVals.setLastErrorCode(e.winError)
 		return failure
-	except Exception as error:
-		print('[THREAD API] ' + traceback.format_exc())
-		status = 0xC0000017 if isinstance(error, MemoryError) else 0xC0000005 if isinstance(error, UcError) else 0xC0000001
+	except Exception as e:
+		print(e)
+		print(traceback.format_exc())
+		status = 0xC0000017 if isinstance(e, MemoryError) else 0xC0000005 if isinstance(e, UcError) else 0xC0000001
 		if native:
 			return status
 		sv.emuSimVals.setLastErrorCode(handleErrorCodes[status])
@@ -299,3 +312,65 @@ def finishThreadApiCall(uc, em, esp, callAddr, name, pTypes, pNames, pVals, resu
 	resultText = getLookUpVal(result, ReverseLookUps.NTSTATUS) if native else ('TRUE' if result else 'FALSE') if resultType == 'BOOL' else hex(result)
 	logged = (name, hex(callAddr), resultText, resultType, pVals, pTypes, pNames, False)
 	return list(logged) if native else (logged, stackCleanup(uc, em, esp, len(pTypes)))
+
+
+def findManagedThread(threadId, processId=0):
+	threadId &= 0xFFFFFFFF
+	for process in st.processes.values():
+		thread = process.threads.get(threadId)
+		if thread is not None:
+			if processId and process.processInfo.getProcessID() != processId:
+				raise HandleOperationError(0xC000000B, 'thread does not belong to the requested process', 87)
+			if process.execution is None or process.execution.closed:
+				raise HandleOperationError(0xC0000008, 'thread process has been released')
+			return thread
+	if threadId in sv.emuSimVals.threadIDs:
+		raise HandleOperationError(0xC00000BB, 'thread has no managed CPU context')
+	raise HandleOperationError(0xC000000B, 'thread ID does not exist', 87)
+
+
+def openManagedThread(uc, em, access, inherit, threadId):
+	access = threadAccessMask(access)
+	thread = findManagedThread(threadId)
+	return newProcessThreadHandle(thread, access, bool(inherit & 0xFFFFFFFF)).value
+
+
+def openNativeManagedThread(uc, em, output, access, attributes, clientId):
+	access = threadAccessMask(access)
+	checkThreadBuffer(uc, em, output, em.arch // 8)
+	inherit = threadHandleInherit(uc, em, attributes, True)
+	width = em.arch // 8
+	checkThreadBuffer(uc, em, clientId, width * 2, 1)
+	processId = int.from_bytes(uc.mem_read(clientId, width), 'little')
+	threadId = int.from_bytes(uc.mem_read(clientId + width, width), 'little')
+	if threadId > 0xFFFFFFFF or processId > 0xFFFFFFFF:
+		raise HandleOperationError(0xC000000B, 'CLIENT_ID is outside the supported ID range', 87)
+	thread = findManagedThread(threadId, processId)
+	handle = newProcessThreadHandle(thread, access, inherit)
+	try:
+		uc.mem_write(output, handle.value.to_bytes(width, 'little'))
+	except BaseException:
+		handle.forceHandleRelease()
+		raise
+	return 0
+
+
+def suspendManagedProcessThread(uc, em, value, previousCountOut=0, native=False):
+	thread = getProcessThread(uc, em, value, 2)
+	if previousCountOut:
+		checkThreadBuffer(uc, em, previousCountOut, 4)
+	if thread.state not in ('suspended', 'ready', 'running'):
+		raise HandleOperationError(0xC000004B, 'thread is no longer suspendable', 5)
+	if thread.suspendCount >= 127:
+		raise HandleOperationError(0xC000004A, 'maximum thread suspend count exceeded', 156)
+	previous = thread.suspendCount
+	if previousCountOut:
+		uc.mem_write(previousCountOut, previous.to_bytes(4, 'little'))
+	thread.suspendCount += 1
+	if thread.state == 'running':
+		thread.pendingSuspend = True
+	else:
+		thread.state = 'suspended'
+	if thread.owner is not None:
+		thread.owner.em.processExecutionPending = any(item.state == 'ready' and item.suspendCount == 0 for item in getattr(thread.owner.em, 'pendingProcessThreads', []))
+	return 0 if native else previous

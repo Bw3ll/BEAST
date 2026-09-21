@@ -253,15 +253,24 @@ TLS_OUT_OF_INDEXES = 0xFFFFFFFF
 
 TLSSlots = set(range(64))
 
-def TlsAllocHelper():
+def TlsAllocHelper(uc=None, arch=None):
     if not TLSSlots:
         return TLS_OUT_OF_INDEXES
     slot = min(TLSSlots)
+    if uc is not None:
+        width = arch // 8
+        offset = TLS_BASE_OFFSET_32 if arch == 32 else TLS_BASE_OFFSET_64
+        addresses = {getTIBAddr(arch)}
+        process = getattr(uc, 'beastProcess', None)
+        if process is not None:
+            addresses.update(thread.tebAddress for thread in process.threads.values())
+        for address in addresses:
+            uc.mem_write(address + offset + slot * width, bytes(width))
     TLSSlots.discard(slot)
     return slot
 
 def TlsFreeHelper(index):
-    if index >= 64:
+    if not 0 <= index < 64:
         return 0
     if index in TLSSlots:
         return 0          # already free
@@ -269,34 +278,25 @@ def TlsFreeHelper(index):
     return 1
 
 def TlsGetValueHelper(uc, arch, index):
-    if index >= 64:
+    if not 0 <= index < 64:
         return 0
     if arch == 32:
-        address = TLS_BASE_OFFSET_32 + index * 4
+        address = getTIBAddr(arch) + TLS_BASE_OFFSET_32 + index * 4
         ptr_size = 4
     else:
-        address = TLS_BASE_OFFSET_64 + index * 8
+        address = getTIBAddr(arch) + TLS_BASE_OFFSET_64 + index * 8
         ptr_size = 8
-    try:
-        data = bytes(uc.mem_read(address, ptr_size))
-        return int.from_bytes(data, 'little')
-    except Exception:
-        return 0
+    data = bytes(uc.mem_read(address, ptr_size))
+    return int.from_bytes(data, 'little')
 
 def TlsSetValueHelper(uc, arch, index, value):
-    if index >= 64:
+    if not 0 <= index < 64:
         return 0
-    try:
-        if arch == 32:
-            address = TLS_BASE_OFFSET_32 + index * 4
-            ptr_size = 4
-        else:
-            address = TLS_BASE_OFFSET_64 + index * 8
-            ptr_size = 8
-        uc.mem_write(address, int(value).to_bytes(ptr_size, 'little'))
-        return 1
-    except Exception:
-        return 0
+    ptrSize = arch // 8
+    offset = TLS_BASE_OFFSET_32 if arch == 32 else TLS_BASE_OFFSET_64
+    address = getTIBAddr(arch) + offset + index * ptrSize
+    uc.mem_write(address, int(value).to_bytes(ptrSize, 'little'))
+    return 1
 
 def getHeapAddr(uc, arch: int) -> int:
     ptr_size    = 8 if arch == 64 else 4
