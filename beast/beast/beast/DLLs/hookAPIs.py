@@ -93,7 +93,7 @@ stopProcess = False
 
 networkMode = "offline"
 networkMode = "simulated"
-networkMode = "live"
+#networkMode = "live"
 
 networkLocalAddresses = ["192.0.2.10", "2001:db8::10"]
 networkDnsServers = []
@@ -20468,6 +20468,154 @@ class CustomWinAPIs():
     
         logged_calls= ("CreateFile2", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def SHGetFolderPathA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes =['HWND', 'int', 'HANDLE', 'DWORD', 'LPSTR'] 
+            pNames = ['hwnd', 'csidl', 'hToken', 'dwFlags', 'pszPath'] 
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            csidl   = pVals[1]
+            pszPath = pVals[4]
+
+            from .emu_helpers.reverseLookUps import ReverseLookUpEnum
+
+            class CSIDLs(ReverseLookUpEnum):
+                CSIDL_DESKTOP                   = 0x0000
+                CSIDL_INTERNET                  = 0x0001
+                CSIDL_PROGRAMS                  = 0x0002
+                CSIDL_CONTROLS                  = 0x0003
+                CSIDL_PRINTERS                  = 0x0004
+                CSIDL_PERSONAL                  = 0x0005
+                CSIDL_FAVORITES                 = 0x0006
+                CSIDL_STARTUP                   = 0x0007
+                CSIDL_RECENT                    = 0x0008
+                CSIDL_SENDTO                    = 0x0009
+                CSIDL_BITBUCKET                 = 0x000a
+                CSIDL_STARTMENU                 = 0x000b
+                CSIDL_MYMUSIC                   = 0x000d
+                CSIDL_MYVIDEO                   = 0x000e
+                CSIDL_DESKTOPDIRECTORY          = 0x0010
+                CSIDL_DRIVES                    = 0x0011
+                CSIDL_NETWORK                   = 0x0012
+                CSIDL_NETHOOD                   = 0x0013
+                CSIDL_FONTS                     = 0x0014
+                CSIDL_TEMPLATES                 = 0x0015
+                CSIDL_COMMON_STARTMENU          = 0x0016
+                CSIDL_COMMON_PROGRAMS           = 0X0017
+                CSIDL_COMMON_STARTUP            = 0x0018
+                CSIDL_COMMON_DESKTOPDIRECTORY   = 0x0019
+                CSIDL_APPDATA                   = 0x001a
+                CSIDL_PRINTHOOD                 = 0x001b
+                CSIDL_LOCAL_APPDATA             = 0x001c
+                CSIDL_ALTSTARTUP                = 0x001d
+                CSIDL_COMMON_ALTSTARTUP         = 0x001e
+                CSIDL_COMMON_FAVORITES          = 0x001f
+                CSIDL_INTERNET_CACHE            = 0x0020
+                CSIDL_COOKIES                   = 0x0021
+                CSIDL_HISTORY                   = 0x0022
+                CSIDL_COMMON_APPDATA            = 0x0023
+                CSIDL_WINDOWS                   = 0x0024
+                CSIDL_SYSTEM                    = 0x0025
+                CSIDL_PROGRAM_FILES             = 0x0026
+                CSIDL_MYPICTURES                = 0x0027
+                CSIDL_PROFILE                   = 0x0028
+                CSIDL_SYSTEMX86                 = 0x0029
+                CSIDL_PROGRAM_FILESX86          = 0x002a
+                CSIDL_PROGRAM_FILES_COMMON      = 0x002b
+                CSIDL_PROGRAM_FILES_COMMONX86   = 0x002c
+                CSIDL_COMMON_TEMPLATES          = 0x002d
+                CSIDL_COMMON_DOCUMENTS          = 0x002e
+                CSIDL_COMMON_ADMINTOOLS         = 0x002f
+                CSIDL_ADMINTOOLS                = 0x0030
+                CSIDL_CONNECTIONS               = 0x0031
+                CSIDL_COMMON_MUSIC              = 0x0035
+                CSIDL_COMMON_PICTURES           = 0x0036
+                CSIDL_COMMON_VIDEO              = 0x0037
+                CSIDL_RESOURCES                 = 0x0038
+                CSIDL_RESOURCES_LOCALIZED       = 0x0039
+                CSIDL_COMMON_OEM_LINKS          = 0x003a
+                CSIDL_CDBURN_AREA               = 0x003b
+                CSIDL_COMPUTERSNEARME           = 0x003d
+
+            csidls_to_knownfolderids = {
+                int(CSIDLs.CSIDL_ADMINTOOLS):              FOLDERID_AdminTools,
+                int(CSIDLs.CSIDL_ALTSTARTUP):              FOLDERID_Startup,
+                int(CSIDLs.CSIDL_APPDATA):                 FOLDERID_RoamingAppData,
+                int(CSIDLs.CSIDL_BITBUCKET):               FOLDERID_RecycleBinFolder,
+                int(CSIDLs.CSIDL_CDBURN_AREA):             FOLDERID_CDBurning,
+                int(CSIDLs.CSIDL_COMMON_ADMINTOOLS):       FOLDERID_CommonAdminTools,
+                int(CSIDLs.CSIDL_COMMON_ALTSTARTUP):       FOLDERID_CommonStartup,
+                int(CSIDLs.CSIDL_COMMON_APPDATA):          FOLDERID_ProgramData,
+                int(CSIDLs.CSIDL_COMMON_DESKTOPDIRECTORY): FOLDERID_PublicDesktop,
+                int(CSIDLs.CSIDL_COMMON_DOCUMENTS):        FOLDERID_PublicDocuments,
+                int(CSIDLs.CSIDL_COMMON_FAVORITES):        FOLDERID_Favorites,
+                int(CSIDLs.CSIDL_COMMON_MUSIC):            FOLDERID_PublicMusic,
+                int(CSIDLs.CSIDL_COMMON_OEM_LINKS):        FOLDERID_CommonOEMLinks,
+                int(CSIDLs.CSIDL_COMMON_PICTURES):         FOLDERID_PublicPictures,
+                int(CSIDLs.CSIDL_COMMON_PROGRAMS):         FOLDERID_CommonPrograms,
+                int(CSIDLs.CSIDL_COMMON_STARTMENU):        FOLDERID_CommonStartMenu,
+                int(CSIDLs.CSIDL_COMMON_STARTUP):          FOLDERID_CommonStartup,
+                int(CSIDLs.CSIDL_COMMON_TEMPLATES):        FOLDERID_CommonTemplates,
+                int(CSIDLs.CSIDL_COMMON_VIDEO):            FOLDERID_PublicVideos,
+                int(CSIDLs.CSIDL_COMPUTERSNEARME):         FOLDERID_NetworkFolder,
+                int(CSIDLs.CSIDL_CONNECTIONS):             FOLDERID_ConnectionsFolder,
+                int(CSIDLs.CSIDL_CONTROLS):                FOLDERID_ControlPanelFolder,
+                int(CSIDLs.CSIDL_COOKIES):                 FOLDERID_Cookies,
+                int(CSIDLs.CSIDL_DESKTOP):                 FOLDERID_Desktop,
+                int(CSIDLs.CSIDL_DESKTOPDIRECTORY):        FOLDERID_Desktop,
+                int(CSIDLs.CSIDL_DRIVES):                  FOLDERID_ComputerFolder,
+                int(CSIDLs.CSIDL_FAVORITES):               FOLDERID_Favorites,
+                int(CSIDLs.CSIDL_FONTS):                   FOLDERID_Fonts,
+                int(CSIDLs.CSIDL_HISTORY):                 FOLDERID_History,
+                int(CSIDLs.CSIDL_INTERNET):                FOLDERID_InternetFolder,
+                int(CSIDLs.CSIDL_INTERNET_CACHE):          FOLDERID_InternetCache,
+                int(CSIDLs.CSIDL_LOCAL_APPDATA):           FOLDERID_LocalAppData,
+                int(CSIDLs.CSIDL_MYMUSIC):                 FOLDERID_Music,
+                int(CSIDLs.CSIDL_MYPICTURES):              FOLDERID_Pictures,
+                int(CSIDLs.CSIDL_MYVIDEO):                 FOLDERID_Videos,
+                int(CSIDLs.CSIDL_NETHOOD):                 FOLDERID_NetHood,
+                int(CSIDLs.CSIDL_NETWORK):                 FOLDERID_NetworkFolder,
+                int(CSIDLs.CSIDL_PERSONAL):                FOLDERID_Documents,
+                int(CSIDLs.CSIDL_PRINTERS):                FOLDERID_PrintersFolder,
+                int(CSIDLs.CSIDL_PRINTHOOD):               FOLDERID_PrintHood,
+                int(CSIDLs.CSIDL_PROFILE):                 FOLDERID_Profile,
+                int(CSIDLs.CSIDL_PROGRAM_FILES):           FOLDERID_ProgramFiles,
+                int(CSIDLs.CSIDL_PROGRAM_FILESX86):        FOLDERID_ProgramFilesX86,
+                int(CSIDLs.CSIDL_PROGRAM_FILES_COMMON):    FOLDERID_ProgramFilesCommon,
+                int(CSIDLs.CSIDL_PROGRAM_FILES_COMMONX86): FOLDERID_ProgramFilesCommonX86,
+                int(CSIDLs.CSIDL_PROGRAMS):                FOLDERID_Programs,
+                int(CSIDLs.CSIDL_RECENT):                  FOLDERID_Recent,
+                int(CSIDLs.CSIDL_RESOURCES):               FOLDERID_ResourceDir,
+                int(CSIDLs.CSIDL_RESOURCES_LOCALIZED):     FOLDERID_LocalizedResourcesDir,
+                int(CSIDLs.CSIDL_SENDTO):                  FOLDERID_SendTo,
+                int(CSIDLs.CSIDL_STARTMENU):               FOLDERID_StartMenu,
+                int(CSIDLs.CSIDL_STARTUP):                 FOLDERID_Startup,
+                int(CSIDLs.CSIDL_SYSTEM):                  FOLDERID_System,
+                int(CSIDLs.CSIDL_SYSTEMX86):               FOLDERID_SystemX86,
+                int(CSIDLs.CSIDL_TEMPLATES):               FOLDERID_Templates,
+                int(CSIDLs.CSIDL_WINDOWS):                 FOLDERID_Windows
+            }
+
+            retVal = 0x80004005 # E_FAIL
+
+            if (folder_id := csidls_to_knownfolderids.get(csidl)) is not None:
+                path = known_folder_ids[folder_id]() + "\0"
+                uc.mem_write(pszPath, bytes(path, "ascii"))
+                retVal = 0 # S_OK
+            
+            pVals[1] = getLookUpVal(csidl, CSIDLs)
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            retValStr = "S_OK" if retVal == 0 else hex(retVal)
+            regWriteEax(uc,em,retVal)
+        
+            logged_calls= ("SHGetFolderPathA", hex(callAddr), (retValStr), 'HRESULT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
 
     def SHGetFolderPathW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
