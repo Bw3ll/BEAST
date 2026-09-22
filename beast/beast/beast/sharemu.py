@@ -43,7 +43,7 @@ import os
 import colorama
 import traceback
 from bdb import BdbQuit
-from .processExecutionProbe import runProcessExecutionProbe
+# from .processExecutionProbe import runProcessExecutionProbe
 
 finalAddress=0
 # from sharemuDeob import *
@@ -3569,7 +3569,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     # print (peDict["main"].runtimePointers)
     count = buildRuntimePointerTargets(mu, peDict["main"], maps, em)
     registerPrimaryProcess(mu, em) 
-    runProcessExecutionProbe(mu, em, r"C:\beast\test_binaries\beast_process_execution_probe_x64.exe")
+    #runProcessExecutionProbe(mu, em, r"C:\beast\test_binaries\beast_process_execution_probe_x64.exe")
     # print("[RUNTIME TARGETS] total initialized:", count)
     # verifyRuntimePointerTargets(mu, peDict["main"], em)
     # dumpRuntimePointerSlots(mu, peDict["main"], 20)
