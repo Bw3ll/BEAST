@@ -20615,6 +20615,7 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             pdb.post_mortem()
 
+
     def lstrcatA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['LPSTR', 'LPCSTR'] 
         pNames = ['lpString1', 'lpString2'] 
@@ -24296,6 +24297,34 @@ class CustomWinAPIs():
             regWriteEax(uc,em,retVal)
 
             logged_calls= ("InterlockedDecrement", hex(callAddr), (retValStr), 'LONG', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print (e, traceback.format_exc())
+            breakpoint()
+
+    def InterlockedExchange(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes= ['LONG', 'LONG']
+            pNames= ['*Target', 'Value']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pVals[1] = LONG(pVals[1]).value 
+
+            pTarget = pVals[0]
+            Value   = pVals[1]
+
+            with ptr(uc, pTarget, type=LONG) as Target:
+                retVal = Target.value
+                pVals[0] = f"{hex(pTarget)} -> {hex(Target.value)}"
+                Target.value = Value
+                #retVal = Target.value
+
+            pTypes,pVals = findStringsParms(uc, pTypes,pVals, skip=[0])
+
+            retValStr= hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls= ("InterlockedExchange", hex(callAddr), (retValStr), 'LONG', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print (e, traceback.format_exc())
