@@ -3529,7 +3529,7 @@ class RTL_USER_PROCESS_PARAMETERS:
             DesktopInfo: UNICODE_STRING.ARCH64
             ShellInfo: UNICODE_STRING.ARCH64
             RuntimeData: UNICODE_STRING.ARCH64
-            CurrentDirectories: RTL_DRIVE_LETTER_CURDIR.ARCH32*RTL_MAX_DRIVE_LETTERS
+            CurrentDirectories: RTL_DRIVE_LETTER_CURDIR.ARCH64*RTL_MAX_DRIVE_LETTERS
 
             EnvironmentSize: ULONG_PTR_64BIT
             EnvironmentVersion: ULONG_PTR_64BIT
@@ -10074,50 +10074,42 @@ def get_MEMORY_BASIC_INFORMATION(uc: Uc, address: int, em: EMU):
 PMEMORY_BASIC_INFORMATION_32BIT = POINTER_32BIT
 PMEMORY_BASIC_INFORMATION_64BIT = POINTER_64BIT
 
-class MEMORY_BASIC_INFORMATION:
 
+class MEMORY_BASIC_INFORMATION:
     class ARCH32(UcStructure, metaclass=StructFieldsFromTypeHints):
+        _pack_ = 4
         class State(ReverseLookUpEnum):
             MEM_COMMIT = 0x1000
             MEM_RESERVE = 0x2000
-            MEM_FREE   = 0x10000
-
+            MEM_FREE = 0x10000
         class Type(ReverseLookUpEnum):
             MEM_PRIVATE = 0x20000
             MEM_MAPPED = 0x40000
             MEM_IMAGE = 0x1000000
-
-        types = ['PVOID', 'PVOID', 'DWORD', 'WORD', 'SIZE_T', 'DWORD', 'DWORD', 'DWORD']
-        lookUps = {2: ReverseLookUps.Memmory, 5: State, 6: ReverseLookUps.Memmory, 7: Type}
-
-        # Struct Members
+        types = ['PVOID', 'PVOID', 'DWORD', 'SIZE_T', 'DWORD', 'DWORD', 'DWORD']
+        lookUps = {2: ReverseLookUps.flProtect, 4: State, 5: ReverseLookUps.flProtect, 6: Type}
         BaseAddress: PVOID_32BIT
         AllocationBase: PVOID_32BIT
         AllocationProtect: DWORD
-        PartitionId: WORD
         RegionSize: SIZE_T_32BIT
         State: DWORD
         Protect: DWORD
         Type: DWORD
-
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
     class ARCH64(UcStructure, metaclass=StructFieldsFromTypeHints):
+        _pack_ = 8
         class State(ReverseLookUpEnum):
             MEM_COMMIT = 0x1000
             MEM_RESERVE = 0x2000
-            MEM_FREE   = 0x10000
-
+            MEM_FREE = 0x10000
         class Type(ReverseLookUpEnum):
             MEM_PRIVATE = 0x20000
             MEM_MAPPED = 0x40000
             MEM_IMAGE = 0x1000000
-
         types = ['PVOID', 'PVOID', 'DWORD', 'WORD', 'SIZE_T', 'DWORD', 'DWORD', 'DWORD']
-        lookUps = {2: ReverseLookUps.Memmory, 5: State, 6: ReverseLookUps.Memmory, 7: Type}
-
-        # Struct Members
+        lookUps = {2: ReverseLookUps.flProtect, 5: State, 6: ReverseLookUps.flProtect, 7: Type}
         BaseAddress: PVOID_64BIT
         AllocationBase: PVOID_64BIT
         AllocationProtect: DWORD
@@ -10126,7 +10118,6 @@ class MEMORY_BASIC_INFORMATION:
         State: DWORD
         Protect: DWORD
         Type: DWORD
-
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 

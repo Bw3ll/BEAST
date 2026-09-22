@@ -1,15 +1,15 @@
 import typing_extensions as _t_ext
 
 class LiveExport(_t_ext.TypedDict):
-	dllName: str
-	apiName: str
-	rva: int
+    dllName: str
+    apiName: str
+    rva: int
 
 class ReverseExport(_t_ext.TypedDict):
-	va: int
-	rva: int
-	dllName: str
-	apiName: str
+    va: int
+    rva: int
+    dllName: str
+    apiName: str
 
 liveExportDict: dict[int, LiveExport] = {}
 reverseExportsByName: dict[str, dict[str, ReverseExport]] = {}
@@ -24,22 +24,204 @@ peName="pe.exe"
 fullDir="c:\\temp"
 fullPath="c:\\temp\\pe.exe"
 unhandledExceptionFilter=0
+
+def prepareProcessEnvironment(processId, settings, imagePath=None, dllDirectories=None):
+    global processImages, processDllDirectories
+
+    from time import perf_counter
+    from .processLoader import ProcessLoader
+    from .DLLs.emu_helpers.handles import HandleOperationError
+    from .DLLs.emu_helpers.sim_values import emuSimVals
+
+    started = perf_counter()
+    diagnostics = getattr(settings, 'processLoaderDiagnostics', True)
+    if 'processImages' not in globals():
+        processImages = {}
+    if 'processDllDirectories' not in globals():
+        processDllDirectories = []
+
+    processState = prepareProcessMemory(processId, settings)
+    if processId == emuSimVals.currentProcess:
+        if processState.winStructs is None:
+            raise HandleOperationError(0xC0000001, 'primary process structures are not initialized')
+        return processState
+    if imagePath is None:
+        imagePath = processImages.get(processId)
+        if imagePath is None:
+            name = processState.processInfo.getName().lower()
+            imagePath = next((path for key, path in processImages.items() if isinstance(key, str) and key.lower() == name), None)
+    directories = tuple(processDllDirectories if dllDirectories is None else dllDirectories)
+    loader = getattr(processState, 'loader', None)
+    if loader is not None and loader.status == 'prepared':
+        if imagePath is not None and str(imagePath) != loader.imagePath:
+            raise HandleOperationError(0xC000000D, 'target already has a different prepared image')
+        if diagnostics:
+            elapsed = perf_counter() - started
+            print(f'[ProcessLoader pid={processId}] REUSE {ascii(processState.processInfo.getName())}: {elapsed:.6f}s', flush=True)
+        return processState
+    loader = ProcessLoader(processState, settings.process, imagePath, directories)
+    processState.loader = loader
+    if diagnostics:
+        print(f'[ProcessLoader pid={processId}] PREPARE {ascii(processState.processInfo.getName())}', flush=True)
+    try:
+        return loader.prepare()
+    finally:
+        if diagnostics:
+            elapsed = perf_counter() - started
+            print(f'[ProcessLoader pid={processId}] TOTAL {loader.status}: {elapsed:.6f}s', flush=True)
+
 def registerDict(kind, dllName, d, dictName):
 
-	global prototypeDict, prototypeDictByAPI
+    global prototypeDict, prototypeDictByAPI
 
-	if not isinstance(d, dict):
-		raise TypeError(f"registerDict('{kind}', '{dllName}', …): value is not a dict: {type(d)!r}")
+    if not isinstance(d, dict):
+        raise TypeError(f"registerDict('{kind}', '{dllName}', …): value is not a dict: {type(d)!r}")
 
-	k = (str(kind).lower(), str(dllName).lower())
-	prototypeDict[k] = d
+    k = (str(kind).lower(), str(dllName).lower())
+    prototypeDict[k] = d
 
 
-	# Also index by API name only (last-resort flat map).
-	# Keys:  apiName (as given in the per-DLL dict, e.g. 'CreateSecurityPage')
-	# Values: the signature tuple, e.g. (paramCount, typeList, nameList, returnType)
-	for apiName, sig in d.items():
-		prototypeDictByAPI[apiName] = (sig,dictName)
+    # Also index by API name only (last-resort flat map).
+    # Keys:  apiName (as given in the per-DLL dict, e.g. 'CreateSecurityPage')
+    # Values: the signature tuple, e.g. (paramCount, typeList, nameList, returnType)
+    for apiName, sig in d.items():
+        prototypeDictByAPI[apiName] = (sig,dictName)
 
-	# print ("prototypeDict", len(prototypeDict))
-	# print ("prototypeDictByAPI", len(prototypeDictByAPI))
+    # print ("prototypeDict", len(prototypeDict))
+    # print ("prototypeDictByAPI", len(prototypeDictByAPI))
+
+
+processes = {}
+
+
+class ProcessState:
+    def __init__(self, processInfo, em, maps=None, peDict=None):
+        self.processInfo = processInfo
+        self.em = em
+        self.uc = None
+        self.maps = maps
+        self.peDict = {} if peDict is None else peDict
+        self.liveExportDict = {}
+        self.reverseExportsByName = {}
+        self.reverseExports = {}
+        self.forwarders = {}
+        self.forwardedExports = {}
+        self.globalMods = {}
+        self.modsAlias = {}
+        self.runtimeThunkNames = {}
+        self.heaps = {}
+        self.threads = {}
+        self.exceptionStack = []
+        self.winStructs = None
+        self.outFile = None
+        self.stackFile = None
+        self.loader = None
+        self.execution = None
+
+
+
+def registerProcessState(processInfo, em, maps=None, peDict=None, uc=None):
+    pid = processInfo.getProcessID()
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid < 0:
+        raise ValueError('process state requires an assigned process ID')
+    processState = processes.get(pid)
+    if processState is not None:
+        if processState.processInfo is not processInfo or processState.em is not em:
+            raise ValueError('process ID already has a different runtime')
+        if maps is not None and processState.maps is not None and processState.maps is not maps:
+            raise ValueError('process runtime already has a different memory map')
+        if peDict is not None and processState.peDict is not peDict:
+            raise ValueError('process runtime already has a different PE dictionary')
+        if uc is not None and processState.uc is not None and processState.uc is not uc:
+            raise ValueError('process runtime already has a different Unicorn instance')
+    if em.process is not None and em.process is not processState:
+        raise ValueError('execution state already belongs to another process')
+    for other in processes.values():
+        if other is processState:
+            continue
+        if maps is not None and other.maps is maps:
+            raise ValueError('memory map already belongs to another process')
+        if peDict is not None and other.peDict is peDict:
+            raise ValueError('PE dictionary already belongs to another process')
+    if uc is not None:
+        owner = getattr(uc, 'beastProcess', None)
+        if owner is not None and owner is not processState:
+            raise ValueError('Unicorn instance already belongs to another process')
+    if processState is None:
+        processState = ProcessState(processInfo, em, maps, peDict)
+    elif maps is not None and processState.maps is None:
+        processState.maps = maps
+    if uc is not None:
+        uc.beastProcess = processState
+        processState.uc = uc
+    em.process = processState
+    em.pid = pid
+    processes[pid] = processState
+    return processState
+
+def unregisterProcessState(pid):
+    processState = processes.get(pid)
+    if processState is None:
+        return None
+    if processState.execution is not None:
+        from .processExecution import closeProcessExecution
+        closeProcessExecution(processState)        
+    if processState.uc is not None and getattr(processState.uc, 'beastSectionBackings', None):
+        processState.maps.clearSectionViews(processState.uc)
+    processes.pop(pid)
+    if processState.em.process is processState:
+        processState.em.process = None
+    if processState.uc is not None:
+        if getattr(processState.uc, 'beastProcess', None) is processState:
+            del processState.uc.beastProcess
+        processState.uc = None
+    return processState
+
+
+def clearProcessStates():
+    for pid in tuple(processes):
+        unregisterProcessState(pid)
+
+def prepareProcessMemory(processId, settings):
+    from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_MODE_64, UC_ERR_NOMEM
+    from unicorn.x86_const import UC_CPU_X86_HASWELL
+    from .helper.emu import ProcessEMU
+    from .peInfo import MemoryMap
+    from .DLLs.emu_helpers.handles import HandleOperationError
+    from .DLLs.emu_helpers.sim_values import emuSimVals
+
+    if not isinstance(processId, int) or isinstance(processId, bool) or processId < 0:
+        raise HandleOperationError(0xC0000008, 'invalid target process ID')
+    processInfo = emuSimVals.getProcessByPid(processId)
+    if processInfo is None:
+        raise HandleOperationError(0xC0000008, 'target process does not exist')
+    if settings.arch not in (32, 64):
+        raise HandleOperationError(0xC00000BB, 'unsupported process architecture')
+    processState = processes.get(processId)
+    if processState is not None:
+        if processState.processInfo is not processInfo:
+            raise HandleOperationError(0xC0000008, 'target process metadata was replaced')
+        if processState.em.arch != settings.arch:
+            raise HandleOperationError(0xC00000BB, 'cross-architecture process memory is not implemented')
+        if processState.uc is not None and processState.maps is not None:
+            if getattr(processState.uc, 'beastProcess', None) is not processState:
+                raise RuntimeError('target engine and process registry disagree')
+            return processState
+    elif processId == emuSimVals.currentProcess:
+        raise RuntimeError('primary process memory must be registered by its existing loader')
+
+    try:
+        processEm = processState.em if processState is not None else ProcessEMU(settings)
+        processMaps = processState.maps if processState is not None else None
+        if processMaps is None:
+            processMaps = MemoryMap()
+            processMaps.allocationCursor = 0x25000000 if processEm.arch == 32 else 0x444444444000
+        engine = processState.uc if processState is not None else None
+        if engine is None:
+            engine = Uc(UC_ARCH_X86, UC_MODE_32 if processEm.arch == 32 else UC_MODE_64, UC_CPU_X86_HASWELL)
+    except (MemoryError, UcError) as error:
+        if isinstance(error, UcError) and error.errno != UC_ERR_NOMEM:
+            raise
+        raise HandleOperationError(0xC0000017, 'cannot create target address space') from error
+    return registerProcessState(processInfo, processEm, processMaps, uc=engine)
+
