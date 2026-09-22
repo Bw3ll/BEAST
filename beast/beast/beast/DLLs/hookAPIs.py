@@ -21043,7 +21043,150 @@ class CustomWinAPIs():
             import pdb
             print(traceback.format_exc())
             pdb.post_mortem()
+    
 
+    def strtok(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        # NOTE: __cdecl
+        try:
+            pTypes = ['char*', 'const char*']
+            pNames = ['str', 'delim']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pStr   = pVals[0]
+            pDelim = pVals[1]
+
+            if pStr != 0:
+                pVals[0] = f'{hex(pStr)} -> {read_string(uc, pStr, raw=True)!r}'
+            else:
+                pVals[0] = 'NULL'
+
+            pVals[1] = f'{hex(pDelim)} -> {read_string(uc, pDelim, raw=True)!r}'
+
+            if pStr != 0:
+                current = pStr
+            else:
+                current = self.strtok_next
+
+            # No string / no previous state
+            if current is None or current == 0:
+                regWriteEax(uc, em, 0)
+
+                logged_calls = (
+                    "strtok",
+                    hex(callAddr),
+                    'NULL',
+                    'char*',
+                    pVals,
+                    pTypes,
+                    pNames,
+                    False
+                )
+
+                return logged_calls, 0
+
+            delim_bytes = bytearray()
+
+            offset = 0
+
+            while True:
+                ch = uc.mem_read(pDelim + offset, 1)[0]
+
+                if ch == 0:
+                    break
+
+                delim_bytes.append(ch)
+                offset += 1
+
+            delim_set = set(delim_bytes)
+
+
+            while True:
+                ch = uc.mem_read(current, 1)[0]
+
+                # End of string
+                if ch == 0:
+                    self.strtok_next = None
+
+                    regWriteEax(uc, em, 0)
+
+                    logged_calls = (
+                        "strtok",
+                        hex(callAddr),
+                        'NULL',
+                        'char*',
+                        pVals,
+                        pTypes,
+                        pNames,
+                        False
+                    )
+
+                    return logged_calls, 0
+
+                # Skip delimiter
+                if ch in delim_set:
+                    current += 1
+                    continue
+
+                break
+
+            token_start = current
+
+
+            while True:
+                ch = uc.mem_read(current, 1)[0]
+
+                # End of string
+                if ch == 0:
+                    self.strtok_next = None
+                    break
+
+                # Found delimiter
+                if ch in delim_set:
+                    # Replace delimiter with '\0'
+                    uc.mem_write(current, b'\x00')
+
+                    # Next strtok(NULL, delim) starts after delimiter
+                    self.strtok_next = current + 1
+                    break
+
+                current += 1
+
+
+            retVal = token_start
+
+            retValStr = (
+                f'{hex(retVal)} -> '
+                f'{read_string(uc, retVal, raw=True)!r}'
+            )
+
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(
+                uc,
+                pTypes,
+                pVals,
+                skip=[0, 1]
+            )
+
+            logged_calls = (
+                "strtok",
+                hex(callAddr),
+                retValStr,
+                'char*',
+                pVals,
+                pTypes,
+                pNames,
+                False
+            )
+
+            return logged_calls, 0
+
+        except Exception as e:
+            import pdb
+            print(traceback.format_exc())
+            pdb.post_mortem()
+            
     def memcpy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # NOTE: __cdecl
         try:
