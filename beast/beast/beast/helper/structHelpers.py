@@ -44,6 +44,7 @@ ARCHED = TypeAliasType("ARCHED", Union[_T32, _T64], type_params=(_T32, _T64))
 # https://github.com/python/cpython/blob/main/Lib/ctypes/wintypes.py
 
 MAX_PATH = 260
+NULL = 0
 
 # General Types
 BYTE = c_byte
