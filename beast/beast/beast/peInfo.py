@@ -5355,7 +5355,7 @@ def setupTLSRuntime(info, mu, maps, threadId=0, verbose=False):
     if idx_rva:
         idx_va = emBase + idx_rva
         try:
-            mu.mem_write(idx_va, int(threadId).to_bytes(ptr_sz, "little"))
+            mu.mem_write(idx_va, int(threadId).to_bytes(4, "little"))
         except Exception:
             pass
 
