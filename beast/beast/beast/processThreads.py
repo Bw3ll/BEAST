@@ -54,13 +54,13 @@ def threadHandleInherit(uc, em, address, native):
 		raise HandleOperationError(0xC00000BB, 'thread security descriptors are not implemented')
 	return bool(int.from_bytes(data[width * 2:width * 2 + 4], 'little'))
 
-
 def newProcessThreadHandle(thread, access, inherit):
 	handle = Handle(HandleType.Thread, target=thread, name='Thread ' + str(thread.threadId), path='')
 	handle.grantedAccess = access
 	handle.genericAccess = dict(threadGenericAccess)
 	handle.validAccess = threadAllAccess
 	handle.inherit = bool(inherit)
+	handle.onClose = processThreadHandleClosed
 	return handle
 
 
@@ -89,18 +89,15 @@ def discardUnpublishedThread(thread, previousOut, previousStack, previousRanges)
 	else:
 		process.execution.thread = next(iter(process.threads.values()), None)
 
-
 def createQueuedProcessThread(uc, em, processHandle, startAddress, argument, suspended, access, inherit, outputs, requiredAccess):
 	from .DLLs.hookAPIs import checkVirtualProcess
 
-	primary = em.process
-	if execution.activeExecution is not None or primary is None:
-		raise HandleOperationError(0xC00000BB, 'only the running primary can create a managed secondary thread')
-	if primary.uc is not uc or primary.processInfo.getProcessID() != sv.emuSimVals.currentProcess:
+	primary = execution.getSchedulerProcess(em)
+	if primary is None:
+		raise RuntimeError('thread scheduler has no primary process')
+	if em.process.uc is not uc or em.process.processInfo.getProcessID() != sv.emuSimVals.currentProcess:
 		raise RuntimeError('thread API caller and engine disagree')
 	processId = checkVirtualProcess(em, processHandle, requiredAccess)
-	if processId == sv.emuSimVals.currentProcess:
-		raise HandleOperationError(0xC00000BB, 'primary-process threading is not implemented')
 	if not 0 < startAddress < 1 << em.arch or not 0 <= argument < 1 << em.arch:
 		raise HandleOperationError(0xC000000D, 'invalid thread start or argument')
 	for address, width, kind in outputs:
@@ -109,6 +106,8 @@ def createQueuedProcessThread(uc, em, processHandle, startAddress, argument, sus
 		if any(address < otherAddress + otherWidth and otherAddress < address + width for otherAddress, otherWidth, otherKind in outputs[:index]):
 			raise HandleOperationError(0xC000000D, 'thread output buffers overlap')
 	process = st.prepareProcessEnvironment(processId, em)
+	if process is primary:
+		execution.preparePrimaryThreadExecution(process)
 	previousOut, previousStack = process.outFile, process.stackFile
 	previousRanges = len(process.loader.mappedRanges)
 	thread = execution.createProcessThread(process, startAddress, argument, suspended)
@@ -156,7 +155,6 @@ def createNativeProcessThread(uc, em, arguments):
 	createQueuedProcessThread(uc, em, processHandle, startAddress, argument, bool(flags & 1), access, inherit, [(output, em.arch // 8, 'handle')], 2)
 	return 0
 
-
 def getProcessThread(uc, em, value, requiredAccess=0, allowCurrent=False):
 	mask = (1 << em.arch) - 1
 	value &= mask
@@ -177,16 +175,15 @@ def getProcessThread(uc, em, value, requiredAccess=0, allowCurrent=False):
 	thread = handle.target
 	if not isinstance(thread, execution.ProcessThread):
 		raise HandleOperationError(0xC00000BB, 'this thread has no managed execution state')
-	if st.processes.get(thread.process.processInfo.getProcessID()) is not thread.process or thread.process.execution is None or thread.process.execution.closed:
+	if st.processes.get(thread.process.processInfo.getProcessID()) is not thread.process or thread.process.execution is not None and thread.process.execution.closed:
 		raise HandleOperationError(0xC0000008, 'thread process has been released')
 	return thread
-
 
 def resumeManagedProcessThread(uc, em, value, previousCountOut=0, native=False):
 	thread = getProcessThread(uc, em, value, 2)
 	if previousCountOut:
 		checkThreadBuffer(uc, em, previousCountOut, 4)
-	if thread.state not in ('suspended', 'ready'):
+	if thread.state not in ('suspended', 'ready', 'running', 'waiting'):
 		raise HandleOperationError(0xC000004B, 'thread is no longer resumable', 5)
 	previous = thread.suspendCount
 	if previousCountOut:
@@ -194,14 +191,12 @@ def resumeManagedProcessThread(uc, em, value, previousCountOut=0, native=False):
 	execution.resumeProcessThread(thread)
 	return 0 if native else previous
 
-
 def processThreadExitCode(thread):
-	if thread is None or thread.state in ('suspended', 'ready', 'running'):
+	if thread is None or thread.state in ('suspended', 'ready', 'running', 'waiting'):
 		return 259
 	if thread.state == 'completed' and thread.exitCode is not None:
 		return thread.exitCode & 0xFFFFFFFF
 	raise HandleOperationError(0xC00000BB, 'analysis stopped without a thread exit status')
-
 
 def getProcessThreadExitCode(uc, em, value, output):
 	thread = getProcessThread(uc, em, value, 0x800, True)
@@ -249,39 +244,17 @@ def queryProcessThreadInformation(uc, em, arguments):
 	uc.mem_write(output, data)
 	return 0
 
-
 def usesProcessThreadWait(em, value):
-	value &= (1 << em.arch) - 1
-	handle = HandlesDict.get(value)
-	return value == (1 << em.arch) - 2 or handle is None or handle.type == HandleType.Thread or sv.emuSimVals.currentProcess not in handle.owners
-
+    value &= (1 << em.arch) - 1
+    handle = HandlesDict.get(value)
+    return value in ((1 << em.arch) - 2, (1 << em.arch) - 1) or handle is None or handle.type in (HandleType.Thread, HandleType.Process, HandleType.Timer) or sv.emuSimVals.currentProcess not in handle.owners
 
 def waitForProcessThread(uc, em, value, milliseconds, alertable=0, nativeTimeout=False):
-	if not nativeTimeout:
-		milliseconds &= 0xFFFFFFFF
-		if milliseconds == 0xFFFFFFFF:
-			milliseconds = None
-	thread = getProcessThread(uc, em, value, 0x100000, True)
-	if thread is not None and thread.state == 'completed':
-		return 0
-	if thread is not None and thread.state not in ('suspended', 'ready', 'running'):
-		raise HandleOperationError(0xC00000BB, 'analysis stop is not thread completion')
-	if milliseconds is None:
-		raise HandleOperationError(0xC00000BB, 'an indefinite wait with no completed thread cannot be scheduled')
-	if milliseconds:
-		em.emuSleep(milliseconds * 1000000)
-	return 0x102
-
+    return waitForThreadObjects(uc, em, [value], milliseconds, False, alertable, nativeTimeout)
 
 def waitForNativeProcessThread(uc, em, value, alertable, timeout):
-	if not timeout:
-		milliseconds = None
-	else:
-		checkThreadBuffer(uc, em, timeout, 8, 1)
-		interval = int.from_bytes(uc.mem_read(timeout, 8), 'little', signed=True)
-		remaining = -interval if interval < 0 else max(0, interval - em.currentFileTime())
-		milliseconds = (remaining + 9999) // 10000
-	return waitForProcessThread(uc, em, value, milliseconds, alertable, True)
+    milliseconds = nativeThreadWaitTimeout(uc, em, timeout)
+    return waitForProcessThread(uc, em, value, milliseconds, alertable, True)
 
 
 def runThreadApiOperation(operation, *arguments, native=False, failure=0):
@@ -303,7 +276,6 @@ def runThreadApiOperation(operation, *arguments, native=False, failure=0):
 		sv.emuSimVals.setLastErrorCode(handleErrorCodes[status])
 		return failure
 
-
 def finishThreadApiCall(uc, em, esp, callAddr, name, pTypes, pNames, pVals, result, resultType, native=False):
 	from .DLLs.hookAPIs import ReverseLookUps, findStringsParms, getLookUpVal, regWriteEax, stackCleanup
 
@@ -311,23 +283,22 @@ def finishThreadApiCall(uc, em, esp, callAddr, name, pTypes, pNames, pVals, resu
 	regWriteEax(uc, em, result)
 	resultText = getLookUpVal(result, ReverseLookUps.NTSTATUS) if native else ('TRUE' if result else 'FALSE') if resultType == 'BOOL' else hex(result)
 	logged = (name, hex(callAddr), resultText, resultType, pVals, pTypes, pNames, False)
-	return list(logged) if native else (logged, stackCleanup(uc, em, esp, len(pTypes)))
-
+	logged = attachThreadWaitLog(em, logged)
+	return list(logged) if native and isinstance(logged, tuple) else logged if native else (logged, stackCleanup(uc, em, esp, len(pTypes)))
 
 def findManagedThread(threadId, processId=0):
 	threadId &= 0xFFFFFFFF
 	for process in st.processes.values():
 		thread = process.threads.get(threadId)
-		if thread is not None:
+		if thread is not None and not getattr(thread, 'resourcesReleased', False):
 			if processId and process.processInfo.getProcessID() != processId:
 				raise HandleOperationError(0xC000000B, 'thread does not belong to the requested process', 87)
-			if process.execution is None or process.execution.closed:
+			if process.execution is not None and process.execution.closed:
 				raise HandleOperationError(0xC0000008, 'thread process has been released')
 			return thread
 	if threadId in sv.emuSimVals.threadIDs:
 		raise HandleOperationError(0xC00000BB, 'thread has no managed CPU context')
 	raise HandleOperationError(0xC000000B, 'thread ID does not exist', 87)
-
 
 def openManagedThread(uc, em, access, inherit, threadId):
 	access = threadAccessMask(access)
@@ -354,12 +325,11 @@ def openNativeManagedThread(uc, em, output, access, attributes, clientId):
 		raise
 	return 0
 
-
 def suspendManagedProcessThread(uc, em, value, previousCountOut=0, native=False):
 	thread = getProcessThread(uc, em, value, 2)
 	if previousCountOut:
 		checkThreadBuffer(uc, em, previousCountOut, 4)
-	if thread.state not in ('suspended', 'ready', 'running'):
+	if thread.state not in ('suspended', 'ready', 'running', 'waiting'):
 		raise HandleOperationError(0xC000004B, 'thread is no longer suspendable', 5)
 	if thread.suspendCount >= 127:
 		raise HandleOperationError(0xC000004A, 'maximum thread suspend count exceeded', 156)
@@ -369,8 +339,186 @@ def suspendManagedProcessThread(uc, em, value, previousCountOut=0, native=False)
 	thread.suspendCount += 1
 	if thread.state == 'running':
 		thread.pendingSuspend = True
-	else:
+	elif thread.state != 'waiting':
 		thread.state = 'suspended'
 	if thread.owner is not None:
 		thread.owner.em.processExecutionPending = any(item.state == 'ready' and item.suspendCount == 0 for item in getattr(thread.owner.em, 'pendingProcessThreads', []))
 	return 0 if native else previous
+
+def createLocalProcessThread(uc, em, arguments):
+    attributes, stackSize, startAddress, argument, flags, threadIdOut = arguments
+    return createRemoteProcessThread(uc, em, [(1 << em.arch) - 1, attributes, stackSize, startAddress, argument, flags, threadIdOut])
+
+def terminateManagedThread(uc, em, value, exitCode, native=False):
+    if native and value == 0:
+        value = (1 << em.arch) - 2
+    if value & ((1 << em.arch) - 1) == (1 << em.arch) - 2:
+        execution.ensureInitialThread(uc, em)
+    thread = getProcessThread(uc, em, value, 1)
+    execution.completeProcessThread(thread, exitCode)
+    if thread.process is em.process and thread.threadId == sv.emuSimVals.currentThread:
+        em.processExecutionYielded = True
+        uc.emu_stop()
+    return 0 if native else 1
+
+def nativeThreadWaitTimeout(uc, em, address):
+    if not address:
+        return None
+    checkThreadBuffer(uc, em, address, 8, 1)
+    interval = int.from_bytes(uc.mem_read(address, 8), 'little', signed=True)
+    remaining = -interval if interval < 0 else max(0, interval - em.currentFileTime())
+    return (remaining + 9999) // 10000    
+
+def readThreadWaitHandles(uc, em, address, count):
+    count &= 0xFFFFFFFF
+    if not 1 <= count <= 64:
+        raise HandleOperationError(0xC000000D, 'wait handle count must be between 1 and 64')
+    width = em.arch // 8
+    checkThreadBuffer(uc, em, address, count * width, 1)
+    data = bytes(uc.mem_read(address, count * width))
+    handles = [int.from_bytes(data[index:index + width], 'little') for index in range(0, len(data), width)]
+    if len(set(handles)) != count:
+        raise HandleOperationError(0xC000000D, 'multiple-object waits cannot repeat a handle')
+    return handles
+
+def resolveThreadWaitObjects(uc, em, values):
+    from .DLLs.emu_helpers.handles import getProcessIdFromHandle
+
+    objects = []
+    mask = (1 << em.arch) - 1
+    for value in values:
+        value &= mask
+        if value == mask - 1:
+            objects.append(execution.ensureInitialThread(uc, em))
+            continue
+        if value == mask:
+            objects.append(em.process)
+            continue
+        handle = getHandle(value)
+        if handle.type == HandleType.Thread:
+            objects.append(getProcessThread(uc, em, value, 0x100000))
+        elif handle.type == HandleType.Process:
+            access = getattr(handle, 'grantedAccess', getattr(handle, 'processAccess', 0))
+            if not access & (0x100000 | 0x10000000):
+                raise HandleOperationError(0xC0000022, 'process wait requires SYNCHRONIZE')
+            processId = getProcessIdFromHandle(value, em)
+            process = st.processes.get(processId)
+            if process is None:
+                raise HandleOperationError(0xC00000BB, 'process completion is not tracked for this process')
+            objects.append(process)
+        elif handle.type == HandleType.Timer:
+            if not getattr(handle, 'grantedAccess', 0x100000) & (0x100000 | 0x10000000):
+                raise HandleOperationError(0xC0000022, 'timer wait requires SYNCHRONIZE')
+            objects.append(handle)
+        else:
+            raise HandleOperationError(0xC00000BB, 'this object type has no scheduler completion state')
+    return objects    
+
+def evaluateThreadWait(request, em):
+    from .DLLs.emu_helpers.handles import isHandleSignaled
+
+    ready = []
+    for item in request['objects']:
+        if isinstance(item, execution.ProcessThread):
+            if item.state not in ('running', 'ready', 'waiting', 'suspended', 'completed'):
+                raise HandleOperationError(0xC00000BB, 'analysis stop is not thread completion')
+            ready.append(item.state == 'completed')
+        elif isinstance(item, st.ProcessState):
+            ready.append(getattr(item, 'exited', False))
+        else:
+            data = item.data or {}
+            due = data.get('due_time_ms')
+            ready.append(bool(data.get('signaled')) or due is not None and em.currentTimeMs() >= due)
+    selected = list(range(len(ready))) if request['all'] and all(ready) else [ready.index(True)] if not request['all'] and any(ready) else []
+    if not selected:
+        return None
+    for index in selected:
+        item = request['objects'][index]
+        if isinstance(item, Handle):
+            isHandleSignaled(item, em)
+    return 0 if request['all'] else selected[0]
+
+def waitForThreadObjects(uc, em, values, milliseconds, waitAll=False, alertable=0, native=False):
+    if not values or len(values) > 64 or len(set(values)) != len(values):
+        raise HandleOperationError(0xC000000D, 'invalid wait handle list')
+    if not native:
+        milliseconds &= 0xFFFFFFFF
+        if milliseconds == 0xFFFFFFFF:
+            milliseconds = None
+    objects = resolveThreadWaitObjects(uc, em, values)
+    request = {'objects': objects, 'all': bool(waitAll), 'deadline': None if milliseconds is None else em.currentTimeMs() + milliseconds, 'native': native, 'record': None}
+    result = evaluateThreadWait(request, em)
+    if result is not None:
+        return result
+    if milliseconds == 0:
+        return 0x102
+    primary = execution.getSchedulerProcess(em)
+    runnable = any(item.state in ('ready', 'running') and not item.suspendCount and (item.process is not em.process or item.threadId != sv.emuSimVals.currentThread) for process in st.processes.values() for item in process.threads.values() if item.owner is primary)
+    if milliseconds is not None and not runnable:
+        dueTimes = [(item.data or {}).get('due_time_ms') for item in objects if isinstance(item, Handle) and item.type == HandleType.Timer]
+        dueTimes = [value for value in dueTimes if value is not None]
+        if not dueTimes:
+            em.emuSleep(milliseconds * 1000000)
+            return 0x102
+    thread = execution.ensureInitialThread(uc, em)
+    if thread.waitRequest is not None:
+        raise RuntimeError('thread already owns a pending wait')
+    thread.waitRequest = request
+    thread.pendingWait = True
+    primary = execution.getSchedulerProcess(em)
+    primary.em.processExecutionPending = True
+    return 0x103
+
+def waitForThreadHandleArray(uc, em, address, count, milliseconds, waitAll, alertable=0, native=False):
+    if native and waitAll not in (0, 1):
+        raise HandleOperationError(0xC000000D, 'unsupported native WAIT_TYPE')
+    values = readThreadWaitHandles(uc, em, address, count)
+    if native:
+        milliseconds = nativeThreadWaitTimeout(uc, em, milliseconds)
+        waitAll = waitAll == 0
+        if not usesManagedObjectWait(em, values):
+            from .DLLs.emu_helpers.handles import waitForMultipleObjectsCore
+            previousError = sv.emuSimVals.lastErrorCode
+            try:
+                result = waitForMultipleObjectsCore(values, 0xFFFFFFFF if milliseconds is None else milliseconds, waitAll, bool(alertable))
+                return 0xC0000008 if result == 0xFFFFFFFF else result
+            finally:
+                sv.emuSimVals.lastErrorCode = previousError
+    return waitForThreadObjects(uc, em, values, milliseconds, waitAll, alertable, native)
+
+def attachThreadWaitLog(em, record):
+    thread = em.process.threads.get(sv.emuSimVals.currentThread) if em.process is not None else None
+    if thread is not None and thread.pendingWait:
+        record = list(record)
+        record[2] = 'PENDING'
+        thread.waitRequest['record'] = record
+    return record            
+
+def usesManagedObjectWait(em, values):
+    return any(usesProcessThreadWait(em, value) for value in values)
+
+def processThreadHandleClosed(handle):
+    releaseCompletedThread(handle.target, handle)
+
+def releaseCompletedThread(thread, closingHandle=None):
+    if thread.state != 'completed' or getattr(thread, 'resourcesReleased', False):
+        return
+    if thread.process.execution is not None and thread.process.execution.running:
+        return
+    if any(handle is not closingHandle and handle.type == HandleType.Thread and handle.target is thread for handle in HandlesDict.values()):
+        return
+    if any(other.waitRequest is not None and thread in other.waitRequest['objects'] for process in st.processes.values() for other in process.threads.values()):
+        return
+    if not thread.isInitial:
+        for name, base, size in reversed(thread.mappedRanges):
+            if not name.startswith('thread:'):
+                continue
+            thread.process.uc.mem_unmap(base, size)
+            thread.process.maps.removeByName(name)
+            thread.process.maps.perms.removeRange(base, size)
+            thread.process.maps.perms.clearOwner(name)
+            thread.process.loader.mappedRanges.remove((name, base, size))
+    thread.context = None
+    thread.resourcesReleased = True
+    execution.processThreadState.releaseThreadId(thread)
+        

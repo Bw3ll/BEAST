@@ -5218,37 +5218,86 @@ class CustomWinAPIs():
         return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
     def ExitProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['UINT']
-        pNames = ['uExitCode']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['UINT']
+            pNames = ['uExitCode']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            from beast.beast import processExecution
+            processExecution.terminateCurrentProcess(uc, em, pVals[0])
 
 
-        pVals[0] = getLookUpVal(pVals[0],ReverseLookUps.ErrorCodes)
+            pVals[0] = getLookUpVal(pVals[0],ReverseLookUps.ErrorCodes)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
 
-        retVal = 0
-        regWriteEax(uc,em,retVal)
+            retVal = 0
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("ExitProcess", hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
         
-        logged_calls = ("ExitProcess", hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+    def RtlExitUserThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['NTSTATUS']
+            pNames = ['ExitStatus']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            from beast.beast import processExecution
+            processExecution.terminateCurrentThread(uc, em, pVals[0])
+            pVals[0] = getLookUpVal(pVals[0] & 0xFFFFFFFF, ReverseLookUps.NTSTATUS)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            regWriteEax(uc, em, 0)
+            logged_calls = ('RtlExitUserThread', hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
+                    
     def ExitThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['DWORD']
-        pNames = ['uExitCode']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['DWORD']
+            pNames = ['uExitCode']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            from beast.beast import processExecution
+            processExecution.terminateCurrentThread(uc, em, pVals[0])
 
 
-        pVals[0] = getLookUpVal(pVals[0],ReverseLookUps.ErrorCodes)
+            pVals[0] = getLookUpVal(pVals[0],ReverseLookUps.ErrorCodes)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
 
-        retVal = 0
-        regWriteEax(uc,em,retVal)
-        
-        logged_calls = ("ExitThread", hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-   
+            retVal = 0
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("ExitThread", hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
+    
+    def TerminateThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processThreads
+            pTypes = ['HANDLE', 'DWORD']
+            pNames = ['hThread', 'dwExitCode']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = processThreads.runThreadApiOperation(processThreads.terminateManagedThread, uc, em, pVals[0], pVals[1])
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ErrorCodes)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            regWriteEax(uc, em, retVal)
+            retValStr = 'TRUE' if retVal else 'FALSE'
+            logged_calls = ('TerminateThread', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
+
     def WriteFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ["HANDLE", "LPCVOID", "DWORD", "LPDWORD", "LPOVERLAPPED"]
@@ -6536,33 +6585,38 @@ class CustomWinAPIs():
             breakpoint()
 
     def CreateThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPDWORD']
-        pNames = ['lpThreadAttributes', 'dwStackSize', 'lpStartAddress', 'lpParameter', 'dwCreationFlags', 'lpThreadId']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwCreateFlagsReverseLookUp = {4: 'CREATE_SUSPENDED', 65536: 'STACK_SIZE_PARAM_IS_A_RESERVATION'}
+        try:
+            pTypes = ['LPSECURITY_ATTRIBUTES', 'SIZE_T', 'LPTHREAD_START_ROUTINE', 'LPVOID', 'DWORD', 'LPDWORD']
+            pNames = ['lpThreadAttributes', 'dwStackSize', 'lpStartAddress', 'lpParameter', 'dwCreationFlags', 'lpThreadId']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            dwCreateFlagsReverseLookUp = {4: 'CREATE_SUSPENDED', 65536: 'STACK_SIZE_PARAM_IS_A_RESERVATION'}
 
-        handle = Handle(HandleType.Thread)
+            from beast.beast import processThreads
+            retVal = processThreads.runThreadApiOperation(processThreads.createLocalProcessThread, uc, em, pVals)
 
-        # Round up to next page (4096)
-        pVals[1] = ((pVals[1] // 4096) + 1) * 4096
+            # Round up to next page (4096)
+            pVals[1] = ((pVals[1] + 4095) // 4096) * 4096
 
-        pVals[4] = getLookUpVal(pVals[4],dwCreateFlagsReverseLookUp)
+            pVals[4] = getLookUpVal(pVals[4],dwCreateFlagsReverseLookUp)
 
-        if pVals[0] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[0], em)
-            pVals[0] = makeStructVals(uc, sa, pVals[0])
-        else:
-            hex(pVals[0])
+            if retVal and pVals[0] != 0x0:
+                sa = get_SECURITY_ATTRIBUTES(uc, pVals[0], em)
+                pVals[0] = makeStructVals(uc, sa, pVals[0])
+            else:
+                pVals[0] = hex(pVals[0])
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,4])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,4])
 
-        
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
 
-        logged_calls = ("CreateThread", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+
+            logged_calls = ("CreateThread", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
 
     def CreateRemoteThread(self, uc, eip, esp, export_dict, callAddr, em):
         from beast.beast import processThreads
@@ -18069,10 +18123,19 @@ class CustomWinAPIs():
         except Exception as e:
             print (e,traceback.format_exc())
 
+
+
     def NtWaitForSingleObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="NtWaitForSingleObject", type="API")
-        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForSingleObject)
-        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        try:
+            AntiDebugLogger.log(name='NtWaitForSingleObject', type='API')
+            logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForSingleObject)
+            from beast.beast import processThreads
+            logged_calls = processThreads.attachThreadWaitLog(em, logged_calls)
+            return (logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5])))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
     
     def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueryInformationProcess)
@@ -23542,8 +23605,9 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def WaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="WaitForMultipleObjects", type="API")
         try:
+            AntiDebugLogger.log(name="WaitForMultipleObjects", type="API")
+            from beast.beast import processThreads
             pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD']
             pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -23553,13 +23617,14 @@ class CustomWinAPIs():
             bWaitAll       = pVals[2]
             dwMilliseconds = pVals[3]
 
-            HANDLE_TYPE = PVOID_64BIT if em.arch == 64 else PVOID_32BIT
-
-            ARRAY_TYPE = (HANDLE_TYPE * nCount)
-
-            hHandles: list[int] = list(ARRAY_TYPE.from_buffer_copy(uc.mem_read(lpHandles, C.sizeof(ARRAY_TYPE))))
-
-            retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, bWaitAll != 0, 0)
+            hHandles = processThreads.runThreadApiOperation(processThreads.readThreadWaitHandles, uc, em, lpHandles, nCount, failure=None)
+            if hHandles is None:
+                retVal = WAIT_FAILED
+                hHandles = []
+            elif processThreads.usesManagedObjectWait(em, hHandles):
+                retVal = processThreads.runThreadApiOperation(processThreads.waitForThreadObjects, uc, em, hHandles, dwMilliseconds, bWaitAll != 0, 0, failure=WAIT_FAILED)
+            else:
+                retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, bWaitAll != 0, 0)
 
             pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
 
@@ -23569,14 +23634,17 @@ class CustomWinAPIs():
             regWriteEax(uc,em,retVal)     
 
             logged_calls= ("WaitForMultipleObjects", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            logged_calls = processThreads.attachThreadWaitLog(em, logged_calls)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print ("WaitForMultipleObjects", e, traceback.format_exc())
-            breakpoint()
+            print(e)
+            print(traceback.format_exc())
+            raise
 
     def WaitForMultipleObjectsEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="WaitForMultipleObjectsEx", type="API")
         try:
+            AntiDebugLogger.log(name="WaitForMultipleObjectsEx", type="API")
+            from beast.beast import processThreads
             pTypes= ['DWORD', 'HANDLE', 'BOOL', 'DWORD', 'BOOL']
             pNames= ['nCount', '*lpHandles', 'bWaitAll', 'dwMilliseconds', 'bAlertable']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
@@ -23587,13 +23655,14 @@ class CustomWinAPIs():
             dwMilliseconds = pVals[3]
             bAlertable     = pVals[4]
 
-            HANDLE_TYPE = PVOID_64BIT if em.arch == 64 else PVOID_32BIT
-
-            ARRAY_TYPE = (HANDLE_TYPE * nCount)
-
-            hHandles: list[int] = list(ARRAY_TYPE.from_buffer_copy(uc.mem_read(lpHandles, C.sizeof(ARRAY_TYPE))))
-
-            retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, bWaitAll != 0, bAlertable != 0)
+            hHandles = processThreads.runThreadApiOperation(processThreads.readThreadWaitHandles, uc, em, lpHandles, nCount, failure=None)
+            if hHandles is None:
+                retVal = WAIT_FAILED
+                hHandles = []
+            elif processThreads.usesManagedObjectWait(em, hHandles):
+                retVal = processThreads.runThreadApiOperation(processThreads.waitForThreadObjects, uc, em, hHandles, dwMilliseconds, bWaitAll != 0, bAlertable, failure=WAIT_FAILED)
+            else:
+                retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, bWaitAll != 0, bAlertable)
 
             pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
 
@@ -23603,10 +23672,12 @@ class CustomWinAPIs():
             regWriteEax(uc,em,retVal)     
 
             logged_calls= ("WaitForMultipleObjectsEx", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            logged_calls = processThreads.attachThreadWaitLog(em, logged_calls)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print ("WaitForMultipleObjectsEx", e, traceback.format_exc())
-            breakpoint()
+            print(e)
+            print(traceback.format_exc())
+            raise
 
     def MsgWaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="MsgWaitForMultipleObjects", type="API")
@@ -23687,9 +23758,16 @@ class CustomWinAPIs():
             breakpoint()
 
     def NtWaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="NtWaitForMultipleObjects", type="API")
-        logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForMultipleObjects)
-        return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        try:
+            AntiDebugLogger.log(name="NtWaitForMultipleObjects", type="API")
+            logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtWaitForMultipleObjects)
+            from beast.beast import processThreads
+            logged_calls = processThreads.attachThreadWaitLog(em, logged_calls)
+            return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
 
     def NtWaitForMultipleObjects32(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="NtWaitForMultipleObjects32", type="API")
@@ -23759,16 +23837,21 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetCurrentThreadId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =[] 
-        pNames = [] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal= emuSimVals.getProcessCurrentThreadId()
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-        #print ("GetCurrentThreadId", retValStr)
-        logged_calls= ("GetCurrentThreadId", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes =[] 
+            pNames = [] 
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            retVal= emuSimVals.currentThread
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
+            #print ("GetCurrentThreadId", retValStr)
+            logged_calls= ("GetCurrentThreadId", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
 
     def GetThreadId(self, uc, eip, esp, export_dict, callAddr, em):
         try:
@@ -23839,20 +23922,25 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetCurrentThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =[] 
-        pNames = [] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes =[] 
+            pNames = [] 
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        handle = Handle(HandleType.Thread,data=[])
+            handle = (1 << em.arch) - 2
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
         
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
+            retVal = handle
+            retValStr = hex(retVal)
+            regWriteEax(uc,em,retVal)
 
-        logged_calls= ("GetCurrentThread", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls= ("GetCurrentThread", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
 
     def GetModuleBaseNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['HANDLE', 'HMODULE', 'LPSTR', 'DWORD'] 
@@ -23955,61 +24043,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print(e, traceback.format_exc())
-    def ReadFileOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = ['HANDLE', 'LPVOID', 'DWORD', 'LPDWORD', 'LPOVERLAPPED']
-            pNames = ['hFile', 'lpBuffer', 'nNumberOfBytesToRead', 'lpNumberOfBytesRead', 'lpOverlapped']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            buffer = pVals[1]
-            handleVal = pVals[0]
-            bytesReadPtr = pVals[3]
-            bytesToRead = pVals[2]
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-            if handleVal not in HandlesDict:
-                handle = Handle(HandleType.CreateFileA)
-                handle.name = "New File.txt"
-                handle.data = SimFileSystem.currentDir
-                handle.name = SimFileSystem.detectDuplicateFileHandles(SimFileSystem.currentDir, handle)
-            else:
-                handle = HandlesDict.get(handleVal)
-
-            path, filename, filedata = SimFileSystem.readFile(handle.data, handle.name)
-            art.path_artifacts.append(path)
-            art.files_access.append(filename)
-            SimFileSystem.altFileName(filename, handle.data)
-
-            if isinstance(filedata, str):
-                filedataBYTES = filedata.encode('utf-8', errors='surrogateescape')
-            else:
-                filedataBYTES = bytes(filedata)
-
-            if not hasattr(handle, 'filePos'):
-                handle.filePos = 0
-
-            remaining = len(filedataBYTES) - handle.filePos
-            actualRead = max(0, min(bytesToRead, remaining))
-            chunk = filedataBYTES[handle.filePos: handle.filePos + actualRead]
-
-            if actualRead > 0:
-                uc.mem_write(buffer, chunk)
-            handle.filePos += actualRead
-
-            if bytesReadPtr != 0:
-                uc.mem_write(bytesReadPtr, actualRead.to_bytes(4, 'little'))
-
-            retVal = 0x1
-            retValStr = "TRUE"
-            regWriteEax(uc, em, retVal)
-
-            logged_calls = ("ReadFile", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(f"ReadFile EXCEPTION: {e}")
-            print(traceback.format_exc())
-            breakpoint()
-
+    
     def SHGetFileInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['PWSTR', 'DWORD', 'PVOID', 'DWORD', 'DWORD']
@@ -29257,9 +29291,10 @@ class CustomWinSysCalls():
             breakpoint()
 
     def NtWaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="NtWaitForMultipleObjects", type="API")
-        from .emu_helpers.reverseLookUps import ReverseLookUpEnum
         try:
+            AntiDebugLogger.log(name="NtWaitForMultipleObjects", type="API")
+            from .emu_helpers.reverseLookUps import ReverseLookUpEnum
+            from beast.beast import processThreads
             pTypes= ['ULONG', 'HANDLE', 'WAIT_TYPE', 'BOOLEAN', 'PLARGE_INTEGER']
             pNames= ['Count', 'Handles[]', 'WaitType', 'Alertable', 'Timeout']
             pVals = self.makeArgVals(uc, em, esp, len(pTypes))
@@ -29277,35 +29312,13 @@ class CustomWinSysCalls():
                 WaitDequeue = 3
                 WaitDpc = 4
 
-            # TODO: HANDLE ABSOLUTE TIMEOUTS
-
-            if pTimeout == 0:
-                timeout = 0xFFFF_FFFF # Infinite Wait
+            retVal = processThreads.runThreadApiOperation(processThreads.waitForThreadHandleArray, uc, em, Handles, nCount, pTimeout, WaitType, bAlertable, True, native=True)
+            hHandles = processThreads.runThreadApiOperation(processThreads.readThreadWaitHandles, uc, em, Handles, nCount, failure=None) if retVal < 0x80000000 else None
+            if hHandles is not None:
+                pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
             else:
-                timeout = c_int64.from_buffer_copy(uc.mem_read(pTimeout, C.sizeof(c_uint64))).value
-                timeout //= -10000 # Convert into miliseconds
+                pVals[1] = hex(Handles)
 
-            wait_all: bool = (WaitType == WAIT_TYPE.WaitAll)
-            alertable: bool = bAlertable != 0
-
-            HANDLE_TYPE = PVOID_64BIT if em.arch == 64 else PVOID_32BIT
-
-            ARRAY_TYPE = (HANDLE_TYPE * nCount)
-
-            hHandles: list[int] = list(ARRAY_TYPE.from_buffer_copy(uc.mem_read(Handles, C.sizeof(ARRAY_TYPE))))
-
-            status = waitForMultipleObjectsCore(hHandles, timeout, wait_all, alertable)
-
-            if status == WAIT_OBJECT_0:
-                retVal = 0x0 # STATUS_SUCCESS
-            elif status == WAIT_TIMEOUT:
-                retVal = 0x102 # STATUS_TIMEOUT
-            elif status == WAIT_FAILED:
-                retVal = 0xC0000008 # STATUS_INVALID_HANDLE
-            else:
-                retVal = 0xC0000001 # STATUS_UNSUCESSFUL
-
-            pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
             pVals[2] = getLookUpVal(WaitType, WAIT_TYPE)
 
             pTypes,pVals= findStringsParms(uc, pTypes, pVals, skip=[1,2])
@@ -29314,10 +29327,11 @@ class CustomWinSysCalls():
             regWriteEax(uc,em,retVal)
 
             logged_calls= ["NtWaitForMultipleObjects", hex(callAddr), (retValStr), 'NTSTATUS', pVals, pTypes, pNames, False]
-            return logged_calls
+            return processThreads.attachThreadWaitLog(em, logged_calls)
         except Exception as e:
-            print ("NtWaitForMultipleObjects", e, traceback.format_exc())
-            breakpoint()
+            print(e)
+            print(traceback.format_exc())
+            raise
 
     def NtWaitForMultipleObjects32(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="NtWaitForMultipleObjects32", type="API")
@@ -29951,24 +29965,28 @@ class CustomWinSysCalls():
 
 
     def NtTerminateThread(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'NTSTATUS']
-        pNames = ['ThreadHandle', 'ExitStatus']
-        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HANDLE', 'NTSTATUS']
+            pNames = ['ThreadHandle', 'ExitStatus']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
 
 
-        if pVals[0] in HandlesDict:
-            HandlesDict.pop(pVals[0])
+            from beast.beast import processThreads
+            retVal = processThreads.runThreadApiOperation(processThreads.terminateManagedThread, uc, em, pVals[0], pVals[1], True, native=True)
 
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.NTSTATUS)
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.NTSTATUS)
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
 
-        retVal = 0
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ["NtTerminateThread", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc,em,retVal)
+            logged_calls = ["NtTerminateThread", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
 
-        return logged_calls
+            return logged_calls
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            raise
 
     def NtCreateNamedPipeFile(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'PIO_STATUS_BLOCK', 'ULONG', 'ULONG', 'ULONG', 'BOOLEAN', 'BOOLEAN', 'BOOLEAN', 'ULONG', 'ULONG', 'ULONG', 'PLARGE_INTEGER']

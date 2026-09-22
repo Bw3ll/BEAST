@@ -37,13 +37,89 @@ def releaseThreadId(thread):
 def bindThreadSegments(thread):
     uc = thread.process.uc
     if thread.process.em.arch == 32:
-        gdt = thread.process.maps.getByName('process:gdt')['base']
+        gdt = uc.reg_read(x86_const.UC_X86_REG_GDTR)[1]
         teb = thread.tebAddress
         descriptor = struct.pack('<HHBBBB', 0x1FFF, teb & 0xFFFF, (teb >> 16) & 0xFF, 0xF3, 0x40, teb >> 24)
         uc.mem_write(gdt + 16, descriptor)
         uc.reg_write(x86_const.UC_X86_REG_FS, 0x13)
     else:
-        uc.reg_write(x86_const.UC_X86_REG_GS_BASE, thread.tebAddress)
+        uc.reg_write(x86_const.UC_X86_REG_GS_BASE, thread.tebAddress)    
+def initializePrimaryThreadTls(process):
+    if getattr(process, 'primaryThreadTlsReady', False):
+        return
+    loader = process.loader
+    uc = process.uc
+    width = process.em.arch // 8
+    pointerAddress = loader.tebAddress + (0x2C if width == 4 else 0x58)
+    previousPointer = bytes(uc.mem_read(pointerAddress, width))
+    previousVector = int.from_bytes(previousPointer, 'little')
+    modules = {}
+    for info in loader.modules:
+        tls = getattr(info, 'tls', {}) or {}
+        if not tls.get('present'):
+            continue
+        indexAddress = info.emBase + tls['index_rva']
+        if indexAddress in modules:
+            modules[indexAddress]['aliases'].append(tls)
+            continue
+        rawSize = int(tls['raw_size'])
+        zeroFill = int(tls['zerofill'])
+        if rawSize < 0 or zeroFill < 0 or rawSize + zeroFill > 0x100000:
+            raise HandleOperationError(0xC000007B, 'invalid primary TLS data size')
+        previousIndex = bytes(uc.mem_read(indexAddress, 4))
+        index = int.from_bytes(previousIndex, 'little')
+        raw = bytes(uc.mem_read(info.emBase + tls['raw_rva'], rawSize)) if rawSize else b''
+        block = int(tls.get('runtime_base') or tls.get('tls_block_base') or tls.get('TLS_block') or tls.get('block_base') or tls.get('dataAddress') or 0)
+        modules[indexAddress] = {'aliases': [tls], 'previousIndex': previousIndex, 'index': index,
+                                 'raw': raw, 'size': max(1, rawSize + zeroFill), 'block': block}
+    if not modules:
+        return
+    if len(modules) > 4096:
+        raise HandleOperationError(0xC0000017, 'primary static TLS module limit reached')
+    counts = {}
+    for item in modules.values():
+        counts[item['index']] = counts.get(item['index'], 0) + 1
+    used = {item['index'] for item in modules.values() if item['index'] <= 4095 and counts[item['index']] == 1}
+    for item in modules.values():
+        index = item['index']
+        if not item['block'] and previousVector and index <= 4095 and counts[index] == 1:
+            item['block'] = int.from_bytes(uc.mem_read(previousVector + index * width, width), 'little')
+        if item['block']:
+            uc.mem_read(item['block'], item['size'])
+        if index > 4095 or counts[index] != 1:
+            index = next(value for value in range(4096) if value not in used)
+            used.add(index)
+            item['index'] = index
+    previousRanges = len(loader.mappedRanges)
+    writtenIndices = []
+    try:
+        vector = loader.mapRange('process:primaryTlsVector', (max(used) + 1) * width)
+        for item in modules.values():
+            if not item['block']:
+                item['block'] = loader.mapRange('process:primaryTls:' + str(item['index']), item['size'])
+                if item['raw']:
+                    uc.mem_write(item['block'], item['raw'])
+            loader.writePointer(vector + item['index'] * width, item['block'])
+        for address, item in modules.items():
+            writtenIndices.append((address, item['previousIndex']))
+            uc.mem_write(address, item['index'].to_bytes(4, 'little'))
+        loader.writePointer(pointerAddress, vector)
+    except BaseException:
+        uc.mem_write(pointerAddress, previousPointer)
+        for address, previousIndex in reversed(writtenIndices):
+            uc.mem_write(address, previousIndex)
+        for name, base, size in reversed(loader.mappedRanges[previousRanges:]):
+            uc.mem_unmap(base, size)
+            process.maps.removeByName(name)
+            process.maps.perms.removeRange(base, size)
+            process.maps.perms.clearOwner(name)
+        del loader.mappedRanges[previousRanges:]
+        raise
+    for item in modules.values():
+        for tls in item['aliases']:
+            tls['index'] = item['index']
+            tls['dataAddress'] = item['block']
+    process.primaryThreadTlsReady = True
 
 
 def initializeThreadState(thread):
@@ -60,10 +136,35 @@ def initializeThreadState(thread):
     thread.runtimeValues = {}
     thread.mappedRanges = []
     thread.loopStates = {}
+
     if not hasattr(process, 'threadInitialContext'):
-        process.threadInitialContext = uc.context_save()
-        process.threadTebTemplate = bytes(uc.mem_read(loader.tebAddress, 0x2000))
-        process.threadTlsTemplates = {info.tls['index']: bytes(uc.mem_read(info.tls['dataAddress'], info.tls['raw_size'])) for info in loader.modules if getattr(info, 'tls', {}).get('present') and info.tls['raw_size']}
+        initialContext = uc.context_save()
+        tebTemplate = bytes(uc.mem_read(loader.tebAddress, 0x2000))
+        tlsTemplates = {}
+        tlsModules = []
+        seenModules = set()
+        for info in loader.modules:
+            tls = getattr(info, 'tls', {}) or {}
+            if not tls.get('present'):
+                continue
+            moduleKey = (info.emBase, tls['index_rva']) if tls.get('index_rva') else id(info)
+            if moduleKey in seenModules:
+                continue
+            seenModules.add(moduleKey)
+            index = tls.get('index')
+            if index is None:
+                index = int.from_bytes(uc.mem_read(info.emBase + tls['index_rva'], 4), 'little')
+            if index > 4095 or any(item[0] == index for item in tlsModules):
+                raise HandleOperationError(0xC00000BB, 'static TLS module indices are not independently initialized')
+            tlsModules.append((index, tls['raw_size'], tls['zerofill']))
+            if tls['raw_size']:
+                address = info.emBase + tls['raw_rva'] if tls.get('raw_rva') else tls['dataAddress']
+                tlsTemplates[index] = bytes(uc.mem_read(address, tls['raw_size']))
+        process.threadTebTemplate = tebTemplate
+        process.threadTlsTemplates = tlsTemplates
+        process.threadTlsModules = tlsModules
+        process.threadInitialContext = initialContext
+        
     if first:
         thread.stackBase = loader.stackBase
         thread.stackLimit = loader.stackLimit
@@ -77,20 +178,20 @@ def initializeThreadState(thread):
         process.maps.perms.addRegion(label + ':stack', start, 0x1000, 1, label='stack guard', source='ProcessThread')
         thread.tebAddress = loader.mapRange(label + ':teb', 0x2000)
         uc.mem_write(thread.tebAddress, process.threadTebTemplate)
-        vector = loader.mapRange(label + ':tlsVector', max(width, len(loader.modules) * width))
+        vector = loader.mapRange(label + ':tlsVector', (1 + max((item[0] for item in process.threadTlsModules), default=0)) * width)
         loader.writePointer(thread.tebAddress + (0x2C if arch == 32 else 0x58), vector)
-        for info in loader.modules:
-            tls = getattr(info, 'tls', {})
-            if not tls.get('present'):
-                continue
-            size = tls['raw_size'] + tls['zerofill']
-            address = loader.mapRange(label + ':tls:' + str(tls['index']), max(1, size))
-            if tls['raw_size']:
-                raw = process.threadTlsTemplates[tls['index']]
-                if len(raw) != tls['raw_size']:
+        uc.mem_write(thread.tebAddress + (0xE10 if arch == 32 else 0x1480), bytes(64 * width))
+        loader.writePointer(thread.tebAddress + (0xF94 if arch == 32 else 0x1780), 0)
+        loader.writePointer(thread.tebAddress, (1 << arch) - 1)
+        for index, rawSize, zeroFill in process.threadTlsModules:
+            size = rawSize + zeroFill
+            address = loader.mapRange(label + ':tls:' + str(index), max(1, size))
+            if rawSize:
+                raw = process.threadTlsTemplates[index]
+                if len(raw) != rawSize:
                     raise HandleOperationError(0xC000007B, 'truncated static TLS template')
                 uc.mem_write(address, raw)
-            loader.writePointer(vector + tls['index'] * width, address)
+            loader.writePointer(vector + index * width, address)
     thread.winStructs = copy.copy(process.winStructs)
     thread.winStructs.tib_addr = thread.tebAddress
     loader.writePointer(thread.tebAddress + width, thread.stackBase)
@@ -99,7 +200,7 @@ def initializeThreadState(thread):
     loader.writePointer(thread.tebAddress + (0x24 if arch == 32 else 0x48), thread.threadId)
     uc.mem_write(thread.tebAddress + (0x34 if arch == 32 else 0x68), bytes(4))
     previous = uc.context_save()
-    gdt = process.maps.getByName('process:gdt')['base']
+    gdt = uc.reg_read(x86_const.UC_X86_REG_GDTR)[1]
     descriptor = bytes(uc.mem_read(gdt + 16, 8))
     try:
         uc.context_restore(process.threadInitialContext)
@@ -120,7 +221,6 @@ def initializeThreadState(thread):
     finally:
         uc.mem_write(gdt + 16, descriptor)
         uc.context_restore(previous)
-
 
 def contextFields(arch, flags):
     fields = []

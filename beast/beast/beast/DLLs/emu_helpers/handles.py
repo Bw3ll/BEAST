@@ -478,6 +478,14 @@ def duplicateHandle(uc, em, args, display, native=False):
         temporary = Handle(HandleType.Process, name="Current process", target=sourceProcessID, path="")
         temporary.grantedAccess = 0x1FFFFF
         sourceValue = temporary.value
+    elif sourceValue & mask == mask - 1:
+        from beast.beast.processExecution import ensureInitialThread
+        from beast.beast.processThreads import newProcessThreadHandle, threadAllAccess
+        if sourceProcessID != sv.emuSimVals.currentProcess:
+            raise HandleOperationError(0xC0000008, "current-thread pseudo handle requires the calling process")
+        temporary = newProcessThreadHandle(ensureInitialThread(uc, em), threadAllAccess, False)
+        sourceValue = temporary.value
+    source = getHandle(sourceValue, sourceProcessID)
     source = getHandle(sourceValue, sourceProcessID)
     if source.type in (HandleType.HINTERNET, HandleType.Socket):
         raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
@@ -530,13 +538,16 @@ def runHandleOperation(operation, *args, native=False):
             return error.status
         sv.emuSimVals.setLastErrorCode(error.winError)
         return 0
-    except Exception as e:
+    except (MemoryError, UcError) as e:
         print(e, traceback.format_exc())
-        status = 0xC0000017 if isinstance(e, MemoryError) else 0xC0000005 if isinstance(e, UcError) else 0xC0000001
+        status = 0xC0000017 if isinstance(e, MemoryError) else 0xC0000005
         if native:
             return status
         sv.emuSimVals.setLastErrorCode(handleErrorCodes[status])
         return 0
+    except Exception as e:
+        print(e, traceback.format_exc())
+        raise
 
 
 def resetHandleState():

@@ -263,7 +263,7 @@ def TlsAllocHelper(uc=None, arch=None):
         addresses = {getTIBAddr(arch)}
         process = getattr(uc, 'beastProcess', None)
         if process is not None:
-            addresses.update(thread.tebAddress for thread in process.threads.values())
+            addresses.update(thread.tebAddress for thread in process.threads.values() if not getattr(thread, 'resourcesReleased', False))
         for address in addresses:
             uc.mem_write(address + offset + slot * width, bytes(width))
     TLSSlots.discard(slot)
