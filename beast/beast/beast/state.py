@@ -45,6 +45,8 @@ def prepareProcessEnvironment(processId, settings, imagePath=None, dllDirectorie
         if processState.winStructs is None:
             raise HandleOperationError(0xC0000001, 'primary process structures are not initialized')
         return processState
+    if imagePath is None and hasattr(processState, 'startup') and processState.loader is not None:
+        imagePath = processState.loader.imagePath
     if imagePath is None:
         imagePath = processImages.get(processId)
         if imagePath is None:

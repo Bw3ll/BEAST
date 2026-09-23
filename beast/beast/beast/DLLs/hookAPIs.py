@@ -924,76 +924,43 @@ class CustomWinAPIs():
 
     def GetCurrentDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes = ["DWORD", "LPSTR"]
+            from beast.beast.processCreation import copyProcessDirectory, runProcessApiOperation
+
+            pTypes = ['DWORD', 'LPSTR']
             pNames = ['nBufferLength', 'lpBuffer']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-            nBufferLength = pVals[0]
+            nBufferLength = pVals[0] & 0xFFFFFFFF
             lpBuffer = pVals[1]
-            # uc.mem_write(address: int, data: bytes)
-
-            directory = SimFileSystem.currentDirPath + "\0"
-
-            writedata = bytes(directory + "\0", encoding = 'utf-8', errors="replace")
-
-
-            if len(directory) > nBufferLength or nBufferLength == 0:
-                retVal = len(directory)
-            else:
-                try:
-                    uc.mem_write(lpBuffer, writedata)
-                    retVal = len(directory)
-                except:
-                    retVal = 0
-
+            retVal = runProcessApiOperation(copyProcessDirectory, uc, em, nBufferLength, lpBuffer, False)
             retValStr = hex(retVal)
             regWriteEax(uc, em, retVal)
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-            logged_calls = ("GetCurrentDirectoryA", hex(callAddr), retValStr,
-                            'DWORD', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            loggedCalls = ('GetCurrentDirectoryA', hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(e)
+            print('GetCurrentDirectoryA error:', e)
             print(traceback.format_exc())
+            raise
 
     def GetCurrentDirectoryW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes = ["DWORD", "LPWSTR"]
+            from beast.beast.processCreation import copyProcessDirectory, runProcessApiOperation
+
+            pTypes = ['DWORD', 'LPWSTR']
             pNames = ['nBufferLength', 'lpBuffer']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-            nBufferLength = pVals[0]
+            nBufferLength = pVals[0] & 0xFFFFFFFF
             lpBuffer = pVals[1]
-            # uc.mem_write(address: int, data: bytes)
-
-            directory = SimFileSystem.currentDirPath + "\0"
-
-            writedata = bytes(directory + "\0", encoding = 'utf-16LE', errors="replace")
-
-
-            if len(directory) > nBufferLength or nBufferLength == 0:
-                retVal = len(directory)
-            else:
-                try:
-                    uc.mem_write(lpBuffer, writedata)
-                    retVal = len(directory)
-                except:
-                    retVal = 0
-
+            retVal = runProcessApiOperation(copyProcessDirectory, uc, em, nBufferLength, lpBuffer, True)
             retValStr = hex(retVal)
             regWriteEax(uc, em, retVal)
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-            logged_calls = ("GetCurrentDirectoryW", hex(callAddr), retValStr,
-                            'DWORD', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            loggedCalls = ('GetCurrentDirectoryW', hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(e)
+            print('GetCurrentDirectoryW error:', e)
             print(traceback.format_exc())
-
+            raise
 
     def GetFullPathNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -4419,50 +4386,20 @@ class CustomWinAPIs():
 
     
 
-
-
     def NtDelayExecution(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="NtDelayExecution", type="API")
-        pTypes = ['BOOLEAN', 'PLARGE_INTEGER']
-        pNames = ['Alertable', 'DelayInterval']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            AntiDebugLogger.log(name="NtDelayExecution", type="API")
+            from beast.beast import processThreads
 
-        alertable      = pVals[0]
-        pDelayInterval = pVals[1]
+            loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtDelayExecution)
+            loggedCalls = processThreads.attachThreadWaitLog(em, loggedCalls)
+            return loggedCalls, stackCleanup(uc, em, esp, len(loggedCalls[5]))
+        except Exception as e:
+            print('NtDelayExecution wrapper error:', e)
+            print(traceback.format_exc())
+            raise
 
-        STATUS_SUCCESS           = 0x00000000
-        STATUS_INVALID_PARAMETER = 0xC000000D
-
-        retVal = STATUS_SUCCESS
-        retValStr = 'STATUS_SUCCESS'
-
-        if pDelayInterval == 0:
-            retVal = STATUS_INVALID_PARAMETER
-            retValStr = 'STATUS_INVALID_PARAMETER'
-        else:
-            raw = bytes(uc.mem_read(pDelayInterval, 8))
-            delay100ns = struct.unpack('<q', raw)[0]  # signed LARGE_INTEGER
-
-            if delay100ns < 0:
-                # Negative = relative delay, in 100ns units
-                nanosecs = abs(delay100ns) * 100
-                em.emuSleep(nanosecs)
-            else:
-                # Positive = absolute wake time, in 100ns units since 1601-01-01 —
-                # same unit/epoch as em.currentFileTime()
-                targetFileTime = delay100ns
-                nowFileTime = em.currentFileTime()
-                remaining100ns = targetFileTime - nowFileTime
-                if remaining100ns > 0:
-                    em.emuSleep(remaining100ns * 100)
-                # if remaining100ns <= 0, the target time has already passed —
-                # real NtDelayExecution returns immediately in that case, so no sleep needed
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        regWriteEax(uc, em, retVal)
-        logged_calls = ("NtDelayExecution", hex(callAddr), retValStr, 'NTSTATUS',
-                         pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
 
     #####################################################################
 
@@ -5315,7 +5252,41 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
             raise
-        
+    def GetExitCodeProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from beast.beast.processCreation import getManagedProcessExitCode, runProcessApiOperation
+
+            pTypes = ['HANDLE', 'LPDWORD']
+            pNames = ['hProcess', 'lpExitCode']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runProcessApiOperation(getManagedProcessExitCode, uc, em, pVals[0], pVals[1])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('GetExitCodeProcess', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('GetExitCodeProcess error:', e)
+            print(traceback.format_exc())
+            raise
+
+    def RtlExitUserProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processExecution
+
+            pTypes = ['NTSTATUS']
+            pNames = ['ExitStatus']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            processExecution.terminateCurrentProcess(uc, em, pVals[0])
+            pVals[0] = getLookUpVal(pVals[0], ReverseLookUps.NTSTATUS)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            regWriteEax(uc, em, 0)
+            loggedCalls = ('RtlExitUserProcess', hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('RtlExitUserProcess error:', e)
+            print(traceback.format_exc())
+            raise
+
     def RtlExitUserThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['NTSTATUS']
@@ -9218,107 +9189,57 @@ class CustomWinAPIs():
         return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateProcessA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPCSTR', 'LPSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD', 'LPVOID',
-                  'LPCSTR','LPSTARTUPINFOA', 'LPPROCESS_INFORMATION']
-        pNames = ['lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes', 'bInheritHandles',
-                  'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            from beast.beast.processCreation import createManagedProcess, runProcessApiOperation
 
-        pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.ProcessCreation)
+            pTypes = ['LPCSTR', 'LPSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD', 'LPVOID',
+                      'LPCSTR', 'LPSTARTUPINFOA', 'LPPROCESS_INFORMATION']
+            pNames = ['lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes', 'bInheritHandles',
+                      'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runProcessApiOperation(createManagedProcess, uc, em, pVals, False)
+            pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.ProcessCreation)
+            if retVal:
+                processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
+                pVals[9] = makeStructVals(uc, processInfo, pVals[9])
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 3, 5, 6, 8, 9])
+            else:
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=list(range(len(pTypes))))
+            retValStr = 'TRUE' if retVal else 'FALSE'
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('CreateProcessA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('CreateProcessA error:', e)
+            print(traceback.format_exc())
+            raise
 
-        ppid = emuSimVals.getCurrentProcessId()
-        name = pVals[0]
-        cmd = pVals[1]
-        if not pVals[0]:
-            name = cmd 
-        emuSimVals.addNewProcess(name, None, None, ppid)
-
-
-        # hProcess = Handle(HandleType.Process)
-        # hThread = Handle(HandleType.Thread)
-        # processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
-        # processInfo.setValues(hProcess.value, hThread.value)
-        # processInfo.writeToMemory(uc, pVals[9]) 
-        # pVals[9] = makeStructVals(uc, processInfo, pVals[9])
-
-        # if pVals[2] != 0x0:
-        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
-        #     pVals[2] = makeStructVals(uc, sa, pVals[2])
-        # else:
-        #     hex(pVals[2])
-
-        # if pVals[3] != 0x0:
-        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-        #     pVals[3] = makeStructVals(uc, sa, pVals[3])
-        # else:
-        #     hex(pVals[3])
-
-        # if pVals[8] != 0x0:
-        #     si = get_STARTUPINFOA(uc, pVals[8], em)
-        #     pVals[8] = makeStructVals(uc, si, pVals[8])
-        # else:
-        #     hex(pVals[8])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3,5,8,9])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateProcessA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateProcessW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['LPCWSTR', 'LPWSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD', 'LPVOID',
-                  'LPCWSTR', 'LPSTARTUPINFOW', 'LPPROCESS_INFORMATION']
-        pNames = ['lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes', 'bInheritHandles',
-                  'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            from beast.beast.processCreation import createManagedProcess, runProcessApiOperation
 
-        pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.ProcessCreation)
-
-
-        ppid = emuSimVals.getCurrentProcessId()
-        name = pVals[0]
-        cmd = pVals[1]
-        if not pVals[0]:
-            name = cmd
-        emuSimVals.addNewProcess(name, None, None, ppid)
-
-        # hProcess = Handle(HandleType.Process)
-        # hThread = Handle(HandleType.Thread)
-        # processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
-        # processInfo.setValues(hProcess.value, hThread.value)
-        # processInfo.writeToMemory(uc, pVals[9])
-
-        # pVals[9] = makeStructVals(uc, processInfo, pVals[9])
-
-        # if pVals[2] != 0x0:
-        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[2], em)
-        #     pVals[2] = makeStructVals(uc, sa, pVals[2])
-        # else:
-        #     hex(pVals[2])
-
-        # if pVals[3] != 0x0:
-        #     sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-        #     pVals[3] = makeStructVals(uc, sa, pVals[3])
-        # else:
-        #     hex(pVals[3])
-
-        # if pVals[8] != 0x0:
-        #     si = get_STARTUPINFOW(uc, pVals[8], em)
-        #     pVals[8] = makeStructVals(uc, si, pVals[8])
-        # else:
-        #     hex(pVals[8])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3,5,8,9])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateProcessW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes = ['LPCWSTR', 'LPWSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD', 'LPVOID',
+                      'LPCWSTR', 'LPSTARTUPINFOW', 'LPPROCESS_INFORMATION']
+            pNames = ['lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes', 'bInheritHandles',
+                      'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runProcessApiOperation(createManagedProcess, uc, em, pVals, True)
+            pVals[5] = getLookUpVal(pVals[5], ReverseLookUps.ProcessCreation)
+            if retVal:
+                processInfo = get_PROCESS_INFORMATION(uc, pVals[9], em)
+                pVals[9] = makeStructVals(uc, processInfo, pVals[9])
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 3, 5, 6, 8, 9])
+            else:
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=list(range(len(pTypes))))
+            retValStr = 'TRUE' if retVal else 'FALSE'
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('CreateProcessW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('CreateProcessW error:', e)
+            print(traceback.format_exc())
+            raise
 
     def CreateProcessInternalA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['DWORD', 'LPCTSTR', 'LPTSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD',
@@ -17736,38 +17657,77 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def TerminateProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # 'TerminateProcess': (2, ['HANDLE', 'UINT'], ['hProcess', 'uExitCode'], 'BOOL')
-        pTypes = ['HANDLE', 'UINT']
-        pNames = ['hProcess', 'uExitCode']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            from beast.beast.processCreation import terminateManagedProcess, runProcessApiOperation
 
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ErrorCodes)
+            pTypes = ['HANDLE', 'UINT']
+            pNames = ['hProcess', 'uExitCode']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runProcessApiOperation(terminateManagedProcess, uc, em, pVals[0], pVals[1])
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ErrorCodes)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            retValStr = 'TRUE' if retVal else 'FALSE'
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('TerminateProcess', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('TerminateProcess error:', e)
+            print(traceback.format_exc())
+            raise
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
+    # def Sleep(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    #     # 'Sleep': (1, ['DWORD'], ['dwMilliseconds'], 'thunk void')
+    #     pTypes = ['DWORD']
+    #     pNames = ['dwMilliseconds']
+    #     pVals = makeArgVals(uc, em, esp, len(pTypes))
+    #     nanosecs = pVals[0]*1000000
+    #     em.emuSleep(nanosecs)
+    #     #print("Sleep time in nanoseconds: ",em.sleep_time)
+    #     pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
 
-        logged_calls = ("TerminateProcess", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+    #     retVal = 0
+    #     retValStr = 'None'
+    #     regWriteEax(uc,em,retVal)
+    #     logged_calls = ("Sleep", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
+    #     return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    
     def Sleep(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # 'Sleep': (1, ['DWORD'], ['dwMilliseconds'], 'thunk void')
-        pTypes = ['DWORD']
-        pNames = ['dwMilliseconds']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        nanosecs = pVals[0]*1000000
-        em.emuSleep(nanosecs)
-        #print("Sleep time in nanoseconds: ",em.sleep_time)
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        try:
+            from beast.beast import processApc, processThreads
 
-        retVal = 0
-        retValStr = 'None'
-        regWriteEax(uc,em,retVal)
-        logged_calls = ("Sleep", hex(callAddr), (retValStr), 'void', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            # 'Sleep': (1, ['DWORD'], ['dwMilliseconds'], 'thunk void')
+            pTypes = ['DWORD']
+            pNames = ['dwMilliseconds']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = processThreads.runThreadApiOperation(processApc.waitForThreadDelay, uc, em, pVals[0], 0, failure=0xFFFFFFFF)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = 'None'
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('Sleep', hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+            loggedCalls = processThreads.attachThreadWaitLog(em, loggedCalls)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('Sleep error:', e)
+            print(traceback.format_exc())
+            raise
+    def SleepEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processApc, processThreads
 
+            pTypes = ['DWORD', 'BOOL']
+            pNames = ['dwMilliseconds', 'bAlertable']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = processThreads.runThreadApiOperation(processApc.waitForThreadDelay, uc, em, pVals[0], pVals[1], failure=0xFFFFFFFF)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = 'WAIT_IO_COMPLETION' if retVal == 0xC0 else 'SUCCESS - Specified Time Interval Expired' if retVal == 0 else hex(retVal)
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('SleepEx', hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            loggedCalls = processThreads.attachThreadWaitLog(em, loggedCalls)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('SleepEx error:', e)
+            print(traceback.format_exc())
+            raise
     def GetForegroundWindow(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = []
         pNames = []
@@ -18139,7 +18099,7 @@ class CustomWinAPIs():
             pNames = ['hHandle', 'dwMilliseconds', 'bAlertable']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             from beast.beast import processThreads
-            if processThreads.usesProcessThreadWait(em, pVals[0]):
+            if pVals[2] or processThreads.usesProcessThreadWait(em, pVals[0]):
                 result = processThreads.runThreadApiOperation(processThreads.waitForProcessThread, uc, em, *pVals, failure=0xFFFFFFFF)
                 return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'WaitForSingleObjectEx', pTypes, pNames, pVals, result, 'DWORD', False)
             hValue       = int(pVals[0])
@@ -18784,21 +18744,6 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print(e,traceback.format_exc())
-
-    def SleepEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['DWORD', 'BOOL']
-        pNames = ['dwMilliseconds', 'bAlertable']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        nanosecs = pVals[0]*1000000
-        em.emuSleep(nanosecs)
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x0
-        retValStr = "SUCCESS - Specified Time Interval Expired"
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("SleepEx", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def TlsFree(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -22766,8 +22711,8 @@ class CustomWinAPIs():
                 skipMe=True
             if not skipMe:
                 h = lookupHandle(n)          # Handle object
-                retVal=h.value
-                uc.reg_write(UC_X86_REG_EAX, h.value)
+                retVal = h if isinstance(h, int) else h.value if h is not None else 0
+                regWriteEax(uc, em, retVal)
             pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
             retValStr=hex(retVal)
             #print ("GetStdHandle", displayHandle(h))
@@ -22781,48 +22726,45 @@ class CustomWinAPIs():
 
         
     def GetStartupInfoA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['LPSTARTUPINFOA'] 
-        pNames = ['lpStartupInfo'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            from beast.beast.processCreation import writeCreatedProcessStartup
 
-        si=writeStartupInfo(uc, pVals[0], em)
-        si.cb
-        #print ("GetStartupInfoW cb", si.cb)
-       
-            
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-        
-        retVal = 0x1
-        retValStr = "STARTUPINFO"
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("GetStartupInfoA", hex(callAddr), (retValStr), 'VOID', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes = ['LPSTARTUPINFOA']
+            pNames = ['lpStartupInfo']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            if em.process is not None and hasattr(em.process, 'startup'):
+                si = writeCreatedProcessStartup(uc, pVals[0], em, False)
+            else:
+                si = writeStartupInfo(uc, pVals[0], em)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            regWriteEax(uc, em, 0)
+            loggedCalls = ('GetStartupInfoA', hex(callAddr), 'None', 'VOID', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('GetStartupInfoA error:', e)
+            print(traceback.format_exc())
+            raise
 
     def GetStartupInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes =['LPSTARTUPINFOW'] 
-            pNames = ['lpStartupInfo'] 
+            from beast.beast.processCreation import writeCreatedProcessStartup
+
+            pTypes = ['LPSTARTUPINFOW']
+            pNames = ['lpStartupInfo']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-
-
-
-            si=writeStartupInfo(uc, pVals[0], em)
-            si.cb
-            #print ("GetStartupInfoW cb", si.cb)
-            
-
-            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[0])
-            
-            retVal = 0x1
-            retValStr = hex(retVal)
-            regWriteEax(uc,em,retVal)
-
-            logged_calls= ("GetStartupInfoW", hex(callAddr), (retValStr), 'VOID', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            if em.process is not None and hasattr(em.process, 'startup'):
+                si = writeCreatedProcessStartup(uc, pVals[0], em, True)
+            else:
+                si = writeStartupInfo(uc, pVals[0], em)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            regWriteEax(uc, em, 0)
+            loggedCalls = ('GetStartupInfoW', hex(callAddr), 'None', 'VOID', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print (e,traceback.format_exc())
+            print('GetStartupInfoW error:', e)
+            print(traceback.format_exc())
+            raise
+
     def GetSystemInfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPSYSTEM_INFO'] 
         pNames = ['lpSystemInfo'] 
@@ -23866,18 +23808,21 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def QueueUserAPC(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['PAPCFUNC', 'HANLDE', 'ULONG_PTR']
-        pNames= ['pfnAPC', 'hThread', 'dwData']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            from beast.beast import processApc, processThreads
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
-        retVal = 0x1
-        retValStr= 'SUCCESS'
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("QueueUserAPC", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            pTypes = ['PAPCFUNC', 'HANDLE', 'ULONG_PTR']
+            pNames = ['pfnAPC', 'hThread', 'dwData']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = processThreads.runThreadApiOperation(processApc.queueThreadApc, uc, em, pVals[1], pVals[0], (pVals[2],))
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2])
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('QueueUserAPC', hex(callAddr), 'SUCCESS' if retVal else 'FAILED','DWORD', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('QueueUserAPC error:', e)
+            print(traceback.format_exc())
+            raise
 
     def LookupPrivilegeValueA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['LPCSTR', 'LPCSTR', 'PLUID']
@@ -24097,13 +24042,14 @@ class CustomWinAPIs():
             dwMilliseconds = pVals[3]
 
             hHandles = processThreads.runThreadApiOperation(processThreads.readThreadWaitHandles, uc, em, lpHandles, nCount, failure=None)
+            
             if hHandles is None:
                 retVal = WAIT_FAILED
                 hHandles = []
-            elif processThreads.usesManagedObjectWait(em, hHandles):
-                retVal = processThreads.runThreadApiOperation(processThreads.waitForThreadObjects, uc, em, hHandles, dwMilliseconds, bWaitAll != 0, 0, failure=WAIT_FAILED)
+            elif bAlertable or processThreads.usesManagedObjectWait(em, hHandles):
+                retVal = processThreads.runThreadApiOperation(processThreads.waitForThreadObjects, uc, em, hHandles, dwMilliseconds, bWaitAll != 0, bAlertable, failure=WAIT_FAILED)
             else:
-                retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, bWaitAll != 0, 0)
+                retVal = waitForMultipleObjectsCore(hHandles, dwMilliseconds, bWaitAll != 0, bAlertable)
 
             pVals[1] = "[" + ", ".join(map(lambda hVal: HandlesDict[hVal].name if hVal in HandlesDict and HandlesDict[hVal].name != '' else hex(hVal), hHandles)) + "]"
 
@@ -24345,18 +24291,20 @@ class CustomWinAPIs():
 
 
     def GetProcessId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['HANDLE'] 
-        pNames = ['Process'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        
-        retVal = 0x55555555
-        retValStr = 'SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("GetProcessID", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HANDLE']
+            pNames = ['Process']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runHandleOperation(checkVirtualProcess, em, pVals[0], 0x1000)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+            retValStr = str(retVal)
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('GetProcessId', hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print('GetProcessId error:', e)
+            print(traceback.format_exc())
+            raise
 
     def GetProcessIdOfThread(self, uc, eip, esp, export_dict, callAddr, em):
         from beast.beast import processThreads
@@ -29583,7 +29531,23 @@ class CustomWinAPIs():
     def NtLockFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtLockFile)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
+    def NtQueueApcThread(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQueueApcThread)
+            return loggedCalls, stackCleanup(uc, em, esp, len(loggedCalls[5]))
+        except Exception as e:
+            print('NtQueueApcThread wrapper error:', e)
+            print(traceback.format_exc())
+            raise
 
+    def NtTestAlert(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtTestAlert)
+            return loggedCalls, stackCleanup(uc, em, esp, len(loggedCalls[5]))
+        except Exception as e:
+            print('NtTestAlert wrapper error:', e)
+            print(traceback.format_exc())
+            raise
     # Only Place Nt Functions here
     # Place Others Above Nt Section
 
@@ -29820,7 +29784,7 @@ class CustomWinSysCalls():
             pNames = ['Handle', 'Alertable', 'Timeout']
             pVals  = self.makeArgVals(uc, em, esp, len(pTypes))
             from beast.beast import processThreads
-            if processThreads.usesProcessThreadWait(em, pVals[0]):
+            if pVals[1] or processThreads.usesProcessThreadWait(em, pVals[0]):
                 result = processThreads.runThreadApiOperation(processThreads.waitForNativeProcessThread, uc, em, *pVals, native=True)
                 return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtWaitForSingleObject', pTypes, pNames, pVals, result, 'NTSTATUS', True)
 
@@ -30161,26 +30125,25 @@ class CustomWinSysCalls():
 
         return logged_calls
 
-
     def NtTerminateProcess(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'NTSTATUS']
-        pNames = ['ProcessHandle', 'ExitStatus']
-        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            from beast.beast.processCreation import terminateManagedProcess, runProcessApiOperation
 
-        if pVals[0] in HandlesDict:
-            HandlesDict.pop(pVals[0])
+            pTypes = ['HANDLE', 'NTSTATUS']
+            pNames = ['ProcessHandle', 'ExitStatus']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            retVal = runProcessApiOperation(terminateManagedProcess, uc, em, pVals[0], pVals[1], True, native=True)
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.NTSTATUS)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ["NtTerminateProcess", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
 
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.NTSTATUS)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 0
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ["NtTerminateProcess", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
-        return logged_calls
-
+            return logged_calls
+        except Exception as e:
+            print('NtTerminateProcess error:', e)
+            print(traceback.format_exc())
+            raise
     def NtQueryInformationProcess(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:            
             pTypes = ['HANDLE', 'PROCESSINFOCLASS', 'PVOID', 'ULONG', 'PULONG']
@@ -31774,6 +31737,47 @@ class CustomWinSysCalls():
         logged_calls = ["NtDeleteAtom", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
+    def NtQueueApcThread(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processApc, processThreads
+
+            pTypes = ['HANDLE', 'PVOID', 'PVOID', 'PVOID', 'PVOID']
+            pNames = ['ThreadHandle', 'ApcRoutine', 'ApcArgument1', 'ApcArgument2', 'ApcArgument3']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            retVal = processThreads.runThreadApiOperation(processApc.queueThreadApc, uc, em, pVals[0], pVals[1], tuple(pVals[2:]), True, native=True)
+            return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtQueueApcThread', pTypes, pNames, pVals, retVal, 'NTSTATUS', True)
+        except Exception as e:
+            print('NtQueueApcThread error:', e)
+            print(traceback.format_exc())
+            raise
+
+    def NtTestAlert(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processApc, processThreads
+
+            pTypes = []
+            pNames = []
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            retVal = processThreads.runThreadApiOperation(processApc.testThreadAlert, uc, em, native=True)
+            return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtTestAlert', pTypes, pNames, pVals, retVal, 'NTSTATUS', True)
+        except Exception as e:
+            print('NtTestAlert error:', e)
+            print(traceback.format_exc())
+            raise
+            
+    def NtDelayExecution(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processApc, processThreads
+
+            pTypes = ['BOOLEAN', 'PLARGE_INTEGER']
+            pNames = ['Alertable', 'DelayInterval']
+            pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+            retVal = processThreads.runThreadApiOperation(processApc.delayNativeThread, uc, em, *pVals, native=True)
+            return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtDelayExecution', pTypes, pNames, pVals, retVal, 'NTSTATUS', True)
+        except Exception as e:
+            print('NtDelayExecution error:', e)
+            print(traceback.format_exc())
+            raise
 
 def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
     # x64 Windows parameter order: rcx, rdx, r8, r9, stack
@@ -33102,6 +33106,9 @@ def queryProcessInformation(uc, em, arguments):
             target = st.prepareProcessEnvironment(processId, em)
             pebAddress = target.winStructs.peb_addr
         writeProcessBasicInformation(uc, output, outputSize, debugged, em.arch, pebAddress, processId, processInfo.getPPID())
+        process = st.processes.get(processId)
+        if process is not None and getattr(process, 'exited', False):
+            uc.mem_write(output, (process.exitCode & 0xFFFFFFFF).to_bytes(4, 'little'))
     elif informationClass == 7:
         uc.mem_write(output, (((1 << em.arch) - 1) if debugged else 0).to_bytes(width, 'little'))
     elif informationClass == 30:

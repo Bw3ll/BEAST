@@ -446,7 +446,11 @@ def waitForThreadObjects(uc, em, values, milliseconds, waitAll=False, alertable=
         if milliseconds == 0xFFFFFFFF:
             milliseconds = None
     objects = resolveThreadWaitObjects(uc, em, values)
-    request = {'objects': objects, 'all': bool(waitAll), 'deadline': None if milliseconds is None else em.currentTimeMs() + milliseconds, 'native': native, 'record': None}
+    request = {'objects': objects, 'all': bool(waitAll), 'deadline': None if milliseconds is None else em.currentTimeMs() + milliseconds, 'native': native, 'record': None, 'alertable': bool(alertable)}
+    if alertable:
+        from .processApc import prepareAlertableApc
+        if prepareAlertableApc(uc, em):
+            return 0xC0
     result = evaluateThreadWait(request, em)
     if result is not None:
         return result
@@ -476,7 +480,7 @@ def waitForThreadHandleArray(uc, em, address, count, milliseconds, waitAll, aler
     if native:
         milliseconds = nativeThreadWaitTimeout(uc, em, milliseconds)
         waitAll = waitAll == 0
-        if not usesManagedObjectWait(em, values):
+        if not alertable and not usesManagedObjectWait(em, values):
             from .DLLs.emu_helpers.handles import waitForMultipleObjectsCore
             previousError = sv.emuSimVals.lastErrorCode
             try:

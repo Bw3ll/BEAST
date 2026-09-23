@@ -114,15 +114,21 @@ class QueuedMessage:
 # ════════════════════════════════════════════════════════════════════════════
 # SystemTimer — virtual clock + timer scheduling
 # ════════════════════════════════════════════════════════════════════════════
+@dataclass
+class VirtualClockState:
+    clockSpeed: int
+    bootOffsetNs: int
+    startTimeNs: int
+    sleepTimeNs: int = 0
+    executedInstructions: int = 0
 
 class SystemTimer:
     def __init__(self, clock_speed: int = 2_400_000_000,
-                 boot_offset_ns: int = 45 * 60 * 1_000_000_000):
-        self.clock_speed    = clock_speed                  # 2.4 GHz default
-        self.boot_offset_ns = boot_offset_ns                # system "already up" this long at start
-        self.start_time     = time.time_ns() + WINDOWS_EPOCH_OFFSET_NS - self.boot_offset_ns
-        self.sleep_time     = 0
-        self.programCounter = 0
+                 boot_offset_ns: int = 45 * 60 * 1_000_000_000, clockState=None):
+        self.clockState = clockState if clockState is not None else VirtualClockState(
+            clock_speed, boot_offset_ns, time.time_ns() + WINDOWS_EPOCH_OFFSET_NS - boot_offset_ns
+        )
+        self._programCounter = 0
         self.TIMER_RETURN_ADDR = 0x00DEAD70
         self.TIMER_RETURN_ADDR_64 = 0x00000000DEAD0070
         # SetTimer scheduling
@@ -131,10 +137,51 @@ class SystemTimer:
         self._next_timer_id   = 1
 
     # ── clock / time-query conversions ──────────────────────────────────────
+    @property
+    def clock_speed(self):
+        return self.clockState.clockSpeed
+
+    @clock_speed.setter
+    def clock_speed(self, value):
+        self.clockState.clockSpeed = value
+
+    @property
+    def boot_offset_ns(self):
+        return self.clockState.bootOffsetNs
+
+    @boot_offset_ns.setter
+    def boot_offset_ns(self, value):
+        self.clockState.bootOffsetNs = value
+
+    @property
+    def start_time(self):
+        return self.clockState.startTimeNs
+
+    @start_time.setter
+    def start_time(self, value):
+        self.clockState.startTimeNs = value
+
+    @property
+    def sleep_time(self):
+        return self.clockState.sleepTimeNs
+
+    @sleep_time.setter
+    def sleep_time(self, value):
+        self.clockState.sleepTimeNs = value
+
+    @property
+    def programCounter(self):
+        return self._programCounter
+
+    @programCounter.setter
+    def programCounter(self, value):
+        if value > self._programCounter:
+            self.clockState.executedInstructions += value - self._programCounter
+        self._programCounter = value
 
     def currentTimeNs(self) -> int:
         """Emulated time in nanoseconds since Windows epoch (Jan 1 1601)."""
-        instructions = (self.programCounter * 1_000_000_000) // self.clock_speed
+        instructions = (self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed
         return self.start_time + self.sleep_time + instructions
 
     def currentDateTime(self):
@@ -151,22 +198,24 @@ class SystemTimer:
 
     def currentTimeSinceBootNs(self) -> int:
         """Nanoseconds since system boot."""
-        return self.boot_offset_ns + self.sleep_time + ((self.programCounter * 1_000_000_000) // self.clock_speed)
+        return self.boot_offset_ns + self.sleep_time + ((self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed)
 
     def currentTimeTicks(self) -> int:
         """Milliseconds since boot - for GetTickCount/GetTickCount64."""
-        elapsed_ns = self.sleep_time + ((self.programCounter * 1_000_000_000) // self.clock_speed)
+        elapsed_ns = self.sleep_time + ((self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed)
         return (self.boot_offset_ns + elapsed_ns) // 1_000_000
 
     def currentTimeQPC(self) -> int:
         """QueryPerformanceCounter ticks since boot at 10MHz (100ns intervals)."""
-        return self.currentTimeTicks() * 10000
+        return self.currentTimeSinceBootNs() // 100
+        
 
     def currentTimeRDTSC(self) -> int:
         """Approximate TSC value in CPU cycles."""
-        boot_cycles  = int(self.boot_offset_ns  * self.clock_speed / 1_000_000_000)
-        sleep_cycles = int(self.sleep_time * self.clock_speed / 1_000_000_000)
-        return boot_cycles + sleep_cycles + self.programCounter
+        boot_cycles  = (self.boot_offset_ns * self.clock_speed) // 1_000_000_000
+        sleep_cycles = (self.sleep_time * self.clock_speed) // 1_000_000_000
+        return boot_cycles + sleep_cycles + self.clockState.executedInstructions
+
 
     def emuSleep(self, sleepNs: int):
         """Accumulate sleep time in nanoseconds."""
