@@ -9,7 +9,7 @@ KERNEL_STACK_ADDR = 0x89000000
 
 
 class EmulationState:
-    def __init__(self):
+    def __init__(self, clockState=None):
         self.process = None
         self.maxCounter = 500000
         self.arch = 32
@@ -175,9 +175,11 @@ class EMU(EmulationState, metaclass=Singleton):
 
 
 class ProcessEMU(EmulationState):
-    def __init__(self, settings=None):
-        super().__init__()
 
+    def __init__(self, settings=None):
+        clockState = getattr(getattr(settings, 'timer', None), 'clockState', None)
+        super().__init__(clockState)
+    
         if settings is not None:
             for name in (
                 'arch', 'maxCounter', 'debug', 'breakOutOfLoops', 'maxLoop',

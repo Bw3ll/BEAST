@@ -613,8 +613,7 @@ def get_std_handle_value(n: int) -> int:
     h = lookupHandle(n)
     if h is None:
         return INVALID_HANDLE_VALUE
-    return h.value
-
+    return h if isinstance(h, int) else h.value
 
 def get_std_handle_object(n: int):
     """
