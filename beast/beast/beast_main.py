@@ -1619,7 +1619,7 @@ def collectIatDlls(peObj, dstSet):
 unzippedPeBytes = None
 unzippedPeName = ""
 def Extraction2():
-	print ("Extraction2")
+	# print ("Extraction2")
 	global o, peName, myPE, n, peDict, PE_path, skipPath,fullPath,appName
 	global unzippedPeBytes, unzippedPeName
 	n = appName
@@ -21619,12 +21619,12 @@ def special():
 	global fullPath, PE_path
 	logged_URLs.clear()
 	logged_DNS.clear()
-	print ("special func:", fullPath,PE_path)
+	# print ("special func:", fullPath,PE_path)
 	Extraction2()
-	print ("start sy")
-	print (len(sBy.bytesType))
+	# print ("start sy")
+	# print (len(sBy.bytesType))
 	initDisassemblyByteArrays(peDict[n].data, 0)
-	print (len(sBy.bytesType)) 
+	# print (len(sBy.bytesType)) 
 
 	startEmuPE(peDict[n].data, True,fullPath, PE_path,n,sBy,em)
 

@@ -1,4 +1,5 @@
 import typing_extensions as _t_ext
+from . import sectionMemory
 
 class LiveExport(_t_ext.TypedDict):
     dllName: str
@@ -220,7 +221,9 @@ def prepareProcessMemory(processId, settings):
             processMaps.allocationCursor = 0x25000000 if processEm.arch == 32 else 0x444444444000
         engine = processState.uc if processState is not None else None
         if engine is None:
-            engine = Uc(UC_ARCH_X86, UC_MODE_32 if processEm.arch == 32 else UC_MODE_64, UC_CPU_X86_HASWELL)
+        	engine = sectionMemory.SectionUc(UC_ARCH_X86, UC_MODE_32 if processEm.arch == 32 else UC_MODE_64, UC_CPU_X86_HASWELL)
+
+
     except (MemoryError, UcError) as error:
         if isinstance(error, UcError) and error.errno != UC_ERR_NOMEM:
             raise

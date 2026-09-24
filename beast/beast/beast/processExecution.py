@@ -47,10 +47,10 @@ class ProcessThread:
 		self.sliceInstructions = 0
 		self.apcQueue = deque()
 		self.apcFrames = []
+		self.apcFramePending = []
+		self.specialApcQueue = deque()
 		self.apcPending = False
-		self.apcQueue = deque()
-		self.apcFrames = []
-		self.apcPending = False
+		self.ownedMutexes = []
 
 
 class ProcessExecution:
@@ -411,7 +411,8 @@ def processExecutionBoundary(uc, em):
             em.processExecutionYielded = True
             uc.emu_stop()
             return True
-        if thread.apcPending or thread.apcFrames:
+
+        if thread.apcPending or thread.apcFrames or thread.specialApcQueue:
             from .processApc import dispatchThreadApc
             if dispatchThreadApc(uc, em, thread, address):
                 return True
@@ -782,8 +783,11 @@ class PrimaryThreadRuntimeScope:
         return False    
 
 def completeProcessThread(thread, exitCode):
+    from .processSync import abandonThreadMutexes
+
     if thread.state == 'completed':
         return
+    abandonThreadMutexes(thread)
     thread.exitCode = exitCode & 0xFFFFFFFF
     thread.state = 'completed'
     thread.pendingSuspend = False
@@ -792,6 +796,8 @@ def completeProcessThread(thread, exitCode):
     thread.suspendCount = 0
     thread.apcQueue.clear()
     thread.apcFrames.clear()
+    thread.apcFramePending.clear()
+    thread.specialApcQueue.clear()
     thread.apcPending = False
     process = thread.process
     initial = getattr(process, 'initialThread', None)
@@ -802,7 +808,7 @@ def completeProcessThread(thread, exitCode):
             from .processCreation import closeCreatedProcessHandles
             closeCreatedProcessHandles(process.processInfo.getProcessID())
     if thread.owner is not None:
-        thread.owner.em.processExecutionPending = True              
+        thread.owner.em.processExecutionPending = True          
 
 def terminateCurrentThread(uc, em, exitCode):
     thread = ensureInitialThread(uc, em)
@@ -841,7 +847,7 @@ def settleThreadWaits(primary):
     waiting = [thread for process in st.processes.values() for thread in process.threads.values() if thread.owner is primary and thread.waitRequest is not None and not thread.pendingWait]
     for thread in waiting:
         request = thread.waitRequest
-        if request.get('alertable') and thread.apcQueue:
+        if request.get('alertable') and (thread.apcQueue or thread.specialApcQueue):
             thread.apcPending = True
             finishThreadWait(thread, 0xC0)
             continue

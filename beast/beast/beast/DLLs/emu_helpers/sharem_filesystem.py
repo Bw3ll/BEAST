@@ -44,6 +44,7 @@ class Directory_system:
         self.rootDir.childrenDir.update(self.CreateNewFolder('ProgramData', self.rootDir))
         self.rootDir.childrenDir.update(self.CreateNewFolder('Users', self.rootDir))
         self.rootDir.childrenDir.update(self.CreateNewFolder('Windows', self.rootDir))
+        self.rootDir.childrenDir.update(self.CreateNewFolder('TEMP', self.rootDir))
         
         ##can have the possiblilty of multiple users
         self.users = Configuration().simulatedValues_users # Get List of Users To Create

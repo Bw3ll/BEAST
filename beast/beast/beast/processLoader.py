@@ -11,8 +11,7 @@ from .DLLs.emu_helpers.handles import HandleOperationError
 from .DLLs.emu_helpers.structures import RTL_USER_PROCESS_PARAMETERS, UNICODE_STRING, envManager, writeHeap
 from .helper.versioning import giveOsMajorMinorVersions
 from .modules import Win32Addresses, Win64Addresses, WinDLL, forwardedExport
-from .peInfo import PEInfo
-
+from .peInfo import PEInfo, aliasApiSet, resolveApiSetViaLoader
 
 def processModuleName(name):
     name = ntpath.basename(str(name)).lower()
@@ -242,12 +241,21 @@ class ProcessLoader:
     def resolveModuleName(self, name):
         name = processModuleName(name)
         seen = set()
-        while name in self.process.modsAlias:
+
+        while True:
             if name in seen:
                 raise HandleOperationError(0xC000007B, 'target DLL alias cycle')
             seen.add(name)
-            name = processModuleName(self.process.modsAlias[name])
-        return name
+
+            target = self.process.modsAlias.get(name)
+            if target is None and name.startswith(('api-ms-', 'ext-ms-')):
+                target = resolveApiSetViaLoader(name) or aliasApiSet(name)
+                if target:
+                    self.process.modsAlias[name] = processModuleName(target)
+
+            if not target:
+                return name
+            name = processModuleName(target)
 
     
     def loadModule(self, name, importer=None):
@@ -375,16 +383,30 @@ class ProcessLoader:
             self.process.reverseExports.setdefault(info.modName, {})[name.lower()] = offset
 
     def resolveExport(self, dll, symbol, seen=None):
+        requestedName = processModuleName(dll)
         dll = self.resolveModuleName(dll)
         seen = set() if seen is None else set(seen)
         key = (dll, symbol)
-        if key in seen or len(seen) >= 32:
-            raise HandleOperationError(0xC000007B, 'target export forwarder cycle')
+
+        if key in seen:
+            hintedName = aliasApiSet(requestedName) if requestedName.startswith(('api-ms-', 'ext-ms-')) else None
+            if hintedName and processModuleName(hintedName) != dll:
+                self.process.modsAlias[requestedName] = processModuleName(hintedName)
+                return self.resolveExport(hintedName, symbol, seen)
+            raise HandleOperationError(
+                0xC000007B,
+                f'target export forwarder cycle at {dll}!{symbol} via {requestedName}'
+            )
+
+        if len(seen) >= 32:
+            raise HandleOperationError(0xC000007B, f'target export forwarder chain exceeds limit at {dll}!{symbol}')
+
         seen.add(key)
         self.loadModule(dll)
         record = self.exports.get(dll, {}).get(symbol)
         if record is None:
             raise HandleOperationError(0xC0000139, 'target export is unavailable: ' + dll + '!' + str(symbol))
+
         if 'forwarder' in record:
             address = self.resolveExport(*record['forwarder'], seen=seen)
             record['va'] = address
@@ -399,6 +421,7 @@ class ProcessLoader:
             forwarding.resolvedFunc = terminal.get('apiName')
             forwarding.resolvedRva = terminal.get('rva')
             return address
+
         return record['va']
 
     def linkImports(self):

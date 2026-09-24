@@ -400,6 +400,7 @@ def runProcessApiOperation(operation, *arguments, native=False):
     try:
         return operation(*arguments)
     except HandleOperationError as error:
+        print(f'[PROCESS ERROR] status=0x{error.status:08X} {error}')
         if native:
             return error.status
         errorCode = {0xC000007B: 193, 0xC0000135: 126, 0xC0000139: 127}.get(error.status, error.winError)
