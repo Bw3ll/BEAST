@@ -872,10 +872,12 @@ def snapshotContext(uc, arch: int):
         ctx.Dr3          = uc.reg_read(UC_X86_REG_DR3)
         ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
         ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
+        for name, register in (('SegCs', UC_X86_REG_CS), ('SegSs', UC_X86_REG_SS), ('SegDs', UC_X86_REG_DS), ('SegEs', UC_X86_REG_ES), ('SegFs', UC_X86_REG_FS), ('SegGs', UC_X86_REG_GS)):
+            setattr(ctx, name, uc.reg_read(register))
         return ctx
     else:
         ctx              = CONTEXT.CONTEXT64()
-        ctx.ContextFlags = 0x10007
+        ctx.ContextFlags = 0x100007
         ctx.Rax          = uc.reg_read(UC_X86_REG_RAX)
         ctx.Rbx          = uc.reg_read(UC_X86_REG_RBX)
         ctx.Rcx          = uc.reg_read(UC_X86_REG_RCX)
@@ -901,6 +903,8 @@ def snapshotContext(uc, arch: int):
         ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
         ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
         ctx.MxCsr        = uc.reg_read(UC_X86_REG_MXCSR)
+        for name, register in (('SegCs', UC_X86_REG_CS), ('SegSs', UC_X86_REG_SS), ('SegDs', UC_X86_REG_DS), ('SegEs', UC_X86_REG_ES), ('SegFs', UC_X86_REG_FS), ('SegGs', UC_X86_REG_GS)):
+            setattr(ctx, name, uc.reg_read(register))
         return ctx
 
 

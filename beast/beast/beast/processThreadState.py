@@ -5,6 +5,8 @@ import struct
 from unicorn import x86_const
 
 from . import state as st
+
+from . import exceptions, processApc, processExecution, processThreads
 from .DLLs.emu_helpers import sim_values
 from .DLLs.emu_helpers.handles import HandleOperationError
 from .DLLs.emu_helpers.structures import CONTEXT, readContext, snapshotContext
@@ -326,16 +328,71 @@ def applyThreadContext(uc, arch, context):
     if arch == 32 and flags & 0x20:
         restoreFloatingContext(uc, bytes(context.ExtendedRegisters), arch)
 
+def validateThreadContext(uc, arch, context, requireControl=False):
+    checkContextFlags(arch, context.ContextFlags)
+    if requireControl and not context.ContextFlags & 1:
+        raise HandleOperationError(0xC00000BB, 'context continuation requires CONTEXT_CONTROL')
+    if context.ContextFlags & 1:
+        limit = 0x80000000 if arch == 32 else 0x800000000000
+        for name in ('Eip', 'Esp') if arch == 32 else ('Rip', 'Rsp'):
+            if getattr(context, name) >= limit:
+                raise HandleOperationError(0xC000000D, 'thread control register is outside user space')
+    if context.ContextFlags & 4:
+        for name in ('Ds', 'Es', 'Fs', 'Gs'):
+            if getattr(context, 'Seg' + name) != uc.reg_read(threadRegister(name)):
+                raise HandleOperationError(0xC00000BB, 'changing segment selectors is not implemented')
 
+def readThreadContext(uc, em, address):
+    if address % (16 if em.arch == 64 else 4):
+        raise HandleOperationError(0x80000002, 'CONTEXT buffer is not correctly aligned', 998)
+    contextType = CONTEXT.CONTEXT32 if em.arch == 32 else CONTEXT.CONTEXT64
+    processThreads.checkThreadBuffer(uc, em, address, ctypes.sizeof(contextType), 1)
+    return readContext(uc, address, em.arch)
+
+def restoreCurrentThreadContext(uc, em, address):
+    context = readThreadContext(uc, em, address)
+    validateThreadContext(uc, em.arch, context, True)
+    thread = processExecution.ensureInitialThread(uc, em)
+    if thread.process.uc is not uc or thread.state not in ('ready', 'running'):
+        raise HandleOperationError(0xC000004B, 'current thread has no active continuation')
+    previous = uc.context_save()
+    try:
+        applyThreadContext(uc, em.arch, context)
+        saved = uc.context_save()
+    except BaseException:
+        uc.context_restore(previous)
+        raise
+    processApc.unwindThreadApcFrames(thread, uc.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp')))
+    thread.context = saved
+    em.api_control_transferred = True
+    return context      
+    
+def continueThreadContext(uc, em, address, testAlert):
+    restoreCurrentThreadContext(uc, em, address)
+    if testAlert & 0xFF:
+        processApc.prepareAlertableApc(uc, em)
+    return 0
+
+def raiseThreadContextStatus(uc, em, status, address):
+    thread = processExecution.ensureInitialThread(uc, em)
+    handled = exceptions.dispatchVEH(uc, em, except_code=status, except_address=address, resume_eip=address)
+    em.api_control_transferred = True
+    if not handled:
+        thread.state = 'faulted'
+        thread.faultCode = status
+        thread.faultKind = 'windows'
+        thread.error = 'unhandled context operation status ' + hex(status)
+        em.unhandled_terminate = True
+        uc.emu_stop()
+    thread.context = uc.context_save()
+                          
 def threadContextOperation(uc, em, handle, address, write=False, native=False):
-    from .processThreads import checkThreadBuffer, getProcessThread
-
-    thread = getProcessThread(uc, em, handle, 0x10 if write else 8, not write)
+    thread = processThreads.getProcessThread(uc, em, handle, 0x10 if write else 8, not write)
     if address % (16 if em.arch == 64 else 4):
         raise HandleOperationError(0x80000002, 'CONTEXT buffer is not correctly aligned', 998)
     contextType = CONTEXT.CONTEXT32 if em.arch == 32 else CONTEXT.CONTEXT64
     size = ctypes.sizeof(contextType)
-    checkThreadBuffer(uc, em, address, size, 1 if write else 3)
+    processThreads.checkThreadBuffer(uc, em, address, size, 1 if write else 3)
     context = readContext(uc, address, em.arch)
     checkContextFlags(em.arch, context.ContextFlags)
     if thread is not None:
@@ -351,17 +408,11 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
         if thread is not None:
             target.context_restore(thread.context)
         if write:
-            if context.ContextFlags & 1:
-                limit = 0x80000000 if em.arch == 32 else 0x800000000000
-                for name in ('Eip', 'Esp') if em.arch == 32 else ('Rip', 'Rsp'):
-                    if getattr(context, name) >= limit:
-                        raise HandleOperationError(0xC000000D, 'thread control register is outside user space')
-            if context.ContextFlags & 4:
-                for name in ('Ds', 'Es', 'Fs', 'Gs'):
-                    if getattr(context, 'Seg' + name) != target.reg_read(threadRegister(name)):
-                        raise HandleOperationError(0xC00000BB, 'changing segment selectors is not implemented')
+            validateThreadContext(target, em.arch, context)
             applyThreadContext(target, em.arch, context)
             thread.context = target.context_save()
+            if context.ContextFlags & 1:
+                processApc.unwindThreadApcFrames(thread, target.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp')))
         else:
             saved = bytes(snapshotThreadContext(target, em.arch))
             data = bytearray(bytes(context))
@@ -374,7 +425,6 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
     finally:
         target.context_restore(previous)
     return 0 if native else 1
-
 
 def setManagedLastError(uc, em, value):
     value &= 0xFFFFFFFF
