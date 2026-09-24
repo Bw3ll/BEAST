@@ -11,8 +11,7 @@ from .DLLs.emu_helpers.handles import HandleOperationError
 from .DLLs.emu_helpers.structures import RTL_USER_PROCESS_PARAMETERS, UNICODE_STRING, envManager, writeHeap
 from .helper.versioning import giveOsMajorMinorVersions
 from .modules import Win32Addresses, Win64Addresses, WinDLL, forwardedExport
-from .peInfo import PEInfo
-
+from .peInfo import PEInfo, aliasApiSet, resolveApiSetViaLoader
 
 def processModuleName(name):
     name = ntpath.basename(str(name)).lower()
@@ -124,7 +123,7 @@ class ProcessLoader:
             result = {}
             for field, offset, expected in (
                 ('ImagePathName', 0x38 if arch == 32 else 0x60, self.processPath),
-                ('CommandLine', 0x40 if arch == 32 else 0x70, '"' + self.processPath + '"')
+                ('CommandLine', 0x40 if arch == 32 else 0x70, getattr(self.process, 'startup', {}).get('commandLine', '"' + self.processPath + '"'))
             ):
                 stage = field
                 descriptorAddress = parameterAddress + offset
@@ -194,8 +193,22 @@ class ProcessLoader:
         except OSError as error:
             raise HandleOperationError(0xC0000135, 'target image or DLL is unavailable: ' + str(path)) from error
 
+    
     def moduleSource(self, name, importer=None):
         name = processModuleName(name)
+        from .DLLs.hookAPIs import SimFileSystem
+
+        guestDirectory = ntpath.dirname(importer.path) if importer is not None and not importer.systemWin and importer.path else ntpath.dirname(self.processPath)
+        if guestDirectory and SimFileSystem.rootDir is not None:
+            try:
+                path, data = SimFileSystem.readFileBytes(ntpath.join(guestDirectory, name))
+                if len(data) > 0x10000000:
+                    raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
+                return data, path, False, 0
+            except FileNotFoundError:
+                pass
+            except ValueError as error:
+                raise HandleOperationError(0xC000007B, str(error), 193) from error
         directories = []
         if importer and not importer.systemWin and importer.path:
             directories.append(os.path.dirname(importer.path))
@@ -228,12 +241,21 @@ class ProcessLoader:
     def resolveModuleName(self, name):
         name = processModuleName(name)
         seen = set()
-        while name in self.process.modsAlias:
+
+        while True:
             if name in seen:
                 raise HandleOperationError(0xC000007B, 'target DLL alias cycle')
             seen.add(name)
-            name = processModuleName(self.process.modsAlias[name])
-        return name
+
+            target = self.process.modsAlias.get(name)
+            if target is None and name.startswith(('api-ms-', 'ext-ms-')):
+                target = resolveApiSetViaLoader(name) or aliasApiSet(name)
+                if target:
+                    self.process.modsAlias[name] = processModuleName(target)
+
+            if not target:
+                return name
+            name = processModuleName(target)
 
     
     def loadModule(self, name, importer=None):
@@ -331,7 +353,7 @@ class ProcessLoader:
         if not system:
             self.imports.extend((info, dll, symbol, offset) for dll, symbol, offset in requests)
         return info
-        
+
 
     def indexExports(self, info):
         table = self.exports.setdefault(info.modName, {})
@@ -361,16 +383,30 @@ class ProcessLoader:
             self.process.reverseExports.setdefault(info.modName, {})[name.lower()] = offset
 
     def resolveExport(self, dll, symbol, seen=None):
+        requestedName = processModuleName(dll)
         dll = self.resolveModuleName(dll)
         seen = set() if seen is None else set(seen)
         key = (dll, symbol)
-        if key in seen or len(seen) >= 32:
-            raise HandleOperationError(0xC000007B, 'target export forwarder cycle')
+
+        if key in seen:
+            hintedName = aliasApiSet(requestedName) if requestedName.startswith(('api-ms-', 'ext-ms-')) else None
+            if hintedName and processModuleName(hintedName) != dll:
+                self.process.modsAlias[requestedName] = processModuleName(hintedName)
+                return self.resolveExport(hintedName, symbol, seen)
+            raise HandleOperationError(
+                0xC000007B,
+                f'target export forwarder cycle at {dll}!{symbol} via {requestedName}'
+            )
+
+        if len(seen) >= 32:
+            raise HandleOperationError(0xC000007B, f'target export forwarder chain exceeds limit at {dll}!{symbol}')
+
         seen.add(key)
         self.loadModule(dll)
         record = self.exports.get(dll, {}).get(symbol)
         if record is None:
             raise HandleOperationError(0xC0000139, 'target export is unavailable: ' + dll + '!' + str(symbol))
+
         if 'forwarder' in record:
             address = self.resolveExport(*record['forwarder'], seen=seen)
             record['va'] = address
@@ -385,6 +421,7 @@ class ProcessLoader:
             forwarding.resolvedFunc = terminal.get('apiName')
             forwarding.resolvedRva = terminal.get('rva')
             return address
+
         return record['va']
 
     def linkImports(self):
@@ -482,21 +519,27 @@ class ProcessLoader:
         build = int(build, 16) if isinstance(build, str) else int(build)
         versionOffset = 0xA4 if arch == 32 else 0x118
         self.process.uc.mem_write(self.pebAddress + versionOffset, struct.pack('<IIHHI', major, minor, build, 0, 2))
-        environment = dict(envManager.envVars)
-        environment['PROCESSOR_ARCHITECTURE'] = 'x86' if arch == 32 else 'AMD64'
+        startup = getattr(self.process, 'startup', {})
+        environment = dict(startup.get('environment', envManager.envVars))
+        if 'environment' not in startup:
+            environment['PROCESSOR_ARCHITECTURE'] = 'x86' if arch == 32 else 'AMD64'
         environmentData = ('\0'.join(key + '=' + str(value) for key, value in sorted(environment.items())) + '\0\0').encode('utf-16-le')
         environmentAddress = self.reserveStructure(len(environmentData), 2)
-        self.process.uc.mem_write(environmentAddress, environmentData)
+        self.process.uc.mem_write(environmentAddress, environmentData)        
         parameterType = RTL_USER_PROCESS_PARAMETERS.ARCH32 if arch == 32 else RTL_USER_PROCESS_PARAMETERS.ARCH64
         parameters = parameterType()
         parameters.MaximumLength = parameters.Length = ctypes.sizeof(parameterType)
         parameters.Flags = 1
         parameters.ImagePathName = self.writeUnicode(self.processPath)
-        parameters.CommandLine = self.writeUnicode('"' + self.processPath + '"')
-        parameters.CurrentDirectory.DosPath = self.writeUnicode(ntpath.dirname(self.processPath) + '\\')
+        parameters.CommandLine = self.writeUnicode(startup.get('commandLine', '"' + self.processPath + '"'))
+        parameters.CurrentDirectory.DosPath = self.writeUnicode(startup.get('currentDirectory', ntpath.dirname(self.processPath) + '\\'))
         parameters.DllPath = self.writeUnicode(r'C:\Windows\System32')
-        parameters.WindowTitle = self.writeUnicode(self.process.processInfo.getName())
-        parameters.DesktopInfo = self.writeUnicode(r'WinSta0\Default')
+        parameters.WindowTitle = self.writeUnicode(startup.get('title') or self.process.processInfo.getName())
+        parameters.DesktopInfo = self.writeUnicode(startup.get('desktop') or r'WinSta0\Default')
+        parameters.WindowFlags = startup.get('flags', 0)
+        parameters.ShowWindowFlags = startup.get('showWindow', 0)
+        if startup.get('standardHandles') is not None:
+            parameters.StandardInput, parameters.StandardOutput, parameters.StandardError = startup['standardHandles']
         parameters.Environment = environmentAddress
         parameters.EnvironmentSize = len(environmentData)
         parameterAddress = self.reserveStructure(ctypes.sizeof(parameters))
@@ -599,7 +642,7 @@ class ProcessLoader:
             self.initializers.extend((info.modName, callback, 'tls') for callback in callbacks)
             tlsIndex += 1
 
-    def prepare(self):
+    def prepare(self, imageData=None):
         if self.status == 'prepared':
             return self.process
         if self.status == 'preparing':
@@ -618,8 +661,9 @@ class ProcessLoader:
                 self.process.modsAlias.update({processModuleName(name): processModuleName(target) for name, target in self.sourceProcess.modsAlias.items()})
             if self.imagePath:
                 self.imageName = ntpath.basename(self.imagePath).lower()
-                self.processPath = self.imagePath
-                data = self.runStep('main source bytes', self.readFile, self.imagePath)
+                self.processPath = getattr(self.process, 'startup', {}).get('imagePath', self.imagePath)
+                self.imageName = ntpath.basename(self.processPath).lower()
+                data = bytes(imageData) if imageData is not None else self.runStep('main source bytes', self.readFile, self.imagePath)
             else:
                 self.imageName = ntpath.basename(self.process.processInfo.getName()).lower()
                 recordedPath = self.process.processInfo.getPath() or r'C:\Windows\System32'

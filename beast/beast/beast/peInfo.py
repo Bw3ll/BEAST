@@ -13,7 +13,7 @@ from .helper.moduleHelpers import *
 from .modules import *
 from . import state as st
 from . import exceptions as exp
-
+from .DLLs.emu_helpers import sectionHelpers
 platformType = platform.uname()[0]
 
 peDict={}
@@ -1817,6 +1817,25 @@ class MemoryMap:
         self._indexhookPages(name, base, size)
         return e
 
+
+
+    def recordImageWrite(self, uc, address, size, guest=True):
+        if size <= 0:
+            return
+        end = address + size
+        page = address & ~0xFFF
+        while page < end:
+            entry = self.containsAddr(page)
+            if entry is not None and entry.get('imageSection') and page not in entry['imageSharedPages']:
+                protect = self.perms.getProtect(page, 1)
+                permissions = self.perms._protectToPermBits(protect) & 7
+                if not guest or permissions & 2:
+                    entry['imagePrivatePages'].add(page)
+                    if protect & 0xFF in (8, 0x80):
+                        privateProtect = (protect & ~0xFF) | (0x40 if protect & 0xFF == 0x80 else 4)
+                        self.perms.protectRange(page, 0x1000, privateProtect, source='ImageCopyOnWrite', owner=entry['name'])
+            page += 0x1000
+
     def allocateRegion(self, name, size, baseHint=None):
         """
         Reserve an arbitrary RWX block for runtime data (e.g., TLS).
@@ -2023,7 +2042,7 @@ class MemoryMap:
         protect &= 0xFFFFFFFF
         if regionSize <= 0 or baseAddress < 0x10000 or baseAddress + regionSize > limit:
             raise HandleOperationError(0xC000000D, 'invalid protection address or size')
-        if protect & 0xFF not in (1, 2, 4, 0x10, 0x20, 0x40) or protect & ~0x7FF or protect & 0x600 == 0x600:
+        if protect & 0xFF not in (1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80) or protect & ~0x7FF or protect & 0x600 == 0x600:
             raise HandleOperationError(0xC0000045, 'unsupported protection', winError=87)
         if protect & 0x100:
             raise HandleOperationError(0xC00000BB, 'guard-page exceptions are not implemented')
@@ -2040,6 +2059,13 @@ class MemoryMap:
             raise HandleOperationError(0xC0000018, 'protection crosses a registered region', winError=487)
         if self.getVirtualAccessSize(uc, em, alignedBase, alignedSize) != alignedSize:
             raise HandleOperationError(0xC000002D, 'protection requires committed pages', winError=487)
+        if protect & 0xFF in (8, 0x80):
+            if entry is None or not entry.get('imageSection'):
+                raise HandleOperationError(0xC00000BB, 'copy protection changes are implemented only for image views')
+            if any(page in entry['imageSharedPages'] for page in range(alignedBase, alignedBase + alignedSize, 0x1000)):
+                raise HandleOperationError(0xC00000BB, 'changing shared image pages to copy-on-write is not implemented')
+        if entry is not None and entry.get('imageNoExecute') and self.perms._protectToPermBits(protect) & 4:
+            raise HandleOperationError(0xC000004E, 'SEC_IMAGE_NO_EXECUTE view cannot become executable', winError=5)
         oldProtect = self.perms.getProtect(alignedBase)
         oldRegions = []
         for begin, last, permissions in uc.mem_regions():
@@ -2092,17 +2118,26 @@ class MemoryMap:
             raise SectionOperationError(0xC000000D, 'MEM_COMMIT is not a valid section mapping flag')
         if allocationType & ~0x100000:
             raise SectionOperationError(0xC00000BB, 'only ordinary committed views and MEM_TOP_DOWN are implemented')
-        if obj['allocationAttributes'] & 0x05000000:
-            raise SectionOperationError(0xC00000BB, 'image and SEC_RESERVE views are not implemented')
-        if protect & 0xFF in (8, 0x80) or obj['pageProtect'] in (8, 0x80) or protect & 0x100:
+        image = bool(obj['allocationAttributes'] & 0x01000000)
+        if obj['allocationAttributes'] & 0x04000000:
+            raise SectionOperationError(0xC00000BB, 'SEC_RESERVE views are not implemented')
+        if image and not hasattr(uc, 'addSectionWriteHook'):
+            raise RuntimeError('image views require sectionMemory.SectionUc at engine creation')
+        if not image and (protect & 0xFF in (8, 0x80) or obj['pageProtect'] in (8, 0x80)) or protect & 0x100:
             raise SectionOperationError(0xC00000BB, 'copy-on-write and guard-page views are not implemented')
-        if protect & 0xFF not in (1, 2, 4, 0x10, 0x20, 0x40) or protect & ~0x7FF or protect & 0x600 == 0x600 or protect & 0xFF == 1 and protect & 0x600:
+        if protect & 0xFF not in (1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80) or protect & ~0x7FF or protect & 0x600 == 0x600 or protect & 0xFF == 1 and protect & 0x600:
             raise SectionOperationError(0xC0000045, 'invalid view protection')
         viewPermissions = self.perms._protectToPermBits(protect) & 7
         sectionPermissions = self.perms._protectToPermBits(obj['pageProtect']) & 7
-        if viewPermissions & ~sectionPermissions:
+        if not image and viewPermissions & ~sectionPermissions:
             raise SectionOperationError(0xC000004E, 'view protection exceeds section protection', winError=5)
         requiredAccess = (2 if viewPermissions & 2 else 4 if viewPermissions & 1 else 0) | (8 if viewPermissions & 4 else 0)
+        if image:
+            requiredAccess = 4
+            if obj['allocationAttributes'] == 0x11000000 and protect != 2:
+                raise SectionOperationError(0xC0000045, 'SEC_IMAGE_NO_EXECUTE views require PAGE_READONLY')
+            if sectionOffset or viewSize not in (0, obj['maxSize']):
+                raise SectionOperationError(0xC00000BB, 'this image mapper requires a complete image view at offset zero')
         if mapSectionAccess(getattr(sec, 'grantedAccess', 0)) & requiredAccess != requiredAccess:
             raise SectionOperationError(0xC0000022, 'section handle lacks required mapping access')
         if win32 and (baseAddress & 0xFFFF or sectionOffset & 0xFFFF):
@@ -2131,6 +2166,9 @@ class MemoryMap:
                 mergedRanges[-1] = (mergedRanges[-1][0], max(mergedRanges[-1][1], end))
             else:
                 mergedRanges.append((begin, end))
+        preferredBase = obj['imageInfo'].get('imageBase', 0) if image else 0
+        if not baseAddress and preferredBase >= 0x10000 and preferredBase % 0x10000 == 0 and preferredBase + mappedSize <= limit and not any(begin < preferredBase + mappedSize and end > preferredBase for begin, end in mergedRanges):
+            baseAddress = preferredBase
         if baseAddress:
             baseAddr = baseAddress
             if baseAddr < 0x10000 or baseAddr + mappedSize > limit or any(begin < baseAddr + mappedSize and end > baseAddr for begin, end in mergedRanges):
@@ -2153,7 +2191,11 @@ class MemoryMap:
                 baseAddr = self.alignUp(end, 0x10000)
         if baseAddr < 0x10000 or baseAddr + mappedSize > limit:
             raise SectionOperationError(0xC0000017, 'no suitable address range for the view')
-        if obj['fileNode'] is not None:
+        imageBacking, imageBackingAddress = None, 0
+        if image:
+            sectionHelpers.prepareImageSectionBacking(obj)
+            imageBacking, imageBackingAddress = sectionHelpers.allocateImageViewBacking(obj, sectionOffset, mappedSize)
+        elif obj['fileNode'] is not None:
             prepareFileSectionBacking(uc, obj)
         elif obj.get('viewBacking') is None:
             try:
@@ -2169,12 +2211,30 @@ class MemoryMap:
         processId = em.process.processInfo.getProcessID() if em.process is not None else emuSimVals.currentProcess
         processInfo = emuSimVals.getProcessByPid(processId)
         processName = processInfo.getName() if processInfo is not None else ''
+        mappedRanges = []
         try:
-            uc.mem_map_ptr(baseAddr, mappedSize, viewPermissions, obj['viewBackingAddress'] + sectionOffset)
-        except UcError as error:
+            if image:
+                page = 0
+                while page < mappedSize // 0x1000:
+                    imagePage = sectionOffset // 0x1000 + page
+                    pageProtect = obj['imagePageProtections'][imagePage]
+                    shared = imagePage in obj['imageSharedPages']
+                    end = page + 1
+                    while end < mappedSize // 0x1000 and obj['imagePageProtections'][sectionOffset // 0x1000 + end] == pageProtect and ((sectionOffset // 0x1000 + end in obj['imageSharedPages']) == shared):
+                        end += 1
+                    backingAddress = obj['imageBackingAddress'] + sectionOffset if shared else imageBackingAddress
+                    uc.mem_map_ptr(baseAddr + page * 0x1000, (end - page) * 0x1000, self.perms._protectToPermBits(pageProtect) & 7, backingAddress + page * 0x1000)
+                    mappedRanges.append((baseAddr + page * 0x1000, (end - page) * 0x1000))
+                    page = end
+            else:
+                uc.mem_map_ptr(baseAddr, mappedSize, viewPermissions, obj['viewBackingAddress'] + sectionOffset)
+                mappedRanges.append((baseAddr, mappedSize))
+        except Exception as error:
+            for begin, size in reversed(mappedRanges):
+                uc.mem_unmap(begin, size)
             if not any(engine is uc for engine, address in obj['views']):
                 uc.beastSectionBackings.pop(obj['sectionId'], None)
-            if error.errno == UC_ERR_NOMEM:
+            if isinstance(error, UcError) and error.errno == UC_ERR_NOMEM:
                 raise SectionOperationError(0xC0000017, 'Unicorn cannot allocate the section view') from error
             raise
         entry = None
@@ -2182,11 +2242,19 @@ class MemoryMap:
             cacheProtect = (0x200 if obj['allocationAttributes'] & 0x10000000 else 0) | (0x400 if obj['allocationAttributes'] & 0x40000000 else 0)
             entry = self.add('section_' + str(obj['sectionId']) + '_' + format(baseAddr, 'x'), baseAddr, mappedSize)
             entry.update(kind='mapped', memoryType=0x40000, allocationProtect=(protect & 0xFF) | cacheProtect, source=source, sectionId=obj['sectionId'], sectionOffset=sectionOffset, viewAccess=viewPermissions, inheritDisposition=inheritDisposition, processId=processId, processName=processName)
-            self.perms.addRegion(entry['name'], baseAddr, mappedSize, entry['allocationProtect'], label=obj['objectName'] or source, kind='mapped', source=source)
+            if image:
+                entry.update(memoryType=0x1000000, allocationProtect=0x80, imageSection=True, imageNoExecute=obj['allocationAttributes'] == 0x11000000, imageBacking=imageBacking, imageBackingAddress=imageBackingAddress, imagePrivatePages=set(), imageSharedPages={baseAddr + page * 0x1000 - sectionOffset for page in obj['imageSharedPages'] if sectionOffset <= page * 0x1000 < sectionOffset + mappedSize}, mappingStatus=0 if baseAddr == obj['imageInfo']['imageBase'] else 0x40000003, viewAccess=7)
+                for page in range(mappedSize // 0x1000):
+                    self.perms.addRegion(entry['name'], baseAddr + page * 0x1000, 0x1000, obj['imagePageProtections'][sectionOffset // 0x1000 + page], label=obj['objectName'] or source, kind='mapped', source=source)
+                uc.addSectionWriteHook(self, baseAddr, mappedSize)
+            else:
+                self.perms.addRegion(entry['name'], baseAddr, mappedSize, entry['allocationProtect'], label=obj['objectName'] or source, kind='mapped', source=source)
             obj['views'][viewKey] = entry
             obj['viewCount'] = len(obj['views'])
             obj.setdefault('viewHistory', []).append({'baseAddress': baseAddr, 'viewSize': mappedSize, 'sectionOffset': sectionOffset, 'initialProtection': entry['allocationProtect'], 'api': source, 'processId': processId, 'processName': processName})
         except Exception:
+            if image and baseAddr in uc.beastSectionWriteHooks:
+                uc.removeSectionWriteHook(baseAddr)
             uc.mem_unmap(baseAddr, mappedSize)
             self.perms.removeRange(baseAddr, mappedSize)
             if entry is not None:
@@ -2204,7 +2272,6 @@ class MemoryMap:
         return baseAddr, mappedSize, sectionOffset
 
 
-
     def unmapSectionView(self, uc, baseAddress, source='NtUnmapViewOfSection', finalize=True):
         from beast.beast.DLLs.emu_helpers.handles import Handle
         from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, finalizeSectionArtifact, flushFileSection
@@ -2216,11 +2283,15 @@ class MemoryMap:
         obj = getattr(uc, 'beastSectionBackings', {}).get(entry['sectionId'])
         if obj is None or obj['views'].get((uc, entry['base'])) is not entry:
             raise RuntimeError('section view and backing registry disagree')
+        if entry.get('imageSection'):
+            sectionHelpers.captureImageView(uc, obj, entry, source)
         if obj.get('fileBacking') is not None:
             flushFileSection(obj, entry['sectionOffset'], entry['size'])
         if finalize and len(obj['views']) == 1 and not obj['handles']:
             finalizeSectionArtifact(obj, source)
         uc.mem_unmap(entry['base'], entry['size'])
+        if entry.get('imageSection'):
+            uc.removeSectionWriteHook(entry['base'])
         self.perms.removeRange(entry['base'], entry['size'])
         self.removeByName(entry['name'])
         obj['views'].pop((uc, entry['base']))
@@ -2283,12 +2354,16 @@ class MemoryMap:
             self.unmapSectionView(uc, view['base'], finalize=False)
         return len(views)
 
-
-
     def captureSectionViews(self, uc):
         from beast.beast.DLLs.emu_helpers.sectionHelpers import captureSectionContents
         captureIds = []
         for obj in getattr(uc, 'beastSectionBackings', {}).values():
+            if obj.get('imageInfo') is not None:
+                for (engine, address), entry in obj.get('views', {}).items():
+                    if engine is uc:
+                        captureId = sectionHelpers.captureImageView(uc, obj, entry, 'EndOfEmulation')
+                        if captureId is not None:
+                            captureIds.append(captureId)
             captureId = captureSectionContents(obj, 'EndOfEmulation')
             if captureId is not None:
                 captureIds.append(captureId)
@@ -2348,6 +2423,7 @@ class MemoryMap:
             if not (end <= e["base"] or start >= e["end"]):
                 return e
         return None
+
 
     def containsAddr(self, addr):
         addr = int(addr)

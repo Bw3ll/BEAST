@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 from __future__ import annotations
-
 from __future__ import print_function
+from . import sectionMemory
 from beast.beast.helper.variable import Variables
 from unicorn import *
 from unicorn.unicorn_py3.arch.intel import UcIntel, UcRegMMR, UcRegMSR
@@ -43,7 +43,7 @@ import os
 import colorama
 import traceback
 from bdb import BdbQuit
-# from .processExecutionProbe import runProcessExecutionProbe
+
 
 finalAddress=0
 # from sharemuDeob import *
@@ -1016,12 +1016,16 @@ def regWriteIP(uc, em,val):
 #sys.stdout.reconfigure(line_buffering=False)
 
 
-
 def getApiHookName(funcName):
     global apiHookAliases
 
     if funcName in apiHookAliases:
         return apiHookAliases[funcName]
+
+    if funcName.startswith("Zw"):
+        ntName = "Nt" + funcName[2:]
+        if hasattr(WinAPI, ntName):
+            return ntName
 
     return funcName
 
@@ -1097,7 +1101,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
         if cleanBytes is not None:
             cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
-        logCall(funcName, funcInfo)
+        logName = hookName if funcName.startswith("Zw") and hookName.startswith("Nt") else funcName
+        logCall(logName, funcInfo)
         if getattr(em, "api_control_transferred", False):
             em.api_control_transferred = False
             return ret
@@ -1158,7 +1163,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     returnreg = "eax" if em.arch == 32 else "rax"
     print(cya,f"\treturn val in {returnreg}:", yel, hex(retVal),res)
     fRaw.add(funcAddress, funcName)
-    if exitAPI(funcName):
+    if exitAPI(funcName) and (funcName != 'TerminateProcess' or getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
         stopProcess = True
         print ("Stop: exitAPI, catch_windows_api")
 
@@ -1190,6 +1195,7 @@ bAddWriteThrice=set()
 
 bReadListTuple=[]
 bWriteListTuple=[]
+
 
 def check_guard_pages(uc, address, size, user_data) -> bool:
     em = user_data
@@ -1293,6 +1299,7 @@ def diagSnapshot(uc, trigger_addr, n_prev=32, n_next=32, n_stack=16):
         else:
             print(f"  0x{addr:08x}: 0x{val:08x}")
     print(f"{'='*72}\n")
+
 
 def hook_mem_access(uc, access, address, size, value, user_data):
     # print ("hook mem access!!!!!!!!!!!!!")
@@ -2578,7 +2585,7 @@ def hook_sysCall(uc, address, size):
             hook_syscallDefault(uc, eip, esp, exportAddress, sysCallName, syscallID, address)
         except Exception as e:
             print("\n\tHook failed at " + str(hex(exportAddress)) + ".")
-    if sysCallName == 'NtTerminateProcess':
+    if sysCallName == 'NtTerminateProcess' and (getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
         stopProcess = True
         print ("Stop: NtTerminateProcess syscall")
     if 'LoadLibrary' in sysCallName and uc.reg_read(UC_X86_REG_EAX) == 0:
@@ -3064,7 +3071,8 @@ def test_i386(mode, code):
     arch = 0
 
     cpu_model = UC_CPU_X86_HASWELL # to bypass cpuid brand checking anti-analysis
-    mu = Uc(UC_ARCH_X86, mode, cpu_model)
+    # mu = Uc(UC_ARCH_X86, mode, cpu_model)
+    mu = sectionMemory.SectionUc(UC_ARCH_X86, mode, cpu_model)
     startLoc = CODE_ADDR + em.entryOffset
 
     try:
@@ -3388,7 +3396,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     em.loopStates.clear()  # have at start of new emulation - also add for new complete code coverage maybe??
 
     cpu_model = UC_CPU_X86_HASWELL # to bypass cpuid brand checking anti-analysis
-    mu = Uc(UC_ARCH_X86, mode, cpu_model)
+    # mu = Uc(UC_ARCH_X86, mode, cpu_model)
+    mu = sectionMemory.SectionUc(UC_ARCH_X86, mode, cpu_model)
     registerPrimaryProcess(mu, em)
 
     startLoc = CODE_ADDR + em.entryOffset

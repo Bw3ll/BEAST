@@ -115,7 +115,7 @@ class HandleType(Enum):
     VectoredExceptionHandler = auto()
     VectoredContinueHandler = auto()
     HDEVINFO = auto()
-
+    Semaphore = auto()
 
 # Process-wide standard handle table (created on first use)
 _StdHandles: dict[Literal['stdin', 'stdout', 'stderr'], Handle] = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
@@ -555,6 +555,7 @@ def resetHandleState():
         raise RuntimeError("clear HandlesDict before resetHandleState; export binary artifacts first")
     Handle.sectionObjects.clear()
     Handle.sectionNames.clear()
+    Handle.syncNames.clear()
     Handle.binaryArtifacts.clear()
     Handle.nextSectionId, Handle.nextBinaryArtifactId = 1, 1
 
@@ -613,8 +614,7 @@ def get_std_handle_value(n: int) -> int:
     h = lookupHandle(n)
     if h is None:
         return INVALID_HANDLE_VALUE
-    return h.value
-
+    return h if isinstance(h, int) else h.value
 
 def get_std_handle_object(n: int):
     """
@@ -920,6 +920,7 @@ class Handle:
     nextValue = 0x24
     sectionObjects = {}
     sectionNames = {}
+    syncNames = {}
     binaryArtifacts = {}
     nextSectionId = 1
     nextBinaryArtifactId = 1
