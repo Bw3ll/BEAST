@@ -173,6 +173,40 @@ class STRING:
 # BITMAPs
 # ============================================================
 
+class COLORREF(DWORD):
+    
+    @property
+    def red(self) -> int:
+        return self.value & 0xFF
+
+    @red.setter
+    def red(self, value: int):
+        self.value = (self.value & 0xFFFFFF00) | (value & 0xFF)
+
+    @property
+    def green(self) -> int:
+        return (self.value >> 8) & 0xFF
+
+    @green.setter
+    def green(self, value: int):
+        self.value = (self.value & 0xFFFF00FF) | ((value & 0xFF) << 8)
+
+    @property
+    def blue(self) -> int:
+        return (self.value >> 16) & 0xFF
+
+    @blue.setter
+    def blue(self, value: int):
+        self.value = (self.value & 0xFF00FFFF) | ((value & 0xFF) << 16)
+
+    @classmethod
+    def rgb(cls, red: int, green: int, blue: int) -> Self:
+        color = cls()
+        color.red   = red
+        color.green = green
+        color.blue  = blue
+        return color
+
 class RGBQUAD(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     types = ['BYTE', 'BYTE', 'BYTE', 'BYTE']
     lookUps = {}

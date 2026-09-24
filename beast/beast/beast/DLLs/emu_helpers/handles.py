@@ -7,6 +7,7 @@ import beast.beast.state as st
 from ...helper.emu import EMU
 from unicorn import Uc
 from typing import Literal, Union
+from .reverseLookUps import ReverseLookUpEnum
 
 #from beast.beast.DLLs.emu_helpers.heap import HeapsDict, Heap, emuSimVals   # adjust import to your layout
 
@@ -108,6 +109,7 @@ class HandleType(Enum):
     VectoredExceptionHandler = auto()
     VectoredContinueHandler = auto()
     HDEVINFO = auto()
+    HBRUSH = auto()
 
 
 # Process-wide standard handle table (created on first use)
@@ -815,6 +817,31 @@ class Handle:
         else:
             return -1 
 
+
+class BrushStyle(ReverseLookUpEnum):
+    BS_SOLID            = 0
+    BS_HOLLOW           = 1
+    BS_HATCHED          = 2
+    BS_PATTERN          = 3
+    BS_INDEXED          = 4
+    BS_DIBPATTERN       = 5
+    BS_DIBPATTERNPT     = 6
+    BS_PATTERN8X8       = 7
+    BS_DIBPATTERN8X8    = 8
+    BS_MONOPATTERN      = 9
+
+class HBRUSH(Handle):
+
+    style: BrushStyle
+    color: int # 0x00BBGGRR
+    hatch: int # address
+
+    def __init__(self, style: Union[BrushStyle, int] = 0, color: int = 0, hatch: int = 0, name="Brush"):
+        Handle.__init__(self, type=HandleType.HBRUSH, data=self, name=name)
+        self.style = BrushStyle(style)
+        self.color = color & 0xFFFF_FFFF
+        self.hatch = hatch
+        ...
 
 # Cached process‑wide state
 _CMDLINE_TEXT   = None
