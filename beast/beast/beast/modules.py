@@ -1616,6 +1616,10 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
         except Exception:
             pass
 
+    if isSystem:
+        info.setTLS({'present': False})
+        info.setExtracted(True)
+        return (key, mods)
         # --- TLS metadata (always safe to attempt) ---
     try:
         pe.parse_data_directories(directories=[

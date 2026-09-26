@@ -5,13 +5,16 @@ import struct
 import traceback
 from pathlib import Path
 
-from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP
 
+from unicorn import UC_HOOK_CODE
+from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP, UC_X86_REG_EAX
 from . import state
 from . import processExecution
 from . import processThreads
 from .DLLs.emu_helpers.handles import Handle, HandleType, HandleOperationError, HandlesDict, processHandleGenericAccess
 from .DLLs.emu_helpers.sim_values import emuSimVals
+import copy
+from .processLoader import ProcessLoader
 
 
 def readProcessString(uc, em, address, wide, limit=32767):
@@ -231,41 +234,50 @@ def discardCreatedProcess(processId, threadId, name, previousNamedProcess):
 
 def prepareCreatedProcessEntry(process):
     loader = process.loader
+    if loader.startupPrepared:
+        return
     main = process.peDict['main']
-    pending = [info for info in loader.modules if not info.systemWin]
-    ordered = []
-    while pending:
-        ready = [info for info in pending if not any(loader.resolveModuleName(name) == other.modName for name in info.IAT for other in pending if other is not info)]
-        if not ready:
-            ready = pending[:1]
-        for info in ready:
-            pending.remove(info)
-            ordered.append(info)
+    ordered = loader.buildInitializationOrder()
     callbacks = []
     for info in ordered:
-        callbacks.extend((info.emBase, address, False) for name, address, kind in loader.initializers if name == info.modName)
+        info.loaderState = 'modeled' if info.systemWin else 'pending'
+        if info.systemWin:
+            continue
+        moduleCallbacks = [(info, info.emBase + offset, False) for offset in (getattr(info, 'tls', {}) or {}).get('callbacks', ())]
         if info is not main and info.isDLL and info.entryPoint:
-            callbacks.append((info.emBase, info.emBase + info.entryPoint, True))
+            moduleCallbacks.append((info, info.emBase + info.entryPoint, True))
+        for index, (module, address, checkResult) in enumerate(moduleCallbacks):
+            callbacks.append((module, address, checkResult, index == len(moduleCallbacks) - 1))
     if not callbacks:
+        loader.startupPrepared = True
+        loader.initializationState = 'initialized'
+        for info in ordered:
+            info.loaderState = 'modeled' if info.systemWin else 'initialized'
         return
     code = bytearray()
     failures = []
+    events = {0: ('begin', None, False)}
     width = process.em.arch // 8
     if width == 8:
         code.extend(b'\x48\x83\xEC\x28')
-    for base, address, checkResult in callbacks:
+    for info, address, checkResult, last in callbacks:
+        reserved = loader.pebAddress if checkResult else 0
         if width == 8:
-            code.extend(b'\x48\xB9' + struct.pack('<Q', base) + b'\xBA\x01\x00\x00\x00\x45\x31\xC0\x48\xB8' + struct.pack('<Q', address) + b'\xFF\xD0')
+            code.extend(b'\x48\xB9' + struct.pack('<Q', info.emBase) + b'\xBA\x01\x00\x00\x00\x49\xB8' + struct.pack('<Q', reserved) + b'\x48\xB8' + struct.pack('<Q', address) + b'\xFF\xD0')
         else:
-            code.extend(b'\x6A\x00\x6A\x01\x68' + struct.pack('<I', base) + b'\xB8' + struct.pack('<I', address) + b'\xFF\xD0')
+            code.extend(b'\x68' + struct.pack('<I', reserved) + b'\x6A\x01\x68' + struct.pack('<I', info.emBase) + b'\xB8' + struct.pack('<I', address) + b'\xFF\xD0')
+        events[len(code)] = ('entry' if checkResult else 'tls', info, last)
+        code.extend(b'\x90')
         if checkResult:
             code.extend(b'\x85\xC0\x0F\x84\x00\x00\x00\x00')
             failures.append(len(code) - 4)
+    events[len(code)] = ('complete', None, False)
     if width == 8:
         code.extend(b'\x48\x83\xC4\x28\x48\xB9' + struct.pack('<Q', loader.pebAddress) + b'\x48\xB8' + struct.pack('<Q', loader.entryPoint) + b'\xFF\xE0')
     else:
         code.extend(b'\xB8' + struct.pack('<I', loader.entryPoint) + b'\xFF\xE0')
     failureOffset = len(code)
+    events[failureOffset] = ('failure', None, False)
     if width == 8:
         code.extend(b'\x48\x83\xC4\x28')
     code.extend(b'\xB8\x42\x01\x00\xC0\xC3')
@@ -273,15 +285,44 @@ def prepareCreatedProcessEntry(process):
         struct.pack_into('<i', code, offset, failureOffset - offset - 4)
     address = loader.mapRange('process:startup', len(code), protect=0x20)
     process.uc.mem_write(address, bytes(code))
-    if failures:
-        process.execution.startupFailureAddress = address + failureOffset
+    loader.startupEvents = {address + offset: event for offset, event in events.items()}
+    loader.startupHook = process.uc.hook_add(UC_HOOK_CODE, hookProcessInitialization, loader, begin=address, end=address + len(code) - 1)
+    loader.startupPrepared = True
     process.initialThread.context.reg_write(UC_X86_REG_EIP if width == 4 else UC_X86_REG_RIP, address)
 
+def hookProcessInitialization(uc, address, size, loader):
+    event = loader.startupEvents.get(address)
+    if event is None:
+        return
+    kind, info, last = event
+    if kind == 'begin':
+        loader.initializationState = 'running'
+        return
+    if kind == 'failure':
+        loader.initializationState = 'failed'
+        loader.initializationError = loader.initializationError or 'DLL_PROCESS_ATTACH returned FALSE'
+        uc.hook_del(loader.startupHook)
+        loader.startupHook = None
+        processExecution.terminateCurrentProcess(uc, loader.process.em, 0xC0000142)
+        return
+    if kind == 'complete':
+        loader.initializationState = 'initialized'
+        for module in loader.initializationOrder:
+            if getattr(module, 'loaderState', None) != 'failed':
+                module.loaderState = 'modeled' if module.systemWin else 'initialized'
+        uc.hook_del(loader.startupHook)
+        loader.startupHook = None
+        return
+    if kind == 'entry' and not uc.reg_read(UC_X86_REG_EAX):
+        info.loaderState = 'failed'
+        loader.initializationError = info.modName + ': DLL_PROCESS_ATTACH returned FALSE'
+        return
+    loader.initializationLog.append((info.modName, kind, address))
+    info.loaderState = 'initialized' if last else 'initializing'
 
-def createManagedProcess(uc, em, arguments, wide):
+def createManagedProcess(uc, em, arguments, wide, options=None):
     from .DLLs.hookAPIs import SimFileSystem
     from .DLLs.emu_helpers.structures import PROCESS_INFORMATION
-    from .processLoader import ProcessLoader
 
     parent = em.process
     if parent is None or parent.uc is not uc or parent.processInfo.getProcessID() != emuSimVals.currentProcess:
@@ -311,15 +352,29 @@ def createManagedProcess(uc, em, arguments, wide):
     guestPath, hostPath, imageData = resolveCreatedProcessImage(application, commandLine, parent, SimFileSystem)
     startup.update(imagePath=guestPath, commandLine=commandLine if commandLine is not None else application,
                    currentDirectory=directory, environment=environment)
+    bundle = createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags,
+                                  inheritHandles=bool(arguments[4] & 0xFFFFFFFF),
+                                  processInherit=processInherit, threadInherit=threadInherit,
+                                  token=(options or {}).get('token'))
+    information = informationType()
+    information.setValues(bundle['processHandle'].value, bundle['threadHandle'].value, bundle['processId'], bundle['threadId'])
+    publishProcessObjects(uc, em, bundle, [(output, bytes(information))] + (options or {}).get('extraOutputs', []))
+    return 1
+
+def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=0, inheritHandles=False, processInherit=False, threadInherit=False, processAccess=0x1FFFFF, threadAccess=0x1FFFFF, parentProcess=None, token=None, createThread=True):
+    parent = em.process
+    parentProcess = parent if parentProcess is None else parentProcess
     processId, threadId = allocateCreatedProcessIds()
     name = ntpath.basename(guestPath)
     previousNamedProcess = emuSimVals.nameProcessDict.get(name)
-    previousOutput = bytes(uc.mem_read(output, ctypes.sizeof(informationType)))
     handles = []
+    bundle = {'processId': processId, 'threadId': threadId, 'name': name, 'previousNamedProcess': previousNamedProcess, 'handles': handles, 'thread': None}
     try:
-        emuSimVals.addNewProcess(name, processId, threadId, emuSimVals.getCurrentProcessId(), guestPath)
+        emuSimVals.addNewProcess(name, processId, threadId, parentProcess.processInfo.getProcessID(), guestPath)
         process = state.prepareProcessMemory(processId, em)
         process.startup = startup
+        process.primaryToken = copy.deepcopy(token if token is not None else getattr(parentProcess, 'primaryToken', {'kind': 'token', 'tokenType': 1, 'identityProcessId': parentProcess.processInfo.getProcessID()}))
+        bundle['process'] = process
         process.exited = False
         process.exitCode = None
         process.creationFlags = flags
@@ -327,36 +382,30 @@ def createManagedProcess(uc, em, arguments, wide):
         process.loader.prepare(imageData)
         if process.peDict['main'].isDLL or not process.peDict['main'].entryPoint:
             raise HandleOperationError(0xC000007B, 'CreateProcess requires an executable image', 193)
-        if arguments[4] & 0xFFFFFFFF:
+        if inheritHandles:
             for handle in tuple(HandlesDict.values()):
-                if emuSimVals.currentProcess in handle.owners and getattr(handle, 'inherit', False) and handle.type != HandleType.HMODULE:
+                if parentProcess.processInfo.getProcessID() in handle.owners and getattr(handle, 'inherit', False) and handle.type != HandleType.HMODULE:
                     handle.setOwner(processId, False)
-        thread = processExecution.createProcessThread(process, process.loader.entryPoint, process.loader.pebAddress, bool(flags & 4))
-        process.initialThread = thread
-        prepareCreatedProcessEntry(process)
+        if createThread:
+            thread = processExecution.createProcessThread(process, process.loader.entryPoint, process.loader.pebAddress, bool(flags & 4))
+            bundle['thread'] = thread
+            process.initialThread = thread
+            prepareCreatedProcessEntry(process)
         processHandle = Handle(HandleType.Process, target=process.processInfo, name=name, path=guestPath)
         handles.append(processHandle)
-        processHandle.grantedAccess = processHandle.processAccess = 0x1FFFFF
+        processHandle.grantedAccess = processHandle.processAccess = processAccess
         processHandle.genericAccess = dict(processHandleGenericAccess)
         processHandle.validAccess = 0x1FFFFF
         processHandle.inherit = processInherit
-        threadHandle = processThreads.newProcessThreadHandle(thread, processThreads.threadAllAccess, threadInherit)
-        handles.append(threadHandle)
-        information = informationType()
-        information.setValues(processHandle.value, threadHandle.value, processId, threadId)
-        information.writeToMemory(uc, output)
-        processExecution.queueProcessThread(processExecution.getSchedulerProcess(em), thread)
-        return 1
+        bundle['processHandle'] = processHandle
+        if createThread:
+            threadHandle = processThreads.newProcessThreadHandle(thread, threadAccess, threadInherit)
+            handles.append(threadHandle)
+            bundle['threadHandle'] = threadHandle
+        return bundle
     except BaseException:
-        try:
-            uc.mem_write(output, previousOutput)
-        finally:
-            for handle in reversed(handles):
-                handle.forceHandleRelease()
-            discardCreatedProcess(processId, threadId, name, previousNamedProcess)
+        rollbackProcessObjects(bundle)
         raise
-
-
 def getManagedProcessExitCode(uc, em, value, output):
     from .DLLs.hookAPIs import checkVirtualProcess
 
@@ -395,6 +444,29 @@ def terminateManagedProcess(uc, em, value, exitCode, native=False):
             closeCreatedProcessHandles(processId)
     return 0 if native else 1
 
+
+def rollbackProcessObjects(bundle):
+    for handle in reversed(bundle['handles']):
+        handle.forceHandleRelease()
+    discardCreatedProcess(bundle['processId'], bundle['threadId'], bundle['name'], bundle['previousNamedProcess'])
+
+def publishProcessObjects(uc, em, bundle, outputs):
+    previous = []
+    try:
+        for address, data in outputs:
+            processThreads.checkThreadBuffer(uc, em, address, len(data))
+            previous.append((address, bytes(uc.mem_read(address, len(data)))))
+        for address, data in outputs:
+            uc.mem_write(address, data)
+        if bundle['thread'] is not None:
+            processExecution.queueProcessThread(processExecution.getSchedulerProcess(em), bundle['thread'])
+    except BaseException:
+        try:
+            for address, data in reversed(previous):
+                uc.mem_write(address, data)
+        finally:
+            rollbackProcessObjects(bundle)
+        raise
 
 def runProcessApiOperation(operation, *arguments, native=False):
     try:

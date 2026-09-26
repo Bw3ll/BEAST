@@ -1,3 +1,4 @@
+import copy
 import ctypes
 import ntpath
 import os
@@ -79,6 +80,16 @@ class ProcessLoader:
         self.stackLimit = 0
         self.heapBase = 0
         self.modules = []
+        self.dependencies = {}
+        self.initializationOrder = []
+        self.initializationState = 'pending'
+        self.initializationError = None
+        self.initializationLog = []
+        self.ldrRecords = {}
+        self.startupPrepared = False
+        self.startupHook = None
+        self.startupEvents = {}
+        self.importCursor = 0
 
 
     def runStep(self, stage, function, *args, **kwargs):
@@ -271,7 +282,8 @@ class ProcessLoader:
             raise HandleOperationError(0xC0000017, 'target module count exceeds the loader limit')
         try:
             pe = self.runStep(name + ' PE headers', ProcessPE, data=data, fast_load=True)
-            self.runStep(name + ' PE directories', pe.parse_data_directories, directories=[0, 1, 3, 5, 9, 10, 13])
+            directoryIndices = (0,) if system else (0, 1, 3, 5, 9, 10, 13)
+            self.runStep(name + ' PE directories', pe.parse_data_directories, directories=directoryIndices)
         except pefile.PEFormatError as error:
             raise HandleOperationError(0xC000007B, 'invalid target PE: ' + name) from error
         arch = self.process.em.arch
@@ -283,6 +295,7 @@ class ProcessLoader:
         if pe.OPTIONAL_HEADER.SizeOfHeaders > len(data):
             raise HandleOperationError(0xC000007B, 'truncated target PE headers')
         self.checkRange(0, int(pe.OPTIONAL_HEADER.SizeOfHeaders), size)
+        self.validateDirectories(pe, size, directoryIndices)
         self.checkRange(int(pe.OPTIONAL_HEADER.AddressOfEntryPoint), 1, size)
         for section in pe.sections:
             self.checkRange(int(section.VirtualAddress), max(int(section.Misc_VirtualSize), int(section.SizeOfRawData)), size)
@@ -299,6 +312,9 @@ class ProcessLoader:
                     requests.append((dll, symbol.name.decode('ascii') if symbol.name else int(symbol.ordinal), offset))
         base = self.chooseAddress(size, preferred or originalBase)
         if base != originalBase:
+            if system:
+                self.runStep(name + ' relocation directory', pe.parse_data_directories, directories=(5,))
+                self.validateDirectories(pe, size, (5,))
             relocations = getattr(pe, 'DIRECTORY_ENTRY_BASERELOC', [])
             if not relocations or pe.FILE_HEADER.Characteristics & 1:
                 raise HandleOperationError(0xC0000018, 'target image needs relocation but has no relocation data: ' + name)
@@ -353,9 +369,8 @@ class ProcessLoader:
         if not system:
             self.imports.extend((info, dll, symbol, offset) for dll, symbol, offset in requests)
         return info
-
-
-    def indexExports(self, info):
+        
+    def indexExports(self, info, preserveExisting=False):
         table = self.exports.setdefault(info.modName, {})
         public = self.process.reverseExportsByName.setdefault(info.modName, {})
         for symbol in getattr(getattr(info.pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', []):
@@ -373,14 +388,27 @@ class ProcessLoader:
                     raise HandleOperationError(0xC000007B, 'malformed target export forwarder')
                 record['forwarder'] = (processModuleName(dll), int(target[1:]) if target.startswith('#') else target)
                 record['va'] = 0
-                self.process.forwardedExports[(info.modName, name.lower())] = forwardedExport(info.modName, name.lower(), processModuleName(dll), 'ord_' + target[1:] if target.startswith('#') else target.lower())
+                key = (info.modName, name.lower())
+                forwarding = (self.process.forwardedExports.get(key) or self.process.forwardedExports.get((info.modName, name))) if preserveExisting else None
+                if forwarding is None:
+                    forwarding = forwardedExport(info.modName, name.lower(), processModuleName(dll), 'ord_' + target[1:] if target.startswith('#') else target.lower())
+                if forwarding.resolved and forwarding.resolvedVa:
+                    record['va'] = int(forwarding.resolvedVa)
+                self.process.forwardedExports[key] = forwarding
             else:
                 self.process.liveExportDict.setdefault(record['va'], record.copy())
             table[name] = record
             table[ordinal] = record
-            public[name] = record.copy()
-            public['ord_' + str(ordinal)] = record.copy()
-            self.process.reverseExports.setdefault(info.modName, {})[name.lower()] = offset
+            for key in (name, 'ord_' + str(ordinal)):
+                if preserveExisting and key in public:
+                    if 'forwarder' in record:
+                        public[key]['forwarder'] = record['forwarder']
+                        public[key]['va'] = record['va']
+                else:
+                    public[key] = record.copy()
+            reverse = self.process.reverseExports.setdefault(info.modName, {})
+            if not preserveExisting or name.lower() not in reverse:
+                reverse[name.lower()] = offset
 
     def resolveExport(self, dll, symbol, seen=None):
         requestedName = processModuleName(dll)
@@ -408,6 +436,7 @@ class ProcessLoader:
             raise HandleOperationError(0xC0000139, 'target export is unavailable: ' + dll + '!' + str(symbol))
 
         if 'forwarder' in record:
+            self.recordDependency(self.process.peDict[dll], record['forwarder'][0])
             address = self.resolveExport(*record['forwarder'], seen=seen)
             record['va'] = address
             public = self.process.reverseExportsByName[dll]
@@ -423,18 +452,61 @@ class ProcessLoader:
             return address
 
         return record['va']
+    def linkPrimaryImports(self):
+        width = self.process.em.arch // 8
+        queued = 0
+        existingModules = tuple(self.modules)
+        for info in existingModules:
+            if info.systemWin:
+                continue
+            pe = info.pe
+            directories = pe.OPTIONAL_HEADER.DATA_DIRECTORY
+            missingDirectories = [index for index, name in ((1, 'DIRECTORY_ENTRY_IMPORT'), (13, 'DIRECTORY_ENTRY_DELAY_IMPORT'))
+                                  if len(directories) > index and directories[index].VirtualAddress and not hasattr(pe, name)]
+            if missingDirectories:
+                pe.parse_data_directories(directories=missingDirectories)
+            self.validateDirectories(pe, info.sizeOfImage, (1, 13))
+            imageBase = int(pe.OPTIONAL_HEADER.ImageBase)
+            for directory in ('DIRECTORY_ENTRY_IMPORT', 'DIRECTORY_ENTRY_DELAY_IMPORT'):
+                for descriptor in getattr(pe, directory, ()):
+                    dll = processModuleName(descriptor.dll.decode('ascii'))
+                    imported = self.loadModule(dll, info)
+                    self.recordDependency(info, dll)
+                    for entry in descriptor.imports:
+                        symbol = entry.name.decode('ascii') if entry.name else int(entry.ordinal)
+                        offset = int(entry.address) - imageBase
+                        self.checkRange(offset, width, info.sizeOfImage)
+                        address = info.emBase + offset
+                        current = int.from_bytes(self.process.uc.mem_read(address, width), 'little')
+                        token = int(entry.hint_name_table_rva) if entry.name else (1 << (width * 8 - 1)) | int(entry.ordinal)
+                        unresolved = current == 0 or current == token
+                        record = self.exports.get(imported.modName, {}).get(symbol)
+                        if record is not None and 'forwarder' in record:
+                            unresolved = unresolved or current == imported.emBase + record['rva']
+                        if directory == 'DIRECTORY_ENTRY_DELAY_IMPORT' and not unresolved:
+                            raw = pe.get_data(offset, width)
+                            if len(raw) == width:
+                                initial = int.from_bytes(raw, 'little')
+                                if imageBase <= initial < imageBase + info.sizeOfImage:
+                                    initial += info.emBase - imageBase
+                                unresolved = current == initial
+                        if unresolved:
+                            self.imports.append((info, dll, symbol, offset))
+                            queued += 1
+        self.linkImports()
+        return queued
 
     def linkImports(self):
-        index = 0
-        while index < len(self.imports):
-            info, dll, symbol, offset = self.imports[index]
+        while self.importCursor < len(self.imports):
+            info, dll, symbol, offset = self.imports[self.importCursor]
             self.loadModule(dll, info)
+            self.recordDependency(info, dll)
             address = self.resolveExport(dll, symbol)
             self.process.uc.mem_write(info.emBase + offset, address.to_bytes(self.process.em.arch // 8, 'little'))
-            index += 1
+            self.importCursor += 1
 
-    def protectImages(self):
-        for info in self.modules:
+    def protectImages(self, modules=None):
+        for info in self.modules if modules is None else modules:
             size = self.process.maps.alignUp(info.sizeOfImage, 0x1000)
             permissions = [0] * (size // 0x1000)
             for page in range(self.process.maps.alignUp(info.pe.OPTIONAL_HEADER.SizeOfHeaders, 0x1000) // 0x1000):
@@ -545,36 +617,13 @@ class ProcessLoader:
         parameterAddress = self.reserveStructure(ctypes.sizeof(parameters))
         self.process.uc.mem_write(parameterAddress, bytes(parameters))
         self.writePointer(self.pebAddress + (0x10 if arch == 32 else 0x20), parameterAddress)
-        self.process.uc.mem_write(ldr, struct.pack('<IB3x', 0x30 if arch == 32 else 0x58, 1))
-        records = []
-        for info in self.modules:
-            entry = self.reserveStructure(0x80 if arch == 32 else 0x100, width)
-            records.append(entry)
-            self.writePointer(entry + (0x18 if arch == 32 else 0x30), info.emBase)
-            self.writePointer(entry + (0x1C if arch == 32 else 0x38), info.emBase + info.entryPoint if info.entryPoint else 0)
-            self.process.uc.mem_write(entry + (0x20 if arch == 32 else 0x40), struct.pack('<I', info.sizeOfImage))
-            fullName = self.processPath if info is self.process.peDict['main'] else (info.path or ntpath.join(r'C:\Windows\System32', info.modName))
-            self.process.uc.mem_write(entry + (0x24 if arch == 32 else 0x48), bytes(self.writeUnicode(fullName)))
-            self.process.uc.mem_write(entry + (0x2C if arch == 32 else 0x58), bytes(self.writeUnicode(info.modName)))
-            module = self.process.globalMods.get(ntpath.splitext(info.modName)[0])
-            if module is not None:
-                module.ldrAddr = entry
-        for listIndex in range(3):
-            head = ldr + (0xC if arch == 32 else 0x10) + listIndex * width * 2
-            entries = records if listIndex != 2 else records[1:]
-            links = [entry + listIndex * width * 2 for entry in entries]
-            self.writePointer(head, links[0] if links else head)
-            self.writePointer(head + width, links[-1] if links else head)
-            for index, link in enumerate(links):
-                self.writePointer(link, links[index + 1] if index + 1 < len(links) else head)
-                self.writePointer(link + width, links[index - 1] if index else head)
-        wa.ldr_prog_addr = records[0]
-        wa.const_addr = self.structureCursor
         self.process.winStructs = wa
+        self.initializeModuleLists()
         self.process.em.stack_top = self.stackBase - 0x100
         self.process.em.stack_bottom = self.stackLimit
         self.initializeSegments()
         self.initializeTls()
+        wa.const_addr = self.structureCursor
 
     def initializeSegments(self):
         from .sharemu import buildCodeSegment, buildDataSegment, enterUsermode
@@ -600,46 +649,27 @@ class ProcessLoader:
 
     def initializeTls(self):
         width = self.process.em.arch // 8
-        vector = self.reserveStructure(max(1, len(self.modules)) * width, width)
+        modules = [info for info in self.modules if not info.systemWin]
+
+        vector = self.reserveStructure(max(1, len(modules)) * width, width)
         self.writePointer(self.tebAddress + (0x2C if width == 4 else 0x58), vector)
         tlsIndex = 0
-        for info in self.modules:
-            directory = getattr(info.pe, 'DIRECTORY_ENTRY_TLS', None)
-            if directory is None:
-                info.tls = {'present': False}
+        self.initializers.clear()
+        for info in modules:
+
+            tls = self.readTlsDirectory(info)
+            info.tls = tls
+            if not tls['present']:
                 continue
-            tls = directory.struct
-            rawAddress = int(tls.StartAddressOfRawData)
-            rawSize = int(tls.EndAddressOfRawData) - rawAddress
-            zeroSize = int(tls.SizeOfZeroFill)
-            if rawSize < 0 or rawSize + zeroSize > 0x100000:
-                raise HandleOperationError(0xC000007B, 'invalid target TLS data size')
-            if rawSize:
-                self.checkRange(rawAddress - info.emBase, rawSize, info.sizeOfImage)
-            indexAddress = int(tls.AddressOfIndex)
-            self.checkRange(indexAddress - info.emBase, 4, info.sizeOfImage)
+            rawSize = tls['raw_size']
+            zeroSize = tls['zerofill']
             tlsAddress = self.mapRange('process:tls:' + str(tlsIndex), max(1, rawSize + zeroSize))
             if rawSize:
-                self.process.uc.mem_write(tlsAddress, bytes(self.process.uc.mem_read(rawAddress, rawSize)))
-            self.process.uc.mem_write(indexAddress, struct.pack('<I', tlsIndex))
+                self.process.uc.mem_write(tlsAddress, bytes(self.process.uc.mem_read(info.emBase + tls['raw_rva'], rawSize)))
+            self.process.uc.mem_write(info.emBase + tls['index_rva'], struct.pack('<I', tlsIndex))
             self.writePointer(vector + tlsIndex * width, tlsAddress)
-            callbacks = []
-            callbackAddress = int(tls.AddressOfCallBacks)
-            if callbackAddress:
-                for index in range(256):
-                    self.checkRange(callbackAddress - info.emBase + index * width, width, info.sizeOfImage)
-                    callback = int.from_bytes(self.process.uc.mem_read(callbackAddress + index * width, width), 'little')
-                    if callback == 0:
-                        break
-                    self.checkRange(callback - info.emBase, 1, info.sizeOfImage)
-                    callbacks.append(callback)
-                else:
-                    raise HandleOperationError(0xC000007B, 'unterminated target TLS callback list')
-            info.tls = {'present': True, 'index': tlsIndex, 'dataAddress': tlsAddress, 'raw_rva': rawAddress - info.emBase if rawSize else 0,
-                        'raw_size': rawSize, 'zerofill': zeroSize, 'index_rva': indexAddress - info.emBase,
-                        'callbacks_rva': callbackAddress - info.emBase if callbackAddress else 0,
-                        'callbacks': [callback - info.emBase for callback in callbacks], 'characteristics': int(tls.Characteristics)}
-            self.initializers.extend((info.modName, callback, 'tls') for callback in callbacks)
+            tls.update(index=tlsIndex, dataAddress=tlsAddress)
+            self.initializers.extend((info.modName, info.emBase + callback, 'tls') for callback in tls['callbacks'])
             tlsIndex += 1
 
     def prepare(self, imageData=None):
@@ -656,6 +686,11 @@ class ProcessLoader:
         previousName = self.process.maps.peName
         previousStack = (self.process.em.stack_top, self.process.em.stack_bottom)
         context = self.process.uc.context_save()
+        loaderFields = ('imports', 'exports', 'initializers', 'modules', 'dependencies', 'initializationOrder',
+                        'ldrRecords', 'totalImageSize', 'structureCursor', 'structureEnd', 'entryPoint', 'imageBase',
+                        'pebAddress', 'tebAddress', 'stackBase', 'stackLimit', 'heapBase', 'importCursor')
+        previousLoader = {name: copy.copy(getattr(self, name)) for name in loaderFields}
+        previousRanges = len(self.mappedRanges)
         try:
             if self.sourceProcess is not None:
                 self.process.modsAlias.update({processModuleName(name): processModuleName(target) for name, target in self.sourceProcess.modsAlias.items()})
@@ -687,11 +722,14 @@ class ProcessLoader:
             self.error = None
             return self.process
         except Exception as error:
-            for name, base, size in reversed(self.mappedRanges):
+            for name, base, size in reversed(self.mappedRanges[previousRanges:]):
                 self.process.uc.mem_unmap(base, size)
                 self.process.maps.removeByName(name)
                 self.process.maps.perms.removeRange(base, size)
                 self.process.maps.perms.clearOwner(name)
+            del self.mappedRanges[previousRanges:]
+            for name, value in previousLoader.items():
+                setattr(self, name, value)
             for name, value in previous.items():
                 getattr(self.process, name).clear()
                 getattr(self.process, name).update(value)
@@ -702,3 +740,200 @@ class ProcessLoader:
             self.status = 'failed'
             self.error = str(error)
             raise
+
+    def validateDirectories(self, pe, imageSize, directoryIndices=(0, 1, 3, 5, 9, 10, 13)):
+        for index in directoryIndices:
+            if index >= len(pe.OPTIONAL_HEADER.DATA_DIRECTORY):
+                continue
+            directory = pe.OPTIONAL_HEADER.DATA_DIRECTORY[index]
+            address, size = int(directory.VirtualAddress), int(directory.Size)
+            if not address and not size:
+                continue
+            if not address or not size:
+                raise HandleOperationError(0xC000007B, 'incomplete target PE directory ' + str(index), 193)
+            self.checkRange(address, size, imageSize)
+            if index == 9 and size < (24 if self.process.em.arch == 32 else 40):
+                raise HandleOperationError(0xC000007B, 'truncated target TLS directory', 193)            
+
+    def recordDependency(self, info, name):
+        owner = processModuleName(info.modName)
+        target = self.resolveModuleName(name)
+        dependencies = self.dependencies.setdefault(owner, [])
+        if target != owner and target not in dependencies:
+            dependencies.append(target)   
+
+    def buildInitializationOrder(self):
+        modules = {}
+        for info in self.modules:
+            modules.setdefault(processModuleName(info.modName), info)
+            for name in sorted(getattr(info, 'IAT', ()) or ()):
+                self.recordDependency(info, name)
+        main = self.process.peDict.get('main')
+        roots = [name for name, info in modules.items() if info is not main]
+        if main is not None:
+            roots.append(processModuleName(main.modName))
+        states = {}
+        ordered = []
+        for root in roots:
+            pending = [(root, False)]
+            while pending:
+                name, finish = pending.pop()
+                if finish:
+                    states[name] = 2
+                    ordered.append(modules[name])
+                    continue
+                if name not in modules or states.get(name, 0):
+                    continue
+                states[name] = 1
+                pending.append((name, True))
+                for dependency in reversed(self.dependencies.get(name, ())):
+                    if not states.get(dependency, 0):
+                        pending.append((dependency, False))
+        if main in ordered:
+            ordered.remove(main)
+            ordered.append(main)
+        self.initializationOrder = ordered
+        return ordered            
+
+    def initializeModuleLists(self):
+        arch = self.process.em.arch
+        width = arch // 8
+        wa = self.process.winStructs
+        ldr = wa.ldr_addr
+        if not self.structureCursor:
+            block = self.mapRange('process:loaderStructures', 0x40000)
+            self.structureCursor = block
+            self.structureEnd = block + 0x40000
+        self.process.uc.mem_write(ldr, struct.pack('<IB3x', 0x30 if arch == 32 else 0x58, 1))
+        records = {}
+        main = self.process.peDict['main']
+        for info in self.modules:
+            if info.emBase in records:
+                continue
+            entry = self.reserveStructure(0x80 if arch == 32 else 0x100, width)
+            records[info.emBase] = entry
+            self.writePointer(entry + (0x18 if arch == 32 else 0x30), info.emBase)
+            self.writePointer(entry + (0x1C if arch == 32 else 0x38), info.emBase + info.entryPoint if info.entryPoint else 0)
+            self.process.uc.mem_write(entry + (0x20 if arch == 32 else 0x40), struct.pack('<I', info.sizeOfImage))
+            fullName = self.processPath if info is main else (info.path or ntpath.join(r'C:\Windows\System32', info.modName))
+            self.process.uc.mem_write(entry + (0x24 if arch == 32 else 0x48), bytes(self.writeUnicode(fullName)))
+            self.process.uc.mem_write(entry + (0x2C if arch == 32 else 0x58), bytes(self.writeUnicode(info.modName)))
+            info.ldrAddress = entry
+            module = self.process.globalMods.get(ntpath.splitext(info.modName)[0])
+            if module is not None:
+                module.ldrAddr = entry
+        ordered = self.buildInitializationOrder()
+        for listIndex in range(3):
+            head = ldr + (0xC if arch == 32 else 0x10) + listIndex * width * 2
+            entries = list(records.values()) if listIndex != 2 else [records[info.emBase] for info in ordered if info is not main]
+            links = [entry + listIndex * width * 2 for entry in entries]
+            self.writePointer(head, links[0] if links else head)
+            self.writePointer(head + width, links[-1] if links else head)
+            for index, link in enumerate(links):
+                self.writePointer(link, links[index + 1] if index + 1 < len(links) else head)
+                self.writePointer(link + width, links[index - 1] if index else head)
+        self.ldrRecords = records
+        wa.ldr_prog_addr = records[main.emBase]
+        wa.const_addr = self.structureCursor
+        wa.process_base = main.emBase
+        self.writePointer(self.pebAddress + (8 if arch == 32 else 0x10), main.emBase)        
+
+    def readTlsDirectory(self, info):
+        if info.systemWin:
+            return {'present': False}
+        pe = getattr(info, 'pe', None)
+        directories = getattr(getattr(pe, 'OPTIONAL_HEADER', None), 'DATA_DIRECTORY', ())
+        if len(directories) <= 9 or not directories[9].VirtualAddress:
+            return {'present': False}
+        width = self.process.em.arch // 8
+        address = int(directories[9].VirtualAddress)
+        size = 24 if width == 4 else 40
+        self.checkRange(address, size, info.sizeOfImage)
+        rawAddress, rawEnd, indexAddress, callbackAddress, zeroSize, characteristics = struct.unpack('<IIIIII' if width == 4 else '<QQQQII', self.process.uc.mem_read(info.emBase + address, size))
+        rawSize = rawEnd - rawAddress
+        if rawSize < 0 or rawSize + zeroSize > 0x100000:
+            raise HandleOperationError(0xC000007B, 'invalid target TLS data size')
+        if rawSize:
+            self.checkRange(rawAddress - info.emBase, rawSize, info.sizeOfImage)
+        self.checkRange(indexAddress - info.emBase, 4, info.sizeOfImage)
+        callbacks = []
+        if callbackAddress:
+            for index in range(256):
+                self.checkRange(callbackAddress - info.emBase + index * width, width, info.sizeOfImage)
+                callback = int.from_bytes(self.process.uc.mem_read(callbackAddress + index * width, width), 'little')
+                if callback == 0:
+                    break
+                self.checkRange(callback - info.emBase, 1, info.sizeOfImage)
+                callbacks.append(callback - info.emBase)
+            else:
+                raise HandleOperationError(0xC000007B, 'unterminated target TLS callback list')
+        return {'present': True, 'raw_rva': rawAddress - info.emBase if rawSize else 0,
+                'raw_size': rawSize, 'zerofill': zeroSize, 'index_rva': indexAddress - info.emBase,
+                'callbacks_rva': callbackAddress - info.emBase if callbackAddress else 0,
+                'callbacks': callbacks, 'characteristics': characteristics}        
+
+    def adoptPrimaryImage(self):
+        process = self.process
+        main = process.peDict['main']
+        if not main.sizeOfImage:
+            main.sizeOfImage = int(main.pe.OPTIONAL_HEADER.SizeOfImage)
+        self.imageBase = main.emBase
+        self.entryPoint = main.emBase + main.entryPoint
+        self.imageName = main.modName
+        self.processPath = main.path or process.processInfo.getPath() or main.peName
+        self.imagePath = str(getattr(main, 'absPath', None) or self.processPath)
+        if Path(self.imagePath).is_dir():
+            self.imagePath = str(Path(self.imagePath) / ntpath.basename(main.peName))
+        self.processPath = self.imagePath
+        self.pebAddress = process.winStructs.peb_addr
+        self.tebAddress = process.winStructs.tib_addr
+        modules = {}
+        modules[main.emBase] = main
+        for info in process.peDict.values():
+            if getattr(info, 'emBase', 0) and getattr(info, 'pe', None) is not None:
+                modules.setdefault(info.emBase, info)
+        self.modules = list(modules.values())
+        self.initializers.clear()
+        for info in self.modules:
+            if not info.sizeOfImage:
+                info.sizeOfImage = int(info.pe.OPTIONAL_HEADER.SizeOfImage)
+            self.indexExports(info, preserveExisting=True)
+            name = processModuleName(info.modName)
+            process.peDict.setdefault(name, info)
+            if name != info.modName:
+                self.exports[name] = self.exports[info.modName]
+                process.reverseExportsByName[name] = process.reverseExportsByName[info.modName]
+        process.modsAlias.update({processModuleName(name): processModuleName(target) for name, target in tuple(process.modsAlias.items())})
+        previousCount = len(self.modules)
+        self.linkPrimaryImports()
+        self.protectImages(self.modules[previousCount:])
+        for info in self.modules[previousCount:]:
+            if info.systemWin:
+                process.maps._indexhookPages(info.modName, info.emBase, info.sizeOfImage)
+        for info in self.modules:
+            if info.systemWin:
+                continue
+            tls = dict(getattr(info, 'tls', {}) or {})
+            tls.update(self.readTlsDirectory(info))
+            info.tls = tls
+            if tls.get('present'):
+                self.initializers.extend((info.modName, info.emBase + callback, 'tls') for callback in tls['callbacks'])
+        byName = {processModuleName(info.modName): info for info in self.modules}
+        for forwarding in tuple(process.forwardedExports.values()):
+            info = byName.get(processModuleName(getattr(forwarding, 'origDll', '')))
+            if info is not None and getattr(forwarding, 'resolved', False):
+                self.recordDependency(info, forwarding.targetDll)
+                if forwarding.resolvedDll:
+                    self.recordDependency(info, forwarding.resolvedDll)
+        self.initializeModuleLists()
+
+  
+
+    def failInitialization(self, error):
+        if not self.startupPrepared or self.initializationState not in ('pending', 'running'):
+            return
+        self.initializationState = 'failed'
+        self.initializationError = str(error)
+        if self.startupHook is not None:
+            self.process.uc.hook_del(self.startupHook)
+            self.startupHook = None                    

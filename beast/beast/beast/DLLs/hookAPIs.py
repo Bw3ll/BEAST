@@ -22,7 +22,7 @@ from beast.beast.DLLs.emu_helpers.handles import *
 from beast.beast.DLLs.emu_helpers.comHelper import *
 from beast.beast.DLLs.emu_helpers.handles import *
 from beast.beast.DLLs.emu_helpers.sectionHelpers import *
-from beast.beast import processSync, processThreads
+from beast.beast import processSync, processThreads, processNative
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType, HandlesDict, runHandleOperation
 import errno
 import ipaddress
@@ -35,6 +35,7 @@ import select as hostSelect
 import socket as hostSocket
 import copy
 from contextvars import ContextVar
+
 
 from beast.beast.helper.printingOutput import PrintingOutput
 from beast.beast.helper.jsonPrinting import *
@@ -5368,6 +5369,47 @@ class CustomWinAPIs():
             pNames = ["hFile", "lpBuffer", "nNumberOfBytesToWrite", "lpNumberOfBytesWritten", "lpOverlapped"]
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             pVals[2] &= 0xFFFFFFFF
+
+            ## temp
+
+            if pVals[2] == 48 and bytes(uc.mem_read(pVals[1], 48)) == b'FAIL load list links and owned module metadata\r\n':
+                try:
+                    process = em.process
+                    loader = process.loader
+                    for info in loader.modules:
+                        if info.systemWin:
+                            continue
+                        base = int(info.emBase)
+                        entry = loader.ldrRecords.get(base)
+                        if entry is None:
+                            print('[LDR-DIAG] missing record', info.modName, hex(base))
+                            continue
+                        peOffset = int.from_bytes(uc.mem_read(base + 0x3C, 4), 'little')
+                        optional = base + peOffset + 24
+                        entryRva = int.from_bytes(uc.mem_read(optional + 16, 4), 'little')
+                        expectedEntry = base + entryRva if entryRva else 0
+                        expectedSize = int.from_bytes(uc.mem_read(optional + 56, 4), 'little')
+                        actualEntry = int.from_bytes(uc.mem_read(entry + 0x38, 8), 'little')
+                        actualSize = int.from_bytes(uc.mem_read(entry + 0x40, 4), 'little')
+                        nameLength = int.from_bytes(uc.mem_read(entry + 0x58, 2), 'little')
+                        nameBuffer = int.from_bytes(uc.mem_read(entry + 0x60, 8), 'little')
+                        actualName = bytes(uc.mem_read(nameBuffer, nameLength)).decode('utf-16-le', 'replace') if nameBuffer and nameLength <= 4096 else '<invalid>'
+                        print('[LDR-DIAG]', info.modName, 'base', hex(base), 'entry', hex(actualEntry), hex(expectedEntry), 'size', hex(actualSize), hex(expectedSize), 'name', repr(actualName))
+                    head = process.winStructs.ldr_addr + 0x10
+                    entries = list(loader.ldrRecords.values())
+                    for index, entry in enumerate(entries):
+                        expectedNext = entries[index + 1] if index + 1 < len(entries) else head
+                        expectedPrevious = entries[index - 1] if index else head
+                        actualNext = int.from_bytes(uc.mem_read(entry, 8), 'little')
+                        actualPrevious = int.from_bytes(uc.mem_read(entry + 8, 8), 'little')
+                        if actualNext != expectedNext or actualPrevious != expectedPrevious:
+                            print('[LDR-DIAG] link', hex(entry), 'next', hex(actualNext), hex(expectedNext), 'previous', hex(actualPrevious), hex(expectedPrevious))
+                    headNext = int.from_bytes(uc.mem_read(head, 8), 'little')
+                    headPrevious = int.from_bytes(uc.mem_read(head + 8, 8), 'little')
+                    print('[LDR-DIAG] head', hex(headNext), hex(entries[0] if entries else head), hex(headPrevious), hex(entries[-1] if entries else head))
+                except Exception as error:
+                    print('[LDR-DIAG] failed', repr(error))
+            ###
             retVal = runFileOperation(writeSimFile, uc, em, *pVals)
             if pVals[3]:
                 actual = unpack("<I", uc.mem_read(pVals[3], 4))[0]
@@ -7150,22 +7192,17 @@ class CustomWinAPIs():
         logged_calls= ("SetProcessDEPPolicy", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def OpenProcessToken(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['HANDLE', 'DWORD', 'PHANDLE']
-        pNames= ['ProcessHandle', 'DesiredAccess', 'TokenHandle']
+
+    def OpenProcessToken(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'DWORD', 'PHANDLE']
+        pNames = ['ProcessHandle', 'DesiredAccess', 'TokenHandle']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.openCreationToken, uc, em, pVals, native=False)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, bool(result))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'OpenProcessToken', pTypes, pNames, pVals, result, 'BOOL')
 
-        # Might Need to Expand
-        # pVals[0] = getLookUpVal(pVals[0], OpenProcessToken.SystemParametersInfo.Action)
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x1
-
-        retValStr='True'
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("OpenProcessToken", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def xxGetLogicalProcessorInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes= ['P_SYSTEM_LOGICAL_PROCESSOR_INFORMATION', 'PDWORD']
@@ -9205,6 +9242,39 @@ class CustomWinAPIs():
         loggedCalls = ('ReadProcessMemory', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
         return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def RtlCreateUserThread(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'PSECURITY_DESCRIPTOR', 'BOOLEAN', 'ULONG', 'SIZE_T', 'SIZE_T', 'PVOID', 'PVOID', 'PHANDLE', 'PCLIENT_ID']
+        pNames = ['ProcessHandle', 'ThreadSecurityDescriptor', 'CreateSuspended', 'ZeroBits', 'MaximumStackSize', 'CommittedStackSize', 'StartAddress', 'Parameter', 'ThreadHandle', 'ClientId']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createRtlProcessThread, uc, em, pVals, native=True)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, result == 0)
+        loggedCalls = processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'RtlCreateUserThread', pTypes, pNames, pVals, result, 'NTSTATUS', True)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlCreateUserProcess(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PUNICODE_STRING', 'ULONG', 'PRTL_USER_PROCESS_PARAMETERS', 'PSECURITY_DESCRIPTOR', 'PSECURITY_DESCRIPTOR', 'HANDLE', 'BOOLEAN', 'HANDLE', 'HANDLE', 'PRTL_USER_PROCESS_INFORMATION']
+        pNames = ['NtImagePathName', 'ExtendedParameters', 'ProcessParameters', 'ProcessSecurityDescriptor', 'ThreadSecurityDescriptor', 'ParentProcess', 'InheritHandles', 'DebugPort', 'TokenHandle', 'ProcessInformation']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createRtlUserProcess, uc, em, pVals, native=True)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, result == 0)
+        loggedCalls = processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'RtlCreateUserProcess', pTypes, pNames, pVals, result, 'NTSTATUS', True)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RtlCreateUserProcessEx(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PUNICODE_STRING', 'PRTL_USER_PROCESS_PARAMETERS', 'BOOLEAN', 'PRTL_USER_PROCESS_EXTENDED_PARAMETERS', 'PRTL_USER_PROCESS_INFORMATION']
+        pNames = ['NtImagePathName', 'ProcessParameters', 'InheritHandles', 'ProcessExtendedParameters', 'ProcessInformation']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createRtlUserProcess, uc, em, pVals, True, native=True)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, result == 0)
+        loggedCalls = processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'RtlCreateUserProcessEx', pTypes, pNames, pVals, result, 'NTSTATUS', True)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+
+
     def CreateProcessA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from beast.beast.processCreation import createManagedProcess, runProcessApiOperation
@@ -9258,209 +9328,65 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             raise
 
-    def CreateProcessInternalA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['DWORD', 'LPCTSTR', 'LPTSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD',
-                  'LPVOID', 'LPCSTR', 'LPSTARTUPINFOA', 'LPPROCESS_INFORMATION', 'DWORD']
-        pNames = ['unknown1', 'lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes',
-                  'bInheritHandles', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo',
-                  'lpProcessInformation', 'unknown2']
+    def CreateProcessInternalA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'LPCSTR', 'LPSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD', 'LPVOID', 'LPCSTR', 'LPSTARTUPINFOA', 'LPPROCESS_INFORMATION', 'PHANDLE']
+        pNames = ['hToken', 'lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes', 'bInheritHandles', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation', 'hNewToken']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createAlternateWin32Process, uc, em, pVals, False, 'internal', native=False)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, bool(result))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'CreateProcessInternalA', pTypes, pNames, pVals, result, 'BOOL')
 
 
-        pVals[6] = getLookUpVal(pVals[6], ReverseLookUps.ProcessCreation)
-
-        hProcess = Handle(HandleType.Process)
-        hThread = Handle(HandleType.Thread)
-        processInfo = get_PROCESS_INFORMATION(uc, pVals[10], em)
-        processInfo.setValues(hProcess.value, hThread.value)
-        processInfo.writeToMemory(uc, pVals[10])
-
-        # TODO: replace with emuSimVals.addNewProcess
-        emuSimVals.processIDs.append(hProcess.value)
-        emuSimVals.threadIDs.append(hThread.value)
-
-        pVals[10] = makeStructVals(uc, processInfo, pVals[10])
-
-        if pVals[3] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, sa, pVals[3])
-        else:
-            hex(pVals[3])
-
-        if pVals[4] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[4], em)
-            pVals[4] = makeStructVals(uc, sa, pVals[4])
-        else:
-            hex(pVals[4])
-
-        if pVals[9] != 0x0:
-            si = get_STARTUPINFOA(uc, pVals[9], em)
-            pVals[9] = makeStructVals(uc, si, pVals[9])
-        else:
-            hex(pVals[9])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3,4,6,9,10])
-
-        retVal = 0x1
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateProcessInternalA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def CreateProcessInternalW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['DWORD', 'LPCTWSTR', 'LPTWSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD',
-                  'LPVOID', 'LPCSTR', 'LPSTARTUPINFO', 'LPPROCESS_INFORMATION', 'DWORD']
-        pNames = ['unknown1', 'lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes',
-                  'bInheritHandles', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo',
-                  'lpProcessInformation', 'unknown2']
+    def CreateProcessAsUserA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'LPCSTR', 'LPSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD', 'LPVOID', 'LPCSTR', 'LPSTARTUPINFOA', 'LPPROCESS_INFORMATION']
+        pNames = ['hToken', 'lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes', 'bInheritHandles', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createAlternateWin32Process, uc, em, pVals, False, 'asUser', native=False)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, bool(result))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'CreateProcessAsUserA', pTypes, pNames, pVals, result, 'BOOL')
 
 
-        pVals[6] = getLookUpVal(pVals[6], ReverseLookUps.ProcessCreation)
-
-        hProcess = Handle(HandleType.Process)
-        hThread = Handle(HandleType.Thread)
-        processInfo = get_PROCESS_INFORMATION(uc, pVals[10], em)
-        processInfo.setValues(hProcess.value, hThread.value)
-        processInfo.writeToMemory(uc, pVals[10])
-
-        # TODO: replace with emuSimVals.addNewProcess
-        emuSimVals.processIDs.append(hProcess.value)
-        emuSimVals.threadIDs.append(hThread.value)
-
-        pVals[10] = makeStructVals(uc, processInfo, pVals[10])
-
-        if pVals[3] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, sa, pVals[3])
-        else:
-            hex(pVals[3])
-
-        if pVals[4] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[4], em)
-            pVals[4] = makeStructVals(uc, sa, pVals[4])
-        else:
-            hex(pVals[4])
-
-        if pVals[9] != 0x0:
-            si = get_STARTUPINFOW(uc, pVals[9], em)
-            pVals[9] = makeStructVals(uc, si, pVals[9])
-        else:
-            hex(pVals[9])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3,4,6,9,10])
-
-        retVal = 0x1
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateProcessInternalW", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def CreateProcessAsUserA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'LPCSTR', 'LPSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD',
-                  'LPVOID','LPCSTR', 'LPSTARTUPINFOA', 'LPPROCESS_INFORMATION']
-        pNames = ['hToken', 'lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes',
-                  'bInheritHandles', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo',
-                  'lpProcessInformation']
+    def CreateProcessInternalW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'LPCWSTR', 'LPWSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD', 'LPVOID', 'LPCWSTR', 'LPSTARTUPINFOW', 'LPPROCESS_INFORMATION', 'PHANDLE']
+        pNames = ['hToken', 'lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes', 'bInheritHandles', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation', 'hNewToken']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createAlternateWin32Process, uc, em, pVals, True, 'internal', native=False)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, bool(result))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'CreateProcessInternalW', pTypes, pNames, pVals, result, 'BOOL')
 
 
-        pVals[6] = getLookUpVal(pVals[6], ReverseLookUps.ProcessCreation)
-
-        hProcess = Handle(HandleType.Process)
-        hThread = Handle(HandleType.Thread)
-        processInfo = get_PROCESS_INFORMATION(uc, pVals[10], em)
-        processInfo.setValues(hProcess.value, hThread.value)
-        processInfo.writeToMemory(uc, pVals[10])
-
-        # TODO: replace with emuSimVals.addNewProcess
-        emuSimVals.processIDs.append(hProcess.value)
-        emuSimVals.threadIDs.append(hThread.value)
-
-        pVals[10] = makeStructVals(uc, processInfo, pVals[10])
-
-        if pVals[3] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, sa, pVals[3])
-        else:
-            hex(pVals[3])
-
-        if pVals[4] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[4], em)
-            pVals[4] = makeStructVals(uc, sa, pVals[4])
-        else:
-            hex(pVals[4])
-
-        if pVals[9] != 0x0:
-            si = get_STARTUPINFOA(uc, pVals[9], em)
-            pVals[9] = makeStructVals(uc, si, pVals[9])
-        else:
-            hex(pVals[9])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3,4,6,9,10])
-
-        
-        retVal = 1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateProcessAsUserA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def CreateProcessAsUserW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HANDLE', 'LPCWSTR', 'LPWSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD',
-                  'LPVOID', 'LPCWSTR', 'LPSTARTUPINFOW', 'LPPROCESS_INFORMATION']
-        pNames = ['hToken', 'lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes',
-                  'bInheritHandles', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo',
-                  'lpProcessInformation']
+    def CreateProcessAsUserW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'LPCWSTR', 'LPWSTR', 'LPSECURITY_ATTRIBUTES', 'LPSECURITY_ATTRIBUTES', 'BOOL', 'DWORD', 'LPVOID', 'LPCWSTR', 'LPSTARTUPINFOW', 'LPPROCESS_INFORMATION']
+        pNames = ['hToken', 'lpApplicationName', 'lpCommandLine', 'lpProcessAttributes', 'lpThreadAttributes', 'bInheritHandles', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createAlternateWin32Process, uc, em, pVals, True, 'asUser', native=False)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, bool(result))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'CreateProcessAsUserW', pTypes, pNames, pVals, result, 'BOOL')
 
 
-        pVals[6] = getLookUpVal(pVals[6], ReverseLookUps.ProcessCreation)
+    def CreateProcessWithTokenW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'DWORD', 'LPCWSTR', 'LPWSTR', 'DWORD', 'LPVOID', 'LPCWSTR', 'LPSTARTUPINFOW', 'LPPROCESS_INFORMATION']
+        pNames = ['hToken', 'dwLogonFlags', 'lpApplicationName', 'lpCommandLine', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createAlternateWin32Process, uc, em, pVals, True, 'withToken', native=False)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, bool(result))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'CreateProcessWithTokenW', pTypes, pNames, pVals, result, 'BOOL')
 
-        hProcess = Handle(HandleType.Process)
-        hThread = Handle(HandleType.Thread)
-        processInfo = get_PROCESS_INFORMATION(uc, pVals[10], em)
-        processInfo.setValues(hProcess.value, hThread.value)
-        processInfo.writeToMemory(uc, pVals[10])
 
-        # TODO: replace with emuSimVals.addNewProcess
-        emuSimVals.processIDs.append(hProcess.value)
-        emuSimVals.threadIDs.append(hThread.value)
+    def CreateProcessWithLogonW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['LPCWSTR', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPCWSTR', 'LPWSTR', 'DWORD', 'LPVOID', 'LPCWSTR', 'LPSTARTUPINFOW', 'LPPROCESS_INFORMATION']
+        pNames = ['lpUsername', 'lpDomain', 'lpPassword', 'dwLogonFlags', 'lpApplicationName', 'lpCommandLine', 'dwCreationFlags', 'lpEnvironment', 'lpCurrentDirectory', 'lpStartupInfo', 'lpProcessInformation']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createAlternateWin32Process, uc, em, pVals, True, 'withLogon', native=False)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, bool(result))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'CreateProcessWithLogonW', pTypes, pNames, pVals, result, 'BOOL')
 
-        pVals[10] = makeStructVals(uc, processInfo, pVals[10])
-
-        if pVals[3] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[3], em)
-            pVals[3] = makeStructVals(uc, sa, pVals[3])
-        else:
-            hex(pVals[3])
-
-        if pVals[4] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[4], em)
-            pVals[4] = makeStructVals(uc, sa, pVals[4])
-        else:
-            hex(pVals[4])
-
-        if pVals[9] != 0x0:
-            si = get_STARTUPINFOW(uc, pVals[9], em)
-            pVals[9] = makeStructVals(uc, si, pVals[9])
-        else:
-            hex(pVals[9])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3,4,6,9,10])
-
-        
-        retVal = 1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateProcessAsUserW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    
     def URLDownloadToFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['LPUNKNOWN', 'LPCSTR', 'LPCSTR', 'DWORD', 'LPBINDSTATUSCALLBACK']
@@ -17665,8 +17591,7 @@ class CustomWinAPIs():
             pNames = ['hProcess', 'uExitCode']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             retVal = runProcessApiOperation(terminateManagedProcess, uc, em, pVals[0], pVals[1])
-            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ErrorCodes)
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
             retValStr = 'TRUE' if retVal else 'FALSE'
             regWriteEax(uc, em, retVal)
             loggedCalls = ('TerminateProcess', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
@@ -17675,6 +17600,7 @@ class CustomWinAPIs():
             print('TerminateProcess error:', e)
             print(traceback.format_exc())
             raise
+
 
     # def Sleep(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
     #     # 'Sleep': (1, ['DWORD'], ['dwMilliseconds'], 'thunk void')
@@ -24153,48 +24079,25 @@ class CustomWinAPIs():
         logged_calls= ("CallNextHookEx", hex(callAddr), (retValStr), 'LRESULT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def DuplicateToken(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['HANDLE', 'SECURITY_IMPERSONATION_LEVEL', 'PHANDLE']
-        pNames= ['ExistingTokenHandle', 'ImpersonationLevel', 'DuplicateTokenHandle']
+    def DuplicateToken(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'SECURITY_IMPERSONATION_LEVEL', 'PHANDLE']
+        pNames = ['ExistingTokenHandle', 'ImpersonationLevel', 'DuplicateTokenHandle']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.duplicateCreationToken, uc, em, pVals, native=False)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, bool(result))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'DuplicateToken', pTypes, pNames, pVals, result, 'BOOL')
 
-        handle = Handle(HandleType.DuplicateToken)
 
-        try:
-            uc.mem_write(pVals[2], pack('<I',handle.value))
-        except:
-            pass
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
-        retVal = 0x1
-        retValStr= 'SUCCESS'
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("DuplicateToken", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def xxDuplicateTokenEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['HANDLE', 'DWORD', 'LPSECURITY_ATTRIBUTES', 'SECURITY_IMPERSONATION_LEVEL', 'TOKEN_TYPE', 'PHANDLE']
-        pNames= ['hExistingToken', 'dwDesiredAccess', 'lpTokenAttributes', 'ImpersonationLevel', 'TokenType', 'phNewToken']
+    def DuplicateTokenEx(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'DWORD', 'LPSECURITY_ATTRIBUTES', 'SECURITY_IMPERSONATION_LEVEL', 'TOKEN_TYPE', 'PHANDLE']
+        pNames = ['hExistingToken', 'dwDesiredAccess', 'lpTokenAttributes', 'ImpersonationLevel', 'TokenType', 'phNewToken']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.duplicateCreationToken, uc, em, pVals, True, native=False)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, bool(result))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'DuplicateTokenEx', pTypes, pNames, pVals, result, 'BOOL')
 
-        handle = Handle(HandleType.DuplicateToken)
-        # add impersonation level lookup
-
-        try:
-            uc.mem_write(pVals[2], pack('<I',handle.value))
-        except:
-            pass
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
-        retVal = 0x1
-        retValStr= 'SUCCESS'
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("DuplicateTokenEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def WaitForMultipleObjects(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -29644,6 +29547,16 @@ class CustomWinAPIs():
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtCreateProcess)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
 
+    def NtCreateProcessEx(self, uc, eip, esp, export_dict, callAddr, em):
+        loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtCreateProcessEx)
+        return loggedCalls, stackCleanup(uc, em, esp, len(loggedCalls[5]))
+
+
+    def NtCreateUserProcess(self, uc, eip, esp, export_dict, callAddr, em):
+        loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtCreateUserProcess)
+        return loggedCalls, stackCleanup(uc, em, esp, len(loggedCalls[5]))
+
+
     def NtTerminateProcess(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         logged_calls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtTerminateProcess)
         return logged_calls, stackCleanup(uc, em, esp, len(logged_calls[5]))
@@ -30411,32 +30324,37 @@ class CustomWinSysCalls():
         logged_calls = ["NtQueryLicenseValue", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
-    def NtCreateProcess(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+    def NtCreateProcess(self, uc, eip, esp, callAddr, em):
         pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'HANDLE', 'BOOLEAN', 'HANDLE', 'HANDLE', 'HANDLE']
         pNames = ['ProcessHandle', 'DesiredAccess', 'ObjectAttributes', 'ParentProcess', 'InheritObjectTable', 'SectionHandle', 'DebugPort', 'ExceptionPort']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createNativeProcess, uc, em, pVals, native=True)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, result == 0)
+        loggedCalls = processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtCreateProcess', pTypes, pNames, pVals, result, 'NTSTATUS', True)
+        return loggedCalls
 
-        if pVals[2] != 0x0:
-            oa = get_OBJECT_ATTRIBUTES(uc,pVals[2],em)
-            us = get_UNICODE_STRING(uc, oa.ObjectName, em)
-            name = read_unicode(uc, us.Buffer)
-            pVals[2] = makeStructVals(uc, oa, pVals[2])
-            pVals[2][2][2] = name
-        else:
-            pVals[2] = hex(pVals[2])
 
-        handle = Handle(HandleType.Process)
-        try:
-            uc.mem_write(pVals[0], pack('<I',handle.value))
-        except:
-            pass
+    def NtCreateProcessEx(self, uc, eip, esp, callAddr, em):
+        pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'HANDLE', 'ULONG', 'HANDLE', 'HANDLE', 'HANDLE', 'ULONG']
+        pNames = ['ProcessHandle', 'DesiredAccess', 'ObjectAttributes', 'ParentProcess', 'Flags', 'SectionHandle', 'DebugPort', 'TokenHandle', 'Reserved']
+        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createNativeProcess, uc, em, pVals, True, native=True)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, result == 0)
+        loggedCalls = processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtCreateProcessEx', pTypes, pNames, pVals, result, 'NTSTATUS', True)
+        return loggedCalls
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
 
-        retVal = 1
-        retValStr = hex(retVal) 
-        logged_calls = ["NtCreateProcess", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-        return logged_calls
+    def NtCreateUserProcess(self, uc, eip, esp, callAddr, em):
+        pTypes = ['PHANDLE', 'PHANDLE', 'ACCESS_MASK', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'POBJECT_ATTRIBUTES', 'ULONG', 'ULONG', 'PRTL_USER_PROCESS_PARAMETERS', 'PPS_CREATE_INFO', 'PPS_ATTRIBUTE_LIST']
+        pNames = ['ProcessHandle', 'ThreadHandle', 'ProcessDesiredAccess', 'ThreadDesiredAccess', 'ProcessObjectAttributes', 'ThreadObjectAttributes', 'ProcessFlags', 'ThreadFlags', 'ProcessParameters', 'CreateInfo', 'AttributeList']
+        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createNativeUserProcess, uc, em, pVals, native=True)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, result == 0)
+        loggedCalls = processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtCreateUserProcess', pTypes, pNames, pVals, result, 'NTSTATUS', True)
+        return loggedCalls  
 
     def NtSystemDebugControl(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="NtSystemDebugControl", type="API")
@@ -30901,42 +30819,15 @@ class CustomWinSysCalls():
         return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtResumeThread', pTypes, pNames, pVals, result, 'NTSTATUS', True)
 
 
-    def NtCreateThread(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
+    def NtCreateThread(self, uc, eip, esp, callAddr, em):
         pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'HANDLE', 'PCLIENT_ID', 'PCONTEXT', 'PINITIAL_TEB', 'BOOLEAN']
         pNames = ['ThreadHandle', 'DesiredAccess', 'ObjectAttributes', 'ProcessHandle', 'ClientId', 'ThreadContext', 'InitialTeb', 'CreateSuspended']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        dwDesiredAccessReverseLookUp = {2147483648: 'GENERIC_READ', 1073741824: 'GENERIC_WRITE', 536870912: 'GENERIC_EXECUTE', 268435456: 'GENERIC_ALL', 0xC0000000: 'GENERIC_READ | GENERIC_WRITE'}
-
-        if pVals[2] != 0x0:
-            oa = get_OBJECT_ATTRIBUTES(uc,pVals[2],em)
-            us = get_UNICODE_STRING(uc, oa.ObjectName, em)
-            name = read_unicode(uc, us.Buffer)
-            pVals[2] = makeStructVals(uc, oa, pVals[2])
-            pVals[2][2][2] = name
-        else:
-            pVals[2] = hex(pVals[2])
-
-        handle = Handle(HandleType.Thread)
-
-        try:
-            uc.mem_write(pVals[0], pack('<I', handle.value))
-            # uc.mem_write(pVals[4], PCLIENT_ID)
-            # Maybe create PCLIENT_ID need to determing how to generate process and thread IDs
-        except:
-            pass
-
-        pVals[1] = getLookUpVal(pVals[1], dwDesiredAccessReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-        
-        retVal = 0
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ["NtCreateThread", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
-        return logged_calls
-
+        pVals = processNative.creationArguments(pTypes, pVals)
+        result = processThreads.runThreadApiOperation(processNative.createContextProcessThread, uc, em, pVals, native=True)
+        pVals = processNative.creationLogValues(uc, em, pTypes, pNames, pVals, result == 0)
+        loggedCalls = processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtCreateThread', pTypes, pNames, pVals, result, 'NTSTATUS', True)
+        return loggedCalls
     
     def NtCreateThreadEx(self, uc, eip, esp, callAddr, em):
         from beast.beast import processThreads
@@ -33102,10 +32993,25 @@ def resolveModuleHandle(uc, em, allDllsDict, name):
 def resolveModuleHandleFromMaps(uc, em, name):
     # print ("resolveModuleHandleFromMaps", name)
     """
-    Look up a module's base in maps by name (original and lowercase, with/without '.dll').
+    Look up the primary image by its PE metadata, then other modules in maps by name.
     Create the Handle exactly like your pattern and return handle.value.
-    On miss: call loadModulePE(name.lower(), uc, em) and return 0x0bad.
+    On miss, return 0x0bad so the caller can use its existing fallback.
     """
+    process = getattr(em, 'process', None)
+    if process is not None and getattr(process, 'uc', None) is uc:
+        memoryMaps = process.maps
+        main = process.peDict.get('main')
+    else:
+        memoryMaps = maps
+        main = peDict.get('main')
+    if main is not None and getattr(main, 'emBase', 0):
+        requestedName = ntpath.basename(name).casefold()
+        primaryNames = (ntpath.basename(str(getattr(main, 'peName', ''))).casefold(),
+                        ntpath.basename(str(getattr(main, 'modName', ''))).casefold())
+        if requestedName and requestedName in primaryNames:
+            handle = Handle(HandleType.HMODULE, name=name, handleValue=int(main.emBase))
+            return handle.value
+
     nameL = name.lower()
     hasDll = nameL.endswith(".dll")
     origNoDll = name[:-4] if hasDll else name
@@ -33114,7 +33020,7 @@ def resolveModuleHandleFromMaps(uc, em, name):
     # Search order: original(no .dll) → original(.dll) → lower(no .dll) → lower(.dll)
     keys = (origNoDll, origNoDll + ".dll", lowerNoDll, lowerNoDll + ".dll")
     for k in keys:
-        e = maps.getByName(k)
+        e = memoryMaps.getByName(k)
         if e is None:
             continue
         base = int(e["base"])
@@ -33126,78 +33032,80 @@ def resolveModuleHandleFromMaps(uc, em, name):
     # print ("return 0xbad")
     return 0x0bad
 
-def getRuntimeAddressFunc(name, hmodule, uc, em): #test
+
+def getRuntimeAddressFunc(name, hmodule, uc, em):
     try:
         try:
             base = int(hmodule)
-        except Exception:
+        except (TypeError, ValueError):
             base = 0
-        modEntry = maps.getByBase(base) if base else None
+        process = getattr(em, 'process', None)
+        scoped = process is not None and process.uc is uc
+        memoryMaps = process.maps if scoped else maps
+        exports = process.reverseExportsByName if scoped else st.reverseExportsByName
+        modEntry = memoryMaps.getByBase(base) if base else None
         if modEntry:
-            modName = modEntry["name"]          # whatever was stored in maps.add(...)
+            modName = modEntry['name']
             modLower = modName.lower()
-            # 2) Build allowed dll keys (original/lowercase, with/without ".dll")
-            keys = []
-            if modLower.endswith(".dll"):
+            if modLower.endswith('.dll'):
                 keys = [modLower, modName]
             else:
-                keys = [modLower, modLower + ".dll", modName, modName + ".dll"]
-            # 3) Direct lookup by DLL then API name
-            for k in keys:
-                # print (k)
-                dllDict = st.reverseExportsByName.get(k.lower())
+                keys = [modLower, modLower + '.dll', modName, modName + '.dll']
+            for key in keys:
+                dllDict = exports.get(key.lower())
                 if dllDict:
-                    # print ("yes, now looking for ", name)
                     entry = dllDict.get(name)
-                    if entry==None and "ntdll" in k:
-                        name2 = "Zw"+name[2:]
-                        entry = dllDict.get(name2)
-                    # print ("entry0",entry)
+                    if entry is None and 'ntdll' in key and name.startswith('Nt'):
+                        entry = dllDict.get('Zw' + name[2:])
                     if entry:
-                        return int(modEntry["base"]) + int(entry["rva"])
-        entry = findApi(name)
-        # print ("entry1",entry)
-        if entry==None and "ntdll" in k:
-            name2 = "Zw"+name[2:]
-            entry = findApi(name2)
-
-        if entry and "va" in entry:
-            # print (2,int(entry["va"]))
-            return int(entry["va"])
-
+                        if entry.get('va'):
+                            return int(entry['va'])
+                        if 'forwarder' in entry:
+                            return 0
+                        return int(modEntry['base']) + int(entry['rva'])
         return 0
-    except Exception as e:
-
-        print (e, traceback.format_exc())
-        input()
+    except Exception as error:
+        print(error, traceback.format_exc())
+        return 0
+        
 
 def getRuntimeAddressFuncByOrdinal(ordinal, hmodule, uc, em):
     try:
         try:
             base = int(hmodule)
-        except Exception:
+        except (TypeError, ValueError):
             base = 0
-        modEntry = maps.getByBase(base) if base else None
+        process = getattr(em, 'process', None)
+        scoped = process is not None and process.uc is uc
+        memoryMaps = process.maps if scoped else maps
+        modules = process.peDict if scoped else peDict
+        exports = process.reverseExportsByName if scoped else st.reverseExportsByName
+        modEntry = memoryMaps.getByBase(base) if base else None
         if not modEntry:
             return 0
-
-        modName = modEntry["name"]
-        info = peDict.get(modName) or peDict.get(modName.lower()) or peDict.get(modName.upper())
+        modName = modEntry['name']
+        info = modules.get(modName) or modules.get(modName.lower()) or modules.get(modName.upper())
         if info is None:
             return 0
-
-        pe = getattr(info, "pe", None)
-        if pe is None or not getattr(pe, "DIRECTORY_ENTRY_EXPORT", None):
+        pe = getattr(info, 'pe', None)
+        if pe is None or not getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None):
             return 0
-
-        emBase = int(modEntry["base"])
+        emBase = int(modEntry['base'])
+        public = exports.get(info.modName.lower(), {})
         for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
-            if int(getattr(exp, "ordinal", -1) or -1) == ordinal:
-                rva = int(getattr(exp, "address", 0) or 0)
-                return emBase + rva
+            if int(getattr(exp, 'ordinal', -1) or -1) == ordinal:
+                entry = public.get('ord_' + str(ordinal))
+                if entry is None and exp.name:
+                    entry = public.get(exp.name.decode('ascii'))
+                if entry and entry.get('va'):
+                    return int(entry['va'])
+                if exp.forwarder:
+                    return 0
+                rva = int(getattr(exp, 'address', 0) or 0)
+                return emBase + rva if rva else 0
         return 0
-    except Exception as e:
-        print(e, traceback.format_exc())
+    except Exception as error:
+        print(error, traceback.format_exc())
         return 0
 
 def doGetSystemTimeAsFileTime(uc, em, lpFileTime):
