@@ -57,6 +57,8 @@ def initializePrimaryThreadTls(process):
     previousVector = int.from_bytes(previousPointer, 'little')
     modules = {}
     for info in loader.modules:
+        if info.systemWin:
+            continue
         tls = getattr(info, 'tls', {}) or {}
         if not tls.get('present'):
             continue
@@ -146,6 +148,8 @@ def initializeThreadState(thread):
         tlsModules = []
         seenModules = set()
         for info in loader.modules:
+            if info.systemWin:
+                continue
             tls = getattr(info, 'tls', {}) or {}
             if not tls.get('present'):
                 continue
@@ -173,11 +177,14 @@ def initializeThreadState(thread):
         thread.tebAddress = loader.tebAddress
     else:
         label = 'thread:' + str(thread.threadId)
-        start = loader.mapRange(label + ':stack', 0x101000)
-        thread.stackBase = start + 0x101000
-        thread.stackLimit = start + 0x1000
-        uc.mem_protect(start, 0x1000, 0)
-        process.maps.perms.addRegion(label + ':stack', start, 0x1000, 1, label='stack guard', source='ProcessThread')
+        if getattr(thread, 'initialStack', None) is None:
+            size = getattr(thread, 'stackReserve', 0) or 0x100000
+            commit = getattr(thread, 'stackCommit', 0) or size
+            start = loader.mapRange(label + ':stack', size + 0x1000)
+            thread.stackBase = start + size + 0x1000
+            thread.stackLimit = thread.stackBase - commit
+            uc.mem_protect(start, size + 0x1000 - commit, 0)
+            process.maps.perms.addRegion(label + ':stack', start, size + 0x1000 - commit, 1, label='stack guard', source='ProcessThread')
         thread.tebAddress = loader.mapRange(label + ':teb', 0x2000)
         uc.mem_write(thread.tebAddress, process.threadTebTemplate)
         vector = loader.mapRange(label + ':tlsVector', (1 + max((item[0] for item in process.threadTlsModules), default=0)) * width)
@@ -194,6 +201,18 @@ def initializeThreadState(thread):
                     raise HandleOperationError(0xC000007B, 'truncated static TLS template')
                 uc.mem_write(address, raw)
             loader.writePointer(vector + index * width, address)
+    if getattr(thread, 'initialStack', None) is not None:
+        thread.stackBase, thread.stackLimit, thread.stackAllocationBase = thread.initialStack
+        thread.ownsStack = False
+    elif first and getattr(thread, 'stackReserve', 0):
+        size = thread.stackReserve
+        commit = thread.stackCommit or size
+        label = 'thread:' + str(thread.threadId) + ':stack'
+        start = loader.mapRange(label, size + 0x1000)
+        thread.stackBase = start + size + 0x1000
+        thread.stackLimit = thread.stackBase - commit
+        uc.mem_protect(start, size + 0x1000 - commit, 0)
+        process.maps.perms.addRegion(label, start, size + 0x1000 - commit, 1, label='stack guard', source='ProcessThread')
     thread.winStructs = copy.copy(process.winStructs)
     thread.winStructs.tib_addr = thread.tebAddress
     loader.writePointer(thread.tebAddress + width, thread.stackBase)
@@ -207,18 +226,22 @@ def initializeThreadState(thread):
     try:
         uc.context_restore(process.threadInitialContext)
         bindThreadSegments(thread)
-        stack = (thread.stackBase - 0x100) & ~0xF
-        if width == 8:
-            stack -= 0x28
-            uc.mem_write(stack, process.execution.returnAddress.to_bytes(8, 'little') + bytes(32))
-            uc.reg_write(x86_const.UC_X86_REG_RCX, thread.argument)
+        if getattr(thread, 'initialContext', None) is not None:
+            validateThreadContext(uc, arch, thread.initialContext, True)
+            applyThreadContext(uc, arch, thread.initialContext)
         else:
-            stack -= 8
-            uc.mem_write(stack, process.execution.returnAddress.to_bytes(4, 'little') + thread.argument.to_bytes(4, 'little'))
-        uc.reg_write(threadRegister('Rsp' if width == 8 else 'Esp'), stack)
-        uc.reg_write(threadRegister('Rbp' if width == 8 else 'Ebp'), 0)
-        uc.reg_write(threadRegister('Rip' if width == 8 else 'Eip'), thread.startAddress)
-        uc.reg_write(x86_const.UC_X86_REG_EFLAGS, 0x202)
+            stack = (thread.stackBase - 0x100) & ~0xF
+            if width == 8:
+                stack -= 0x28
+                uc.mem_write(stack, process.execution.returnAddress.to_bytes(8, 'little') + bytes(32))
+                uc.reg_write(x86_const.UC_X86_REG_RCX, thread.argument)
+            else:
+                stack -= 8
+                uc.mem_write(stack, process.execution.returnAddress.to_bytes(4, 'little') + thread.argument.to_bytes(4, 'little'))
+            uc.reg_write(threadRegister('Rsp' if width == 8 else 'Esp'), stack)
+            uc.reg_write(threadRegister('Rbp' if width == 8 else 'Ebp'), 0)
+            uc.reg_write(threadRegister('Rip' if width == 8 else 'Eip'), thread.startAddress)
+            uc.reg_write(x86_const.UC_X86_REG_EFLAGS, 0x202)
         thread.context = uc.context_save()
     finally:
         uc.mem_write(gdt + 16, descriptor)

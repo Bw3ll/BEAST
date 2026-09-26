@@ -5,6 +5,7 @@ import hashlib
 import platform
 import re
 import os
+import pefile
 import struct
 import traceback
 signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -1664,6 +1665,8 @@ def shouldApplyRelocations(pe, actualBase):
         return False
 
     delta = int(actualBase) - imageBase
+    if delta != 0 and not hasattr(pe, "DIRECTORY_ENTRY_BASERELOC"):
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_BASERELOC"]])
     hasRelocs = hasattr(pe, "DIRECTORY_ENTRY_BASERELOC") and bool(getattr(pe, "DIRECTORY_ENTRY_BASERELOC", []))
     # apply only if non-zero delta and relocations exist
     return (delta != 0) and hasRelocs
@@ -5389,6 +5392,8 @@ def findDllOnDisk(dllName, importerInfo, sourcePath, savePath, is64Target):
 # only for non-system modules.
 # tabs only
 def setupTLSRuntime(info, mu, maps, threadId=0, verbose=False):
+    if info.systemWin:
+        return False
     tls = getattr(info, "tls", None) or {}
     if not tls.get("present"):
         return False

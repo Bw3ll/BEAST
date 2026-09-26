@@ -89,49 +89,47 @@ def discardUnpublishedThread(thread, previousOut, previousStack, previousRanges)
 		process.stackFile = previousStack
 	else:
 		process.execution.thread = next(iter(process.threads.values()), None)
+def createQueuedProcessThread(uc, em, processHandle, startAddress, argument, suspended, access, inherit, outputs, requiredAccess, threadOptions=None):
+    from .DLLs.hookAPIs import checkVirtualProcess
 
-def createQueuedProcessThread(uc, em, processHandle, startAddress, argument, suspended, access, inherit, outputs, requiredAccess):
-	from .DLLs.hookAPIs import checkVirtualProcess
-
-	primary = execution.getSchedulerProcess(em)
-	if primary is None:
-		raise RuntimeError('thread scheduler has no primary process')
-	if em.process.uc is not uc or em.process.processInfo.getProcessID() != sv.emuSimVals.currentProcess:
-		raise RuntimeError('thread API caller and engine disagree')
-	processId = checkVirtualProcess(em, processHandle, requiredAccess)
-	if not 0 < startAddress < 1 << em.arch or not 0 <= argument < 1 << em.arch:
-		raise HandleOperationError(0xC000000D, 'invalid thread start or argument')
-	for address, width, kind in outputs:
-		checkThreadBuffer(uc, em, address, width)
-	for index, (address, width, kind) in enumerate(outputs):
-		if any(address < otherAddress + otherWidth and otherAddress < address + width for otherAddress, otherWidth, otherKind in outputs[:index]):
-			raise HandleOperationError(0xC000000D, 'thread output buffers overlap')
-	process = st.prepareProcessEnvironment(processId, em)
-	if process is primary:
-		execution.preparePrimaryThreadExecution(process)
-	previousOut, previousStack = process.outFile, process.stackFile
-	previousRanges = len(process.loader.mappedRanges)
-	thread = execution.createProcessThread(process, startAddress, argument, suspended)
-	handle = None
-	previousOutputs = []
-	try:
-		handle = newProcessThreadHandle(thread, access, inherit)
-		for address, width, kind in outputs:
-			previousOutputs.append((address, bytes(uc.mem_read(address, width))))
-			value = handle.value if kind == 'handle' else thread.threadId
-			uc.mem_write(address, value.to_bytes(width, 'little'))
-		execution.queueProcessThread(primary, thread)
-		return handle.value
-	except BaseException:
-		try:
-			for address, data in reversed(previousOutputs):
-				uc.mem_write(address, data)
-		finally:
-			if handle is not None:
-				handle.forceHandleRelease()
-			discardUnpublishedThread(thread, previousOut, previousStack, previousRanges)
-		raise
-
+    primary = execution.getSchedulerProcess(em)
+    if primary is None:
+        raise RuntimeError('thread scheduler has no primary process')
+    if em.process.uc is not uc or em.process.processInfo.getProcessID() != sv.emuSimVals.currentProcess:
+        raise RuntimeError('thread API caller and engine disagree')
+    processId = checkVirtualProcess(em, processHandle, requiredAccess)
+    if not 0 < startAddress < 1 << em.arch or not 0 <= argument < 1 << em.arch:
+        raise HandleOperationError(0xC000000D, 'invalid thread start or argument')
+    for address, width, kind in outputs:
+        checkThreadBuffer(uc, em, address, width)
+    for index, (address, width, kind) in enumerate(outputs):
+        if any(address < otherAddress + otherWidth and otherAddress < address + width for otherAddress, otherWidth, otherKind in outputs[:index]):
+            raise HandleOperationError(0xC000000D, 'thread output buffers overlap')
+    process = st.prepareProcessEnvironment(processId, em)
+    if process is primary:
+        execution.preparePrimaryThreadExecution(process)
+    previousOut, previousStack = process.outFile, process.stackFile
+    previousRanges = len(process.loader.mappedRanges)
+    thread = execution.createProcessThread(process, startAddress, argument, suspended, **(threadOptions or {}))
+    handle = None
+    previousOutputs = []
+    try:
+        handle = newProcessThreadHandle(thread, access, inherit)
+        for address, width, kind in outputs:
+            previousOutputs.append((address, bytes(uc.mem_read(address, width))))
+            value = handle.value if kind == 'handle' else processId if kind == 'pid' else thread.threadId
+            uc.mem_write(address, value.to_bytes(width, 'little'))
+        execution.queueProcessThread(primary, thread)
+        return handle.value
+    except BaseException:
+        try:
+            for address, data in reversed(previousOutputs):
+                uc.mem_write(address, data)
+        finally:
+            if handle is not None:
+                handle.forceHandleRelease()
+            discardUnpublishedThread(thread, previousOut, previousStack, previousRanges)
+        raise
 
 def createRemoteProcessThread(uc, em, arguments):
 	processHandle, attributes, stackSize, startAddress, argument, flags = arguments[:6]
@@ -257,13 +255,11 @@ def waitForNativeProcessThread(uc, em, value, alertable, timeout):
     milliseconds = nativeThreadWaitTimeout(uc, em, timeout)
     return waitForProcessThread(uc, em, value, milliseconds, alertable, True)
 
-
 def runThreadApiOperation(operation, *arguments, native=False, failure=0):
 	try:
 		return operation(*arguments)
 	except HandleOperationError as e:
 		print(e)
-		print(traceback.format_exc())
 		if native:
 			return e.status
 		sv.emuSimVals.setLastErrorCode(e.winError)
