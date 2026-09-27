@@ -4948,34 +4948,51 @@ class CustomWinAPIs():
             print("Error: ", e)
             print(traceback.format_exc())
 
+
     def LdrGetProcedureAddress(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HMODULE', 'const ANSI_STRING *', 'ULONG', 'PVOID *']
-        pNames = ['hModule', 'name', 'ord', 'address']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pVals[1] = read_string(uc, pVals[1]) # Might Be Struct
-
-        # for api in export_dict:
-        #     if export_dict[api][0].lower() == pVals[1].lower():
-        #         address = int(api, 16)
-        
-        hModule=int(pVals[0])
-        address= getRuntimeAddressFunc(pVals[1], hModule, uc, em)
-         
         try:
-            uc.mem_write(pVals[3],pack('<I',address))
-        except:
-            pass
+            pTypes = ['HMODULE', 'PANSI_STRING', 'ULONG', 'PVOID *']
+            pNames = ['hModule', 'name', 'ord', 'address']
+            pVals = ['UNREADABLE'] * len(pTypes)
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hModule, nameAddress, ordinal, output = pVals
+            ordinal &= 0xFFFFFFFF
+            width = em.arch // 8
+            name = None
+            if nameAddress:
+                checkVirtualBuffer(uc, em, nameAddress, 8 if width == 4 else 16, access=1)
+                ansiString = get_STRING(uc, nameAddress, em)
+                pVals[1] = makeLoaderStringLog(uc, ansiString, nameAddress, None)
+                if ansiString.Length > ansiString.MaximumLength:
+                    raise HandleOperationError(0xC000000D, 'ANSI_STRING Length exceeds MaximumLength')
+                if ansiString.Length:
+                    checkVirtualBuffer(uc, em, ansiString.Buffer, ansiString.Length, access=1)
+                    name = bytes(uc.mem_read(ansiString.Buffer, ansiString.Length)).decode(_codepage_to_python_enc(0), errors='replace')
+                else:
+                    name = ''
+                pVals[1] = makeLoaderStringLog(uc, ansiString, nameAddress, name)
+            else:
+                pVals[1] = 'NULL'
+            pVals[0] = hex(hModule)
+            pVals[2] = hex(ordinal)
+            pVals[3] = hex(output)
+            checkVirtualBuffer(uc, em, output, width)
+            address = getNativeProcedureAddress(uc, em, hModule, name, ordinal)
+            uc.mem_write(output, address.to_bytes(width, 'little'))
+            pVals[3] = buildPtrString(output, address)
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('LdrGetProcedureAddress', hex(callAddr), 'STATUS_SUCCESS', 'NTSTATUS', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0
-        retValStr = 'STATUS_SUCCESS'
-        regWriteEax(uc,em,retVal)
-        
-        logged_calls = ("LdrGetProcedureAddress", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+        except Exception as e:
+            if isinstance(e, (HandleOperationError, UcError)):
+                retVal = e.status if isinstance(e, HandleOperationError) else 0xC0000005
+                regWriteEax(uc, em, retVal)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('LdrGetProcedureAddress', hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
     def LoadLibraryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="LoadLibraryA", type="API")
         pTypes = ['LPCTSTR']
@@ -5094,53 +5111,72 @@ class CustomWinAPIs():
             print(traceback.format_exc())
 
     def LdrLoadDll(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['PWCHAR', 'ULONG', 'PUNICODE_STRING', 'PHANDLE']
-        pNames = ['PathToFile', 'Flags', 'ModuleFileName', 'ModuleHandle']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        unicode_string = get_UNICODE_STRING(uc, pVals[2], em)
-        name = read_unicode(uc, unicode_string.Buffer)
-
-        moduleLoc = resolveModuleHandleFromMaps(uc, em, name)
-        if retVal==0xbad:
-            succeed=loadModulePE(name,uc,em)
-            if succeed:
-                moduleLoc = resolveModuleHandleFromMaps(uc, em, name)
+        operation = None
+        try:
+            pTypes = ['PWCHAR', 'PULONG', 'PUNICODE_STRING', 'PHANDLE']
+            pNames = ['PathToFile', 'Flags', 'ModuleFileName', 'ModuleHandle']
+            pVals = ['UNREADABLE'] * len(pTypes)
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pathAddress, flagsAddress, nameAddress, output = pVals
+            width = em.arch // 8
+            searchPath = None
+            if pathAddress:
+                if pathAddress & 1:
+                    pathNames = {1: 'LDR_PATH_IS_FLAGS', 8: 'LDR_PATH_WITH_ALTERED_SEARCH_PATH', 0x100: 'LDR_PATH_SEARCH_DLL_LOAD_DIR', 0x200: 'LDR_PATH_SEARCH_APPLICATION_DIR', 0x400: 'LDR_PATH_SEARCH_USER_DIRS', 0x800: 'LDR_PATH_SEARCH_SYSTEM32', 0x1000: 'LDR_PATH_SEARCH_DEFAULT_DIRS', 0x2000: 'LDR_PATH_SAFE_CURRENT_DIRS', 0x4000: 'LDR_PATH_SEARCH_SYSTEM32_NO_FORWARDER'}
+                    pVals[0] = describeHandleFlags(pathAddress, pathNames)
+                    raise HandleOperationError(0xC00000BB, 'native loader search-mode flags are not modeled')
+                searchPath = read_unicode(uc, pathAddress)
+                pVals[0] = searchPath
             else:
-                moduleLoc=0
-                emuSimVals.setLastErrorCode(126) #ERROR_MOD_NOT_FOUND  = 126
+                pVals[0] = 'NULL'
+            flags = 0
+            flagNames = {2: 'LDR_DONT_RESOLVE_DLL_REFERENCES', 4: 'LDR_PACKAGED_LIBRARY', 0x800000: 'LDR_REQUIRE_SIGNED_TARGET', 0x80000000: 'LDR_OS_INTEGRITY_CONTINUITY'}
+            if flagsAddress:
+                checkVirtualBuffer(uc, em, flagsAddress, 4, access=1)
+                flags = int.from_bytes(uc.mem_read(flagsAddress, 4), 'little')
+                pVals[1] = hex(flagsAddress) + ' -> ' + describeHandleFlags(flags, flagNames)
+            else:
+                pVals[1] = 'NULL'
+            checkVirtualBuffer(uc, em, nameAddress, 8 if width == 4 else 16, access=1)
+            unicodeString = get_UNICODE_STRING(uc, nameAddress, em)
+            pVals[2] = makeLoaderStringLog(uc, unicodeString, nameAddress, None)
+            if unicodeString.Length & 1 or unicodeString.Length > unicodeString.MaximumLength:
+                raise HandleOperationError(0xC000000D, 'invalid UNICODE_STRING length')
+            checkVirtualBuffer(uc, em, unicodeString.Buffer, unicodeString.Length, access=1)
+            name = bytes(uc.mem_read(unicodeString.Buffer, unicodeString.Length)).decode('utf-16-le', errors='surrogatepass')
+            pVals[2] = makeLoaderStringLog(uc, unicodeString, nameAddress, name)
+            pVals[3] = hex(output)
+            checkVirtualBuffer(uc, em, output, width)
+            if not name or '\0' in name:
+                raise HandleOperationError(0xC000000D, 'invalid DLL name')
+            if flags:
+                raise HandleOperationError(0xC00000BB, 'requested native loader characteristics are not modeled')
+            moduleLoc = resolveModuleHandleFromMaps(uc, em, name)
+            if moduleLoc == 0xbad:
+                moduleLoc, operation = loadNativeLibrary(uc, em, name, searchPath)
+            if operation is not None:
+                loggedCalls = ['LdrLoadDll', hex(callAddr), 'STATUS_PENDING', 'NTSTATUS', pVals, pTypes, pNames, False]
+                startNativeLibraryInitialization(uc, em, operation, output, loggedCalls)
+                return loggedCalls, None
+            uc.mem_write(output, moduleLoc.to_bytes(width, 'little'))
+            pVals[3] = hex(output) + ' -> ' + hex(moduleLoc) + ' (' + name + ')'
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('LdrLoadDll', hex(callAddr), 'STATUS_SUCCESS', 'NTSTATUS', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        # try:
-        #     moduleLoc = allDllsDict[name]
-        # except:
-        #     try:
-        #         nameL = name.lower()
-        #         moduleLoc = allDllsDict[nameL]
-        #     except:
-        #         try:
-        #             nameLdll = nameL + '.dll'
-        #             moduleLoc = allDllsDict[nameLdll]
-        #         except:
-        #             print("\tError: The shellcode tried to load a DLL that isn't handled by this tool: ", name)
-        #             moduleLoc = 0
-
-        # regWriteEax(uc,em,retVal)
-        if moduleLoc != 0:
-            handle = Handle(HandleType.HMODULE,name=name,handleValue=moduleLoc)
-            uc.mem_write(pVals[3], pack("<I", handle.value))
-        retVal = 0
-
-        pVals[0] = read_unicode(uc, pVals[0])
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.LoadLibrary.Flags)
-        pVals[2] = makeStructVals(uc, unicode_string, pVals[2])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0,1,2])
-
-        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("LdrLoadDll", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if operation is not None:
+                if operation['hook'] is not None:
+                    uc.hook_del(operation['hook'])
+                rollbackNativeLibrary(operation)
+            if isinstance(e, (HandleOperationError, UcError)):
+                retVal = e.status if isinstance(e, HandleOperationError) else 0xC0000005
+                regWriteEax(uc, em, retVal)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('LdrLoadDll', hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
     def VirtualAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -5200,7 +5236,34 @@ class CustomWinAPIs():
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
-    
+    def VirtualQuery(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['LPCVOID', 'PMEMORY_BASIC_INFORMATION', 'SIZE_T']
+        pNames = ['lpAddress', 'lpBuffer', 'dwLength']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            lpAddress = pVals[0]
+            lpBuffer = pVals[1]
+            dwLength = pVals[2]
+            memInfo = _virtualquery(uc, em, lpAddress)
+            data = bytes(memInfo)
+            if dwLength < len(data):
+                raise HandleOperationError(0xC0000004, 'MEMORY_BASIC_INFORMATION buffer is too small', winError=87)
+            checkVirtualBuffer(uc, em, lpBuffer, len(data))
+            uc.mem_write(lpBuffer, data)
+            pVals[0] = hex(lpAddress)
+            pVals[1] = makeStructVals(uc, memInfo, lpBuffer)
+            retVal = len(data)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('VirtualQuery', hex(callAddr), hex(retVal), 'SIZE_T', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        except HandleOperationError as error:
+            emuSimVals.setLastErrorCode(error.winError)
+            regWriteEax(uc, em, 0)
+            pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+            loggedCalls = ('VirtualQuery', hex(callAddr), '0x0', 'SIZE_T', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+
     
 
     def VirtualQueryEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -5213,28 +5276,29 @@ class CustomWinAPIs():
             lpBuffer = pVals[2]
             dwLength = pVals[3]
             targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, hProcess, 0x400)
-            mem_info = _virtualquery(targetUc, targetEm, lpAddress)
-            data = bytes(mem_info)
+            memInfo = _virtualquery(targetUc, targetEm, lpAddress, targetMaps)
+            data = bytes(memInfo)
             if dwLength < len(data):
                 raise HandleOperationError(0xC0000004, 'MEMORY_BASIC_INFORMATION buffer is too small', winError=87)
             checkVirtualBuffer(uc, em, lpBuffer, len(data))
             uc.mem_write(lpBuffer, data)
             pVals[0] = hex(hProcess)
             pVals[1] = hex(lpAddress)
-            pVals[2] = makeStructVals(uc, mem_info, lpBuffer)
+            pVals[2] = makeStructVals(uc, memInfo, lpBuffer)
             retVal = len(data)
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2])
             regWriteEax(uc, em, retVal)
-            logged_calls = ('VirtualQueryEx', hex(callAddr), hex(retVal), 'SIZE_T', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            loggedCalls = ('VirtualQueryEx', hex(callAddr), hex(retVal), 'SIZE_T', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(e, traceback.format_exc())
             if isinstance(e, HandleOperationError):
                 emuSimVals.setLastErrorCode(e.winError)
                 regWriteEax(uc, em, 0)
                 pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
-                logged_calls = ('VirtualQueryEx', hex(callAddr), '0x0', 'SIZE_T', pVals, pTypes, pNames, False)
-                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+                loggedCalls = ('VirtualQueryEx', hex(callAddr), '0x0', 'SIZE_T', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
+
 
     def FatalExit(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['INT']
@@ -8525,26 +8589,32 @@ class CustomWinAPIs():
         try:
             pTypes = ['DWORD', 'DWORD']
             pNames = ['dwFlags', 'th32ProcessID']
+            pVals = ['UNREADABLE'] * len(pTypes)
             pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-            #print("DEBUG: About to create System_SnapShot")
-            SnapShot = System_SnapShot(True, True, arch=em.arch)
-            #print("DEBUG: System_SnapShot created successfully")
-
-            handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot)
-            #print(f"DEBUG: Handle created: {hex(handle.value)}")
-
+            dwFlags, processId = (value & 0xFFFFFFFF for value in pVals)
+            flagNames = {1: 'TH32CS_SNAPHEAPLIST', 2: 'TH32CS_SNAPPROCESS', 4: 'TH32CS_SNAPTHREAD', 8: 'TH32CS_SNAPMODULE', 0x10: 'TH32CS_SNAPMODULE32', 0x80000000: 'TH32CS_INHERIT'}
+            pVals[0] = describeHandleFlags(dwFlags, flagNames)
+            pVals[1] = hex(processId)
+            if dwFlags & ~0x8000001F or not dwFlags & 0x1F:
+                raise HandleOperationError(0xC000000D, 'invalid snapshot flags', 87)
+            snapshot = System_SnapShot(bool(dwFlags & 4), bool(dwFlags & 0x18), arch=em.arch)
+            if not dwFlags & 2:
+                snapshot.processDict.clear()
+            handle = Handle(HandleType.CreateToolhelp32Snapshot, data=snapshot)
+            handle.inheritable = bool(dwFlags & 0x80000000)
             retVal = handle.value
             regWriteEax(uc, em, retVal)
-            logged_calls = ("CreateToolhelp32Snapshot", hex(callAddr), hex(retVal), 'HANDLE', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+            loggedCalls = ('CreateToolhelp32Snapshot', hex(callAddr), hex(retVal), 'HANDLE', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
-            print(f"CreateToolhelp32Snapshot EXCEPTION: {e}")
-            print(traceback.format_exc())
-            regWriteEax(uc, em, 0xFFFFFFFF)  # INVALID_HANDLE_VALUE
-            return ("CreateToolhelp32Snapshot", hex(callAddr), "FAILED", 'HANDLE', [], pTypes, pNames, False), \
-                   stackCleanup(uc, em, esp, len(pTypes))
+            if isinstance(e, (HandleOperationError, UcError)):
+                emuSimVals.setLastErrorCode(e.winError if isinstance(e, HandleOperationError) else 998)
+                retVal = (1 << em.arch) - 1
+                regWriteEax(uc, em, retVal)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('CreateToolhelp32Snapshot', hex(callAddr), 'INVALID_HANDLE_VALUE', 'HANDLE', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
 
     def Process32First(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -8592,80 +8662,87 @@ class CustomWinAPIs():
 
 
     def Thread32First(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL Thread32First([in] HANDLE hSnapshot,[in, out] LPTHREADENTRY32 lpte);
-        pTypes = ['HANDLE', 'LPTHREADENTRY32']
-        pNames = ['hSnapshot', 'lpte']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HANDLE', 'LPTHREADENTRY32']
+            pNames = ['hSnapshot', 'lpte']
+            pVals = ['UNREADABLE'] * len(pTypes)
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hSnapshot, lpte = pVals
+            handle = getHandle(hSnapshot)
+            if handle.type != HandleType.CreateToolhelp32Snapshot or not hasattr(handle.data, 'threadDict'):
+                raise HandleOperationError(0xC0000008, 'handle is not a thread snapshot', 6)
+            checkVirtualBuffer(uc, em, lpte, 4, access=1)
+            if int.from_bytes(uc.mem_read(lpte, 4), 'little') < 28:
+                raise HandleOperationError(0xC0000004, 'THREADENTRY32 buffer is too small', 24)
+            threadList = list(handle.data.threadDict)
+            threadId = threadList[0] if threadList else None
+            retVal = 0
+            pVals[0] = hex(hSnapshot)
+            pVals[1] = hex(lpte)
+            if threadId is not None:
+                checkVirtualBuffer(uc, em, lpte, 28)
+                thread = handle.data.threadDict[threadId]
+                thread.writeToMemory(uc, lpte)
+                pVals[1] = makeStructVals(uc, thread, lpte)
+                retVal = 1
+            else:
+                emuSimVals.setLastErrorCode(18)
+            handle.data.threadOffset = threadId
+            retValStr = 'TRUE' if retVal else 'FALSE'
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('Thread32First', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        # Get Handle
-        if pVals[0] in HandlesDict:
-            handle = HandlesDict[pVals[0]]
-            if handle.type != HandleType.CreateToolhelp32Snapshot:
-                handle.data = System_SnapShot(True, True)
-                handle.type = HandleType.CreateToolhelp32Snapshot
-        else:
-            SnapShot = System_SnapShot(True, True)
-            handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot, handleValue=pVals[0])
-
-        # Get First Thread
-        if handle.data.threadOffset in handle.data.threadDict:
-            thread = handle.data.threadDict[handle.data.threadOffset]
-            thread.writeToMemory(uc, pVals[1])
-            retVal = 0x1
-            retValStr = 'TRUE'
-        else:
-            retVal = 0x0
-            retValStr = 'FALSE'
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("Thread32First", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, (HandleOperationError, UcError)):
+                emuSimVals.setLastErrorCode(e.winError if isinstance(e, HandleOperationError) else 998)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('Thread32First', hex(callAddr), 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
     def Thread32Next(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL Thread32Next([in] HANDLE hSnapshot,[out] LPTHREADENTRY32 lpte);
-        pTypes = ['HANDLE', 'LPTHREADENTRY32']
-        pNames = ['hSnapshot', 'lpte']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        # Get Handle
-        if pVals[0] in HandlesDict:
-            handle = HandlesDict[pVals[0]]
-            if handle.type != HandleType.CreateToolhelp32Snapshot:
-                handle.data = System_SnapShot(True, True)
-                handle.type = HandleType.CreateToolhelp32Snapshot
-        else:
-            SnapShot = System_SnapShot(True, True)
-            handle = Handle(HandleType.CreateToolhelp32Snapshot, data=SnapShot, handleValue=pVals[0])
-
-        # Get Next Thread
         try:
+            pTypes = ['HANDLE', 'LPTHREADENTRY32']
+            pNames = ['hSnapshot', 'lpte']
+            pVals = ['UNREADABLE'] * len(pTypes)
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hSnapshot, lpte = pVals
+            handle = getHandle(hSnapshot)
+            if handle.type != HandleType.CreateToolhelp32Snapshot or not hasattr(handle.data, 'threadDict'):
+                raise HandleOperationError(0xC0000008, 'handle is not a thread snapshot', 6)
+            checkVirtualBuffer(uc, em, lpte, 4, access=1)
+            if int.from_bytes(uc.mem_read(lpte, 4), 'little') < 28:
+                raise HandleOperationError(0xC0000004, 'THREADENTRY32 buffer is too small', 24)
             threadList = list(handle.data.threadDict)
-            handle.data.threadOffset = threadList[threadList.index(handle.data.threadOffset) + 1]
-        except:
-            handle.data.threadOffset = None
-            pass
+            index = threadList.index(handle.data.threadOffset) + 1 if handle.data.threadOffset in threadList else len(threadList)
+            threadId = threadList[index] if index < len(threadList) else None
+            retVal = 0
+            pVals[0] = hex(hSnapshot)
+            pVals[1] = hex(lpte)
+            if threadId is not None:
+                checkVirtualBuffer(uc, em, lpte, 28)
+                thread = handle.data.threadDict[threadId]
+                thread.writeToMemory(uc, lpte)
+                pVals[1] = makeStructVals(uc, thread, lpte)
+                retVal = 1
+            else:
+                emuSimVals.setLastErrorCode(18)
+            handle.data.threadOffset = threadId
+            retValStr = 'TRUE' if retVal else 'FALSE'
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('Thread32Next', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        if handle.data.threadOffset in handle.data.threadDict:
-            thread = handle.data.threadDict[handle.data.threadOffset]
-            thread.writeToMemory(uc, pVals[1])
-            retVal = 0x1
-            retValStr = 'TRUE'
-        else:
-            retVal = 0x0
-            retValStr = 'FALSE'
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("Thread32Next", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, (HandleOperationError, UcError)):
+                emuSimVals.setLastErrorCode(e.winError if isinstance(e, HandleOperationError) else 998)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('Thread32Next', hex(callAddr), 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
     def Module32First(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         # BOOL Module32First([in] HANDLE hSnapshot,[in, out] LPMODULEENTRY32 lpme);
@@ -9028,6 +9105,7 @@ class CustomWinAPIs():
             while copied < byteCount:
                 chunkSize = min(0x10000, byteCount - copied)
                 memory = bytes(uc.mem_read(buffer + copied, chunkSize))
+                processProvenance.prepareMemoryWrite(targetUc, baseAddress + copied, chunkSize, 'WriteProcessMemory', callAddr)
                 targetUc.mem_write(baseAddress + copied, memory)
                 copied += chunkSize
             if countPointer:
@@ -9231,6 +9309,7 @@ class CustomWinAPIs():
                 memory = bytes(targetUc.mem_read(baseAddress + copied, chunkSize))
                 uc.mem_write(buffer + copied, memory)
                 copied += chunkSize
+            processProvenance.recordRange(targetUc, 'memoryRead', 'ReadProcessMemory', baseAddress, copied, requestedSize=byteCount, destinationAddress=buffer, callAddress=callAddr)
             if countPointer:
                 uc.mem_write(countPointer, copied.to_bytes(em.arch // 8, 'little'))
             retVal = 1
@@ -17735,24 +17814,31 @@ class CustomWinAPIs():
         pTypes = ['HANDLE', 'PLARGE_INTEGER']
         pNames = ['hFile', 'lpFileSize']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        # add large_integer struct
-        randomPacking = 0xffffffff # For the try/pass uc.mem_write, uses a random value
-
         try:
-            # uc.mem_write(pVals[1], pack(f'<{len(memory)}s', memory))
-            uc.mem_write(pVals[1], pack('<Q', randomPacking))
-        except:
-            pass
-
-        # expand write file size to pVals[1]
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = "SUCCESS"
+            handle, device = getSimIoHandle(pVals[0])
+            if device:
+                raise FileOperationError(6, 'file size requires a disk file')
+            fileSize = len(simFileContents(handle))
+            checkVirtualBuffer(uc, em, pVals[1], 8)
+            uc.mem_write(pVals[1], fileSize.to_bytes(8, 'little'))
+            pVals[1] = makeStructVals(uc, get_LARGE_INTEGER(uc, pVals[1], em), pVals[1])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            retVal = 1
+        except Exception as e:
+            if isinstance(e, (FileOperationError, HandleOperationError)):
+                emuSimVals.setLastErrorCode(e.winError if isinstance(e, HandleOperationError) else e.code)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+                pVals[1] = hex(pVals[1])
+                retVal = 0
+            else:
+                print(e, traceback.format_exc())
+                return
+        retValStr = 'SUCCESS' if retVal else 'FALSE'
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("GetFileSizeEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     def GetFileSize(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -23113,50 +23199,121 @@ class CustomWinAPIs():
         logged_calls= ("EnumDeviceDrivers", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    @add_alias('K32EnumProcesses')
     def EnumProcesses(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['DWORD', 'DWORD', 'LPDWORD'] 
-        pNames = ['*lpidProcess', 'cb', 'lpcbNeeded'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['LPDWORD', 'DWORD', 'LPDWORD']
+            pNames = ['lpidProcess', 'cb', 'lpcbNeeded']
+            pVals = ['UNREADABLE'] * len(pTypes)
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpidProcess, cb, lpcbNeeded = pVals
+            cb &= 0xFFFFFFFF
+            processList = [process for process in emuSimVals.getProcessList() if not getattr(st.processes.get(process.getProcessID()), 'exited', False)]
+            selected = processList[:cb // 4]
+            data = b''.join(process.getProcessID().to_bytes(4, 'little') for process in selected)
+            checkVirtualBuffer(uc, em, lpcbNeeded, 4)
+            if data:
+                checkVirtualBuffer(uc, em, lpidProcess, len(data))
+                uc.mem_write(lpidProcess, data)
+            uc.mem_write(lpcbNeeded, len(data).to_bytes(4, 'little'))
+            pVals[0] = (['DWORD'] * len(selected), [process.getName() for process in selected], [hex(process.getProcessID()) for process in selected], hex(lpidProcess))
+            pVals[1] = hex(cb)
+            pVals[2] = buildPtrString(lpcbNeeded, len(data))
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('EnumProcesses', hex(callAddr), 'SUCCESS', 'BOOL', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = "SUCCESS"
-        regWriteEax(uc,em,retVal)
+        except Exception as e:
+            if isinstance(e, (HandleOperationError, UcError)):
+                emuSimVals.setLastErrorCode(e.winError if isinstance(e, HandleOperationError) else 998)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('EnumProcesses', hex(callAddr), 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
-        logged_calls= ("EnumProcesses", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+    @add_alias('K32EnumProcessModules')
     def EnumProcessModules(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['HANDLE', 'HMODULE', 'DWORD', 'LPDWORD'] 
-        pNames = ['hProcess', '*lphModule', 'cb', 'lpcbNeeded'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HANDLE', 'PHMODULE', 'DWORD', 'LPDWORD']
+            pNames = ['hProcess', 'lphModule', 'cb', 'lpcbNeeded']
+            pVals = ['UNREADABLE'] * len(pTypes)
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess, lphModule, cb, lpcbNeeded = pVals[:4]
+            cb &= 0xFFFFFFFF
+            targetEm, moduleList = getEnumerationModules(uc, em, hProcess)
+            width = em.arch // 8
+            selected = moduleList[:cb // width]
+            data = b''.join(int(info.emBase).to_bytes(width, 'little') for info in selected)
+            checkVirtualBuffer(uc, em, lpcbNeeded, 4)
+            if data:
+                checkVirtualBuffer(uc, em, lphModule, len(data))
+                uc.mem_write(lphModule, data)
+            needed = len(moduleList) * width
+            uc.mem_write(lpcbNeeded, needed.to_bytes(4, 'little'))
+            pVals[0] = hex(hProcess)
+            pVals[1] = (['HMODULE'] * len(selected), [getEnumerationModuleName(info) for info in selected], [hex(info.emBase) for info in selected], hex(lphModule))
+            pVals[2] = hex(cb)
+            pVals[3] = buildPtrString(lpcbNeeded, needed)
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('EnumProcessModules', hex(callAddr), 'SUCCESS', 'BOOL', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = "SUCCESS"
-        regWriteEax(uc,em,retVal)
+        except Exception as e:
+            if isinstance(e, (HandleOperationError, UcError)):
+                emuSimVals.setLastErrorCode(e.winError if isinstance(e, HandleOperationError) else 998)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('EnumProcessModules', hex(callAddr), 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
-        logged_calls= ("EnumProcessModules", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    @add_alias('K32EnumProcessModulesEx')
     def EnumProcessModulesEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['HANDLE', 'HMODULE', 'DWORD', 'LPDWORD', 'DWORD'] 
-        pNames = ['hProcess', '*lphModule', 'cb', 'lpcbNeeded', 'dwFilterFlag'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HANDLE', 'PHMODULE', 'DWORD', 'LPDWORD', 'DWORD']
+            pNames = ['hProcess', 'lphModule', 'cb', 'lpcbNeeded', 'dwFilterFlag']
+            pVals = ['UNREADABLE'] * len(pTypes)
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess, lphModule, cb, lpcbNeeded = pVals[:4]
+            cb &= 0xFFFFFFFF
+            dwFilterFlag = pVals[4] & 0xFFFFFFFF
+            dwFilterFlagReverseLookUp = {1: 'LIST_MODULES_32BIT', 2: 'LIST_MODULES_64BIT', 3: 'LIST_MODULES_ALL', 0: 'LIST_MODULES_DEFAULT'}
+            pVals[4] = getLookUpVal(dwFilterFlag, dwFilterFlagReverseLookUp)
+            if dwFilterFlag not in dwFilterFlagReverseLookUp:
+                raise HandleOperationError(0xC000000D, 'invalid module filter', 87)
+            targetEm, moduleList = getEnumerationModules(uc, em, hProcess)
+            if em.arch == 64 and dwFilterFlag in (1, 2) and (32 if dwFilterFlag == 1 else 64) != targetEm.arch:
+                moduleList = []
+            width = em.arch // 8
+            selected = moduleList[:cb // width]
+            data = b''.join(int(info.emBase).to_bytes(width, 'little') for info in selected)
+            checkVirtualBuffer(uc, em, lpcbNeeded, 4)
+            if data:
+                checkVirtualBuffer(uc, em, lphModule, len(data))
+                uc.mem_write(lphModule, data)
+            needed = len(moduleList) * width
+            uc.mem_write(lpcbNeeded, needed.to_bytes(4, 'little'))
+            pVals[0] = hex(hProcess)
+            pVals[1] = (['HMODULE'] * len(selected), [getEnumerationModuleName(info) for info in selected], [hex(info.emBase) for info in selected], hex(lphModule))
+            pVals[2] = hex(cb)
+            pVals[3] = buildPtrString(lpcbNeeded, needed)
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('EnumProcessModulesEx', hex(callAddr), 'TRUE', 'BOOL', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        dwFilterFlag_ReverseLookUp = {1: 'LIST_MODULES_32BIT', 2: 'LIST_MODULES_64BIT', 3: 'LIST_MODULES_ALL', 0: 'LIST_MODULES_DEFAULT'}
-
-        pVals[4] = getLookUpVal(pVals[4], dwFilterFlag_ReverseLookUp)
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[4])
-        
-        retVal = 0x1
-        retValStr = "TRUE"
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("EnumProcessModulesEx", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, (HandleOperationError, UcError)):
+                emuSimVals.setLastErrorCode(e.winError if isinstance(e, HandleOperationError) else 998)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('EnumProcessModulesEx', hex(callAddr), 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
 
     def IsProcessorFeaturePresent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -24468,27 +24625,85 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             raise
 
+    @add_alias('K32GetModuleBaseNameA')
     def GetModuleBaseNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['HANDLE', 'HMODULE', 'LPSTR', 'DWORD'] 
-        pNames = ['hProcess', 'hModule', 'lpBaseName', 'nSize'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HANDLE', 'HMODULE', 'LPSTR', 'DWORD']
+            pNames = ['hProcess', 'hModule', 'lpBaseName', 'nSize']
+            pVals = ['UNREADABLE'] * len(pTypes)
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess, hModule, lpBaseName, nSize = pVals
+            nSize &= 0xFFFFFFFF
+            targetEm, moduleList = getEnumerationModules(uc, em, hProcess)
+            info = next((info for info in moduleList if info.emBase == hModule), None) if hModule else next(iter(moduleList), None)
+            if info is None:
+                raise HandleOperationError(0xC0000135, 'module is not loaded in the target process', 6)
+            if not nSize:
+                raise HandleOperationError(0xC000000D, 'module name buffer has zero capacity', 87)
+            name = getEnumerationModuleName(info)
+            encoding = _codepage_to_python_enc(0)
+            width = 1
+            data = name.encode(encoding, errors='replace')[:nSize * width]
+            output = data + (bytes(width) if len(data) < nSize * width else b'')
+            checkVirtualBuffer(uc, em, lpBaseName, len(output))
+            uc.mem_write(lpBaseName, output)
+            pVals[0] = hex(hProcess)
+            pVals[1] = hex(hModule) + ' (' + name + ')'
+            pVals[2] = data.decode(encoding, errors='replace')
+            pVals[3] = hex(nSize)
+            retVal = len(data) // width
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('GetModuleBaseNameA', hex(callAddr), hex(retVal), 'DWORD', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        #handle = Handle(HandleType.GetModuleBaseNameA)
+        except Exception as e:
+            if isinstance(e, (HandleOperationError, UcError)):
+                emuSimVals.setLastErrorCode(e.winError if isinstance(e, HandleOperationError) else 998)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('GetModuleBaseNameA', hex(callAddr), '0x0', 'DWORD', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
-        if pVals[0] in HandlesDict:
-            handle = HandlesDict[pVals[0]]
-            if handle.type == HandleType.HMODULE:
-                if handle.name != '':
-                    uc.mem_write(pVals[0], pack(f'<{len(handle.name) + 1}s', handle.name.encode('ascii')))
+    @add_alias('K32GetModuleBaseNameW')
+    def GetModuleBaseNameW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'HMODULE', 'LPWSTR', 'DWORD']
+            pNames = ['hProcess', 'hModule', 'lpBaseName', 'nSize']
+            pVals = ['UNREADABLE'] * len(pTypes)
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hProcess, hModule, lpBaseName, nSize = pVals
+            nSize &= 0xFFFFFFFF
+            targetEm, moduleList = getEnumerationModules(uc, em, hProcess)
+            info = next((info for info in moduleList if info.emBase == hModule), None) if hModule else next(iter(moduleList), None)
+            if info is None:
+                raise HandleOperationError(0xC0000135, 'module is not loaded in the target process', 6)
+            if not nSize:
+                raise HandleOperationError(0xC000000D, 'module name buffer has zero capacity', 87)
+            name = getEnumerationModuleName(info)
+            encoding = "utf-16-le"
+            width = 2
+            data = name.encode(encoding, errors='replace')[:nSize * width]
+            output = data + (bytes(width) if len(data) < nSize * width else b'')
+            checkVirtualBuffer(uc, em, lpBaseName, len(output))
+            uc.mem_write(lpBaseName, output)
+            pVals[0] = hex(hProcess)
+            pVals[1] = hex(hModule) + ' (' + name + ')'
+            pVals[2] = data.decode(encoding, errors='replace')
+            pVals[3] = hex(nSize)
+            retVal = len(data) // width
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('GetModuleBaseNameW', hex(callAddr), hex(retVal), 'DWORD', pVals, pTypes, pNames, False)
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        
-        retVal = 0x1
-        retValStr = "SUCCESS"
-        regWriteEax(uc,em,retVal)
-
-        logged_calls= ("GetModuleBaseNameA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            if isinstance(e, (HandleOperationError, UcError)):
+                emuSimVals.setLastErrorCode(e.winError if isinstance(e, HandleOperationError) else 998)
+                regWriteEax(uc, em, 0)
+                pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+                loggedCalls = ('GetModuleBaseNameW', hex(callAddr), '0x0', 'DWORD', pVals, pTypes, pNames, False)
+                return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+            print(e, traceback.format_exc())
 
     def CopyFile(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['LPCSTR', 'LPCSTR', 'BOOL'] 
@@ -24997,6 +25212,8 @@ class CustomWinAPIs():
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             AntiDebugLogger.log(name='SetThreadContext', type='API', comment='Thread context access can inspect or change hardware breakpoints')
             result = processThreads.runThreadApiOperation(processThreadState.threadContextOperation, uc, em, *pVals, True, False, native=False, failure=0)
+            if result:
+                pVals[1] = processNative.creationContextLog(uc, em, pVals[1])
             return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'SetThreadContext', pTypes, pNames, pVals, result, 'BOOL', False)
         except Exception as e:
             print(e)
@@ -25010,6 +25227,8 @@ class CustomWinAPIs():
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             AntiDebugLogger.log(name='GetThreadContext', type='API', comment='Thread context access can inspect or change hardware breakpoints')
             result = processThreads.runThreadApiOperation(processThreadState.threadContextOperation, uc, em, *pVals, False, False, native=False, failure=0)
+            if result:
+                pVals[1] = processNative.creationContextLog(uc, em, pVals[1])
             return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'GetThreadContext', pTypes, pNames, pVals, result, 'BOOL', False)
         except Exception as e:
             print(e)
@@ -30100,6 +30319,8 @@ class CustomWinSysCalls():
             pVals = self.makeArgVals(uc, em, esp, len(pTypes))
             AntiDebugLogger.log(name='NtGetContextThread', type='API', comment='Thread context access can inspect or change hardware breakpoints')
             result = processThreads.runThreadApiOperation(processThreadState.threadContextOperation, uc, em, *pVals, False, True, native=True, failure=0)
+            if result == 0:
+                pVals[1] = processNative.creationContextLog(uc, em, pVals[1])
             return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtGetContextThread', pTypes, pNames, pVals, result, 'NTSTATUS', True)
         except Exception as e:
             print(e)
@@ -30113,6 +30334,8 @@ class CustomWinSysCalls():
             pVals = self.makeArgVals(uc, em, esp, len(pTypes))
             AntiDebugLogger.log(name='NtSetContextThread', type='API', comment='Thread context access can inspect or change hardware breakpoints')
             result = processThreads.runThreadApiOperation(processThreadState.threadContextOperation, uc, em, *pVals, True, True, native=True, failure=0)
+            if result == 0:
+                pVals[1] = processNative.creationContextLog(uc, em, pVals[1])
             return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'NtSetContextThread', pTypes, pNames, pVals, result, 'NTSTATUS', True)
         except Exception as e:
             print(e)
@@ -30729,6 +30952,7 @@ class CustomWinSysCalls():
                 bytesRead += chunkSize
             if countPointer:
                 uc.mem_write(countPointer, bytesRead.to_bytes(em.arch // 8, 'little'))
+            processProvenance.recordRange(targetUc, 'memoryRead', 'NtReadVirtualMemory', baseAddress, bytesRead, requestedSize=byteCount, destinationAddress=buffer, callAddress=callAddr)
             retVal = 0 if bytesRead == byteCount else 0x8000000D
             pVals[0] = hex(processHandle)
             pVals[1] = hex(baseAddress)
@@ -30750,6 +30974,7 @@ class CustomWinSysCalls():
                 return logged_calls
             print(e, traceback.format_exc())
 
+
     def NtWriteVirtualMemory(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         try:
             pTypes = ['HANDLE', 'PVOID', 'PVOID', 'SIZE_T', 'PSIZE_T']
@@ -30768,6 +30993,7 @@ class CustomWinSysCalls():
             while bytesWritten < copySize:
                 chunkSize = min(0x10000, copySize - bytesWritten)
                 memory = bytes(uc.mem_read(buffer + bytesWritten, chunkSize))
+                processProvenance.prepareMemoryWrite(targetUc, baseAddress + bytesWritten, chunkSize, 'NtWriteVirtualMemory', callAddr)
                 targetUc.mem_write(baseAddress + bytesWritten, memory)
                 bytesWritten += chunkSize
             if countPointer:
@@ -30790,7 +31016,8 @@ class CustomWinSysCalls():
                 regWriteEax(uc, em, retVal)
                 retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
                 logged_calls = ['NtWriteVirtualMemory', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-                return logged_calls   
+                return logged_calls
+
 
     def NtShutdownSystem(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['SHUTDOWN_ACTION']
@@ -32991,19 +33218,30 @@ def resolveModuleHandle(uc, em, allDllsDict, name):
     return 0x0bad
 
 def resolveModuleHandleFromMaps(uc, em, name):
-    # print ("resolveModuleHandleFromMaps", name)
-    """
-    Look up the primary image by its PE metadata, then other modules in maps by name.
-    Create the Handle exactly like your pattern and return handle.value.
-    On miss, return 0x0bad so the caller can use its existing fallback.
-    """
+
     process = getattr(em, 'process', None)
     if process is not None and getattr(process, 'uc', None) is uc:
         memoryMaps = process.maps
-        main = process.peDict.get('main')
+        modules = process.peDict
     else:
         memoryMaps = maps
-        main = peDict.get('main')
+        modules = peDict
+    main = modules.get('main')
+    if ntpath.dirname(name):
+        requestedPath = ntpath.normcase(ntpath.normpath(name))
+        if not ntpath.splitext(requestedPath)[1]:
+            requestedPath += '.dll'
+        for info in modules.values():
+            moduleName = ntpath.basename(str(getattr(info, 'peName', '') or getattr(info, 'modName', '')))
+            modulePath = str(getattr(info, 'path', '') or '')
+            if moduleName and ntpath.basename(modulePath).casefold() != moduleName.casefold():
+                modulePath = ntpath.join(modulePath, moduleName)
+            if modulePath and ntpath.normcase(ntpath.normpath(modulePath)) == requestedPath:
+                base = int(getattr(info, 'emBase', 0) or 0)
+                entry = memoryMaps.getByBase(base)
+                if entry is not None and entry.get('kind') != 'mapped':
+                    return Handle(HandleType.HMODULE, name=name, handleValue=base).value
+        return 0x0bad
     if main is not None and getattr(main, 'emBase', 0):
         requestedName = ntpath.basename(name).casefold()
         primaryNames = (ntpath.basename(str(getattr(main, 'peName', ''))).casefold(),
@@ -33017,7 +33255,6 @@ def resolveModuleHandleFromMaps(uc, em, name):
     origNoDll = name[:-4] if hasDll else name
     lowerNoDll = nameL[:-4] if hasDll else nameL
 
-    # Search order: original(no .dll) → original(.dll) → lower(no .dll) → lower(.dll)
     keys = (origNoDll, origNoDll + ".dll", lowerNoDll, lowerNoDll + ".dll")
     for k in keys:
         e = memoryMaps.getByName(k)
@@ -33029,9 +33266,16 @@ def resolveModuleHandleFromMaps(uc, em, name):
         else:
             handle = Handle(HandleType.HMODULE, name=name, handleValue=base)
         return handle.value
-    # print ("return 0xbad")
-    return 0x0bad
+    for info in modules.values():
+        moduleName = ntpath.basename(str(getattr(info, 'peName', '') or getattr(info, 'modName', ''))).casefold()
+        if moduleName not in (nameL, lowerNoDll + '.dll'):
+            continue
+        base = int(getattr(info, 'emBase', 0) or 0)
+        entry = memoryMaps.getByBase(base)
+        if entry is not None and entry.get('kind') != 'mapped':
+            return Handle(HandleType.HMODULE, name=name, handleValue=base).value
 
+    return 0x0bad
 
 def getRuntimeAddressFunc(name, hmodule, uc, em):
     try:
@@ -33646,6 +33890,297 @@ def queryProcessInformation(uc, em, arguments):
     elif informationClass == 31:
         uc.mem_write(output, (0 if debugged else 1).to_bytes(4, 'little'))
     return 0
+
+def makeLoaderStringLog(uc, value, address, text):
+    loggedString = type(value).from_buffer_copy(bytes(value))
+    loggedString.types = list(value.types)
+    loggedString.types[2] = 'ULONG_PTR'
+    result = makeStructVals(uc, loggedString, address)
+    result[0][2] = value.types[2]
+    result[2][2] = hex(value.Buffer) + (' -> ' + text if text is not None else '')
+    return result
+
+def getNativeProcedureAddress(uc, em, moduleBase, name, ordinal, seen=None):
+    seen = set() if seen is None else set(seen)
+    key = (moduleBase, name, ordinal)
+    if key in seen or len(seen) >= 32:
+        raise HandleOperationError(0xC000007B, 'procedure forwarder cycle or excessive depth')
+    seen.add(key)
+    process = getattr(em, 'process', None)
+    modules = process.peDict if process is not None else peDict
+    memoryMaps = process.maps if process is not None else maps
+    info = next((value for value in modules.values() if getattr(value, 'emBase', 0) == moduleBase and getattr(value, 'pe', None) is not None), None)
+    entry = memoryMaps.getByBase(moduleBase)
+    if info is None or getattr(info, 'imageUnmapped', False) or entry is None or entry.get('kind') == 'mapped':
+        raise HandleOperationError(0xC0000135, 'requested module is not loader-registered')
+    address = getRuntimeAddressFunc(name, moduleBase, uc, em) if name is not None else getRuntimeAddressFuncByOrdinal(ordinal, moduleBase, uc, em)
+    if address:
+        return address
+    exports = getattr(getattr(info.pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', ())
+    export = next((item for item in exports if (item.name.decode('ascii', errors='replace') == name if name is not None and item.name else name is None and int(item.ordinal) == ordinal)), None)
+    if export is None or not export.address:
+        raise HandleOperationError(0xC000007A, 'requested procedure was not found')
+    if export.forwarder:
+        loader = getattr(process, 'loader', None) if process is not None else None
+        if loader is None:
+            raise HandleOperationError(0xC000007A, 'forwarded procedure is unresolved')
+        targetName, separator, targetSymbol = export.forwarder.decode('ascii').rpartition('.')
+        if not separator or not targetName or not targetSymbol:
+            raise HandleOperationError(0xC000007A, 'invalid procedure forwarder')
+        target = modules.get(loader.resolveModuleName(targetName))
+        if target is None:
+            raise HandleOperationError(0xC00000BB, 'procedure forwarder requires loading another DLL')
+        targetOrdinal = int(targetSymbol[1:]) if targetSymbol.startswith('#') else 0
+        return getNativeProcedureAddress(uc, em, target.emBase, None if targetSymbol.startswith('#') else targetSymbol, targetOrdinal, seen)
+    return moduleBase + int(export.address)
+
+def loadNativeLibrary(uc, em, name, searchPath=None):
+    process = getattr(em, 'process', None)
+    loader = getattr(process, 'loader', None) if process is not None else None
+    if loader is None or process.uc is not uc:
+        raise HandleOperationError(0xC00000BB, 'native DLL loading requires the registered process loader')
+    moduleName = ntpath.basename(name).lower()
+    if not ntpath.splitext(moduleName)[1]:
+        moduleName += '.dll'
+    if not ntpath.dirname(name):
+        moduleName = loader.resolveModuleName(moduleName)
+        loaded = process.peDict.get(moduleName)
+        if loaded is not None:
+            return loaded.emBase, None
+    candidates = [name] if ntpath.dirname(name) else [(str(pathlib.Path(directory) / moduleName) if pathlib.Path(directory).is_dir() else ntpath.join(directory, moduleName)) for directory in searchPath.split(';') if directory] if searchPath else []
+    data = None
+    path = None
+    system = False
+    preferred = 0
+    for candidate in candidates:
+        candidate = candidate if ntpath.splitext(candidate)[1] else candidate + '.dll'
+        if SimFileSystem.rootDir is not None:
+            try:
+                path, data = SimFileSystem.readFileBytes(candidate)
+                break
+            except FileNotFoundError:
+                pass
+        if pathlib.Path(candidate).is_file():
+            path = str(pathlib.Path(candidate).resolve())
+            data = loader.readFile(path)
+            break
+    if data is None:
+        if candidates:
+            raise HandleOperationError(0xC0000135, 'DLL was not found in the requested path: ' + name)
+        data, path, system, preferred = loader.moduleSource(moduleName)
+    if not system and path:
+        root = ntpath.normcase(ntpath.normpath(os.environ.get('WINDIR', r'C:\Windows')))
+        directory = ntpath.normcase(ntpath.normpath(ntpath.dirname(path)))
+        system = directory in (ntpath.join(root, 'system32'), ntpath.join(root, 'syswow64'))
+    key = moduleName
+    if key in process.peDict or process.maps.getByName(key) is not None:
+        key = ntpath.normcase(ntpath.normpath(path))
+    if key in process.peDict:
+        return process.peDict[key].emBase, None
+    fields = ('peDict', 'liveExportDict', 'reverseExportsByName', 'reverseExports', 'forwarders', 'forwardedExports', 'globalMods', 'modsAlias')
+    loaderFields = ('imports', 'exports', 'initializers', 'modules', 'dependencies', 'initializationOrder', 'ldrRecords', 'totalImageSize', 'structureCursor', 'structureEnd', 'importCursor')
+    operation = {'process': process, 'loader': loader, 'processFields': {field: copy.copy(getattr(process, field)) for field in fields}, 'loaderFields': {field: copy.copy(getattr(loader, field)) for field in loaderFields}, 'rangeCount': len(loader.mappedRanges), 'tlsPointers': {}, 'callbacks': [], 'hook': None}
+    for field in ('reverseExportsByName', 'reverseExports', 'forwarders', 'forwardedExports'):
+        operation['processFields'][field] = copy.deepcopy(getattr(process, field))
+    for field in ('exports', 'dependencies'):
+        operation['loaderFields'][field] = copy.deepcopy(getattr(loader, field))
+    operation['ldrBytes'] = bytes(uc.mem_read(process.winStructs.ldr_addr, 0x30 if em.arch == 32 else 0x58))
+    operation['ldrAddresses'] = [(info, getattr(info, 'ldrAddress', None)) for info in loader.modules]
+    operation['globalAddresses'] = [(module, getattr(module, 'ldrAddr', None)) for module in process.globalMods.values()]
+    operation['winFields'] = {field: getattr(process.winStructs, field, None) for field in ('ldr_prog_addr', 'const_addr', 'process_base')}
+    operation['threadTlsFields'] = {field: copy.copy(getattr(process, field, None)) for field in ('threadTlsModules', 'threadTlsTemplates')}
+    try:
+        info = loader.loadImage(key, data, path, system, preferred)
+        info.peName = moduleName
+        loader.linkImports()
+        newModules = loader.modules[len(operation['loaderFields']['modules']):]
+        operation['modules'] = newModules
+        operation['module'] = info
+        initializeNativeLibraryTls(operation)
+        ordered = loader.buildInitializationOrder()
+        ordered.extend(item for item in newModules if item not in ordered)
+        for item in ordered:
+            if item not in newModules:
+                continue
+            item.loaderState = 'modeled' if item.systemWin else 'pending'
+            if item.systemWin:
+                continue
+            operation['callbacks'].extend((item, item.emBase + offset, False) for offset in (getattr(item, 'tls', None) or {}).get('callbacks', ()))
+            if item.isDLL and item.entryPoint:
+                operation['callbacks'].append((item, item.emBase + item.entryPoint, True))
+        loader.protectImages(newModules)
+        loader.initializeModuleLists()
+        if not operation['callbacks']:
+            for item in newModules:
+                item.loaderState = 'modeled' if item.systemWin else 'initialized'
+            return info.emBase, None
+        return info.emBase, operation
+    except Exception:
+        rollbackNativeLibrary(operation)
+        raise
+
+def initializeNativeLibraryTls(operation):
+    process = operation['process']
+    loader = operation['loader']
+    uc = process.uc
+    width = process.em.arch // 8
+    existing = [info.tls for info in operation['loaderFields']['modules'] if (getattr(info, 'tls', None) or {}).get('present')]
+    used = {int(tls['index']) for tls in existing}
+    newTls = []
+    for info in operation['modules']:
+        info.tls = loader.readTlsDirectory(info)
+        if not info.tls['present']:
+            continue
+        index = next((index for index in range(4096) if index not in used), None)
+        if index is None:
+            raise HandleOperationError(0xC0000017, 'static TLS module limit reached')
+        used.add(index)
+        info.tls['index'] = index
+        uc.mem_write(info.emBase + info.tls['index_rva'], index.to_bytes(4, 'little'))
+        newTls.append(info)
+    if not newTls:
+        return
+    tebs = {loader.tebAddress}
+    tebs.update(thread.tebAddress for thread in process.threads.values() if thread.state != 'completed')
+    oldSize = (max((int(tls['index']) for tls in existing), default=-1) + 1) * width
+    for teb in tebs:
+        pointer = teb + (0x2C if width == 4 else 0x58)
+        previous = bytes(uc.mem_read(pointer, width))
+        operation['tlsPointers'][pointer] = previous
+        oldVector = int.from_bytes(previous, 'little')
+        label = 'loader:tls:' + hex(operation['module'].emBase) + ':' + hex(teb)
+        vector = loader.mapRange(label, (max(used) + 1) * width)
+        if oldVector and oldSize:
+            uc.mem_write(vector, bytes(uc.mem_read(oldVector, oldSize)))
+        for info in newTls:
+            tls = info.tls
+            block = loader.mapRange(label + ':' + str(tls['index']), max(1, tls['raw_size'] + tls['zerofill']))
+            if tls['raw_size']:
+                uc.mem_write(block, bytes(uc.mem_read(info.emBase + tls['raw_rva'], tls['raw_size'])))
+            loader.writePointer(vector + tls['index'] * width, block)
+            if teb == loader.tebAddress:
+                tls['dataAddress'] = block
+        loader.writePointer(pointer, vector)
+    if hasattr(process, 'threadTlsModules'):
+        for info in newTls:
+            tls = info.tls
+            process.threadTlsModules.append((tls['index'], tls['raw_size'], tls['zerofill']))
+            if tls['raw_size']:
+                process.threadTlsTemplates[tls['index']] = bytes(uc.mem_read(info.emBase + tls['raw_rva'], tls['raw_size']))
+
+def rollbackNativeLibrary(operation):
+    process = operation['process']
+    loader = operation['loader']
+    uc = process.uc
+    for pointer, data in operation['tlsPointers'].items():
+        uc.mem_write(pointer, data)
+    uc.mem_write(process.winStructs.ldr_addr, operation['ldrBytes'])
+    for info, address in operation['ldrAddresses']:
+        if address is None:
+            if hasattr(info, 'ldrAddress'):
+                del info.ldrAddress
+        else:
+            info.ldrAddress = address
+    for module, address in operation['globalAddresses']:
+        module.ldrAddr = address
+    for field, value in operation['winFields'].items():
+        setattr(process.winStructs, field, value)
+    for field, value in operation['threadTlsFields'].items():
+        if value is not None:
+            setattr(process, field, value)
+    for name, base, size in reversed(loader.mappedRanges[operation['rangeCount']:]):
+        if name.startswith('loader:call:'):
+            continue
+        uc.mem_unmap(base, size)
+        process.maps.removeByName(name)
+        process.maps.perms.removeRange(base, size)
+        process.maps.perms.clearOwner(name)
+    retained = [entry for entry in loader.mappedRanges[operation['rangeCount']:] if entry[0].startswith('loader:call:')]
+    del loader.mappedRanges[operation['rangeCount']:]
+    loader.mappedRanges.extend(retained)
+    for field, value in operation['loaderFields'].items():
+        setattr(loader, field, value)
+    for field, value in operation['processFields'].items():
+        getattr(process, field).clear()
+        getattr(process, field).update(value)
+
+def startNativeLibraryInitialization(uc, em, operation, output, loggedCalls):
+    loader = operation['loader']
+    width = em.arch // 8
+    stack = uc.reg_read(UC_X86_REG_RSP if width == 8 else UC_X86_REG_ESP)
+    operation.update(output=output, log=loggedCalls, stack=stack, returnAddress=int.from_bytes(uc.mem_read(stack, width), 'little'))
+    code = bytearray()
+    failures = []
+    for info, address, checkResult in operation['callbacks']:
+        if width == 8:
+            code.extend(b'\x48\xB9' + pack('<Q', info.emBase) + b'\xBA\x01\x00\x00\x00\x45\x31\xC0\x48\xB8' + pack('<Q', address) + b'\xFF\xD0')
+        else:
+            code.extend(b'\x6A\x00\x6A\x01\x68' + pack('<I', info.emBase) + b'\xB8' + pack('<I', address) + b'\xFF\xD0')
+        if checkResult:
+            code.extend(b'\x85\xC0\x0F\x84\x00\x00\x00\x00')
+            failures.append(len(code) - 4)
+    code.extend(b'\x31\xC0\xEB\x05')
+    failure = len(code)
+    code.extend(b'\xB8\x42\x01\x00\xC0')
+    finish = len(code)
+    code.extend(b'\x90\xCC')
+    for offset in failures:
+        code[offset:offset+4] = pack('<i', failure - offset - 4)
+    label = 'loader:call:' + hex(operation['module'].emBase)
+    entry = operation['process'].maps.getByName(label)
+    base = entry['base'] if entry is not None and entry['size'] >= len(code) else loader.mapRange(label, len(code), protect=0x20)
+    uc.mem_write(base, bytes(code))
+    callbackStack = (stack & ~15) - (0x30 if width == 8 else 0x10)
+    checkVirtualBuffer(uc, em, callbackStack - 0x100, 0x140)
+    operation['hook'] = uc.hook_add(UC_HOOK_CODE, finishNativeLibraryInitialization, operation, begin=base+finish, end=base+finish)
+    uc.reg_write(UC_X86_REG_RSP if width == 8 else UC_X86_REG_ESP, callbackStack)
+    regWriteIP(uc, em, base)
+    regWriteEax(uc, em, 0x103)
+    em.api_control_transferred = True
+
+def finishNativeLibraryInitialization(uc, address, size, operation):
+    process = operation['process']
+    em = process.em
+    retVal = uc.reg_read(UC_X86_REG_RAX if em.arch == 64 else UC_X86_REG_EAX) & 0xFFFFFFFF
+    uc.hook_del(operation['hook'])
+    operation['hook'] = None
+    if not retVal:
+        try:
+            checkVirtualBuffer(uc, em, operation['output'], em.arch // 8)
+            uc.mem_write(operation['output'], operation['module'].emBase.to_bytes(em.arch // 8, 'little'))
+        except (HandleOperationError, UcError) as error:
+            retVal = error.status if isinstance(error, HandleOperationError) else 0xC0000005
+    if retVal:
+        rollbackNativeLibrary(operation)
+    else:
+        module = operation['module']
+        operation['log'][4][3] = hex(operation['output']) + ' -> ' + hex(module.emBase) + ' (' + getEnumerationModuleName(module) + ')'
+        for info in operation['modules']:
+            info.loaderState = 'modeled' if info.systemWin else 'initialized'
+    operation['log'][2] = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+    uc.reg_write(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP, operation['stack'] + em.arch // 8 + (16 if em.arch == 32 else 0))
+    regWriteEax(uc, em, retVal)
+    regWriteIP(uc, em, operation['returnAddress'])          
+
+def getEnumerationModuleName(info):
+    return ntpath.basename(str(getattr(info, 'peName', '') or getattr(info, 'modName', '') or getattr(info, 'path', '')))
+
+def getEnumerationModules(uc, em, processHandle):
+    targetUc, targetEm, targetMaps = getVirtualProcess(uc, em, processHandle, 0x410)
+    target = getattr(targetEm, 'process', None)
+    modules = target.peDict if target is not None else peDict
+    result = []
+    seen = set()
+    for info in [modules.get('main')] + list(modules.values()):
+        base = int(getattr(info, 'emBase', 0) or 0)
+        if getattr(info, 'imageUnmapped', False) or not base or base in seen or getattr(info, 'pe', None) is None:
+            continue
+        entry = targetMaps.getByBase(base)
+        if entry is None or entry.get('kind') == 'mapped':
+            continue
+        seen.add(base)
+        result.append(info)
+    return targetEm, result
 
 def writeSnapshotProcess(uc, em, snapshotHandle, output, first, wide, pVals):
     pVals[0] = hex(snapshotHandle)
@@ -39760,17 +40295,57 @@ def createSimFile(uc, em, pVals, wide, security):
         handle.fileDevice = device
     else:
         fullPath, node, fileName, error = SimFileSystem.resolveFileEntry(path)
-        mainPath = getattr(st, "fullPath", "")
-        isMainImage = bool(mainPath) and ntpath.normcase(fullPath) == ntpath.normcase(ntpath.normpath(mainPath))
-        if isMainImage and (error == 3 or not error and (fileName not in node.files or node.files[fileName] == "EMPTY")):
-            with open(mainPath, "rb") as imageFile:
-                imageBytes = imageFile.read(fileMaxBytes + 1)
-            if len(imageBytes) > fileMaxBytes:
-                raise FileOperationError(8, "main image exceeds fileMaxBytes")
-            if error == 3:
-                SimFileSystem.findAndCreateFolder(ntpath.dirname(fullPath))
-            SimFileSystem.writeFileBytes(fullPath, imageBytes)
-            fullPath, node, fileName, error = SimFileSystem.resolveFileEntry(path)
+        fileKey = ntpath.normcase(fullPath)
+        linkedPaths = getattr(SimFileSystem.rootDir, 'imageFilePaths', set())
+        if fileKey not in linkedPaths and (error == 3 or not error and (fileName not in node.files or node.files[fileName] == "EMPTY")):
+            process = getattr(em, 'process', None)
+            modules = process.peDict if process is not None and process.uc is uc else peDict
+            seenImages = set()
+            for info in modules.values():
+                if id(info) in seenImages:
+                    continue
+                seenImages.add(id(info))
+                moduleName = ntpath.basename(str(getattr(info, 'peName', '') or getattr(info, 'modName', '')))
+                sourcePaths = [str(getattr(info, name, '') or '') for name in ('path', 'absPath')]
+                if info is modules.get('main'):
+                    sourcePaths.insert(0, str(getattr(st, 'fullPath', '') or ''))
+                    sourcePaths.insert(0, str(getattr(process, 'startup', {}).get('imagePath', '') or ''))
+                sourcePaths = [ntpath.join(sourcePath, moduleName) if moduleName and ntpath.basename(sourcePath).casefold() != moduleName.casefold() else sourcePath for sourcePath in sourcePaths if sourcePath]
+                if fileKey not in {ntpath.normcase(ntpath.normpath(sourcePath)) for sourcePath in sourcePaths}:
+                    continue
+                imageBytes = getattr(info, 'data', b'')
+                if not isinstance(imageBytes, (bytes, bytearray, memoryview)) or len(imageBytes) < 64 or bytes(imageBytes[:2]) != b'MZ':
+                    imageBytes = getattr(getattr(info, 'pe', None), '__data__', b'')
+                if len(imageBytes) < 64 or bytes(imageBytes[:2]) != b'MZ':
+                    imageBytes = None
+                    for sourcePath in sourcePaths:
+                        diskPath = sourcePath.replace('\\', os.sep) if os.name != 'nt' else sourcePath
+                        try:
+                            with open(diskPath, 'rb') as imageFile:
+                                imageBytes = imageFile.read(fileMaxBytes + 1)
+                            break
+                        except FileNotFoundError:
+                            continue
+                        except PermissionError as imageError:
+                            raise FileOperationError(5, 'cannot read image source: ' + sourcePath) from imageError
+                        except OSError as imageError:
+                            raise FileOperationError(30, 'cannot read image source: ' + sourcePath) from imageError
+                    if imageBytes is None:
+                        raise FileOperationError(2, 'image source is unavailable: ' + fullPath)
+                if len(imageBytes) > fileMaxBytes:
+                    raise FileOperationError(8, 'image source exceeds fileMaxBytes')
+                imageBytes = bytes(imageBytes)
+                if error == 3:
+                    SimFileSystem.findAndCreateFolder(ntpath.dirname(fullPath))
+                SimFileSystem.writeFileBytes(fullPath, imageBytes)
+                if hasattr(info, 'setData'):
+                    info.setData(imageBytes)
+                else:
+                    info.data = imageBytes
+                linkedPaths.add(fileKey)
+                SimFileSystem.rootDir.imageFilePaths = linkedPaths
+                fullPath, node, fileName, error = SimFileSystem.resolveFileEntry(path)
+                break
         if error:
             raise FileOperationError(error, "cannot resolve file: " + path)
         if emuSimVals.doesProcessNameExist(path):
@@ -40201,7 +40776,7 @@ def resolve_module_path_for_hmodule2(hModule):   # do not move this function
         print (e, traceback.format_exc())
 
 
-def resolve_module_path_for_hmodule(hModule):   # do not move this function
+def resolve_module_path_for_hmodule(hModule):
     try:
         hModule = int(hModule)
     except Exception:
@@ -40230,7 +40805,7 @@ def resolve_module_path_for_hmodule(hModule):   # do not move this function
         return None
 
     path = str(path).replace("/", "\\")
-    moduleName = getattr(info, "peName", "") or getattr(info, "modName", "")
+    moduleName = ntpath.basename(getattr(info, "peName", "") or getattr(info, "modName", ""))
 
     if moduleName and path.rsplit("\\", 1)[-1].lower() != moduleName.lower():
         path = path.rstrip("\\") + "\\" + moduleName

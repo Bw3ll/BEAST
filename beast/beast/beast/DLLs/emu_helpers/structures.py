@@ -3865,20 +3865,21 @@ class PROCESSENTRY32W:
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
-class THREADENTRY32: # Needs Redone
-    types = ['DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','LONG','LONG','DWORD']
+class THREADENTRY32:
+    types = ['DWORD','DWORD','DWORD','DWORD','LONG','LONG','DWORD']
+    lookUps = {}
     names = ['dwSize','cntUsage','th32ThreadID','th32OwnerProcessID','tpBasePri','tpDeltaPri','dwFlags']
     
     def __init__(self, ThreadID, OwnerProcessID, tpBasePri):
         self.dwSize = 28
-        self.cntUsage = 0 # No Longer Used
+        self.cntUsage = 0
         self.th32ThreadID = ThreadID
         self.th32OwnerProcessID = OwnerProcessID
-        if tpBasePri < 0 or tpBasePri > 31: # Value 0 to 31
-            tpBasePri = 16 # Set to Middle Priority
+        if tpBasePri < 0 or tpBasePri > 31:
+            tpBasePri = 16
         self.tpBasePri = tpBasePri
-        self.tpDeltaPri = 0 # No Longer Used
-        self.dwFlags = 0 # No Longer Used
+        self.tpDeltaPri = 0
+        self.dwFlags = 0
 
     def writeToMemory(self, uc: Uc, address):
         packedStruct = pack('<IIIIllI', self.dwSize, self.cntUsage, self.th32ThreadID, self.th32OwnerProcessID, self.tpBasePri, self.tpDeltaPri, self.dwFlags)

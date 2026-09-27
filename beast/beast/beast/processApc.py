@@ -1,9 +1,8 @@
 from unicorn import UcError, UC_ERR_WRITE_UNMAPPED
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP, UC_X86_REG_ESP, UC_X86_REG_RSP, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8
 
-from . import processExecution, processThreads
+from . import processExecution, processThreads, processProvenance
 from .DLLs.emu_helpers.handles import HandleOperationError
-
 
 def queueThreadApc(uc, em, threadHandle, routine, arguments, native=False, special=False):
     if threadHandle & ((1 << em.arch) - 1) == (1 << em.arch) - 2:
@@ -21,6 +20,10 @@ def queueThreadApc(uc, em, threadHandle, routine, arguments, native=False, speci
         thread.specialApcQueue.append((routine, tuple(arguments)))
     else:
         thread.apcQueue.append((routine, tuple(arguments)))
+    event = processProvenance.recordThread(thread, 'apcQueued', 'queueThreadApc', routine, special=special, arguments=list(arguments))
+    if not hasattr(thread, 'provenanceApcQueues'):
+        thread.provenanceApcQueues = {False: [], True: []}
+    thread.provenanceApcQueues[special].append(event)
     if thread.owner is not None:
         thread.owner.em.processExecutionPending = True
     return 0 if native else 1
@@ -143,5 +146,8 @@ def dispatchThreadApc(uc, em, thread, address):
     thread.apcFramePending.append(thread.apcPending if special else True)
     thread.apcPending = False
     queue.popleft()
+    events = getattr(thread, 'provenanceApcQueues', {}).get(special, [])
+    event = events.pop(0) if events else None
+    processProvenance.recordThread(thread, 'apcDispatched', 'dispatchThreadApc', routine, arm=True, queueEventId=event['eventId'] if event else None, special=special)
     thread.process.execution.writeEvent('APC START tid=' + str(thread.threadId) + ' routine=' + hex(routine) + ' special=' + str(special))
     return True

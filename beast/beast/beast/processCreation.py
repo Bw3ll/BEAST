@@ -8,6 +8,7 @@ from pathlib import Path
 
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP, UC_X86_REG_EAX
+from unicorn import x86_const, UcError
 from . import state
 from . import processExecution
 from . import processThreads
@@ -232,28 +233,57 @@ def discardCreatedProcess(processId, threadId, name, previousNamedProcess):
             Path(path).unlink(missing_ok=True)
 
 
-def prepareCreatedProcessEntry(process):
+def prepareCreatedProcessEntry(process, activate=False):
     loader = process.loader
-    if loader.startupPrepared:
+    uc = process.uc
+    width = process.em.arch // 8
+    pc = x86_const.UC_X86_REG_EIP if width == 4 else x86_const.UC_X86_REG_RIP
+    if not activate:
+        if loader.startupPrepared:
+            return
+        address = loader.mapRange('process:startup', 0x1000, protect=0x20)
+        uc.mem_write(address, b'\x90\xC3')
+        loader.startupEvents = {address: ('prepare', None, False)}
+        loader.startupHook = uc.hook_add(UC_HOOK_CODE, hookProcessInitialization, loader, begin=address, end=address + 1)
+        loader.startupPrepared = True
+        loader.startupEntryRegister = not process.execution.primary
+        if loader.startupEntryRegister:
+            process.initialThread.context.reg_write(x86_const.UC_X86_REG_EAX if width == 4 else x86_const.UC_X86_REG_RCX, loader.entryPoint)
+            process.initialThread.context.reg_write(x86_const.UC_X86_REG_EBX if width == 4 else x86_const.UC_X86_REG_RDX, loader.pebAddress)
+        process.initialThread.context.reg_write(pc, address)
         return
     main = process.peDict['main']
-    ordered = loader.buildInitializationOrder()
+    imageBase = int.from_bytes(uc.mem_read(loader.pebAddress + (8 if width == 4 else 0x10), width), 'little')
+    startupMain = main
+    if imageBase != main.emBase or getattr(main, 'imageUnmapped', False):
+        entry = process.maps.getByBase(imageBase)
+        if entry is None:
+            raise HandleOperationError(0xC0000005, 'startup image address in PEB is not mapped')
+        startupMain = copy.copy(main)
+        startupMain.emBase = startupMain.imageBase = imageBase
+        startupMain.sizeOfImage = entry['size']
+        startupMain.imageUnmapped = False
+    ordered = [info for info in loader.buildInitializationOrder() if info is not main and not getattr(info, 'imageUnmapped', False)] + [startupMain]
+    loader.startupContext = uc.context_save()
+    target = loader.entryPoint
+    argument = loader.pebAddress
+    if loader.startupEntryRegister:
+        target = uc.reg_read(x86_const.UC_X86_REG_EAX if width == 4 else x86_const.UC_X86_REG_RCX)
+        argument = uc.reg_read(x86_const.UC_X86_REG_EBX if width == 4 else x86_const.UC_X86_REG_RDX)
+    loader.startupContext.reg_write(pc, target)
+    if width == 8:
+        loader.startupContext.reg_write(x86_const.UC_X86_REG_RCX, argument)
     callbacks = []
     for info in ordered:
         info.loaderState = 'modeled' if info.systemWin else 'pending'
         if info.systemWin:
             continue
-        moduleCallbacks = [(info, info.emBase + offset, False) for offset in (getattr(info, 'tls', {}) or {}).get('callbacks', ())]
-        if info is not main and info.isDLL and info.entryPoint:
+        tls = loader.readTlsDirectory(info, callbacksOnly=True)
+        moduleCallbacks = [(info, info.emBase + offset, False) for offset in tls.get('callbacks', ())]
+        if info is not startupMain and info.isDLL and info.entryPoint:
             moduleCallbacks.append((info, info.emBase + info.entryPoint, True))
         for index, (module, address, checkResult) in enumerate(moduleCallbacks):
             callbacks.append((module, address, checkResult, index == len(moduleCallbacks) - 1))
-    if not callbacks:
-        loader.startupPrepared = True
-        loader.initializationState = 'initialized'
-        for info in ordered:
-            info.loaderState = 'modeled' if info.systemWin else 'initialized'
-        return
     code = bytearray()
     failures = []
     events = {0: ('begin', None, False)}
@@ -272,10 +302,7 @@ def prepareCreatedProcessEntry(process):
             code.extend(b'\x85\xC0\x0F\x84\x00\x00\x00\x00')
             failures.append(len(code) - 4)
     events[len(code)] = ('complete', None, False)
-    if width == 8:
-        code.extend(b'\x48\x83\xC4\x28\x48\xB9' + struct.pack('<Q', loader.pebAddress) + b'\x48\xB8' + struct.pack('<Q', loader.entryPoint) + b'\xFF\xE0')
-    else:
-        code.extend(b'\xB8' + struct.pack('<I', loader.entryPoint) + b'\xFF\xE0')
+    code.extend(b'\x90')
     failureOffset = len(code)
     events[failureOffset] = ('failure', None, False)
     if width == 8:
@@ -283,18 +310,26 @@ def prepareCreatedProcessEntry(process):
     code.extend(b'\xB8\x42\x01\x00\xC0\xC3')
     for offset in failures:
         struct.pack_into('<i', code, offset, failureOffset - offset - 4)
-    address = loader.mapRange('process:startup', len(code), protect=0x20)
+    address = loader.mapRange('process:startupCalls', len(code), protect=0x20)
     process.uc.mem_write(address, bytes(code))
     loader.startupEvents = {address + offset: event for offset, event in events.items()}
+    process.uc.hook_del(loader.startupHook)
     loader.startupHook = process.uc.hook_add(UC_HOOK_CODE, hookProcessInitialization, loader, begin=address, end=address + len(code) - 1)
     loader.startupPrepared = True
-    process.initialThread.context.reg_write(UC_X86_REG_EIP if width == 4 else UC_X86_REG_RIP, address)
+    uc.reg_write(pc, address)
 
 def hookProcessInitialization(uc, address, size, loader):
     event = loader.startupEvents.get(address)
     if event is None:
         return
     kind, info, last = event
+    if kind == 'prepare':
+        try:
+            prepareCreatedProcessEntry(loader.process, activate=True)
+        except (HandleOperationError, UcError) as error:
+            loader.failInitialization(error)
+            processExecution.terminateCurrentProcess(uc, loader.process.em, error.status if isinstance(error, HandleOperationError) else 0xC0000005)
+        return
     if kind == 'begin':
         loader.initializationState = 'running'
         return
@@ -308,10 +343,13 @@ def hookProcessInitialization(uc, address, size, loader):
     if kind == 'complete':
         loader.initializationState = 'initialized'
         for module in loader.initializationOrder:
-            if getattr(module, 'loaderState', None) != 'failed':
+            if not getattr(module, 'imageUnmapped', False) and getattr(module, 'loaderState', None) != 'failed':
                 module.loaderState = 'modeled' if module.systemWin else 'initialized'
         uc.hook_del(loader.startupHook)
         loader.startupHook = None
+        uc.context_restore(loader.startupContext)
+        pc = x86_const.UC_X86_REG_EIP if loader.process.em.arch == 32 else x86_const.UC_X86_REG_RIP
+        uc.reg_write(pc, loader.startupContext.reg_read(pc))
         return
     if kind == 'entry' and not uc.reg_read(UC_X86_REG_EAX):
         info.loaderState = 'failed'

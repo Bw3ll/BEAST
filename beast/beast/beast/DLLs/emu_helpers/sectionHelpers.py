@@ -46,6 +46,37 @@ def releaseSectionHandle(handle):
         if Handle.sectionNames.get(obj["objectName"]) is obj:
             Handle.sectionNames.pop(obj["objectName"], None)
 
+def getImageApiExports(obj, process):
+    import pefile
+
+    path = ntpath.normcase(ntpath.normpath(obj.get('filePath') or ''))
+    name = ntpath.basename(path)
+    info = obj.get('imageInfo') or {}
+    if not info.get('characteristics', 0) & 0x2000 or info.get('machine') != (0x14C if process.em.arch == 32 else 0x8664):
+        return name, []
+    known = process.peDict.get(name)
+    system = isWindowsPath(path) or known is not None and getattr(known, 'systemWin', False) and path == ntpath.normcase(ntpath.normpath(getattr(known, 'path', '') or ''))
+    if not system:
+        return name, []
+    if 'apiImageExports' in obj:
+        return name, obj['apiImageExports']
+    try:
+        image = pefile.PE(data=obj['fileBytes'], fast_load=True)
+        image.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
+        byRva = {}
+        for symbol in getattr(getattr(image, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', ()):
+            rva = int(symbol.address)
+            if not rva or symbol.forwarder or not any(section['rva'] <= rva < section['rva'] + max(section['virtualSize'], section['rawSize']) and section['characteristics'] & 0x20000000 for section in info['sections']):
+                continue
+            apiName = symbol.name.decode('ascii', errors='replace') if symbol.name else 'ord_' + str(symbol.ordinal)
+            if rva not in byRva or byRva[rva]['apiName'].startswith('ord_'):
+                byRva[rva] = {'apiName': apiName, 'rva': rva, 'ordinal': int(symbol.ordinal)}
+        obj['apiImageExports'] = list(byRva.values())
+    except pefile.PEFormatError as error:
+        obj['apiExportError'] = str(error)
+        obj['apiImageExports'] = []
+    return name, obj['apiImageExports']
+
 
 def getFileViewProtection(access):
     access &= 0xFFFFFFFF

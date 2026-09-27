@@ -6,7 +6,7 @@ from unicorn import x86_const
 
 from . import state as st
 
-from . import exceptions, processApc, processExecution, processThreads
+from . import exceptions, processApc, processExecution, processThreads, processProvenance
 from .DLLs.emu_helpers import sim_values
 from .DLLs.emu_helpers.handles import HandleOperationError
 from .DLLs.emu_helpers.structures import CONTEXT, readContext, snapshotContext
@@ -305,25 +305,24 @@ def snapshotThreadContext(uc, arch):
     return context
 
 
-def restoreFloatingContext(uc, data, arch):
-    control, status, abbreviated, reserved, opcode = struct.unpack_from('<HHBBH', data)
-    uc.reg_write(x86_const.UC_X86_REG_FPCW, control)
-    uc.reg_write(x86_const.UC_X86_REG_FPSW, status)
-    uc.reg_write(x86_const.UC_X86_REG_FOP, opcode)
-    for offset, name, formatCode in ((8, 'FIP', '<I'), (12, 'FCS', '<H'), (16, 'FDP', '<I'), (20, 'FDS', '<H'), (24, 'MXCSR', '<I')):
-        value = struct.unpack_from(formatCode, data, offset)[0]
-        uc.reg_write(threadRegister(name), value & 0xFFFF if name == 'MXCSR' else value)
-    tags = 0
-    for index in range(8):
-        mantissa, exponent = struct.unpack_from('<QH', data, 32 + index * 16)
-        magnitude = exponent & 0x7FFF
-        tag = 3 if not abbreviated & (1 << index) else 1 if magnitude == 0 and mantissa == 0 else 2 if magnitude in (0, 0x7FFF) or not mantissa & (1 << 63) else 0
-        tags |= tag << (index * 2)
-        uc.reg_write(threadRegister('FP' + str(index)), (mantissa, exponent))
-    uc.reg_write(x86_const.UC_X86_REG_FPTAG, tags)
-    for index in range(8 if arch == 32 else 16):
-        uc.reg_write(threadRegister('XMM' + str(index)), int.from_bytes(data[160 + index * 16:176 + index * 16], 'little'))
-
+def restoreCurrentThreadContext(uc, em, address):
+    context = readThreadContext(uc, em, address)
+    validateThreadContext(uc, em.arch, context, True)
+    thread = processExecution.ensureInitialThread(uc, em)
+    if thread.process.uc is not uc or thread.state not in ('ready', 'running'):
+        raise HandleOperationError(0xC000004B, 'current thread has no active continuation')
+    previous = uc.context_save()
+    try:
+        applyThreadContext(uc, em.arch, context)
+        saved = uc.context_save()
+    except BaseException:
+        uc.context_restore(previous)
+        raise
+    processApc.unwindThreadApcFrames(thread, uc.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp')))
+    thread.context = saved
+    processProvenance.recordThread(thread, 'contextRestored', 'restoreCurrentThreadContext', uc.reg_read(threadRegister('Eip' if em.arch == 32 else 'Rip')), arm=True, contextFlags=context.ContextFlags)
+    em.api_control_transferred = True
+    return context
 
 def applyThreadContext(uc, arch, context):
     flags = context.ContextFlags
@@ -434,6 +433,7 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
             validateThreadContext(target, em.arch, context)
             applyThreadContext(target, em.arch, context)
             thread.context = target.context_save()
+            processProvenance.recordThread(thread, 'contextChanged', 'NtSetContextThread' if native else 'SetThreadContext', target.reg_read(threadRegister('Eip' if em.arch == 32 else 'Rip')), arm=bool(context.ContextFlags & 1), contextFlags=context.ContextFlags)
             if context.ContextFlags & 1:
                 processApc.unwindThreadApcFrames(thread, target.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp')))
         else:
@@ -448,6 +448,7 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
     finally:
         target.context_restore(previous)
     return 0 if native else 1
+
 
 def setManagedLastError(uc, em, value):
     value &= 0xFFFFFFFF
