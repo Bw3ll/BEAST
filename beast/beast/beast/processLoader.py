@@ -366,9 +366,12 @@ class ProcessLoader:
             module.base, module.size, module.absPath = base, size, path
             self.process.globalMods[ntpath.splitext(name)[0]] = module
         self.runStep(name + ' index exports', self.indexExports, info)
+        if system:
+            self.process.maps._indexhookPages(name, base, size)
         if not system:
             self.imports.extend((info, dll, symbol, offset) for dll, symbol, offset in requests)
         return info
+
         
     def indexExports(self, info, preserveExisting=False):
         table = self.exports.setdefault(info.modName, {})
@@ -720,6 +723,7 @@ class ProcessLoader:
             self.process.maps.peName = self.imageName
             self.status = 'prepared'
             self.error = None
+            self.process.maps.apiWriteTracking = True
             return self.process
         except Exception as error:
             for name, base, size in reversed(self.mappedRanges[previousRanges:]):
@@ -740,7 +744,7 @@ class ProcessLoader:
             self.status = 'failed'
             self.error = str(error)
             raise
-
+            
     def validateDirectories(self, pe, imageSize, directoryIndices=(0, 1, 3, 5, 9, 10, 13)):
         for index in directoryIndices:
             if index >= len(pe.OPTIONAL_HEADER.DATA_DIRECTORY):
@@ -838,39 +842,66 @@ class ProcessLoader:
         wa.process_base = main.emBase
         self.writePointer(self.pebAddress + (8 if arch == 32 else 0x10), main.emBase)        
 
-    def readTlsDirectory(self, info):
+    def readTlsDirectory(self, info, callbacksOnly=False):
         if info.systemWin:
             return {'present': False}
-        pe = getattr(info, 'pe', None)
-        directories = getattr(getattr(pe, 'OPTIONAL_HEADER', None), 'DATA_DIRECTORY', ())
-        if len(directories) <= 9 or not directories[9].VirtualAddress:
-            return {'present': False}
+        uc = self.process.uc
         width = self.process.em.arch // 8
-        address = int(directories[9].VirtualAddress)
+        self.checkRange(0, 0x40, info.sizeOfImage)
+        header = bytes(uc.mem_read(info.emBase, 0x40))
+        if header[:2] != b'MZ':
+            raise HandleOperationError(0xC000007B, 'invalid mapped image DOS header')
+        peOffset = int.from_bytes(header[0x3C:0x40], 'little')
+        self.checkRange(peOffset, 24, info.sizeOfImage)
+        header = bytes(uc.mem_read(info.emBase + peOffset, 24))
+        if header[:4] != b'PE\0\0':
+            raise HandleOperationError(0xC000007B, 'invalid mapped image PE signature')
+        optionalSize = int.from_bytes(header[20:22], 'little')
+        optionalOffset = peOffset + 24
+        self.checkRange(optionalOffset, optionalSize, info.sizeOfImage)
+        directoryOffset = 96 if width == 4 else 112
+        if optionalSize < directoryOffset:
+            raise HandleOperationError(0xC000007B, 'truncated mapped image optional header')
+        optional = bytes(uc.mem_read(info.emBase + optionalOffset, optionalSize))
+        if int.from_bytes(optional[:2], 'little') != (0x10B if width == 4 else 0x20B):
+            raise HandleOperationError(0xC000007B, 'mapped image optional header architecture mismatch')
+        if int.from_bytes(optional[directoryOffset - 4:directoryOffset], 'little') <= 9:
+            return {'present': False}
+        if optionalSize < directoryOffset + 80:
+            raise HandleOperationError(0xC000007B, 'truncated mapped image TLS data-directory entry')
+        address, directorySize = struct.unpack_from('<II', optional, directoryOffset + 72)
+        if not address:
+            return {'present': False}
         size = 24 if width == 4 else 40
+        if directorySize < size:
+            raise HandleOperationError(0xC000007B, 'truncated mapped TLS directory')
         self.checkRange(address, size, info.sizeOfImage)
-        rawAddress, rawEnd, indexAddress, callbackAddress, zeroSize, characteristics = struct.unpack('<IIIIII' if width == 4 else '<QQQQII', self.process.uc.mem_read(info.emBase + address, size))
+        rawAddress, rawEnd, indexAddress, callbackAddress, zeroSize, characteristics = struct.unpack('<IIIIII' if width == 4 else '<QQQQII', uc.mem_read(info.emBase + address, size))
         rawSize = rawEnd - rawAddress
-        if rawSize < 0 or rawSize + zeroSize > 0x100000:
-            raise HandleOperationError(0xC000007B, 'invalid target TLS data size')
-        if rawSize:
-            self.checkRange(rawAddress - info.emBase, rawSize, info.sizeOfImage)
-        self.checkRange(indexAddress - info.emBase, 4, info.sizeOfImage)
+        if not callbacksOnly:
+            if rawSize < 0 or rawSize + zeroSize > 0x100000:
+                raise HandleOperationError(0xC000007B, 'invalid target TLS data size')
+            if rawSize:
+                self.checkRange(rawAddress - info.emBase, rawSize, info.sizeOfImage)
+            self.checkRange(indexAddress - info.emBase, 4, info.sizeOfImage)
         callbacks = []
         if callbackAddress:
             for index in range(256):
-                self.checkRange(callbackAddress - info.emBase + index * width, width, info.sizeOfImage)
-                callback = int.from_bytes(self.process.uc.mem_read(callbackAddress + index * width, width), 'little')
+                position = callbackAddress + index * width
+                if self.process.maps.getVirtualAccessSize(uc, self.process.em, position, width, 1) != width:
+                    raise HandleOperationError(0xC0000005, 'TLS callback array is not readable')
+                callback = int.from_bytes(uc.mem_read(position, width), 'little')
                 if callback == 0:
                     break
-                self.checkRange(callback - info.emBase, 1, info.sizeOfImage)
+                if callback >= (0x100000000 if width == 4 else 0x800000000000):
+                    raise HandleOperationError(0xC0000005, 'TLS callback is outside user address space')
                 callbacks.append(callback - info.emBase)
             else:
                 raise HandleOperationError(0xC000007B, 'unterminated target TLS callback list')
         return {'present': True, 'raw_rva': rawAddress - info.emBase if rawSize else 0,
                 'raw_size': rawSize, 'zerofill': zeroSize, 'index_rva': indexAddress - info.emBase,
                 'callbacks_rva': callbackAddress - info.emBase if callbackAddress else 0,
-                'callbacks': callbacks, 'characteristics': characteristics}        
+                'callbacks': callbacks, 'characteristics': characteristics}
 
     def adoptPrimaryImage(self):
         process = self.process
@@ -907,9 +938,6 @@ class ProcessLoader:
         previousCount = len(self.modules)
         self.linkPrimaryImports()
         self.protectImages(self.modules[previousCount:])
-        for info in self.modules[previousCount:]:
-            if info.systemWin:
-                process.maps._indexhookPages(info.modName, info.emBase, info.sizeOfImage)
         for info in self.modules:
             if info.systemWin:
                 continue

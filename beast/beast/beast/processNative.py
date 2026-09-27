@@ -658,10 +658,41 @@ def creationExtensionLog(uc, em, address):
 def creationContextLog(uc, em, address):
     value = processThreadState.readThreadContext(uc, em, address)
     fields = []
+    scalarKinds = {ctypes.c_uint8: 'BYTE', ctypes.c_uint16: 'WORD', ctypes.c_uint32: 'DWORD', ctypes.c_uint64: 'DWORD64', ctypes.c_int64: 'LONGLONG'}
     for name, fieldType in value._fields_:
         field = getattr(value, name)
+        elementType = fieldType._type_ if issubclass(fieldType, ctypes.Array) else fieldType
+        kind = scalarKinds.get(elementType, elementType.__name__)
+        if issubclass(fieldType, ctypes.Array):
+            kind += '[' + str(fieldType._length_) + ']'
         if isinstance(field, int):
-            fields.append(('DWORD_PTR', name, hex(field)))
+            text = hookAPIs.getLookUpVal(field, hookAPIs.ReverseLookUps.ThreadContextFlags) if name == 'ContextFlags' else hex(field)
+            fields.append((kind, name, text))
+            continue
+        nested = []
+        pending = [('', field, kind)]
+        while pending:
+            prefix, item, itemKind = pending.pop()
+            if isinstance(item, (ctypes.Structure, ctypes.Union)):
+                for childIndex in reversed(range(len(item._fields_))):
+                    childName, childType = item._fields_[childIndex]
+                    elementType = childType._type_ if issubclass(childType, ctypes.Array) else childType
+                    childKind = scalarKinds.get(elementType, elementType.__name__)
+                    if issubclass(childType, ctypes.Array):
+                        childKind += '[' + str(childType._length_) + ']'
+                    pending.append((prefix + ('.' if prefix else '') + childName, getattr(item, childName), childKind))
+            elif isinstance(item, ctypes.Array) and issubclass(item._type_, (ctypes.Structure, ctypes.Union)):
+                for childIndex in reversed(range(len(item))):
+                    pending.append((prefix + '[' + str(childIndex) + ']', item[childIndex], item._type_.__name__))
+            elif isinstance(item, ctypes.Array):
+                text = bytes(item).hex(' ') if ctypes.sizeof(item._type_) == 1 else '[' + ', '.join(hex(part) for part in item) + ']'
+                nested.append((itemKind, prefix or name, text))
+            else:
+                nested.append((itemKind, prefix, hex(item)))
+        if len(nested) == 1 and nested[0][1] == name:
+            fields.append((kind, name, nested[0][2]))
+        else:
+            fields.append((kind, name, creationNamedLog(address + getattr(type(value), name).offset, nested)[:3]))
     return creationNamedLog(address, fields)
 
 

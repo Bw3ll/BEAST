@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 from __future__ import annotations
 from __future__ import print_function
+from . import processProvenance
 from . import sectionMemory
 from beast.beast.helper.variable import Variables
 from unicorn import *
@@ -1014,6 +1015,8 @@ def regWriteIP(uc, em,val):
 
 def isApiHookTarget(address):
     address = int(address)
+    if address & ~0xFFF in maps.apiExcludedPages:
+        return False
     entry = st.liveExportDict.get(address)
     if not isinstance(entry, dict):
         return False
@@ -1024,6 +1027,9 @@ def isApiHookTarget(address):
     owner = maps.hookOwner(address)
     if owner is None:
         return False
+    if entry.get('apiMappingBase') is not None:
+        mapping = maps.getByBase(entry['apiMappingBase'])
+        return bool(mapping is not None and mapping.get('apiModuleName') == dllName and mapping['name'] == entry.get('apiMappingName') and mapping['base'] <= address < mapping['end'])
     main = peDict.get("main")
     if main is not None:
         base = int(getattr(main, "emBase", 0) or 0)
@@ -1340,8 +1346,9 @@ def diagSnapshot(uc, trigger_addr, n_prev=32, n_next=32, n_stack=16):
 
 
 def hook_mem_access(uc, access, address, size, value, user_data):
-    # print ("hook mem access!!!!!!!!!!!!!")
-    if access == UC_MEM_WRITE:	
+
+    if access == UC_MEM_WRITE:
+        processProvenance.observeGuestWrite(uc, address, size)
 
         if 1==1:
             if 0x1000 <= address < 0x2000:
@@ -1350,34 +1357,25 @@ def hook_mem_access(uc, access, address, size, value, user_data):
                 bAddWriteTwice.add(address)
                 bAddWriteTwiceTuple.add((address, size))
             elif address in bAddWriteTwice:
-                # print (red+"doing thrice1!!!!!"+res)
+
                 bAddWriteThriceTuple.add(address)
                 bAddWriteThrice.add((address, size))
             else:
                 bAddWriteTuple.add((address, size))
                 bAddWrite.add(address)
-                
-        # CODE_ADDR = 0x12000000
-        # ENTRY_ADDR = 0x1000
-        # STACK_ADDR = 0x17000000
-        # EXTRA_ADDR = 0x18000000
-        # MOD_LOW = 0x14100000
-        # MOD_HIGH = 0x14100000
 
         if address < MOD_LOW or address > MOD_HIGH  and (address < STACK_ADDR-0x5000  or address > STACK_ADDR +0x5000 ) and address != ENTRY_ADDR and address != EXTRA_ADDR:
             bWriteListTuple.append((hex(address),size))
 
-    else:   # READ
-        # print(">>> Memory is being READ at 0x%x, data size = %u" \
-                # %(address, size))
-        # if address > 0x12000000 and address <0x12990070:
+    else:
+
         if 1==1:
 
             if address in bAddRead:
                 bAddReadTwice.add(address)
                 bAddReadTwiceTuple.add((address, size))
             elif address in bAddReadTwice:
-                # print (red+"doing thrice!!!!!"+res)
+
                 bAddReadThriceTuple.add(address)
                 bAddReadThrice.add((address, size))
             else:
@@ -1388,7 +1386,9 @@ def hook_mem_access(uc, access, address, size, value, user_data):
     check_guard_pages(uc, address, size, user_data)
     if address == 0:
         raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION)
-
+    if access == UC_MEM_WRITE:
+        maps.recordApiWrite(uc, address, size, guest=True)
+        
 def dumpRsp(uc):
     rsp = uc.reg_read(UC_X86_REG_RSP)
     try:
@@ -2149,6 +2149,7 @@ def hook_code(uc, address, size, user_data):
     if checkDivideByZero(uc, em, shells, address, size):
         return
 
+    processProvenance.observeInstruction(uc, address, size)
     ret = address
     base = 0
     # Print out the instruction
@@ -3397,7 +3398,12 @@ def buildIdtGateDescriptor(offset: int, selector: int = 0x33, ist: int = 0,
                         type_attr, offset_mid, offset_high)
 
 
+
 def registerPrimaryProcess(uc, em):
+    processProvenance.resetProvenance()
+    maps.apiExcludedPages.clear()
+    maps.apiWriteTracking = False
+    maps.apiLoading.clear()
     processInfo = emuSimVals.getProcessByPid(emuSimVals.getCurrentProcessId())
     if processInfo is None:
         raise ValueError('primary process is missing from the process registry')
@@ -3415,6 +3421,7 @@ def registerPrimaryProcess(uc, em):
     processState.outFile = outFile
     processState.stackFile = stackFile
     return processState
+
 
 def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
@@ -5468,7 +5475,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
       
         
     maps.finalizeSectionArtifacts(mu)
-    maps.clearSectionViews(mu)      
+    maps.clearSectionViews(mu)  
+    processProvenance.captureReport(mu)    
     closeWinsockHandles()
     st.wsaRefCount = 0
 
