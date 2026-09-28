@@ -29612,37 +29612,125 @@ class CustomWinAPIs():
                     locale_info = info_map[lcType]
                     req_chars = len(locale_info) + 1  # Include null terminator
 
-                if cchData == 0:
-                    retVal = req_chars
-                    retValStr = f"{retVal} (Required Buffer Length)"
-                elif lpLCData == 0 or cchData < req_chars:
-                    if hasattr(emuSimVals, 'setLastErrorCode'):
-                        emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
-
-                    retVal = 0
-                    retValStr = "0 (FALSE - ERROR_INSUFFICIENT_BUFFER)"
-                    locale_bytes = (locale_info + "\x00").encode("ascii")
-                    uc.mem_write(lpLCData, locale_bytes)
-
-                    retVal = req_chars
-                    retValStr = f"{retVal} (Success: '{locale_info}')"
-                else:
-                    try:
-                        local_bytes = (locale_info + "\x00").encode("ascii")
-                        uc.mem_write(lpLCData, local_bytes)
-
+                    if cchData == 0:
                         retVal = req_chars
-                        retValStr = f"{retVal} (Success: '{locale_info}')"
-
-                    except Exception:
+                        retValStr = f"{retVal} (Required Buffer Length)"
+                    elif lpLCData == 0 or cchData < req_chars:
                         if hasattr(emuSimVals, 'setLastErrorCode'):
                             emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
 
                         retVal = 0
-                        retValStr = "0 (FALSE - Memory Write Fault)"
+                        retValStr = "0 (FALSE - ERROR_INSUFFICIENT_BUFFER)"
+                        locale_bytes = (locale_info + "\x00").encode("ascii")
+                        uc.mem_write(lpLCData, locale_bytes)
+
+                        retVal = req_chars
+                        retValStr = f"{retVal} (Success: '{locale_info}')"
+                    else:
+                        try:
+                            local_bytes = (locale_info + "\x00").encode("ascii")
+                            uc.mem_write(lpLCData, local_bytes)
+
+                            retVal = req_chars
+                            retValStr = f"{retVal} (Success: '{locale_info}')"
+
+                        except Exception:
+                            if hasattr(emuSimVals, 'setLastErrorCode'):
+                                emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+
+                            retVal = 0
+                            retValStr = "0 (FALSE - Memory Write Fault)"
 
             regWriteEax(uc, em, retVal)
             logged_calls = ("GetLocaleInfoA", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+            print(retValStr)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    def GetLocaleInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            print("GetLocaleInfoW")
+            input()
+            pTypes = ["LCID", "LCTYPE", "LPWSTR", "int"]
+            pNames = ["Locale", "LCType", "lpLCData", "cchData"]
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            lcid = pVals[0]
+            lcType = pVals[1]
+            lpLCData = pVals[2]
+            cchData = pVals[3]
+
+            ERROR_INSUFFICIENT_BUFFER = 122
+            ERROR_INVALID_PARAMETER = 87
+
+            LOCALE_EN_US = 0x0409
+            LOCALE_SDECIMAL = 0x0000000E
+            LOCALE_STHOUSAND = 0x0000000F
+            LOCALE_SCURRENCY = 0x00000014
+            LOCALE_SISO639LANGNAME = 0x00000059
+
+            locale_info_map = {
+                LOCALE_EN_US: {
+                    LOCALE_SDECIMAL: ".",
+                    LOCALE_STHOUSAND: ",",
+                    LOCALE_SCURRENCY: "$",
+                    LOCALE_SISO639LANGNAME: "eng"
+                }
+            }
+
+            if lcid not in locale_info_map:
+                if hasattr(emuSimVals, 'setLastErrorCode'):
+                    emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+
+                retVal = 0
+                retValStr = "0 (FALSE - Unsupported LCID)"
+
+            else:
+                info_map = locale_info_map[lcid]
+
+                if lcType not in info_map:
+                    if hasattr(emuSimVals, 'setLastErrorCode'):
+                        emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
+
+                    retVal = 0
+                    retValStr = "0 (FALSE - Unsupported LCType)"
+
+                else:
+                    locale_info = info_map[lcType]
+                    req_chars = len(locale_info) + 1  # Include null terminator
+
+                    if cchData == 0:
+                        retVal = req_chars
+                        retValStr = f"{retVal} (Required Buffer Length)"
+                    elif lpLCData == 0 or cchData < req_chars:
+                        if hasattr(emuSimVals, 'setLastErrorCode'):
+                            emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+
+                        retVal = 0
+                        retValStr = "0 (FALSE - ERROR_INSUFFICIENT_BUFFER)"
+                        locale_bytes = (locale_info + "\x00").encode("utf-16-le")
+                        uc.mem_write(lpLCData, locale_bytes)
+
+                        retVal = req_chars
+                        retValStr = f"{retVal} (Success: '{locale_info}')"
+                    else:
+                        try:
+                            local_bytes = (locale_info + "\x00").encode("utf-16-le")
+                            uc.mem_write(lpLCData, local_bytes)
+
+                            retVal = req_chars
+                            retValStr = f"{retVal} (Success: '{locale_info}')"
+
+                        except Exception:
+                            if hasattr(emuSimVals, 'setLastErrorCode'):
+                                emuSimVals.setLastErrorCode(ERROR_INSUFFICIENT_BUFFER)
+
+                            retVal = 0
+                            retValStr = "0 (FALSE - Memory Write Fault)"
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetLocaleInfoW", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
             print(retValStr)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
