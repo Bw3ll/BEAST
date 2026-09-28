@@ -9,9 +9,20 @@
 
 Simulated downloads contain actual file bytes. You can provide a specific file of your choosing in `named artifacts`, where `evil.exe` matches requests for that filename on any domain, but not requests for `evil2.exe`. For more general replacements, put one file of each type in `Generics\Our Generics`--any name will do. A JPEG there can answer requests for any `.jpg` or `.jpeg` filename, and other common aliases are spported. Explicitly configured responses (i.e. specific files you supply, if any) take priority; when no replacement exists, BEAST uses a generic. There are also built-in executable placeholders, which are just a few bytes, not runnable programs, although you can supply your own executable. For security purposes, we do not supply a sample executable. Downloaded files keep the destination names requested by the malware and are available in the simulated filesystem for the malware to use. File name artifacts and hashes recorded.
 
-## WinINet
+## Configuring simulated files
 
-### Sessions, transfers, and options
+Set `networkMode` to `"simulated"` and update `simulatedFilesRoot` in `DLLs/hookAPIs.py` to the directory containing your replacement files. The default is `C:\beast\beast\beast\simulatedFiles`. Under that directory, the folders `named artifacts`, `Generics`, and `Generics\Our Generics` must all exist, even when empty. Place files directly inside these folders; subfolders are not searched.
+
+Named artifact matching is case-insensitive and uses the filename from the requested URL, ignoring its domain, preceding directories, query string, etc. For example, `/downloads/evil.exe?id=123` matches `named artifacts\evil.exe`. Generic replacements are selected by extension, so each sample must have the appropriate extension. BEAST only allows one sample for each equivalent file type in each generic folder. JPG and .JPEG are considered the same file type, and having both could create an error. When using the simulated mode, named artifacts artifacts take priority, followed by custom generics, then and finally placeholders. You optionally may set `simulatedFilesVerbose = True` to print the requested filename, replacement source, selected sample, and byte count.
+
+For generic simulated socket replies, create an optional `Recv` folder under `simulatedFilesRoot`in `DLLs/hookAPIs.py` and place one file inside it. Its name and extension do not matter; BEAST uses its actual bytes as the reply content. Multiple files are not supported. If the folder is absent or empty, BEAST uses `simulatedSocketDefaults["recv"]`, which currently contains `BEAST-RECV`.
+
+## Supported Networking-related APIs
+
+The following are the networking-related APIs that we supported, each of which behaves differently under our supported three modes.
+### WinINet
+
+#### Sessions, transfers, and options
 
 - `InternetOpenA`, `InternetOpenW`
 - `InternetOpenUrlA`, `InternetOpenUrlW`
@@ -24,7 +35,7 @@ Simulated downloads contain actual file bytes. You can provide a specific file o
 - `InternetQueryOptionA`, `InternetQueryOptionW`
 - `InternetSetOptionA`, `InternetSetOptionW`
 
-### HTTP requests and responses
+#### HTTP requests and responses
 
 - `HttpOpenRequestA`, `HttpOpenRequestW`
 - `HttpAddRequestHeadersA`, `HttpAddRequestHeadersW`
@@ -33,7 +44,7 @@ Simulated downloads contain actual file bytes. You can provide a specific file o
 - `HttpEndRequestA`, `HttpEndRequestW`
 - `HttpQueryInfoA`, `HttpQueryInfoW`
 
-### URL handling, connectivity, and cookies
+#### URL handling, connectivity, and cookies
 
 - `InternetCrackUrlA`, `InternetCrackUrlW`
 - `InternetCombineUrlA`, `InternetCombineUrlW`
@@ -45,7 +56,7 @@ Simulated downloads contain actual file bytes. You can provide a specific file o
 - `InternetSetCookieA`, `InternetSetCookieW`
 - `InternetSetCookieExA`, `InternetSetCookieExW`
 
-### FTP
+#### FTP
 
 - `FtpOpenFileA`, `FtpOpenFileW`
 - `FtpGetFileA`, `FtpGetFileW`
@@ -53,14 +64,14 @@ Simulated downloads contain actual file bytes. You can provide a specific file o
 
 FTP also may use `InternetConnectA/W`, `InternetReadFile`, `InternetWriteFile`, `InternetQueryDataAvailable`, and `InternetCloseHandle` -- all of which are listed above.
 
-## URLMON
+### URLMON
 
 - `URLDownloadToFileA`, `URLDownloadToFileW`
 - `URLDownloadToCacheFileA`, `URLDownloadToCacheFileW`
 - `URLOpenBlockingStreamA`, `URLOpenBlockingStreamW`
 - `URLOpenStreamA`, `URLOpenStreamW`
 
-## WinHTTP
+### WinHTTP
 
 - `WinHttpOpen`
 - `WinHttpConnect`
@@ -77,9 +88,9 @@ FTP also may use `InternetConnectA/W`, `InternetReadFile`, `InternetWriteFile`, 
 - `WinHttpSetTimeouts`
 - `WinHttpCloseHandle`
 
-## Winsock
+### Winsock
 
-### Initialization, sockets, and connections
+#### Initialization, sockets, and connections
 
 - `WSAStartup`
 - `WSACleanup`
@@ -96,7 +107,7 @@ FTP also may use `InternetConnectA/W`, `InternetReadFile`, `InternetWriteFile`, 
 - `getsockname`
 - `getpeername`
 
-### Transfers, readiness, and options
+#### Transfers, readiness, and options
 
 - `send`
 - `recv`
@@ -112,12 +123,12 @@ FTP also may use `InternetConnectA/W`, `InternetReadFile`, `InternetWriteFile`, 
 - `setsockopt`
 - `getsockopt`
 
-### Byte utilities used by networking tests
+#### Byte utilities used by networking tests
 
 - `ntohl`
 - `ntohs`
 
-### Hostname and address resolution
+#### Hostname and address resolution
 
 - `gethostname`
 - `gethostbyname`
@@ -126,7 +137,7 @@ FTP also may use `InternetConnectA/W`, `InternetReadFile`, `InternetWriteFile`, 
 - `freeaddrinfo`, `FreeAddrInfoW`
 - `getnameinfo`, `GetNameInfoW`
 
-## DNS
+### DNS
 
 - `DnsQuery_A`
 - `DnsQuery_W`
