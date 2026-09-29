@@ -31,6 +31,9 @@ class ProcessThread:
 		self.allocatedThreadId = bool(process.threads)
 		self.threadId = processThreadState.allocateThreadId(process)
 		self.startAddress = startAddress
+		self.creationTime = process.em.currentFileTime()
+		self.userTime100ns = 0
+		self.contextSwitches = 0
 		self.argument = argument
 		self.suspendCount = 1 if suspended else 0
 		self.state = 'suspended' if suspended else 'ready'
@@ -79,10 +82,10 @@ class ProcessExecution:
 		self.moduleHandles = {}
 		self.lastErrorCode = 0
 		self.availMem = process.maps.allocationCursor or (0x25000000 if process.em.arch == 32 else 0x444444444000)
-		self.environment = structures.EmuEnvManager()
+		self.environment = getattr(process.em, 'envManager', None) or structures.EmuEnvManager()
 		startup = getattr(process, 'startup', {})
-		self.environment.envVars = dict(startup.get('environment', structures.envManager.envVars))
-		if 'environment' not in startup:
+		self.environment.envVars = dict(getattr(process.em, 'envManager', self.environment).envVars if hasattr(process.em, 'envManager') else startup.get('environment', structures.envManager.envVars))
+		if 'environment' not in startup and not hasattr(process.em, 'envManager'):
 			self.environment.envVars['PROCESSOR_ARCHITECTURE'] = 'x86' if process.em.arch == 32 else 'AMD64'
 		self.fileSystem = copy.copy(sharemu.SimFileSystem)
 		if 'currentDirectory' in startup:
@@ -422,6 +425,10 @@ def processExecutionBoundary(uc, em):
             uc.emu_stop()
             return True
 
+        if getattr(thread, 'windowFrames', None) and address == getattr(em.process, 'windowReturnAddress', None):
+            from .windowMessages import continueWindowOperation
+            continueWindowOperation(uc, em, thread)
+            return True
         if thread.apcPending or thread.apcFrames or thread.specialApcQueue:
             from .processApc import dispatchThreadApc
             if dispatchThreadApc(uc, em, thread, address):
@@ -491,7 +498,6 @@ def installProcessHooks(execution):
 			process.uc.hook_del(hook)
 		execution.hooks.clear()
 		raise
-
 def runProcessThread(thread):
 	from .exceptions import WindowsException
 
@@ -530,6 +536,8 @@ def runProcessThread(thread):
 			execution.schedulerProcess.em.processExecutionPending = False
 			execution.writeEvent('START tid=' + str(thread.threadId))
 			begin = process.uc.reg_read(UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP)
+			thread.contextSwitches = int(getattr(thread, 'contextSwitches', 0)) + 1
+			thread.sliceStartInstructions = process.em.timer.clockState.executedInstructions
 			process.uc.emu_start(begin, 0)
 			if thread.state == 'running':
 				thread.state = 'stopped'
@@ -547,6 +555,7 @@ def runProcessThread(thread):
 			execution.writeEvent(traceback.format_exc())
 			raise
 		finally:
+			thread.userTime100ns = int(getattr(thread, 'userTime100ns', 0)) + max(0, process.em.timer.clockState.executedInstructions - getattr(thread, 'sliceStartInstructions', process.em.timer.clockState.executedInstructions)) * 10000000 // process.em.clock_speed
 			execution.running = False
 			thread.context = process.uc.context_save()
 			execution.writeEvent('STOP tid=' + str(thread.threadId) + ' state=' + thread.state + ' instructions=' + str(thread.instructions) + ' exit=' + str(thread.exitCode) + ' faultKind=' + str(thread.faultKind) + ' fault=' + str(thread.faultCode) + (' error=' + thread.error if thread.error else ''))
@@ -586,7 +595,7 @@ def runProcessEmulation(uc, em, begin, until=0):
 		for process in st.processes.values():
 			for thread in process.threads.values():
 				releaseCompletedThread(thread)
-		if initial.state in ('running', 'ready') and not initial.suspendCount and initial.waitRequest is None:
+		if initial.state in ('running', 'ready') and not initial.suspendCount and (initial.waitRequest is None or getattr(initial, 'apcInterruptedWait', False)):
 			uc.context_restore(initial.context)
 			if initial.wakeResult is not None:
 				uc.reg_write(UC_X86_REG_EAX, initial.wakeResult)
@@ -598,6 +607,8 @@ def runProcessEmulation(uc, em, begin, until=0):
 			em.processExecutionPending = False
 			em.processExecutionYielded = False
 			begin = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
+			initial.contextSwitches = int(getattr(initial, 'contextSwitches', 0)) + 1
+			initial.sliceStartInstructions = em.timer.clockState.executedInstructions
 			try:
 				uc.emu_start(begin, until)
 			except UcError as error:
@@ -609,6 +620,7 @@ def runProcessEmulation(uc, em, begin, until=0):
 				if primary.loader is not None:
 					primary.loader.failInitialization(error)
 				raise
+			initial.userTime100ns = int(getattr(initial, 'userTime100ns', 0)) + max(0, em.timer.clockState.executedInstructions - initial.sliceStartInstructions) * 10000000 // em.clock_speed
 			initial.context = uc.context_save()
 			initial.lastErrorCode = emuSimVals.lastErrorCode
 			if not em.processExecutionYielded:
@@ -626,7 +638,6 @@ def runProcessEmulation(uc, em, begin, until=0):
 			if not waiting:
 				print('[ThreadScheduler] stopped: every remaining thread is suspended')
 		return
-
 
         
 def closeProcessExecution(process):
@@ -813,36 +824,46 @@ class PrimaryThreadRuntimeScope:
             executionLock.release()
         return False    
 
-
 def completeProcessThread(thread, exitCode):
-    from .processSync import abandonThreadMutexes
+	from .processSync import abandonThreadMutexes
 
-    if thread.state == 'completed':
-        return
-    abandonThreadMutexes(thread)
-    thread.exitCode = exitCode & 0xFFFFFFFF
-    thread.state = 'completed'
-    thread.pendingSuspend = False
-    thread.pendingWait = False
-    thread.waitRequest = None
-    thread.suspendCount = 0
-    thread.apcQueue.clear()
-    thread.apcFrames.clear()
-    thread.apcFramePending.clear()
-    thread.specialApcQueue.clear()
-    thread.apcPending = False
-    processProvenance.finishThread(thread)
-    process = thread.process
-    initial = getattr(process, 'initialThread', None)
-    if initial is not None and not any(item.state != 'completed' for item in process.threads.values()):
-        process.exitCode = thread.exitCode
-        process.exited = True
-        if hasattr(process, 'startup'):
-            from .processCreation import closeCreatedProcessHandles
-            closeCreatedProcessHandles(process.processInfo.getProcessID())
-    if thread.owner is not None:
-        thread.owner.em.processExecutionPending = True
-  
+	if thread.state == 'completed':
+		return
+	abandonThreadMutexes(thread)
+	from .windowMessages import releaseThreadWindows
+	releaseThreadWindows(thread)
+	thread.exitCode = exitCode & 0xFFFFFFFF
+	thread.state = 'completed'
+	thread.exitTime = thread.process.em.currentFileTime()
+	thread.pendingSuspend = False
+	thread.pendingWait = False
+	thread.waitRequest = None
+	thread.suspendCount = 0
+	for metadata in getattr(thread, 'apcMetadataQueues', {}).values():
+		for options in metadata:
+			if options.get('reserve') is not None:
+				options['reserve'].data['inUse'] = False
+		metadata.clear()
+	thread.apcQueue.clear()
+	thread.apcFrames.clear()
+	if hasattr(thread, 'apcFrameContexts'):
+		thread.apcFrameContexts.clear()
+	thread.apcFramePending.clear()
+	thread.specialApcQueue.clear()
+	thread.apcPending = False
+	processProvenance.finishThread(thread)
+	process = thread.process
+	initial = getattr(process, 'initialThread', None)
+	if initial is not None and not any(item.state != 'completed' for item in process.threads.values()):
+		process.exitCode = thread.exitCode
+		process.exited = True
+		process.exitTime = thread.exitTime
+		getattr(process.maps.perms, 'lockedPages', {}).clear()
+		if hasattr(process, 'startup'):
+			from .processCreation import closeCreatedProcessHandles
+			closeCreatedProcessHandles(process.processInfo.getProcessID())
+	if thread.owner is not None:
+		thread.owner.em.processExecutionPending = True
 
 def terminateCurrentThread(uc, em, exitCode):
     thread = ensureInitialThread(uc, em)
@@ -876,51 +897,87 @@ def finishThreadWait(thread, result):
             record[2] = {0: 'WAIT_OBJECT_0', 0xC0: 'WAIT_IO_COMPLETION', 0x102: 'WAIT_TIMEOUT'}.get(result, hex(result))
 
 def settleThreadWaits(primary):
-    from .processThreads import evaluateThreadWait
+	from .processThreads import evaluateThreadWait
+	from . import processApc
 
-    waiting = [thread for process in st.processes.values() for thread in process.threads.values() if thread.owner is primary and thread.waitRequest is not None and not thread.pendingWait]
-    for thread in waiting:
-        request = thread.waitRequest
-        if request.get('alertable') and (thread.apcQueue or thread.specialApcQueue):
-            thread.apcPending = True
-            finishThreadWait(thread, 0xC0)
-            continue
-        try:
-            result = evaluateThreadWait(request, thread.process.em)
-        except HandleOperationError as e:
-            result = e.status if request['native'] else 0xFFFFFFFF
-            if not request['native']:
-                thread.lastErrorCode = e.winError
-        if result is None and request['deadline'] is not None and thread.process.em.currentTimeMs() >= request['deadline']:
-            result = request.get('timeoutResult', 0x102)
-        if result is not None:
-            finishThreadWait(thread, result)
-    return [thread for thread in waiting if thread.waitRequest is not None]                      
+	processApc.timerWaitDeadlines(primary)
+	waiting = [thread for process in st.processes.values() for thread in process.threads.values() if thread.owner is primary and thread.waitRequest is not None and not thread.pendingWait]
+	for thread in waiting:
+		request = thread.waitRequest
+		if request.get('window'):
+			from .windowMessages import settleWindowWait
+			settleWindowWait(thread)
+			continue
+		if getattr(thread, 'apcInterruptedWait', False):
+			continue
+		if thread.specialApcQueue and not request.get('alertable') and not thread.suspendCount:
+			thread.apcInterruptedWait = True
+			thread.state = 'ready'
+			continue
+		if request.get('addressAlert') and getattr(thread, 'addressAlerted', False):
+			thread.addressAlerted = False
+			finishThreadWait(thread, 0x101)
+			continue
+		if request.get('alertable') and (thread.apcQueue or thread.specialApcQueue):
+			thread.apcPending = True
+			finishThreadWait(thread, 0xC0)
+			continue
+		if request.get('alertable') and getattr(thread, 'userAlerted', False):
+			thread.userAlerted = False
+			if request['native']:
+				finishThreadWait(thread, 0x101)
+				continue
+		try:
+			result = evaluateThreadWait(request, thread.process.em)
+		except HandleOperationError as e:
+			result = e.status if request['native'] else 0xFFFFFFFF
+			if not request['native']:
+				thread.lastErrorCode = e.winError
+		if result is None and request['deadline'] is not None and thread.process.em.currentTimeMs() >= request['deadline']:
+			result = request.get('timeoutResult', 0x102)
+		if result is not None:
+			finishThreadWait(thread, result)
+	return [thread for thread in waiting if thread.waitRequest is not None]
+
 
 def advanceThreadWaits(primary, waiting):
-    deadlines = []
-    for thread in waiting:
-        request = thread.waitRequest
-        now = thread.process.em.currentTimeMs()
-        if request['deadline'] is not None:
-            deadlines.append(max(0, request['deadline'] - now))
-        for item in request['objects']:
-            if getattr(item, 'type', None) is not None and item.type.name == 'Timer':
-                due = (item.data or {}).get('due_time_ms')
-                if due is not None and due > now:
-                    deadlines.append(due - now)
-    if not deadlines:
-        primary.em.threadSchedulerBlocked = True
-        print('[ThreadScheduler] stopped: no runnable thread or scheduled timeout can satisfy the pending waits')
-        return False
+	from .processApc import timerWaitDeadlines
+	deadlines = timerWaitDeadlines(primary)
+	for thread in waiting:
+		request = thread.waitRequest
+		now = thread.process.em.currentTimeMs()
+		if request.get('window') and not thread.suspendCount:
+			from .windowMessages import windowDescendants
+			wait = thread.windowFrames[-1]['waiting']
+			if wait['kind'] == 'get' and (wait['minimum'] == wait['maximum'] == 0 or wait['minimum'] <= 275 <= wait['maximum']):
+				hwnd = wait['hwnd']
+				allowed = None if not hwnd else {0} if hwnd & ((1 << thread.process.em.arch) - 1) == (1 << thread.process.em.arch) - 1 else {hwnd, *windowDescendants(wait['desktop'], hwnd)}
+				for timer in thread.windowTimer.pending_timers.values():
+					if timer.active and (allowed is None or timer.hwnd in allowed):
+						deadlines.append(max(0, timer.target_time_ms - now))
+		if request['deadline'] is not None:
+			deadlines.append(max(0, request['deadline'] - now))
+		for item in request['objects']:
+			if getattr(item, 'type', None) is not None and item.type.name == 'Timer':
+				due = (item.data or {}).get('due_time_ms')
+				if due is not None and due > now:
+					deadlines.append(due - now)
+	if not deadlines:
+		primary.em.threadSchedulerBlocked = True
+		print('[ThreadScheduler] stopped: no runnable thread or scheduled timeout can satisfy the pending waits')
+		return False
 
-    elapsed = min(deadlines)
-    primary.em.emuSleep(elapsed * 1000000)
-    return True
+	elapsed = min(deadlines)
+	primary.em.emuSleep(elapsed * 1000000)
+	return True
 
 
 def bindThreadEmulationState(thread, previous):
+    from .windowMessages import prepareWindowThread
     em = thread.process.em
+    prepareWindowThread(thread)
+    previous['msgQueue'], previous['timer'] = em.msgQueue, em.timer
+    em.msgQueue, em.timer = thread.windowQueue, thread.windowTimer
     for key in ('loopStates', 'stack_top', 'stack_bottom', 'handling_exception', 'stack_overflow', 'unhandled_terminate', 'esp_override', 'api_control_transferred'):
         if hasattr(em, key):
             previous[key] = getattr(em, key)
@@ -929,6 +986,7 @@ def bindThreadEmulationState(thread, previous):
     em.loopStates = thread.loopStates
     em.stack_top = thread.stackBase - 0x100
     em.stack_bottom = thread.stackLimit
+
 
 def restoreThreadEmulationState(thread, previous, capture):
     for key, value in previous.items():

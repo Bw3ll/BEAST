@@ -207,6 +207,9 @@ class ProcessLoader:
     
     def moduleSource(self, name, importer=None):
         name = processModuleName(name)
+        directories = getattr(self, 'libraryDirectories', None)
+        if directories is not None:
+            return self.readLibrarySource(name, directories)
         from .DLLs.hookAPIs import SimFileSystem
 
         guestDirectory = ntpath.dirname(importer.path) if importer is not None and not importer.systemWin and importer.path else ntpath.dirname(self.processPath)
@@ -247,7 +250,7 @@ class ProcessLoader:
             path = Path(winDir) / directory / name
             if path.is_file():
                 return self.readFile(path), str(path), True, 0
-        raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name)
+        raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name, 126)
 
     def resolveModuleName(self, name):
         name = processModuleName(name)
@@ -544,13 +547,20 @@ class ProcessLoader:
         return address
 
     def writeUnicode(self, value):
-        data = str(value).encode('utf-16-le')
+        value = str(value)
+        data = value.encode('utf-16-le')
         if len(data) > 65532:
             raise HandleOperationError(0xC000000D, 'target process string is too long')
-        address = self.reserveStructure(len(data) + 2, 2)
-        self.process.uc.mem_write(address, data + b'\0\0')
+        if not hasattr(self, 'unicodeCache'):
+            self.unicodeCache = {}
+        address = self.unicodeCache.get(value)
+        if address is None:
+            address = self.reserveStructure(len(data) + 2, 2)
+            self.process.uc.mem_write(address, data + b'\0\0')
+            self.unicodeCache[value] = address
         stringType = UNICODE_STRING.ARCH32 if self.process.em.arch == 32 else UNICODE_STRING.ARCH64
         return stringType(Length=len(data), MaximumLength=len(data) + 2, Buffer=address)
+
 
     def writePointer(self, address, value):
         self.process.uc.mem_write(address, int(value).to_bytes(self.process.em.arch // 8, 'little'))
@@ -810,11 +820,17 @@ class ProcessLoader:
             self.structureEnd = block + 0x40000
         self.process.uc.mem_write(ldr, struct.pack('<IB3x', 0x30 if arch == 32 else 0x58, 1))
         records = {}
-        main = self.process.peDict['main']
+        previous = dict(self.ldrRecords)
+        if not hasattr(self, 'freeLdrRecords'):
+            self.freeLdrRecords = []
+        main = self.process.peDict.get('main')
         for info in self.modules:
-            if info.emBase in records:
+            if info.emBase in records or getattr(info, 'imageUnmapped', False):
                 continue
-            entry = self.reserveStructure(0x80 if arch == 32 else 0x100, width)
+            entry = previous.get(info.emBase)
+            if entry is None:
+                entry = self.freeLdrRecords.pop() if self.freeLdrRecords else self.reserveStructure(0x80 if arch == 32 else 0x100, width)
+                self.process.uc.mem_write(entry, bytes(0x80 if arch == 32 else 0x100))
             records[info.emBase] = entry
             self.writePointer(entry + (0x18 if arch == 32 else 0x30), info.emBase)
             self.writePointer(entry + (0x1C if arch == 32 else 0x38), info.emBase + info.entryPoint if info.entryPoint else 0)
@@ -822,6 +838,7 @@ class ProcessLoader:
             fullName = self.processPath if info is main else (info.path or ntpath.join(r'C:\Windows\System32', info.modName))
             self.process.uc.mem_write(entry + (0x24 if arch == 32 else 0x48), bytes(self.writeUnicode(fullName)))
             self.process.uc.mem_write(entry + (0x2C if arch == 32 else 0x58), bytes(self.writeUnicode(info.modName)))
+            self.process.uc.mem_write(entry + (0x38 if arch == 32 else 0x6C), struct.pack('<H', 0xFFFF if getattr(info, 'loaderPinned', False) else min(0xFFFE, int(getattr(info, 'loaderReferences', 1)))))
             info.ldrAddress = entry
             module = self.process.globalMods.get(ntpath.splitext(info.modName)[0])
             if module is not None:
@@ -829,7 +846,7 @@ class ProcessLoader:
         ordered = self.buildInitializationOrder()
         for listIndex in range(3):
             head = ldr + (0xC if arch == 32 else 0x10) + listIndex * width * 2
-            entries = list(records.values()) if listIndex != 2 else [records[info.emBase] for info in ordered if info is not main]
+            entries = list(records.values()) if listIndex != 2 else [records[info.emBase] for info in ordered if info is not main and info.emBase in records]
             links = [entry + listIndex * width * 2 for entry in entries]
             self.writePointer(head, links[0] if links else head)
             self.writePointer(head + width, links[-1] if links else head)
@@ -837,10 +854,113 @@ class ProcessLoader:
                 self.writePointer(link, links[index + 1] if index + 1 < len(links) else head)
                 self.writePointer(link + width, links[index - 1] if index else head)
         self.ldrRecords = records
-        wa.ldr_prog_addr = records[main.emBase]
+        wa.ldr_prog_addr = records.get(getattr(main, 'emBase', 0), 0)
         wa.const_addr = self.structureCursor
-        wa.process_base = main.emBase
-        self.writePointer(self.pebAddress + (8 if arch == 32 else 0x10), main.emBase)        
+        if main is not None and main.emBase in records:
+            wa.process_base = main.emBase
+            self.writePointer(self.pebAddress + (8 if arch == 32 else 0x10), main.emBase)
+
+
+    def moduleSource(self, name, importer=None):
+        name = processModuleName(name)
+        directories = getattr(self, 'libraryDirectories', None)
+        if directories is not None:
+            return self.readLibrarySource(name, directories)
+        from .DLLs.hookAPIs import SimFileSystem
+
+        guestDirectory = ntpath.dirname(importer.path) if importer is not None and not importer.systemWin and importer.path else ntpath.dirname(self.processPath)
+        if guestDirectory and SimFileSystem.rootDir is not None:
+            try:
+                path, data = SimFileSystem.readFileBytes(ntpath.join(guestDirectory, name))
+                if len(data) > 0x10000000:
+                    raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
+                return data, path, False, 0
+            except FileNotFoundError:
+                pass
+            except ValueError as error:
+                raise HandleOperationError(0xC000007B, str(error), 193) from error
+        directories = []
+        if importer and not importer.systemWin and importer.path:
+            directories.append(os.path.dirname(importer.path))
+        directories.extend(self.dllDirectories)
+        if self.imagePath:
+            directories.append(os.path.dirname(os.path.abspath(self.imagePath)))
+        for directory in dict.fromkeys(directories):
+            path = Path(directory) / name
+            if path.is_file():
+                return self.readFile(path), str(path), False, 0
+        if self.sourceProcess is not None:
+            for key, info in self.sourceProcess.peDict.items():
+                if key == 'main' or processModuleName(getattr(info, 'modName', key)) != name:
+                    continue
+                path = str(getattr(info, 'path', '') or '')
+                if path and Path(path).is_file():
+                    data = self.readFile(path)
+                else:
+                    data = bytes(getattr(getattr(info, 'pe', None), '__data__', b''))
+                if data:
+                    return data, path, bool(getattr(info, 'systemWin', True)), int(info.emBase)
+        winDir = os.environ.get('WINDIR', r'C:\Windows')
+        systemDirs = ['System32'] if self.process.em.arch == 64 else ['SysWOW64', 'System32']
+        for directory in systemDirs:
+            path = Path(winDir) / directory / name
+            if path.is_file():
+                return self.readFile(path), str(path), True, 0
+        raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name)
+
+    def librarySearchDirectories(self, name, flags=0):
+        flags = int(flags) & 0xFFFFFFFF
+        if flags & ~0x3FFB:
+            raise HandleOperationError(0xC000000D, 'unknown LoadLibraryEx flags', 87)
+        if flags & 8 and flags & 0x1F00:
+            raise HandleOperationError(0xC000000D, 'altered DLL search cannot be combined with LOAD_LIBRARY_SEARCH flags', 87)
+        if flags & ~0x1F08:
+            raise HandleOperationError(0xC00000BB, 'the requested DLL mapping or policy mode is not modeled', 50)
+        if flags & 0x108 and not (ntpath.isabs(name) and ntpath.splitdrive(name)[0] or os.path.isabs(name)):
+            raise HandleOperationError(0xC000000D, 'DLL load-directory search requires a fully qualified path', 87)
+        if not flags & 0x1F08:
+            flags = int(getattr(self.process, 'defaultDllDirectories', 0))
+        if not flags:
+            return None
+        if flags & 0x1000:
+            flags |= 0xE00
+        directories = []
+        if flags & 0x108:
+            directories.append((ntpath.dirname(name), False))
+        if flags & 0x200:
+            if self.processPath:
+                directories.append((ntpath.dirname(self.processPath), False))
+            if self.imagePath:
+                directories.append((os.path.dirname(os.path.abspath(self.imagePath)), False))
+        if flags & 0x408:
+            directories.extend((str(directory), False) for directory in self.dllDirectories)
+        if flags & 0x808:
+            root = os.environ.get('WINDIR', r'C:\Windows')
+            directories.extend((ntpath.join(root, directory), True) for directory in (('System32',) if self.process.em.arch == 64 else ('SysWOW64', 'System32')))
+        if flags & 8:
+            from .DLLs.hookAPIs import SimFileSystem
+            directories.append((os.environ.get('WINDIR', r'C:\Windows'), True))
+            directories.append((SimFileSystem.currentDirPath, False))
+        return tuple(dict.fromkeys((directory, system) for directory, system in directories if directory))
+
+    def readLibrarySource(self, name, directories):
+        from .DLLs.hookAPIs import SimFileSystem
+        for directory, system in directories:
+            candidate = ntpath.join(directory, name)
+            if SimFileSystem.rootDir is not None:
+                try:
+                    path, data = SimFileSystem.readFileBytes(candidate)
+                    if len(data) > 0x10000000:
+                        raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
+                    return data, path, system, 0
+                except FileNotFoundError:
+                    pass
+                except ValueError as error:
+                    raise HandleOperationError(0xC000007B, str(error), 193) from error
+            path = Path(directory) / name
+            if path.is_file():
+                return self.readFile(path), str(path.resolve()), system, 0
+        raise HandleOperationError(0xC0000135, 'DLL was not found in the selected search directories: ' + name, 126)
 
     def readTlsDirectory(self, info, callbacksOnly=False):
         if info.systemWin:
@@ -965,3 +1085,326 @@ class ProcessLoader:
         if self.startupHook is not None:
             self.process.uc.hook_del(self.startupHook)
             self.startupHook = None                    
+
+
+def registeredProcessModules(em):
+    process = getattr(em, 'process', None)
+    if process is None:
+        from .DLLs import hookAPIs
+        records, maps = hookAPIs.peDict, hookAPIs.maps
+    else:
+        records, maps = process.peDict, process.maps
+    seen = set()
+    modules = []
+    for info in [records.get('main')] + list(records.values()):
+        base = int(getattr(info, 'emBase', 0))
+        if not base or base in seen or getattr(info, 'imageUnmapped', False) or getattr(info, 'loaderState', '') == 'unloaded':
+            continue
+        entry = maps.getByBase(base)
+        if entry is None or entry.get('kind') == 'mapped' or not hasattr(getattr(info, 'pe', None), 'OPTIONAL_HEADER'):
+            continue
+        seen.add(base)
+        modules.append(info)
+    return modules
+
+def loadedModulePath(em, info):
+    process = getattr(em, 'process', None)
+    if process is not None and info is process.peDict.get('main'):
+        return str(getattr(info, 'path', '') or process.processInfo.getPath() or getattr(info, 'peName', ''))
+    name = ntpath.basename(str(getattr(info, 'peName', '') or info.modName))
+    path = str(getattr(info, 'absPath', '') or getattr(info, 'path', '') or '')
+    if not path:
+        return ntpath.join(r'C:\Windows\System32', name)
+    if not ntpath.splitext(ntpath.basename(path))[1] or path.endswith(('\\', '/')):
+        path = ntpath.join(path, name)
+    return path.replace('/', '\\')
+
+def findLoadedProcessModule(em, name=None, address=None, containing=False):
+    modules = registeredProcessModules(em)
+    if address is not None:
+        return next((info for info in modules if info.emBase <= address < info.emBase + info.sizeOfImage), None) if containing else next((info for info in modules if info.emBase == address), None)
+    process = getattr(em, 'process', None)
+    if name is None:
+        return process.peDict.get('main') if process is not None else modules[0] if modules else None
+    name = str(name)
+    if not name:
+        return None
+    requested = ntpath.normcase(ntpath.normpath(name))
+    if not ntpath.splitext(requested)[1]:
+        requested += '.dll'
+    if ntpath.dirname(requested):
+        return next((info for info in modules if ntpath.normcase(ntpath.normpath(loadedModulePath(em, info))) == requested), None)
+    loader = getattr(process, 'loader', None)
+    if loader is not None:
+        requested = loader.resolveModuleName(requested)
+    return next((info for info in modules if requested in (ntpath.basename(str(info.modName)).lower(), ntpath.basename(str(info.peName)).lower())), None)
+
+def ensureProcessModuleReferences(loader):
+    main = loader.process.peDict.get('main')
+    for info in loader.modules:
+        if not hasattr(info, 'loaderReferences'):
+            info.loaderReferences = 1
+        if not hasattr(info, 'loaderPinned'):
+            info.loaderPinned = info is main
+    loader.buildInitializationOrder()
+
+def addProcessModuleReference(em, info, pin=False):
+    loader = getattr(em.process, 'loader', None)
+    if loader is not None:
+        ensureProcessModuleReferences(loader)
+    if getattr(info, 'loaderState', '') == 'unloading':
+        raise HandleOperationError(0xC000010A, 'module is being unloaded', 170)
+    info.loaderReferences = int(getattr(info, 'loaderReferences', 1)) + 1
+    if pin:
+        info.loaderPinned = True
+    if loader is not None and info.emBase in loader.ldrRecords:
+        em.process.uc.mem_write(loader.ldrRecords[info.emBase] + (0x38 if em.arch == 32 else 0x6C), struct.pack('<H', 0xFFFF if getattr(info, 'loaderPinned', False) else min(0xFFFE, info.loaderReferences)))
+    return info.emBase
+
+def getProcessModuleHandle(uc, em, name=None, address=None, flags=2):
+    if flags & ~7 or flags & 3 == 3:
+        raise HandleOperationError(0xC000000D, 'invalid module handle flags', 87)
+    info = findLoadedProcessModule(em, name, address, bool(flags & 4))
+    if info is None:
+        raise HandleOperationError(0xC0000135, 'requested module is not loaded', 126)
+    if not flags & 2:
+        addProcessModuleReference(em, info, bool(flags & 1))
+    return info.emBase
+
+def processMappedFilePath(uc, em, handle, address):
+    from .DLLs import hookAPIs
+    from .DLLs.emu_helpers.handles import Handle
+    from . import processNative
+    targetUc, targetEm, maps = hookAPIs.getVirtualProcess(uc, em, handle, 0x400)
+    entry = maps.containsAddr(address)
+    if entry is None or maps.getVirtualAccessSize(targetUc, targetEm, address, 1) != 1:
+        raise HandleOperationError(0xC0000141, 'address has no file mapping', 487)
+    if entry.get('kind') == 'mapped':
+        section = getattr(targetUc, 'beastSectionBackings', {}).get(entry.get('sectionId')) or Handle.sectionObjects.get(entry.get('sectionId'))
+        path = section.get('filePath') if section is not None else None
+        if not path:
+            raise HandleOperationError(0xC0000141, 'pagefile-backed mappings have no mapped filename', 487)
+        return processNative.processNativePath(path)
+    info = findLoadedProcessModule(targetEm, address=address, containing=True)
+    if info is None:
+        raise HandleOperationError(0xC0000141, 'private memory has no mapped filename', 487)
+    return processNative.processNativePath(loadedModulePath(targetEm, info))
+
+def copyProcessModulePath(uc, em, handle, module, output, capacity, wide, mapped=False, remote=False):
+    from .DLLs import hookAPIs
+    from . import processThreads
+    if mapped:
+        path = processMappedFilePath(uc, em, handle, module)
+    else:
+        if remote:
+            targetUc, targetEm, maps = hookAPIs.getVirtualProcess(uc, em, handle, 0x1000 if module == 0 else 0x410)
+        else:
+            targetEm = em
+        info = findLoadedProcessModule(targetEm, address=module) if module else findLoadedProcessModule(targetEm)
+        if info is None:
+            raise HandleOperationError(0xC0000008, 'module handle does not belong to the requested process', 126)
+        path = loadedModulePath(targetEm, info)
+    capacity &= 0xFFFFFFFF
+    if not capacity:
+        raise HandleOperationError(0xC0000023, 'module filename buffer is empty', 122)
+    unit = 2 if wide else 1
+    encoded = path.encode('utf-16-le' if wide else 'cp1252', errors='replace')
+    count = len(encoded) // unit
+    truncated = count >= capacity
+    data = encoded[:max(0, capacity - 1) * unit] + bytes(unit)
+    processThreads.checkThreadBuffer(uc, em, output, len(data))
+    uc.mem_write(output, data)
+    if truncated:
+        from .DLLs.emu_helpers.sim_values import emuSimVals
+        emuSimVals.setLastErrorCode(122)
+    return capacity if truncated else count
+    
+def queryProcessModuleInformation(uc, em, handle, module, output, size, logged=None):
+    from .DLLs import hookAPIs
+    from . import processThreads, processNative
+    targetUc, targetEm, maps = hookAPIs.getVirtualProcess(uc, em, handle, 0x410)
+    if targetEm.arch != em.arch:
+        raise HandleOperationError(0x8000000D, 'cross-architecture module queries are not modeled', 299)
+    info = findLoadedProcessModule(targetEm, address=module)
+    if info is None:
+        raise HandleOperationError(0xC0000008, 'module handle does not belong to the requested process', 6)
+    width = em.arch // 8
+    data = struct.pack('<QI4xQ' if width == 8 else '<III', info.emBase, info.sizeOfImage, info.emBase + info.entryPoint if info.entryPoint else 0)
+    if size < len(data):
+        raise HandleOperationError(0xC0000023, 'MODULEINFO output is too small', 122)
+    processThreads.checkThreadBuffer(uc, em, output, len(data))
+    uc.mem_write(output, data)
+    if logged is not None:
+        logged[2] = processNative.creationNamedLog(output, [('LPVOID', 'lpBaseOfDll', hex(info.emBase)), ('DWORD', 'SizeOfImage', hex(info.sizeOfImage)), ('LPVOID', 'EntryPoint', hex(info.emBase + info.entryPoint if info.entryPoint else 0))])
+    return 1
+def beginProcessModuleUnload(uc, em, base):
+    process = em.process
+    loader = getattr(process, 'loader', None)
+    info = findLoadedProcessModule(em, address=base)
+    if info is None:
+        raise HandleOperationError(0xC0000135, 'DLL handle is not loader-registered', 126)
+    if loader is None:
+        raise HandleOperationError(0xC00000BB, 'module unloading requires the process loader', 50)
+    ensureProcessModuleReferences(loader)
+    if info.loaderPinned:
+        return None
+    if getattr(info, 'loaderState', '') in ('pending', 'unloading'):
+        raise HandleOperationError(0xC00000BB, 'module initialization or unload is still in progress', 170)
+    if info.loaderReferences:
+        info.loaderReferences -= 1
+    reachable = set()
+    modules = {item.modName: item for item in registeredProcessModules(em)}
+    pending = [item for item in modules.values() if getattr(item, 'loaderPinned', False) or getattr(item, 'loaderReferences', 0) or getattr(item, 'loaderState', '') in ('pending', 'unloading')]
+    while pending:
+        item = pending.pop()
+        if item.emBase in reachable:
+            continue
+        reachable.add(item.emBase)
+        names = loader.dependencies.get(processModuleName(item.modName), ())
+        pending.extend(target for target in modules.values() if processModuleName(target.modName) in names and target.emBase not in reachable)
+    unused = [item for item in reversed(loader.buildInitializationOrder()) if item.emBase not in reachable and not getattr(item, 'imageUnmapped', False)]
+    if not unused:
+        return None
+    callbacks = []
+    for item in unused:
+        if not item.systemWin and getattr(item, 'loaderState', 'initialized') == 'initialized':
+            if item.isDLL and item.entryPoint:
+                callbacks.append((item, item.emBase + item.entryPoint, False))
+            callbacks.extend((item, item.emBase + offset, False) for offset in (getattr(item, 'tls', None) or {}).get('callbacks', ()))
+        item.loaderState = 'unloading'
+    return {'mode': 'unload', 'process': process, 'loader': loader, 'module': info, 'modules': unused, 'callbacks': callbacks, 'hook': None}
+
+
+def removeProcessModuleTls(loader, info):
+    process = loader.process
+    tls = getattr(info, 'tls', None) or {}
+    if not tls.get('present') or 'index' not in tls:
+        return
+    width = process.em.arch // 8
+    index = int(tls['index'])
+    tebs = {loader.tebAddress}
+    tebs.update(thread.tebAddress for thread in process.threads.values() if hasattr(thread, 'tebAddress') and not getattr(thread, 'resourcesReleased', False))
+    blocks = set()
+    for teb in tebs:
+        pointer = teb + (0x2C if width == 4 else 0x58)
+        vector = int.from_bytes(process.uc.mem_read(pointer, width), 'little')
+        if vector:
+            block = int.from_bytes(process.uc.mem_read(vector + index * width, width), 'little')
+            if block:
+                blocks.add(block)
+            loader.writePointer(vector + index * width, 0)
+    for block in blocks:
+        entry = process.maps.getByBase(block)
+        if entry is not None and (entry['name'].startswith('loader:tls:') or entry['name'].startswith('thread:') and ':tls:' in entry['name'] or entry['name'].startswith(('process:tls:', 'process:primaryTls:'))):
+            process.uc.mem_unmap(block, entry['size'])
+            process.maps.perms.removeRange(block, entry['size'])
+            process.maps.perms.clearOwner(entry['name'])
+            process.maps.removeByBase(block)
+            loader.mappedRanges[:] = [row for row in loader.mappedRanges if row[1] != block]
+            for thread in process.threads.values():
+                if hasattr(thread, 'mappedRanges'):
+                    thread.mappedRanges[:] = [row for row in thread.mappedRanges if row[1] != block]
+    if hasattr(process, 'threadTlsModules'):
+        process.threadTlsModules[:] = [row for row in process.threadTlsModules if row[0] != index]
+        process.threadTlsTemplates.pop(index, None)
+
+def finishProcessModuleUnload(operation):
+    from .DLLs.emu_helpers.handles import HandlesDict, HandleType
+    loader = operation['loader']
+    process = operation['process']
+    oldRecords = dict(loader.ldrRecords)
+    for info in operation['modules']:
+        removeProcessModuleTls(loader, info)
+        base = info.emBase
+        end = base + info.sizeOfImage
+        entry = process.maps.getByBase(base)
+        if entry is not None:
+            process.maps.unmapSectionView(process.uc, base, 'LdrUnloadDll')
+        names = [key for key, value in process.peDict.items() if value is info]
+        for key in names:
+            process.peDict.pop(key, None)
+        for key, module in tuple(process.globalMods.items()):
+            if getattr(module, 'base', 0) == base:
+                process.globalMods.pop(key, None)
+        for key, value in tuple(process.modsAlias.items()):
+            if value in names or processModuleName(value) == processModuleName(info.modName):
+                process.modsAlias.pop(key, None)
+        for key in tuple(process.runtimeThunkNames):
+            if base <= key < end:
+                process.runtimeThunkNames.pop(key, None)
+        handle = HandlesDict.get(base)
+        if handle is not None and handle.type == HandleType.HMODULE:
+            HandlesDict.pop(base, None)
+        if process.execution is not None:
+            process.execution.moduleHandles.pop(base, None)
+        loader.mappedRanges[:] = [row for row in loader.mappedRanges if row[1] != base]
+        loader.modules[:] = [item for item in loader.modules if item is not info]
+        loader.importCursor -= sum(1 for row in loader.imports[:loader.importCursor] if row[0] is info)
+        loader.imports[:] = [row for row in loader.imports if row[0] is not info]
+        loader.dependencies.pop(processModuleName(info.modName), None)
+        for dependencies in loader.dependencies.values():
+            dependencies[:] = [name for name in dependencies if name != processModuleName(info.modName)]
+        loader.totalImageSize = max(0, loader.totalImageSize - info.sizeOfImage)
+        info.loaderState = 'unloaded'
+        info.imageUnmapped = True
+        if base in oldRecords:
+            if not hasattr(loader, 'freeLdrRecords'):
+                loader.freeLdrRecords = []
+            loader.freeLdrRecords.append(oldRecords[base])
+            for index in range(3):
+                link = oldRecords[base] + index * (process.em.arch // 8) * 2
+                loader.writePointer(link, link)
+                loader.writePointer(link + process.em.arch // 8, link)
+    loader.initializeModuleLists()
+    return 0
+
+def releaseProcessTlsVectors(loader, vectors):
+    process = loader.process
+    for vector in set(vectors):
+        entry = process.maps.getByBase(vector)
+        if entry is not None and entry['name'].startswith('loader:tls:'):
+            process.uc.mem_unmap(vector, entry['size'])
+            process.maps.perms.removeRange(vector, entry['size'])
+            process.maps.perms.clearOwner(entry['name'])
+            process.maps.removeByBase(vector)
+            loader.mappedRanges[:] = [row for row in loader.mappedRanges if row[1] != vector]
+            for thread in process.threads.values():
+                if hasattr(thread, 'mappedRanges'):
+                    thread.mappedRanges[:] = [row for row in thread.mappedRanges if row[1] != vector]
+
+def commitProcessModuleTls(operation):
+    loader = operation['loader']
+    releaseProcessTlsVectors(loader, [int.from_bytes(value, 'little') for value in operation['tlsPointers'].values()])
+    for teb, row in operation.get('tlsRanges', ()):
+        for thread in loader.process.threads.values():
+            if not thread.isInitial and getattr(thread, 'tebAddress', None) == teb and hasattr(thread, 'mappedRanges') and row not in thread.mappedRanges:
+                thread.mappedRanges.append(row)
+
+def ensureProcessLibraryLoader(uc, em):
+    from . import state
+    process = getattr(em, 'process', None)
+    if process is None or process.uc is not uc or process.winStructs is None:
+        raise HandleOperationError(0xC00000BB, 'DLL loading requires the registered process environment', 50)
+    if process.loader is not None:
+        return process.loader
+    loader = ProcessLoader(process, process, dllDirectories=getattr(state, 'processDllDirectories', ()))
+    loader.pebAddress = process.winStructs.peb_addr
+    loader.tebAddress = process.winStructs.tib_addr
+    main = process.peDict.get('main')
+    loader.processPath = str(getattr(main, 'path', '') or process.processInfo.getPath() or '')
+    loader.imagePath = str(getattr(main, 'absPath', '') or loader.processPath)
+    loader.modules = registeredProcessModules(em)
+    loader.totalImageSize = sum(info.sizeOfImage for info in loader.modules)
+    process.loader = loader
+    try:
+        if getattr(main, 'pe', None) is not None:
+            loader.adoptPrimaryImage()
+        else:
+            for info in loader.modules:
+                loader.indexExports(info, preserveExisting=True)
+            loader.initializeModuleLists()
+        loader.status = 'prepared'
+        return loader
+    except BaseException:
+        process.loader = None
+        raise

@@ -1829,6 +1829,40 @@ class MemoryMap:
                 self.apiExcludedPages.add(page)
                 uc.ctl_remove_cache(page, page + 0x1000)
 
+    def lockVirtualMemory(self, uc, em, address, size, flags, unlock=False, budget=0x1F8000):
+        from .DLLs.emu_helpers.handles import HandleOperationError
+        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        if size <= 0 or address < 0x10000 or address + size > limit:
+            raise HandleOperationError(0xC000000D, 'invalid page-lock range', 87)
+        base = address & ~0xFFF
+        end = self.alignUp(address + size, 0x1000)
+        if self.getVirtualAccessSize(uc, em, base, end - base, 0) != end - base:
+            raise HandleOperationError(0xC0000018, 'page-lock range contains uncommitted memory', 487)
+        regions = sorted(uc.mem_regions())
+        for page in range(base, end, 0x1000):
+            region = next(row for row in regions if row[0] <= page <= row[1])
+            protect = self.perms.getProtect(page, self.perms._ucToProtect(region[2]))
+            if protect & 0xFF == 1 or protect & 0x100:
+                raise HandleOperationError(0xC0000005, 'guard or inaccessible pages cannot be locked', 998)
+        if not hasattr(self.perms, 'lockedPages'):
+            self.perms.lockedPages = {}
+        locked = self.perms.lockedPages
+        pages = range(base, end, 0x1000)
+        previous = [locked.get(page, 0) for page in pages]
+        if unlock:
+            complete = all(value & flags == flags for value in previous)
+            for page in pages:
+                remaining = locked.get(page, 0) & ~flags
+                if remaining:
+                    locked[page] = remaining
+                else:
+                    locked.pop(page, None)
+            return base, end - base, 0 if complete else 0xC000002A
+        if flags & 1 and (sum(bool(value & 1) for value in locked.values()) + sum(not value & 1 for value in previous)) * 0x1000 > budget:
+            raise HandleOperationError(0xC00000A1, 'locked pages exceed the minimum working-set budget', 1453)
+        for page in pages:
+            locked[page] = locked.get(page, 0) | flags
+        return base, end - base, 0x40000019 if all(value & flags == flags for value in previous) else 0
 
     def recordApiWrite(self, uc, address, size, guest=False):
         if size <= 0 or not self.apiWriteTracking:
@@ -2996,6 +3030,8 @@ class MemoryPermMap:
         for page in range(start, end, self.pageSize):
             self.mappedPages.pop(page, None)
             self.pageOverrides.pop(page, None)
+            getattr(self, 'lockedPages', {}).pop(page, None)
+
     def clearOwner(self, owner):
         owner = str(owner)
         self.baseRanges = [r for r in self.baseRanges if r.get("owner") != owner]
@@ -5384,6 +5420,9 @@ def aliasApiSet(nameLower):
     for prefix, target in _APISET_HINTS.items():
         if nameLower.startswith(prefix):
             return target
+    for prefix in ('api-ms-win-core-fibers-', 'api-ms-win-core-localization-', 'api-ms-win-appmodel-runtime-'):
+        if nameLower.startswith(prefix):
+            return 'kernelbase.dll'
     return None
 
 def findDllOnDisk(dllName, importerInfo, sourcePath, savePath, is64Target):

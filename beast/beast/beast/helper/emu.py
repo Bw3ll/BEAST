@@ -46,7 +46,7 @@ class EmulationState:
         self.excludeJmpCallCoverage = False
         self.showCCDebugInfo = False
 
-        self.timer = SystemTimer()
+        self.timer = SystemTimer(clockState=clockState)
         self.msgQueue = MessageQueue()
         self.scroll = ScrollManager()
         self.dialogStack = []
