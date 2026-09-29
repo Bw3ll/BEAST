@@ -1,0 +1,1410 @@
+import copy
+import ctypes
+import ntpath
+import os
+import struct
+from pathlib import Path
+
+import pefile
+from unicorn.x86_const import UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS, UC_X86_REG_FS, UC_X86_REG_GDTR, UC_X86_REG_GS_BASE
+
+from .DLLs.emu_helpers.handles import HandleOperationError
+from .DLLs.emu_helpers.structures import RTL_USER_PROCESS_PARAMETERS, UNICODE_STRING, envManager, writeHeap
+from .helper.versioning import giveOsMajorMinorVersions
+from .modules import Win32Addresses, Win64Addresses, WinDLL, forwardedExport
+from .peInfo import PEInfo, aliasApiSet, resolveApiSetViaLoader
+
+def processModuleName(name):
+    name = ntpath.basename(str(name)).lower()
+    return name if ntpath.splitext(name)[1] else name + '.dll'
+
+
+def makeProcessImage(arch, imageBase):
+    optionalSize = 224 if arch == 32 else 240
+    data = bytearray(0x400)
+    data[:2] = b'MZ'
+    struct.pack_into('<I', data, 0x3C, 0x80)
+    data[0x80:0x84] = b'PE\0\0'
+    struct.pack_into('<HHIIIHH', data, 0x84, 0x14C if arch == 32 else 0x8664, 1, 0, 0, 0, optionalSize, 0x102 if arch == 32 else 0x22)
+    offset = 0x98
+    struct.pack_into('<H', data, offset, 0x10B if arch == 32 else 0x20B)
+    struct.pack_into('<I', data, offset + 4, 0x200)
+    struct.pack_into('<II', data, offset + 16, 0x1000, 0x1000)
+    if arch == 32:
+        struct.pack_into('<II', data, offset + 24, 0, imageBase)
+        struct.pack_into('<IIII', data, offset + 72, 0x100000, 0x1000, 0x100000, 0x1000)
+        struct.pack_into('<I', data, offset + 92, 16)
+    else:
+        struct.pack_into('<Q', data, offset + 24, imageBase)
+        struct.pack_into('<QQQQ', data, offset + 72, 0x100000, 0x1000, 0x100000, 0x1000)
+        struct.pack_into('<I', data, offset + 108, 16)
+    struct.pack_into('<II', data, offset + 32, 0x1000, 0x200)
+    struct.pack_into('<HH', data, offset + 40, 6, 0)
+    struct.pack_into('<HH', data, offset + 48, 6, 0)
+    struct.pack_into('<II', data, offset + 56, 0x2000, 0x200)
+    struct.pack_into('<HH', data, offset + 68, 3, 0x100)
+    struct.pack_into('<8sIIIIIIHHI', data, offset + optionalSize, b'.text\0\0\0', 3, 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0x60000020)
+    data[0x200:0x203] = b'\x31\xC0\xC3'
+    return bytes(data)
+
+class ProcessPE(pefile.PE):
+    def get_qword_at_rva(self, rva):
+        try:
+            return self.get_qword_from_data(self.get_data(rva, 8), 0)
+        except pefile.PEFormatError:
+            return None
+
+class ProcessLoader:
+    def __init__(self, processState, sourceProcess, imagePath=None, dllDirectories=()):
+        self.process = processState
+        self.sourceProcess = sourceProcess
+        self.imagePath = str(imagePath) if imagePath else None
+        self.dllDirectories = tuple(str(path) for path in dllDirectories)
+        self.status = 'pending'
+        self.error = None
+        self.imageSource = 'file' if imagePath else 'generated'
+        self.mappedRanges = []
+        self.imports = []
+        self.exports = {}
+        self.initializers = []
+        self.totalImageSize = 0
+        self.structureCursor = 0
+        self.structureEnd = 0
+        self.entryPoint = 0
+        self.imageBase = 0
+        self.imageName = ''
+        self.processPath = ''
+        self.pebAddress = 0
+        self.tebAddress = 0
+        self.stackBase = 0
+        self.stackLimit = 0
+        self.heapBase = 0
+        self.modules = []
+        self.dependencies = {}
+        self.initializationOrder = []
+        self.initializationState = 'pending'
+        self.initializationError = None
+        self.initializationLog = []
+        self.ldrRecords = {}
+        self.startupPrepared = False
+        self.startupHook = None
+        self.startupEvents = {}
+        self.importCursor = 0
+
+
+    def runStep(self, stage, function, *args, **kwargs):
+        from time import perf_counter
+
+        settings = self.sourceProcess.em if self.sourceProcess is not None else self.process.em
+        if not getattr(settings, 'processLoaderDiagnostics', True):
+            return function(*args, **kwargs)
+        processId = self.process.processInfo.getProcessID()
+        # print(f'[ProcessLoader pid={processId}] BEGIN {stage}', flush=True)
+        started = perf_counter()
+        failure = None
+        try:
+            return function(*args, **kwargs)
+        except Exception as error:
+            failure = f'{type(error).__name__}: {error}'
+            if getattr(self, 'failedStage', None) is None:
+                self.failedStage = stage
+            raise
+        finally:
+            elapsed = perf_counter() - started
+            if not hasattr(self, 'timings'):
+                self.timings = []
+            self.timings.append({'stage': stage, 'seconds': elapsed, 'error': failure})
+            outcome = 'FAIL ' + ascii(failure) if failure is not None else 'DONE'
+            # print(f'[ProcessLoader pid={processId}] {outcome} {stage}: {elapsed:.6f}s', flush=True)
+
+    def inspectProcessParameters(self):
+        arch = self.process.em.arch
+        width = arch // 8
+        processId = self.process.processInfo.getProcessID()
+        settings = self.sourceProcess.em if self.sourceProcess is not None else self.process.em
+        diagnostics = getattr(settings, 'processLoaderDiagnostics', True)
+        stage = 'PEB.ProcessParameters'
+        try:
+            pointerAddress = self.pebAddress + (0x10 if arch == 32 else 0x20)
+            parameterAddress = int.from_bytes(self.process.uc.mem_read(pointerAddress, width), 'little')
+            if not parameterAddress:
+                raise ValueError('process parameters pointer is NULL')
+            # if diagnostics:
+            #     print(f'[ProcessLoader pid={processId}] PEB={self.pebAddress:#x} ProcessParameters={parameterAddress:#x}', flush=True)
+            result = {}
+            for field, offset, expected in (
+                ('ImagePathName', 0x38 if arch == 32 else 0x60, self.processPath),
+                ('CommandLine', 0x40 if arch == 32 else 0x70, getattr(self.process, 'startup', {}).get('commandLine', '"' + self.processPath + '"'))
+            ):
+                stage = field
+                descriptorAddress = parameterAddress + offset
+                descriptor = bytes(self.process.uc.mem_read(descriptorAddress, 8 if arch == 32 else 16))
+                length, maximumLength, buffer = struct.unpack('<HHI' if arch == 32 else '<HH4xQ', descriptor)
+                # if diagnostics:
+                    # print(f'[ProcessLoader pid={processId}] {field} descriptor={descriptorAddress:#x} buffer={buffer:#x} Length={length} MaximumLength={maximumLength}', flush=True)
+                if length % 2 or length > 65532 or maximumLength < length + 2 or not buffer:
+                    raise ValueError('invalid UNICODE_STRING lengths or pointer')
+                data = bytes(self.process.uc.mem_read(buffer, length + 2))
+                text = data[:-2].decode('utf-16-le')
+                # if diagnostics:
+                    # print(f'[ProcessLoader pid={processId}] {field} text={ascii(text[:512])} firstBytes={data[:32].hex()} terminated={data[-2:] == bytes(2)} matchesExpected={text == expected}', flush=True)
+                if data[-2:] != b'\0\0':
+                    raise ValueError('missing UTF-16 terminator')
+                if text != expected:
+                    raise ValueError(f'string readback differs from expected {ascii(expected[:512])}')
+                result[field] = text
+            return result
+        except Exception as error:
+            # if diagnostics:
+                # print(f'[ProcessLoader pid={processId}] parameter readback FAILED at {stage}: {type(error).__name__}: {ascii(str(error))}', flush=True)
+            raise HandleOperationError(0xC0000001, 'target process parameter validation failed at ' + stage + ': ' + str(error)) from error
+    def checkRange(self, address, size, imageSize):
+        if address < 0 or size < 0 or address + size > imageSize:
+            raise HandleOperationError(0xC000007B, 'PE directory or section exceeds its image')
+
+    def chooseAddress(self, size, preferred=0):
+        size = self.process.maps.alignUp(size, 0x1000)
+        limit = 0xFFFF0000 if self.process.em.arch == 32 else 0x800000000000
+        occupied = [(entry['base'], entry['end']) for entry in self.process.maps.all()]
+        occupied.extend((begin, last + 1) for begin, last, permissions in self.process.uc.mem_regions())
+        occupied.sort()
+        if preferred >= 0x10000 and preferred % 0x10000 == 0 and preferred + size <= limit:
+            if not any(start < preferred + size and end > preferred for start, end in occupied):
+                return preferred
+        candidate = 0x10000000
+        for start, end in occupied:
+            if end <= candidate:
+                continue
+            if candidate + size <= start:
+                break
+            candidate = self.process.maps.alignUp(end, 0x10000)
+        if candidate + size > limit:
+            raise HandleOperationError(0xC0000017, 'target address space has no suitable image range')
+        return candidate
+
+    def mapRange(self, name, size, preferred=0, protect=4, image=False):
+        if self.process.maps.getByName(name) is not None:
+            raise HandleOperationError(0xC0000018, 'target mapping name already exists: ' + name)
+        size = self.process.maps.alignUp(size, 0x1000)
+        base = self.chooseAddress(size, preferred)
+        permissions = self.process.maps.perms._protectToPermBits(protect) & 7
+        self.process.uc.mem_map(base, size, permissions)
+        self.mappedRanges.append((name, base, size))
+        entry = self.process.maps.add(name, base, size)
+        entry.update(kind='image' if image else 'private', memoryType=0x1000000 if image else 0x20000, allocationProtect=protect)
+        self.process.maps.perms.addRegion(name, base, size, protect, label=name, source='ProcessLoader')
+        return base
+
+    def readFile(self, path):
+        try:
+            path = Path(path)
+            if path.stat().st_size > 0x10000000:
+                raise HandleOperationError(0xC0000017, 'target PE file exceeds the loader size limit')
+            return path.read_bytes()
+        except OSError as error:
+            raise HandleOperationError(0xC0000135, 'target image or DLL is unavailable: ' + str(path)) from error
+
+    
+    def moduleSource(self, name, importer=None):
+        name = processModuleName(name)
+        directories = getattr(self, 'libraryDirectories', None)
+        if directories is not None:
+            return self.readLibrarySource(name, directories)
+        from .DLLs.hookAPIs import SimFileSystem
+
+        guestDirectory = ntpath.dirname(importer.path) if importer is not None and not importer.systemWin and importer.path else ntpath.dirname(self.processPath)
+        if guestDirectory and SimFileSystem.rootDir is not None:
+            try:
+                path, data = SimFileSystem.readFileBytes(ntpath.join(guestDirectory, name))
+                if len(data) > 0x10000000:
+                    raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
+                return data, path, False, 0
+            except FileNotFoundError:
+                pass
+            except ValueError as error:
+                raise HandleOperationError(0xC000007B, str(error), 193) from error
+        directories = []
+        if importer and not importer.systemWin and importer.path:
+            directories.append(os.path.dirname(importer.path))
+        directories.extend(self.dllDirectories)
+        if self.imagePath:
+            directories.append(os.path.dirname(os.path.abspath(self.imagePath)))
+        for directory in dict.fromkeys(directories):
+            path = Path(directory) / name
+            if path.is_file():
+                return self.readFile(path), str(path), False, 0
+        if self.sourceProcess is not None:
+            for key, info in self.sourceProcess.peDict.items():
+                if key == 'main' or processModuleName(getattr(info, 'modName', key)) != name:
+                    continue
+                path = str(getattr(info, 'path', '') or '')
+                if path and Path(path).is_file():
+                    data = self.readFile(path)
+                else:
+                    data = bytes(getattr(getattr(info, 'pe', None), '__data__', b''))
+                if data:
+                    return data, path, bool(getattr(info, 'systemWin', True)), int(info.emBase)
+        winDir = os.environ.get('WINDIR', r'C:\Windows')
+        systemDirs = ['System32'] if self.process.em.arch == 64 else ['SysWOW64', 'System32']
+        for directory in systemDirs:
+            path = Path(winDir) / directory / name
+            if path.is_file():
+                return self.readFile(path), str(path), True, 0
+        raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name, 126)
+
+    def resolveModuleName(self, name):
+        name = processModuleName(name)
+        seen = set()
+
+        while True:
+            if name in seen:
+                raise HandleOperationError(0xC000007B, 'target DLL alias cycle')
+            seen.add(name)
+
+            target = self.process.modsAlias.get(name)
+            if target is None and name.startswith(('api-ms-', 'ext-ms-')):
+                target = resolveApiSetViaLoader(name) or aliasApiSet(name)
+                if target:
+                    self.process.modsAlias[name] = processModuleName(target)
+
+            if not target:
+                return name
+            name = processModuleName(target)
+
+    
+    def loadModule(self, name, importer=None):
+        name = self.resolveModuleName(name)
+        if name in self.process.peDict:
+            return self.process.peDict[name]
+        data, path, system, preferred = self.runStep(name + ' source bytes', self.moduleSource, name, importer)
+        return self.loadImage(name, data, path, system, preferred)    
+
+    
+    def loadImage(self, name, data, path, system=False, preferred=0, main=False):
+        if len(self.modules) >= 128:
+            raise HandleOperationError(0xC0000017, 'target module count exceeds the loader limit')
+        try:
+            pe = self.runStep(name + ' PE headers', ProcessPE, data=data, fast_load=True)
+            directoryIndices = (0,) if system else (0, 1, 3, 5, 9, 10, 13)
+            self.runStep(name + ' PE directories', pe.parse_data_directories, directories=directoryIndices)
+        except pefile.PEFormatError as error:
+            raise HandleOperationError(0xC000007B, 'invalid target PE: ' + name) from error
+        arch = self.process.em.arch
+        if pe.FILE_HEADER.Machine != (0x14C if arch == 32 else 0x8664) or pe.OPTIONAL_HEADER.Magic != (0x10B if arch == 32 else 0x20B):
+            raise HandleOperationError(0xC000007B, 'target PE architecture does not match: ' + name)
+        size = int(pe.OPTIONAL_HEADER.SizeOfImage)
+        if size <= 0 or size > 0x20000000 or self.totalImageSize + size > 0x20000000:
+            raise HandleOperationError(0xC0000017, 'target mapped images exceed the loader size limit')
+        if pe.OPTIONAL_HEADER.SizeOfHeaders > len(data):
+            raise HandleOperationError(0xC000007B, 'truncated target PE headers')
+        self.checkRange(0, int(pe.OPTIONAL_HEADER.SizeOfHeaders), size)
+        self.validateDirectories(pe, size, directoryIndices)
+        self.checkRange(int(pe.OPTIONAL_HEADER.AddressOfEntryPoint), 1, size)
+        for section in pe.sections:
+            self.checkRange(int(section.VirtualAddress), max(int(section.Misc_VirtualSize), int(section.SizeOfRawData)), size)
+            if section.SizeOfRawData and section.PointerToRawData + section.SizeOfRawData > len(data):
+                raise HandleOperationError(0xC000007B, 'truncated target PE section')
+        originalBase = int(pe.OPTIONAL_HEADER.ImageBase)
+        requests = []
+        for directory in ('DIRECTORY_ENTRY_IMPORT', 'DIRECTORY_ENTRY_DELAY_IMPORT'):
+            for entry in getattr(pe, directory, []):
+                dll = entry.dll.decode('ascii')
+                for symbol in entry.imports:
+                    offset = int(symbol.address) - originalBase
+                    self.checkRange(offset, arch // 8, size)
+                    requests.append((dll, symbol.name.decode('ascii') if symbol.name else int(symbol.ordinal), offset))
+        base = self.chooseAddress(size, preferred or originalBase)
+        if base != originalBase:
+            if system:
+                self.runStep(name + ' relocation directory', pe.parse_data_directories, directories=(5,))
+                self.validateDirectories(pe, size, (5,))
+            relocations = getattr(pe, 'DIRECTORY_ENTRY_BASERELOC', [])
+            if not relocations or pe.FILE_HEADER.Characteristics & 1:
+                raise HandleOperationError(0xC0000018, 'target image needs relocation but has no relocation data: ' + name)
+            for block in relocations:
+                for relocation in block.entries:
+                    if relocation.type == 0:
+                        continue
+                    if relocation.type != (3 if arch == 32 else 10):
+                        raise HandleOperationError(0xC00000BB, 'unsupported target PE relocation type')
+                    self.checkRange(relocation.rva, arch // 8, size)
+            self.runStep(name + ' relocation', pe.relocate_image, base)
+        info = PEInfo()
+        info.pe = pe
+        info.peName = name
+        info.modName = name
+        info.path = path
+        info.absPath = path or None
+        info.imageBase = base
+        info.originalImageBase = originalBase
+        info.emBase = base
+        info.entryPoint = int(pe.OPTIONAL_HEADER.AddressOfEntryPoint)
+        info.sizeOfImage = size
+        info.magic = int(pe.OPTIONAL_HEADER.Magic)
+        info.machine = arch == 64
+        info.systemWin = system
+        info.isDLL = bool(pe.FILE_HEADER.Characteristics & 0x2000)
+        info.extracted = True
+        info.IAT = {processModuleName(dll) for dll, symbol, offset in requests}
+        info.dlls = list(info.IAT)
+        info.data = bytes(data)
+        info.sourceKind = 'generated' if main and self.imageSource == 'generated' else 'file'
+        base = self.runStep(name + ' map memory', self.mapRange, name, size, base, 0x40, image=True)
+        image = bytes(self.runStep(name + ' build mapped image', pe.get_memory_mapped_image, max_virtual_address=size))
+        if len(image) > size:
+            raise HandleOperationError(0xC000007B, 'target mapped PE exceeds SizeOfImage')
+        self.runStep(name + ' write mapped image', self.process.uc.mem_write, base, image)
+        for section in pe.sections:
+            info.addSection({'name': section.Name.decode('ascii', errors='replace').rstrip('\0'), 'rva': int(section.VirtualAddress),
+                             'va': base + int(section.VirtualAddress), 'vsize': int(section.Misc_VirtualSize),
+                             'raw_size': int(section.SizeOfRawData), 'raw_ptr': int(section.PointerToRawData),
+                             'data': bytes(section.get_data()), 'characteristics': int(section.Characteristics)})
+        self.modules.append(info)
+        self.totalImageSize += size
+        self.process.peDict[name] = info
+        if main:
+            self.process.peDict['main'] = info
+        else:
+            module = WinDLL(ntpath.splitext(name)[0], path, path)
+            module.base, module.size, module.absPath = base, size, path
+            self.process.globalMods[ntpath.splitext(name)[0]] = module
+        self.runStep(name + ' index exports', self.indexExports, info)
+        if system:
+            self.process.maps._indexhookPages(name, base, size)
+        if not system:
+            self.imports.extend((info, dll, symbol, offset) for dll, symbol, offset in requests)
+        return info
+
+        
+    def indexExports(self, info, preserveExisting=False):
+        table = self.exports.setdefault(info.modName, {})
+        public = self.process.reverseExportsByName.setdefault(info.modName, {})
+        for symbol in getattr(getattr(info.pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', []):
+            name = symbol.name.decode('ascii') if symbol.name else 'ord_' + str(symbol.ordinal)
+            ordinal = int(symbol.ordinal)
+            offset = int(symbol.address)
+            if not offset:
+                continue
+            self.checkRange(offset, 1, info.sizeOfImage)
+            record = {'dllName': info.modName, 'apiName': name, 'rva': offset, 'ordinal': ordinal, 'va': info.emBase + offset}
+            if symbol.forwarder:
+                forwarder = symbol.forwarder.decode('ascii')
+                dll, separator, target = forwarder.rpartition('.')
+                if not separator or not dll or not target:
+                    raise HandleOperationError(0xC000007B, 'malformed target export forwarder')
+                record['forwarder'] = (processModuleName(dll), int(target[1:]) if target.startswith('#') else target)
+                record['va'] = 0
+                key = (info.modName, name.lower())
+                forwarding = (self.process.forwardedExports.get(key) or self.process.forwardedExports.get((info.modName, name))) if preserveExisting else None
+                if forwarding is None:
+                    forwarding = forwardedExport(info.modName, name.lower(), processModuleName(dll), 'ord_' + target[1:] if target.startswith('#') else target.lower())
+                if forwarding.resolved and forwarding.resolvedVa:
+                    record['va'] = int(forwarding.resolvedVa)
+                self.process.forwardedExports[key] = forwarding
+            else:
+                self.process.liveExportDict.setdefault(record['va'], record.copy())
+            table[name] = record
+            table[ordinal] = record
+            for key in (name, 'ord_' + str(ordinal)):
+                if preserveExisting and key in public:
+                    if 'forwarder' in record:
+                        public[key]['forwarder'] = record['forwarder']
+                        public[key]['va'] = record['va']
+                else:
+                    public[key] = record.copy()
+            reverse = self.process.reverseExports.setdefault(info.modName, {})
+            if not preserveExisting or name.lower() not in reverse:
+                reverse[name.lower()] = offset
+
+    def resolveExport(self, dll, symbol, seen=None):
+        requestedName = processModuleName(dll)
+        dll = self.resolveModuleName(dll)
+        seen = set() if seen is None else set(seen)
+        key = (dll, symbol)
+
+        if key in seen:
+            hintedName = aliasApiSet(requestedName) if requestedName.startswith(('api-ms-', 'ext-ms-')) else None
+            if hintedName and processModuleName(hintedName) != dll:
+                self.process.modsAlias[requestedName] = processModuleName(hintedName)
+                return self.resolveExport(hintedName, symbol, seen)
+            raise HandleOperationError(
+                0xC000007B,
+                f'target export forwarder cycle at {dll}!{symbol} via {requestedName}'
+            )
+
+        if len(seen) >= 32:
+            raise HandleOperationError(0xC000007B, f'target export forwarder chain exceeds limit at {dll}!{symbol}')
+
+        seen.add(key)
+        self.loadModule(dll)
+        record = self.exports.get(dll, {}).get(symbol)
+        if record is None:
+            raise HandleOperationError(0xC0000139, 'target export is unavailable: ' + dll + '!' + str(symbol))
+
+        if 'forwarder' in record:
+            self.recordDependency(self.process.peDict[dll], record['forwarder'][0])
+            address = self.resolveExport(*record['forwarder'], seen=seen)
+            record['va'] = address
+            public = self.process.reverseExportsByName[dll]
+            public[record['apiName']]['va'] = address
+            public['ord_' + str(record['ordinal'])]['va'] = address
+            forwarding = self.process.forwardedExports[(dll, record['apiName'].lower())]
+            terminal = self.process.liveExportDict.get(address, {})
+            forwarding.resolved = True
+            forwarding.resolvedVa = address
+            forwarding.resolvedDll = terminal.get('dllName')
+            forwarding.resolvedFunc = terminal.get('apiName')
+            forwarding.resolvedRva = terminal.get('rva')
+            return address
+
+        return record['va']
+    def linkPrimaryImports(self):
+        width = self.process.em.arch // 8
+        queued = 0
+        existingModules = tuple(self.modules)
+        for info in existingModules:
+            if info.systemWin:
+                continue
+            pe = info.pe
+            directories = pe.OPTIONAL_HEADER.DATA_DIRECTORY
+            missingDirectories = [index for index, name in ((1, 'DIRECTORY_ENTRY_IMPORT'), (13, 'DIRECTORY_ENTRY_DELAY_IMPORT'))
+                                  if len(directories) > index and directories[index].VirtualAddress and not hasattr(pe, name)]
+            if missingDirectories:
+                pe.parse_data_directories(directories=missingDirectories)
+            self.validateDirectories(pe, info.sizeOfImage, (1, 13))
+            imageBase = int(pe.OPTIONAL_HEADER.ImageBase)
+            for directory in ('DIRECTORY_ENTRY_IMPORT', 'DIRECTORY_ENTRY_DELAY_IMPORT'):
+                for descriptor in getattr(pe, directory, ()):
+                    dll = processModuleName(descriptor.dll.decode('ascii'))
+                    imported = self.loadModule(dll, info)
+                    self.recordDependency(info, dll)
+                    for entry in descriptor.imports:
+                        symbol = entry.name.decode('ascii') if entry.name else int(entry.ordinal)
+                        offset = int(entry.address) - imageBase
+                        self.checkRange(offset, width, info.sizeOfImage)
+                        address = info.emBase + offset
+                        current = int.from_bytes(self.process.uc.mem_read(address, width), 'little')
+                        token = int(entry.hint_name_table_rva) if entry.name else (1 << (width * 8 - 1)) | int(entry.ordinal)
+                        unresolved = current == 0 or current == token
+                        record = self.exports.get(imported.modName, {}).get(symbol)
+                        if record is not None and 'forwarder' in record:
+                            unresolved = unresolved or current == imported.emBase + record['rva']
+                        if directory == 'DIRECTORY_ENTRY_DELAY_IMPORT' and not unresolved:
+                            raw = pe.get_data(offset, width)
+                            if len(raw) == width:
+                                initial = int.from_bytes(raw, 'little')
+                                if imageBase <= initial < imageBase + info.sizeOfImage:
+                                    initial += info.emBase - imageBase
+                                unresolved = current == initial
+                        if unresolved:
+                            self.imports.append((info, dll, symbol, offset))
+                            queued += 1
+        self.linkImports()
+        return queued
+
+    def linkImports(self):
+        while self.importCursor < len(self.imports):
+            info, dll, symbol, offset = self.imports[self.importCursor]
+            self.loadModule(dll, info)
+            self.recordDependency(info, dll)
+            address = self.resolveExport(dll, symbol)
+            self.process.uc.mem_write(info.emBase + offset, address.to_bytes(self.process.em.arch // 8, 'little'))
+            self.importCursor += 1
+
+    def protectImages(self, modules=None):
+        for info in self.modules if modules is None else modules:
+            size = self.process.maps.alignUp(info.sizeOfImage, 0x1000)
+            permissions = [0] * (size // 0x1000)
+            for page in range(self.process.maps.alignUp(info.pe.OPTIONAL_HEADER.SizeOfHeaders, 0x1000) // 0x1000):
+                permissions[page] = 1
+            for section in info.sections:
+                flags = section['characteristics']
+                bits = (1 if flags & 0x40000000 else 0) | (2 if flags & 0x80000000 else 0) | (4 if flags & 0x20000000 else 0)
+                if bits & 2:
+                    bits |= 1
+                start = section['rva'] // 0x1000
+                end = self.process.maps.alignUp(section['rva'] + max(section['vsize'], section['raw_size']), 0x1000) // 0x1000
+                for page in range(start, end):
+                    permissions[page] |= bits
+            start = 0
+            while start < len(permissions):
+                end = start + 1
+                while end < len(permissions) and permissions[end] == permissions[start]:
+                    end += 1
+                base = info.emBase + start * 0x1000
+                length = (end - start) * 0x1000
+                self.process.uc.mem_protect(base, length, permissions[start])
+                protect = self.process.maps.perms._ucToProtect(permissions[start])
+                self.process.maps.perms.addRegion(info.modName, base, length, protect, label=info.modName, source='ProcessLoader')
+                start = end
+            self.process.maps.getByName(info.modName)['allocationProtect'] = 0x80
+
+    def reserveStructure(self, size, alignment=8):
+        address = self.process.maps.alignUp(self.structureCursor, alignment)
+        if address + size > self.structureEnd:
+            raise HandleOperationError(0xC0000017, 'target process structures exceed their reserved range')
+        self.structureCursor = address + size
+        return address
+
+    def writeUnicode(self, value):
+        value = str(value)
+        data = value.encode('utf-16-le')
+        if len(data) > 65532:
+            raise HandleOperationError(0xC000000D, 'target process string is too long')
+        if not hasattr(self, 'unicodeCache'):
+            self.unicodeCache = {}
+        address = self.unicodeCache.get(value)
+        if address is None:
+            address = self.reserveStructure(len(data) + 2, 2)
+            self.process.uc.mem_write(address, data + b'\0\0')
+            self.unicodeCache[value] = address
+        stringType = UNICODE_STRING.ARCH32 if self.process.em.arch == 32 else UNICODE_STRING.ARCH64
+        return stringType(Length=len(data), MaximumLength=len(data) + 2, Buffer=address)
+
+
+    def writePointer(self, address, value):
+        self.process.uc.mem_write(address, int(value).to_bytes(self.process.em.arch // 8, 'little'))
+
+    def initializeStructures(self):
+        arch = self.process.em.arch
+        width = arch // 8
+        block = self.mapRange('process:structures', 0x40000, 0x11000000)
+        self.pebAddress = block
+        self.tebAddress = block + 0x1000
+        ldr = block + 0x3000
+        self.structureCursor = block + 0x4000
+        self.structureEnd = block + 0x40000
+        self.heapBase = self.mapRange('process:heap', 0x10000, 0x500000)
+        stack = self.mapRange('process:stack', 0x101000, 0x7EEF0000)
+        self.stackBase = stack + 0x101000
+        self.stackLimit = stack + 0x1000
+        self.process.uc.mem_protect(stack, 0x1000, 0)
+        self.process.maps.perms.addRegion('process:stack', stack, 0x1000, 1, label='stack guard', source='ProcessLoader')
+        writeHeap(self.process.uc, self.heapBase, arch)
+        wa = Win32Addresses() if arch == 32 else Win64Addresses()
+        wa.process_base = self.imageBase
+        wa.peb_addr = self.pebAddress
+        wa.procheap_addr = self.pebAddress + (0x18 if arch == 32 else 0x30)
+        wa.tib_addr = self.tebAddress
+        wa.ldr_addr = ldr
+        wa.fast_addr = 0
+        self.writePointer(self.tebAddress, (1 << arch) - 1)
+        self.writePointer(self.tebAddress + width, self.stackBase)
+        self.writePointer(self.tebAddress + width * 2, self.stackLimit)
+        self.writePointer(self.tebAddress + (0x18 if arch == 32 else 0x30), self.tebAddress)
+        self.writePointer(self.tebAddress + (0x30 if arch == 32 else 0x60), self.pebAddress)
+        clientId = self.tebAddress + (0x20 if arch == 32 else 0x40)
+        self.writePointer(clientId, self.process.processInfo.getProcessID())
+        self.writePointer(clientId + width, self.process.processInfo.getThreadID() or 0)
+        self.writePointer(self.pebAddress + (8 if arch == 32 else 0x10), self.imageBase)
+        self.writePointer(self.pebAddress + (0xC if arch == 32 else 0x18), ldr)
+        self.writePointer(wa.procheap_addr, self.heapBase)
+        self.process.uc.mem_write(self.pebAddress + 2, bytes([bool(self.process.processInfo.debugged)]))
+        major, minor, build = giveOsMajorMinorVersions(self.process.em)
+        build = int(build, 16) if isinstance(build, str) else int(build)
+        versionOffset = 0xA4 if arch == 32 else 0x118
+        self.process.uc.mem_write(self.pebAddress + versionOffset, struct.pack('<IIHHI', major, minor, build, 0, 2))
+        startup = getattr(self.process, 'startup', {})
+        environment = dict(startup.get('environment', envManager.envVars))
+        if 'environment' not in startup:
+            environment['PROCESSOR_ARCHITECTURE'] = 'x86' if arch == 32 else 'AMD64'
+        environmentData = ('\0'.join(key + '=' + str(value) for key, value in sorted(environment.items())) + '\0\0').encode('utf-16-le')
+        environmentAddress = self.reserveStructure(len(environmentData), 2)
+        self.process.uc.mem_write(environmentAddress, environmentData)        
+        parameterType = RTL_USER_PROCESS_PARAMETERS.ARCH32 if arch == 32 else RTL_USER_PROCESS_PARAMETERS.ARCH64
+        parameters = parameterType()
+        parameters.MaximumLength = parameters.Length = ctypes.sizeof(parameterType)
+        parameters.Flags = 1
+        parameters.ImagePathName = self.writeUnicode(self.processPath)
+        parameters.CommandLine = self.writeUnicode(startup.get('commandLine', '"' + self.processPath + '"'))
+        parameters.CurrentDirectory.DosPath = self.writeUnicode(startup.get('currentDirectory', ntpath.dirname(self.processPath) + '\\'))
+        parameters.DllPath = self.writeUnicode(r'C:\Windows\System32')
+        parameters.WindowTitle = self.writeUnicode(startup.get('title') or self.process.processInfo.getName())
+        parameters.DesktopInfo = self.writeUnicode(startup.get('desktop') or r'WinSta0\Default')
+        parameters.WindowFlags = startup.get('flags', 0)
+        parameters.ShowWindowFlags = startup.get('showWindow', 0)
+        if startup.get('standardHandles') is not None:
+            parameters.StandardInput, parameters.StandardOutput, parameters.StandardError = startup['standardHandles']
+        parameters.Environment = environmentAddress
+        parameters.EnvironmentSize = len(environmentData)
+        parameterAddress = self.reserveStructure(ctypes.sizeof(parameters))
+        self.process.uc.mem_write(parameterAddress, bytes(parameters))
+        self.writePointer(self.pebAddress + (0x10 if arch == 32 else 0x20), parameterAddress)
+        self.process.winStructs = wa
+        self.initializeModuleLists()
+        self.process.em.stack_top = self.stackBase - 0x100
+        self.process.em.stack_bottom = self.stackLimit
+        self.initializeSegments()
+        self.initializeTls()
+        wa.const_addr = self.structureCursor
+
+    def initializeSegments(self):
+        from .sharemu import buildCodeSegment, buildDataSegment, enterUsermode
+
+        arch = self.process.em.arch
+        gdt = self.mapRange('process:gdt', 0x1000, 0x4B590000)
+        transition = self.mapRange('process:transition', 0x1000, protect=0x20)
+        self.process.uc.mem_write(gdt + 8, buildDataSegment())
+        self.process.uc.mem_write(gdt + 32, buildCodeSegment(False))
+        self.process.uc.mem_write(gdt + 48, buildCodeSegment(True))
+        self.process.uc.reg_write(UC_X86_REG_GDTR, (0, gdt, 0x7F, 0))
+        self.process.uc.mem_write(transition, b'\x0F\x07' if arch == 32 else b'\x48\x0F\x07')
+        enterUsermode(self.process.uc, self.process.em, transition)
+        self.process.uc.reg_write(UC_X86_REG_CS, 0x23 if arch == 32 else 0x33)
+        for register in (UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS):
+            self.process.uc.reg_write(register, 0xB)
+        if arch == 32:
+            descriptor = struct.pack('<HHBBBB', 0x1FFF, self.tebAddress & 0xFFFF, (self.tebAddress >> 16) & 0xFF, 0xF3, 0x40, self.tebAddress >> 24)
+            self.process.uc.mem_write(gdt + 16, descriptor)
+            self.process.uc.reg_write(UC_X86_REG_FS, 0x13)
+        else:
+            self.process.uc.reg_write(UC_X86_REG_GS_BASE, self.tebAddress)
+
+    def initializeTls(self):
+        width = self.process.em.arch // 8
+        modules = [info for info in self.modules if not info.systemWin]
+
+        vector = self.reserveStructure(max(1, len(modules)) * width, width)
+        self.writePointer(self.tebAddress + (0x2C if width == 4 else 0x58), vector)
+        tlsIndex = 0
+        self.initializers.clear()
+        for info in modules:
+
+            tls = self.readTlsDirectory(info)
+            info.tls = tls
+            if not tls['present']:
+                continue
+            rawSize = tls['raw_size']
+            zeroSize = tls['zerofill']
+            tlsAddress = self.mapRange('process:tls:' + str(tlsIndex), max(1, rawSize + zeroSize))
+            if rawSize:
+                self.process.uc.mem_write(tlsAddress, bytes(self.process.uc.mem_read(info.emBase + tls['raw_rva'], rawSize)))
+            self.process.uc.mem_write(info.emBase + tls['index_rva'], struct.pack('<I', tlsIndex))
+            self.writePointer(vector + tlsIndex * width, tlsAddress)
+            tls.update(index=tlsIndex, dataAddress=tlsAddress)
+            self.initializers.extend((info.modName, info.emBase + callback, 'tls') for callback in tls['callbacks'])
+            tlsIndex += 1
+
+    def prepare(self, imageData=None):
+        if self.status == 'prepared':
+            return self.process
+        if self.status == 'preparing':
+            raise RuntimeError('target process loader was entered recursively')
+        self.status = 'preparing'
+        self.timings = []
+        self.failedStage = None
+        fields = ('peDict', 'liveExportDict', 'reverseExportsByName', 'reverseExports', 'forwarders', 'forwardedExports', 'globalMods', 'modsAlias')
+        previous = {name: getattr(self.process, name).copy() for name in fields}
+        previousWinStructs = self.process.winStructs
+        previousName = self.process.maps.peName
+        previousStack = (self.process.em.stack_top, self.process.em.stack_bottom)
+        context = self.process.uc.context_save()
+        loaderFields = ('imports', 'exports', 'initializers', 'modules', 'dependencies', 'initializationOrder',
+                        'ldrRecords', 'totalImageSize', 'structureCursor', 'structureEnd', 'entryPoint', 'imageBase',
+                        'pebAddress', 'tebAddress', 'stackBase', 'stackLimit', 'heapBase', 'importCursor')
+        previousLoader = {name: copy.copy(getattr(self, name)) for name in loaderFields}
+        previousRanges = len(self.mappedRanges)
+        try:
+            if self.sourceProcess is not None:
+                self.process.modsAlias.update({processModuleName(name): processModuleName(target) for name, target in self.sourceProcess.modsAlias.items()})
+            if self.imagePath:
+                self.imageName = ntpath.basename(self.imagePath).lower()
+                self.processPath = getattr(self.process, 'startup', {}).get('imagePath', self.imagePath)
+                self.imageName = ntpath.basename(self.processPath).lower()
+                data = bytes(imageData) if imageData is not None else self.runStep('main source bytes', self.readFile, self.imagePath)
+            else:
+                self.imageName = ntpath.basename(self.process.processInfo.getName()).lower()
+                recordedPath = self.process.processInfo.getPath() or r'C:\Windows\System32'
+                if ntpath.basename(recordedPath).casefold() == self.imageName.casefold():
+                    self.processPath = ntpath.normpath(recordedPath)
+                else:
+                    self.processPath = ntpath.normpath(ntpath.join(recordedPath, self.imageName))
+                base = self.chooseAddress(0x2000, 0x400000 if self.process.em.arch == 32 else 0x140000000)
+                data = makeProcessImage(self.process.em.arch, base)
+            main = self.loadImage(self.imageName, data, self.imagePath or '', main=True)
+            self.imageBase = main.emBase
+            self.entryPoint = main.emBase + main.entryPoint
+            for name in ('ntdll.dll', 'kernel32.dll', 'kernelbase.dll'):
+                self.loadModule(name)
+            self.runStep('link imports', self.linkImports)
+            self.runStep('initialize process structures', self.initializeStructures)
+            self.runStep('protect images', self.protectImages)
+            self.runStep('verify process parameters', self.inspectProcessParameters)
+            self.process.maps.peName = self.imageName
+            self.status = 'prepared'
+            self.error = None
+            self.process.maps.apiWriteTracking = True
+            return self.process
+        except Exception as error:
+            for name, base, size in reversed(self.mappedRanges[previousRanges:]):
+                self.process.uc.mem_unmap(base, size)
+                self.process.maps.removeByName(name)
+                self.process.maps.perms.removeRange(base, size)
+                self.process.maps.perms.clearOwner(name)
+            del self.mappedRanges[previousRanges:]
+            for name, value in previousLoader.items():
+                setattr(self, name, value)
+            for name, value in previous.items():
+                getattr(self.process, name).clear()
+                getattr(self.process, name).update(value)
+            self.process.winStructs = previousWinStructs
+            self.process.maps.peName = previousName
+            self.process.em.stack_top, self.process.em.stack_bottom = previousStack
+            self.process.uc.context_restore(context)
+            self.status = 'failed'
+            self.error = str(error)
+            raise
+            
+    def validateDirectories(self, pe, imageSize, directoryIndices=(0, 1, 3, 5, 9, 10, 13)):
+        for index in directoryIndices:
+            if index >= len(pe.OPTIONAL_HEADER.DATA_DIRECTORY):
+                continue
+            directory = pe.OPTIONAL_HEADER.DATA_DIRECTORY[index]
+            address, size = int(directory.VirtualAddress), int(directory.Size)
+            if not address and not size:
+                continue
+            if not address or not size:
+                raise HandleOperationError(0xC000007B, 'incomplete target PE directory ' + str(index), 193)
+            self.checkRange(address, size, imageSize)
+            if index == 9 and size < (24 if self.process.em.arch == 32 else 40):
+                raise HandleOperationError(0xC000007B, 'truncated target TLS directory', 193)            
+
+    def recordDependency(self, info, name):
+        owner = processModuleName(info.modName)
+        target = self.resolveModuleName(name)
+        dependencies = self.dependencies.setdefault(owner, [])
+        if target != owner and target not in dependencies:
+            dependencies.append(target)   
+
+    def buildInitializationOrder(self):
+        modules = {}
+        for info in self.modules:
+            modules.setdefault(processModuleName(info.modName), info)
+            for name in sorted(getattr(info, 'IAT', ()) or ()):
+                self.recordDependency(info, name)
+        main = self.process.peDict.get('main')
+        roots = [name for name, info in modules.items() if info is not main]
+        if main is not None:
+            roots.append(processModuleName(main.modName))
+        states = {}
+        ordered = []
+        for root in roots:
+            pending = [(root, False)]
+            while pending:
+                name, finish = pending.pop()
+                if finish:
+                    states[name] = 2
+                    ordered.append(modules[name])
+                    continue
+                if name not in modules or states.get(name, 0):
+                    continue
+                states[name] = 1
+                pending.append((name, True))
+                for dependency in reversed(self.dependencies.get(name, ())):
+                    if not states.get(dependency, 0):
+                        pending.append((dependency, False))
+        if main in ordered:
+            ordered.remove(main)
+            ordered.append(main)
+        self.initializationOrder = ordered
+        return ordered            
+
+    def initializeModuleLists(self):
+        arch = self.process.em.arch
+        width = arch // 8
+        wa = self.process.winStructs
+        ldr = wa.ldr_addr
+        if not self.structureCursor:
+            block = self.mapRange('process:loaderStructures', 0x40000)
+            self.structureCursor = block
+            self.structureEnd = block + 0x40000
+        self.process.uc.mem_write(ldr, struct.pack('<IB3x', 0x30 if arch == 32 else 0x58, 1))
+        records = {}
+        previous = dict(self.ldrRecords)
+        if not hasattr(self, 'freeLdrRecords'):
+            self.freeLdrRecords = []
+        main = self.process.peDict.get('main')
+        for info in self.modules:
+            if info.emBase in records or getattr(info, 'imageUnmapped', False):
+                continue
+            entry = previous.get(info.emBase)
+            if entry is None:
+                entry = self.freeLdrRecords.pop() if self.freeLdrRecords else self.reserveStructure(0x80 if arch == 32 else 0x100, width)
+                self.process.uc.mem_write(entry, bytes(0x80 if arch == 32 else 0x100))
+            records[info.emBase] = entry
+            self.writePointer(entry + (0x18 if arch == 32 else 0x30), info.emBase)
+            self.writePointer(entry + (0x1C if arch == 32 else 0x38), info.emBase + info.entryPoint if info.entryPoint else 0)
+            self.process.uc.mem_write(entry + (0x20 if arch == 32 else 0x40), struct.pack('<I', info.sizeOfImage))
+            fullName = self.processPath if info is main else (info.path or ntpath.join(r'C:\Windows\System32', info.modName))
+            self.process.uc.mem_write(entry + (0x24 if arch == 32 else 0x48), bytes(self.writeUnicode(fullName)))
+            self.process.uc.mem_write(entry + (0x2C if arch == 32 else 0x58), bytes(self.writeUnicode(info.modName)))
+            self.process.uc.mem_write(entry + (0x38 if arch == 32 else 0x6C), struct.pack('<H', 0xFFFF if getattr(info, 'loaderPinned', False) else min(0xFFFE, int(getattr(info, 'loaderReferences', 1)))))
+            info.ldrAddress = entry
+            module = self.process.globalMods.get(ntpath.splitext(info.modName)[0])
+            if module is not None:
+                module.ldrAddr = entry
+        ordered = self.buildInitializationOrder()
+        for listIndex in range(3):
+            head = ldr + (0xC if arch == 32 else 0x10) + listIndex * width * 2
+            entries = list(records.values()) if listIndex != 2 else [records[info.emBase] for info in ordered if info is not main and info.emBase in records]
+            links = [entry + listIndex * width * 2 for entry in entries]
+            self.writePointer(head, links[0] if links else head)
+            self.writePointer(head + width, links[-1] if links else head)
+            for index, link in enumerate(links):
+                self.writePointer(link, links[index + 1] if index + 1 < len(links) else head)
+                self.writePointer(link + width, links[index - 1] if index else head)
+        self.ldrRecords = records
+        wa.ldr_prog_addr = records.get(getattr(main, 'emBase', 0), 0)
+        wa.const_addr = self.structureCursor
+        if main is not None and main.emBase in records:
+            wa.process_base = main.emBase
+            self.writePointer(self.pebAddress + (8 if arch == 32 else 0x10), main.emBase)
+
+
+    def moduleSource(self, name, importer=None):
+        name = processModuleName(name)
+        directories = getattr(self, 'libraryDirectories', None)
+        if directories is not None:
+            return self.readLibrarySource(name, directories)
+        from .DLLs.hookAPIs import SimFileSystem
+
+        guestDirectory = ntpath.dirname(importer.path) if importer is not None and not importer.systemWin and importer.path else ntpath.dirname(self.processPath)
+        if guestDirectory and SimFileSystem.rootDir is not None:
+            try:
+                path, data = SimFileSystem.readFileBytes(ntpath.join(guestDirectory, name))
+                if len(data) > 0x10000000:
+                    raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
+                return data, path, False, 0
+            except FileNotFoundError:
+                pass
+            except ValueError as error:
+                raise HandleOperationError(0xC000007B, str(error), 193) from error
+        directories = []
+        if importer and not importer.systemWin and importer.path:
+            directories.append(os.path.dirname(importer.path))
+        directories.extend(self.dllDirectories)
+        if self.imagePath:
+            directories.append(os.path.dirname(os.path.abspath(self.imagePath)))
+        for directory in dict.fromkeys(directories):
+            path = Path(directory) / name
+            if path.is_file():
+                return self.readFile(path), str(path), False, 0
+        if self.sourceProcess is not None:
+            for key, info in self.sourceProcess.peDict.items():
+                if key == 'main' or processModuleName(getattr(info, 'modName', key)) != name:
+                    continue
+                path = str(getattr(info, 'path', '') or '')
+                if path and Path(path).is_file():
+                    data = self.readFile(path)
+                else:
+                    data = bytes(getattr(getattr(info, 'pe', None), '__data__', b''))
+                if data:
+                    return data, path, bool(getattr(info, 'systemWin', True)), int(info.emBase)
+        winDir = os.environ.get('WINDIR', r'C:\Windows')
+        systemDirs = ['System32'] if self.process.em.arch == 64 else ['SysWOW64', 'System32']
+        for directory in systemDirs:
+            path = Path(winDir) / directory / name
+            if path.is_file():
+                return self.readFile(path), str(path), True, 0
+        raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name)
+
+    def librarySearchDirectories(self, name, flags=0):
+        flags = int(flags) & 0xFFFFFFFF
+        if flags & ~0x3FFB:
+            raise HandleOperationError(0xC000000D, 'unknown LoadLibraryEx flags', 87)
+        if flags & 8 and flags & 0x1F00:
+            raise HandleOperationError(0xC000000D, 'altered DLL search cannot be combined with LOAD_LIBRARY_SEARCH flags', 87)
+        if flags & ~0x1F08:
+            raise HandleOperationError(0xC00000BB, 'the requested DLL mapping or policy mode is not modeled', 50)
+        if flags & 0x108 and not (ntpath.isabs(name) and ntpath.splitdrive(name)[0] or os.path.isabs(name)):
+            raise HandleOperationError(0xC000000D, 'DLL load-directory search requires a fully qualified path', 87)
+        if not flags & 0x1F08:
+            flags = int(getattr(self.process, 'defaultDllDirectories', 0))
+        if not flags:
+            return None
+        if flags & 0x1000:
+            flags |= 0xE00
+        directories = []
+        if flags & 0x108:
+            directories.append((ntpath.dirname(name), False))
+        if flags & 0x200:
+            if self.processPath:
+                directories.append((ntpath.dirname(self.processPath), False))
+            if self.imagePath:
+                directories.append((os.path.dirname(os.path.abspath(self.imagePath)), False))
+        if flags & 0x408:
+            directories.extend((str(directory), False) for directory in self.dllDirectories)
+        if flags & 0x808:
+            root = os.environ.get('WINDIR', r'C:\Windows')
+            directories.extend((ntpath.join(root, directory), True) for directory in (('System32',) if self.process.em.arch == 64 else ('SysWOW64', 'System32')))
+        if flags & 8:
+            from .DLLs.hookAPIs import SimFileSystem
+            directories.append((os.environ.get('WINDIR', r'C:\Windows'), True))
+            directories.append((SimFileSystem.currentDirPath, False))
+        return tuple(dict.fromkeys((directory, system) for directory, system in directories if directory))
+
+    def readLibrarySource(self, name, directories):
+        from .DLLs.hookAPIs import SimFileSystem
+        for directory, system in directories:
+            candidate = ntpath.join(directory, name)
+            if SimFileSystem.rootDir is not None:
+                try:
+                    path, data = SimFileSystem.readFileBytes(candidate)
+                    if len(data) > 0x10000000:
+                        raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
+                    return data, path, system, 0
+                except FileNotFoundError:
+                    pass
+                except ValueError as error:
+                    raise HandleOperationError(0xC000007B, str(error), 193) from error
+            path = Path(directory) / name
+            if path.is_file():
+                return self.readFile(path), str(path.resolve()), system, 0
+        raise HandleOperationError(0xC0000135, 'DLL was not found in the selected search directories: ' + name, 126)
+
+    def readTlsDirectory(self, info, callbacksOnly=False):
+        if info.systemWin:
+            return {'present': False}
+        uc = self.process.uc
+        width = self.process.em.arch // 8
+        self.checkRange(0, 0x40, info.sizeOfImage)
+        header = bytes(uc.mem_read(info.emBase, 0x40))
+        if header[:2] != b'MZ':
+            raise HandleOperationError(0xC000007B, 'invalid mapped image DOS header')
+        peOffset = int.from_bytes(header[0x3C:0x40], 'little')
+        self.checkRange(peOffset, 24, info.sizeOfImage)
+        header = bytes(uc.mem_read(info.emBase + peOffset, 24))
+        if header[:4] != b'PE\0\0':
+            raise HandleOperationError(0xC000007B, 'invalid mapped image PE signature')
+        optionalSize = int.from_bytes(header[20:22], 'little')
+        optionalOffset = peOffset + 24
+        self.checkRange(optionalOffset, optionalSize, info.sizeOfImage)
+        directoryOffset = 96 if width == 4 else 112
+        if optionalSize < directoryOffset:
+            raise HandleOperationError(0xC000007B, 'truncated mapped image optional header')
+        optional = bytes(uc.mem_read(info.emBase + optionalOffset, optionalSize))
+        if int.from_bytes(optional[:2], 'little') != (0x10B if width == 4 else 0x20B):
+            raise HandleOperationError(0xC000007B, 'mapped image optional header architecture mismatch')
+        if int.from_bytes(optional[directoryOffset - 4:directoryOffset], 'little') <= 9:
+            return {'present': False}
+        if optionalSize < directoryOffset + 80:
+            raise HandleOperationError(0xC000007B, 'truncated mapped image TLS data-directory entry')
+        address, directorySize = struct.unpack_from('<II', optional, directoryOffset + 72)
+        if not address:
+            return {'present': False}
+        size = 24 if width == 4 else 40
+        if directorySize < size:
+            raise HandleOperationError(0xC000007B, 'truncated mapped TLS directory')
+        self.checkRange(address, size, info.sizeOfImage)
+        rawAddress, rawEnd, indexAddress, callbackAddress, zeroSize, characteristics = struct.unpack('<IIIIII' if width == 4 else '<QQQQII', uc.mem_read(info.emBase + address, size))
+        rawSize = rawEnd - rawAddress
+        if not callbacksOnly:
+            if rawSize < 0 or rawSize + zeroSize > 0x100000:
+                raise HandleOperationError(0xC000007B, 'invalid target TLS data size')
+            if rawSize:
+                self.checkRange(rawAddress - info.emBase, rawSize, info.sizeOfImage)
+            self.checkRange(indexAddress - info.emBase, 4, info.sizeOfImage)
+        callbacks = []
+        if callbackAddress:
+            for index in range(256):
+                position = callbackAddress + index * width
+                if self.process.maps.getVirtualAccessSize(uc, self.process.em, position, width, 1) != width:
+                    raise HandleOperationError(0xC0000005, 'TLS callback array is not readable')
+                callback = int.from_bytes(uc.mem_read(position, width), 'little')
+                if callback == 0:
+                    break
+                if callback >= (0x100000000 if width == 4 else 0x800000000000):
+                    raise HandleOperationError(0xC0000005, 'TLS callback is outside user address space')
+                callbacks.append(callback - info.emBase)
+            else:
+                raise HandleOperationError(0xC000007B, 'unterminated target TLS callback list')
+        return {'present': True, 'raw_rva': rawAddress - info.emBase if rawSize else 0,
+                'raw_size': rawSize, 'zerofill': zeroSize, 'index_rva': indexAddress - info.emBase,
+                'callbacks_rva': callbackAddress - info.emBase if callbackAddress else 0,
+                'callbacks': callbacks, 'characteristics': characteristics}
+
+    def adoptPrimaryImage(self):
+        process = self.process
+        main = process.peDict['main']
+        if not main.sizeOfImage:
+            main.sizeOfImage = int(main.pe.OPTIONAL_HEADER.SizeOfImage)
+        self.imageBase = main.emBase
+        self.entryPoint = main.emBase + main.entryPoint
+        self.imageName = main.modName
+        self.processPath = main.path or process.processInfo.getPath() or main.peName
+        self.imagePath = str(getattr(main, 'absPath', None) or self.processPath)
+        if Path(self.imagePath).is_dir():
+            self.imagePath = str(Path(self.imagePath) / ntpath.basename(main.peName))
+        self.processPath = self.imagePath
+        self.pebAddress = process.winStructs.peb_addr
+        self.tebAddress = process.winStructs.tib_addr
+        modules = {}
+        modules[main.emBase] = main
+        for info in process.peDict.values():
+            if getattr(info, 'emBase', 0) and getattr(info, 'pe', None) is not None:
+                modules.setdefault(info.emBase, info)
+        self.modules = list(modules.values())
+        self.initializers.clear()
+        for info in self.modules:
+            if not info.sizeOfImage:
+                info.sizeOfImage = int(info.pe.OPTIONAL_HEADER.SizeOfImage)
+            self.indexExports(info, preserveExisting=True)
+            name = processModuleName(info.modName)
+            process.peDict.setdefault(name, info)
+            if name != info.modName:
+                self.exports[name] = self.exports[info.modName]
+                process.reverseExportsByName[name] = process.reverseExportsByName[info.modName]
+        process.modsAlias.update({processModuleName(name): processModuleName(target) for name, target in tuple(process.modsAlias.items())})
+        previousCount = len(self.modules)
+        self.linkPrimaryImports()
+        self.protectImages(self.modules[previousCount:])
+        for info in self.modules:
+            if info.systemWin:
+                continue
+            tls = dict(getattr(info, 'tls', {}) or {})
+            tls.update(self.readTlsDirectory(info))
+            info.tls = tls
+            if tls.get('present'):
+                self.initializers.extend((info.modName, info.emBase + callback, 'tls') for callback in tls['callbacks'])
+        byName = {processModuleName(info.modName): info for info in self.modules}
+        for forwarding in tuple(process.forwardedExports.values()):
+            info = byName.get(processModuleName(getattr(forwarding, 'origDll', '')))
+            if info is not None and getattr(forwarding, 'resolved', False):
+                self.recordDependency(info, forwarding.targetDll)
+                if forwarding.resolvedDll:
+                    self.recordDependency(info, forwarding.resolvedDll)
+        self.initializeModuleLists()
+
+  
+
+    def failInitialization(self, error):
+        if not self.startupPrepared or self.initializationState not in ('pending', 'running'):
+            return
+        self.initializationState = 'failed'
+        self.initializationError = str(error)
+        if self.startupHook is not None:
+            self.process.uc.hook_del(self.startupHook)
+            self.startupHook = None                    
+
+
+def registeredProcessModules(em):
+    process = getattr(em, 'process', None)
+    if process is None:
+        from .DLLs import hookAPIs
+        records, maps = hookAPIs.peDict, hookAPIs.maps
+    else:
+        records, maps = process.peDict, process.maps
+    seen = set()
+    modules = []
+    for info in [records.get('main')] + list(records.values()):
+        base = int(getattr(info, 'emBase', 0))
+        if not base or base in seen or getattr(info, 'imageUnmapped', False) or getattr(info, 'loaderState', '') == 'unloaded':
+            continue
+        entry = maps.getByBase(base)
+        if entry is None or entry.get('kind') == 'mapped' or not hasattr(getattr(info, 'pe', None), 'OPTIONAL_HEADER'):
+            continue
+        seen.add(base)
+        modules.append(info)
+    return modules
+
+def loadedModulePath(em, info):
+    process = getattr(em, 'process', None)
+    if process is not None and info is process.peDict.get('main'):
+        return str(getattr(info, 'path', '') or process.processInfo.getPath() or getattr(info, 'peName', ''))
+    name = ntpath.basename(str(getattr(info, 'peName', '') or info.modName))
+    path = str(getattr(info, 'absPath', '') or getattr(info, 'path', '') or '')
+    if not path:
+        return ntpath.join(r'C:\Windows\System32', name)
+    if not ntpath.splitext(ntpath.basename(path))[1] or path.endswith(('\\', '/')):
+        path = ntpath.join(path, name)
+    return path.replace('/', '\\')
+
+def findLoadedProcessModule(em, name=None, address=None, containing=False):
+    modules = registeredProcessModules(em)
+    if address is not None:
+        return next((info for info in modules if info.emBase <= address < info.emBase + info.sizeOfImage), None) if containing else next((info for info in modules if info.emBase == address), None)
+    process = getattr(em, 'process', None)
+    if name is None:
+        return process.peDict.get('main') if process is not None else modules[0] if modules else None
+    name = str(name)
+    if not name:
+        return None
+    requested = ntpath.normcase(ntpath.normpath(name))
+    if not ntpath.splitext(requested)[1]:
+        requested += '.dll'
+    if ntpath.dirname(requested):
+        return next((info for info in modules if ntpath.normcase(ntpath.normpath(loadedModulePath(em, info))) == requested), None)
+    loader = getattr(process, 'loader', None)
+    if loader is not None:
+        requested = loader.resolveModuleName(requested)
+    return next((info for info in modules if requested in (ntpath.basename(str(info.modName)).lower(), ntpath.basename(str(info.peName)).lower())), None)
+
+def ensureProcessModuleReferences(loader):
+    main = loader.process.peDict.get('main')
+    for info in loader.modules:
+        if not hasattr(info, 'loaderReferences'):
+            info.loaderReferences = 1
+        if not hasattr(info, 'loaderPinned'):
+            info.loaderPinned = info is main
+    loader.buildInitializationOrder()
+
+def addProcessModuleReference(em, info, pin=False):
+    loader = getattr(em.process, 'loader', None)
+    if loader is not None:
+        ensureProcessModuleReferences(loader)
+    if getattr(info, 'loaderState', '') == 'unloading':
+        raise HandleOperationError(0xC000010A, 'module is being unloaded', 170)
+    info.loaderReferences = int(getattr(info, 'loaderReferences', 1)) + 1
+    if pin:
+        info.loaderPinned = True
+    if loader is not None and info.emBase in loader.ldrRecords:
+        em.process.uc.mem_write(loader.ldrRecords[info.emBase] + (0x38 if em.arch == 32 else 0x6C), struct.pack('<H', 0xFFFF if getattr(info, 'loaderPinned', False) else min(0xFFFE, info.loaderReferences)))
+    return info.emBase
+
+def getProcessModuleHandle(uc, em, name=None, address=None, flags=2):
+    if flags & ~7 or flags & 3 == 3:
+        raise HandleOperationError(0xC000000D, 'invalid module handle flags', 87)
+    info = findLoadedProcessModule(em, name, address, bool(flags & 4))
+    if info is None:
+        raise HandleOperationError(0xC0000135, 'requested module is not loaded', 126)
+    if not flags & 2:
+        addProcessModuleReference(em, info, bool(flags & 1))
+    return info.emBase
+
+def processMappedFilePath(uc, em, handle, address):
+    from .DLLs import hookAPIs
+    from .DLLs.emu_helpers.handles import Handle
+    from . import processNative
+    targetUc, targetEm, maps = hookAPIs.getVirtualProcess(uc, em, handle, 0x400)
+    entry = maps.containsAddr(address)
+    if entry is None or maps.getVirtualAccessSize(targetUc, targetEm, address, 1) != 1:
+        raise HandleOperationError(0xC0000141, 'address has no file mapping', 487)
+    if entry.get('kind') == 'mapped':
+        section = getattr(targetUc, 'beastSectionBackings', {}).get(entry.get('sectionId')) or Handle.sectionObjects.get(entry.get('sectionId'))
+        path = section.get('filePath') if section is not None else None
+        if not path:
+            raise HandleOperationError(0xC0000141, 'pagefile-backed mappings have no mapped filename', 487)
+        return processNative.processNativePath(path)
+    info = findLoadedProcessModule(targetEm, address=address, containing=True)
+    if info is None:
+        raise HandleOperationError(0xC0000141, 'private memory has no mapped filename', 487)
+    return processNative.processNativePath(loadedModulePath(targetEm, info))
+
+def copyProcessModulePath(uc, em, handle, module, output, capacity, wide, mapped=False, remote=False):
+    from .DLLs import hookAPIs
+    from . import processThreads
+    if mapped:
+        path = processMappedFilePath(uc, em, handle, module)
+    else:
+        if remote:
+            targetUc, targetEm, maps = hookAPIs.getVirtualProcess(uc, em, handle, 0x1000 if module == 0 else 0x410)
+        else:
+            targetEm = em
+        info = findLoadedProcessModule(targetEm, address=module) if module else findLoadedProcessModule(targetEm)
+        if info is None:
+            raise HandleOperationError(0xC0000008, 'module handle does not belong to the requested process', 126)
+        path = loadedModulePath(targetEm, info)
+    capacity &= 0xFFFFFFFF
+    if not capacity:
+        raise HandleOperationError(0xC0000023, 'module filename buffer is empty', 122)
+    unit = 2 if wide else 1
+    encoded = path.encode('utf-16-le' if wide else 'cp1252', errors='replace')
+    count = len(encoded) // unit
+    truncated = count >= capacity
+    data = encoded[:max(0, capacity - 1) * unit] + bytes(unit)
+    processThreads.checkThreadBuffer(uc, em, output, len(data))
+    uc.mem_write(output, data)
+    if truncated:
+        from .DLLs.emu_helpers.sim_values import emuSimVals
+        emuSimVals.setLastErrorCode(122)
+    return capacity if truncated else count
+    
+def queryProcessModuleInformation(uc, em, handle, module, output, size, logged=None):
+    from .DLLs import hookAPIs
+    from . import processThreads, processNative
+    targetUc, targetEm, maps = hookAPIs.getVirtualProcess(uc, em, handle, 0x410)
+    if targetEm.arch != em.arch:
+        raise HandleOperationError(0x8000000D, 'cross-architecture module queries are not modeled', 299)
+    info = findLoadedProcessModule(targetEm, address=module)
+    if info is None:
+        raise HandleOperationError(0xC0000008, 'module handle does not belong to the requested process', 6)
+    width = em.arch // 8
+    data = struct.pack('<QI4xQ' if width == 8 else '<III', info.emBase, info.sizeOfImage, info.emBase + info.entryPoint if info.entryPoint else 0)
+    if size < len(data):
+        raise HandleOperationError(0xC0000023, 'MODULEINFO output is too small', 122)
+    processThreads.checkThreadBuffer(uc, em, output, len(data))
+    uc.mem_write(output, data)
+    if logged is not None:
+        logged[2] = processNative.creationNamedLog(output, [('LPVOID', 'lpBaseOfDll', hex(info.emBase)), ('DWORD', 'SizeOfImage', hex(info.sizeOfImage)), ('LPVOID', 'EntryPoint', hex(info.emBase + info.entryPoint if info.entryPoint else 0))])
+    return 1
+def beginProcessModuleUnload(uc, em, base):
+    process = em.process
+    loader = getattr(process, 'loader', None)
+    info = findLoadedProcessModule(em, address=base)
+    if info is None:
+        raise HandleOperationError(0xC0000135, 'DLL handle is not loader-registered', 126)
+    if loader is None:
+        raise HandleOperationError(0xC00000BB, 'module unloading requires the process loader', 50)
+    ensureProcessModuleReferences(loader)
+    if info.loaderPinned:
+        return None
+    if getattr(info, 'loaderState', '') in ('pending', 'unloading'):
+        raise HandleOperationError(0xC00000BB, 'module initialization or unload is still in progress', 170)
+    if info.loaderReferences:
+        info.loaderReferences -= 1
+    reachable = set()
+    modules = {item.modName: item for item in registeredProcessModules(em)}
+    pending = [item for item in modules.values() if getattr(item, 'loaderPinned', False) or getattr(item, 'loaderReferences', 0) or getattr(item, 'loaderState', '') in ('pending', 'unloading')]
+    while pending:
+        item = pending.pop()
+        if item.emBase in reachable:
+            continue
+        reachable.add(item.emBase)
+        names = loader.dependencies.get(processModuleName(item.modName), ())
+        pending.extend(target for target in modules.values() if processModuleName(target.modName) in names and target.emBase not in reachable)
+    unused = [item for item in reversed(loader.buildInitializationOrder()) if item.emBase not in reachable and not getattr(item, 'imageUnmapped', False)]
+    if not unused:
+        return None
+    callbacks = []
+    for item in unused:
+        if not item.systemWin and getattr(item, 'loaderState', 'initialized') == 'initialized':
+            if item.isDLL and item.entryPoint:
+                callbacks.append((item, item.emBase + item.entryPoint, False))
+            callbacks.extend((item, item.emBase + offset, False) for offset in (getattr(item, 'tls', None) or {}).get('callbacks', ()))
+        item.loaderState = 'unloading'
+    return {'mode': 'unload', 'process': process, 'loader': loader, 'module': info, 'modules': unused, 'callbacks': callbacks, 'hook': None}
+
+
+def removeProcessModuleTls(loader, info):
+    process = loader.process
+    tls = getattr(info, 'tls', None) or {}
+    if not tls.get('present') or 'index' not in tls:
+        return
+    width = process.em.arch // 8
+    index = int(tls['index'])
+    tebs = {loader.tebAddress}
+    tebs.update(thread.tebAddress for thread in process.threads.values() if hasattr(thread, 'tebAddress') and not getattr(thread, 'resourcesReleased', False))
+    blocks = set()
+    for teb in tebs:
+        pointer = teb + (0x2C if width == 4 else 0x58)
+        vector = int.from_bytes(process.uc.mem_read(pointer, width), 'little')
+        if vector:
+            block = int.from_bytes(process.uc.mem_read(vector + index * width, width), 'little')
+            if block:
+                blocks.add(block)
+            loader.writePointer(vector + index * width, 0)
+    for block in blocks:
+        entry = process.maps.getByBase(block)
+        if entry is not None and (entry['name'].startswith('loader:tls:') or entry['name'].startswith('thread:') and ':tls:' in entry['name'] or entry['name'].startswith(('process:tls:', 'process:primaryTls:'))):
+            process.uc.mem_unmap(block, entry['size'])
+            process.maps.perms.removeRange(block, entry['size'])
+            process.maps.perms.clearOwner(entry['name'])
+            process.maps.removeByBase(block)
+            loader.mappedRanges[:] = [row for row in loader.mappedRanges if row[1] != block]
+            for thread in process.threads.values():
+                if hasattr(thread, 'mappedRanges'):
+                    thread.mappedRanges[:] = [row for row in thread.mappedRanges if row[1] != block]
+    if hasattr(process, 'threadTlsModules'):
+        process.threadTlsModules[:] = [row for row in process.threadTlsModules if row[0] != index]
+        process.threadTlsTemplates.pop(index, None)
+
+def finishProcessModuleUnload(operation):
+    from .DLLs.emu_helpers.handles import HandlesDict, HandleType
+    loader = operation['loader']
+    process = operation['process']
+    oldRecords = dict(loader.ldrRecords)
+    for info in operation['modules']:
+        removeProcessModuleTls(loader, info)
+        base = info.emBase
+        end = base + info.sizeOfImage
+        entry = process.maps.getByBase(base)
+        if entry is not None:
+            process.maps.unmapSectionView(process.uc, base, 'LdrUnloadDll')
+        names = [key for key, value in process.peDict.items() if value is info]
+        for key in names:
+            process.peDict.pop(key, None)
+        for key, module in tuple(process.globalMods.items()):
+            if getattr(module, 'base', 0) == base:
+                process.globalMods.pop(key, None)
+        for key, value in tuple(process.modsAlias.items()):
+            if value in names or processModuleName(value) == processModuleName(info.modName):
+                process.modsAlias.pop(key, None)
+        for key in tuple(process.runtimeThunkNames):
+            if base <= key < end:
+                process.runtimeThunkNames.pop(key, None)
+        handle = HandlesDict.get(base)
+        if handle is not None and handle.type == HandleType.HMODULE:
+            HandlesDict.pop(base, None)
+        if process.execution is not None:
+            process.execution.moduleHandles.pop(base, None)
+        loader.mappedRanges[:] = [row for row in loader.mappedRanges if row[1] != base]
+        loader.modules[:] = [item for item in loader.modules if item is not info]
+        loader.importCursor -= sum(1 for row in loader.imports[:loader.importCursor] if row[0] is info)
+        loader.imports[:] = [row for row in loader.imports if row[0] is not info]
+        loader.dependencies.pop(processModuleName(info.modName), None)
+        for dependencies in loader.dependencies.values():
+            dependencies[:] = [name for name in dependencies if name != processModuleName(info.modName)]
+        loader.totalImageSize = max(0, loader.totalImageSize - info.sizeOfImage)
+        info.loaderState = 'unloaded'
+        info.imageUnmapped = True
+        if base in oldRecords:
+            if not hasattr(loader, 'freeLdrRecords'):
+                loader.freeLdrRecords = []
+            loader.freeLdrRecords.append(oldRecords[base])
+            for index in range(3):
+                link = oldRecords[base] + index * (process.em.arch // 8) * 2
+                loader.writePointer(link, link)
+                loader.writePointer(link + process.em.arch // 8, link)
+    loader.initializeModuleLists()
+    return 0
+
+def releaseProcessTlsVectors(loader, vectors):
+    process = loader.process
+    for vector in set(vectors):
+        entry = process.maps.getByBase(vector)
+        if entry is not None and entry['name'].startswith('loader:tls:'):
+            process.uc.mem_unmap(vector, entry['size'])
+            process.maps.perms.removeRange(vector, entry['size'])
+            process.maps.perms.clearOwner(entry['name'])
+            process.maps.removeByBase(vector)
+            loader.mappedRanges[:] = [row for row in loader.mappedRanges if row[1] != vector]
+            for thread in process.threads.values():
+                if hasattr(thread, 'mappedRanges'):
+                    thread.mappedRanges[:] = [row for row in thread.mappedRanges if row[1] != vector]
+
+def commitProcessModuleTls(operation):
+    loader = operation['loader']
+    releaseProcessTlsVectors(loader, [int.from_bytes(value, 'little') for value in operation['tlsPointers'].values()])
+    for teb, row in operation.get('tlsRanges', ()):
+        for thread in loader.process.threads.values():
+            if not thread.isInitial and getattr(thread, 'tebAddress', None) == teb and hasattr(thread, 'mappedRanges') and row not in thread.mappedRanges:
+                thread.mappedRanges.append(row)
+
+def ensureProcessLibraryLoader(uc, em):
+    from . import state
+    process = getattr(em, 'process', None)
+    if process is None or process.uc is not uc or process.winStructs is None:
+        raise HandleOperationError(0xC00000BB, 'DLL loading requires the registered process environment', 50)
+    if process.loader is not None:
+        return process.loader
+    loader = ProcessLoader(process, process, dllDirectories=getattr(state, 'processDllDirectories', ()))
+    loader.pebAddress = process.winStructs.peb_addr
+    loader.tebAddress = process.winStructs.tib_addr
+    main = process.peDict.get('main')
+    loader.processPath = str(getattr(main, 'path', '') or process.processInfo.getPath() or '')
+    loader.imagePath = str(getattr(main, 'absPath', '') or loader.processPath)
+    loader.modules = registeredProcessModules(em)
+    loader.totalImageSize = sum(info.sizeOfImage for info in loader.modules)
+    process.loader = loader
+    try:
+        if getattr(main, 'pe', None) is not None:
+            loader.adoptPrimaryImage()
+        else:
+            for info in loader.modules:
+                loader.indexExports(info, preserveExisting=True)
+            loader.initializeModuleLists()
+        loader.status = 'prepared'
+        return loader
+    except BaseException:
+        process.loader = None
+        raise

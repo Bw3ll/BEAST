@@ -28,3 +28,10 @@ exceptionhandler.exe
 beast/beast/beast/restartUnicornErrors.txt
 beast/beast/beast/missingLog.txt
 beast/beast/beast/DLLs/emulationLog.txt
+beast/beast/beast/DLLs/atexit_test.cpp
+beast/beast/beast/processExecutionProbe.py
+beast/beast/beast/DLLs/process_429_beast_process_execution_probe_x64.exe.log
+curOut.txt
+installers/ssdeep/
+out.txt
+beast/simulatedFiles/Generics/Our Generics/AmandaPortrait.jpg

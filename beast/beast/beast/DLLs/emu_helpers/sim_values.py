@@ -477,6 +477,16 @@ class WindowSimulation:
         self.foregroundWindow = hwndVal
         return
 
+    def allWindowData(self):
+        result = []
+        pending = list(self.openWindows.values())
+        while pending:
+            window = pending.pop(0)
+            if not window.get('destroyed'):
+                result.append(window)
+                pending[0:0] = window.get('children', [])
+        return result
+
     def getForegroundWindow(self):
         return self.foregroundWindow
 
@@ -543,10 +553,19 @@ class WindowSimulation:
 
 
     def removeOpenWindow(self, hwndVal):
-        if hasattr(hwndVal, "value"):
-            hwndVal = hwndVal.value
-        self.openWindows.pop(hwndVal)
-        return
+        value = self._get_hwnd_val(hwndVal)
+        window = self.getWindowData(value)
+        if window is None:
+            return
+        for child in list(window.get('children', [])):
+            self.removeOpenWindow(child['hWnd'])
+        self.openWindows.pop(value, None)
+        for parent in self.allWindowData():
+            parent['children'] = [child for child in parent.get('children', []) if child is not window]
+        window['destroyed'] = True
+        if self.foregroundWindow == value:
+            self.foregroundWindow = None
+
 
     def _get_hwnd_val(self, hwndVal):
         if hasattr(hwndVal, "value"):
@@ -555,13 +574,20 @@ class WindowSimulation:
 
     def getWindowData(self, hwndVal):
         val = self._get_hwnd_val(hwndVal)
-        if val in self.openWindows:
+        if val in self.openWindows and not self.openWindows[val].get("destroyed"):
             return self.openWindows[val]
-        for win in self.openWindows.values():
+        pending = list(self.openWindows.values())
+        while pending:
+            win = pending.pop(0)
+            if win.get("destroyed"):
+                continue
             for child in win.get("children", []):
+                if child.get("destroyed"):
+                    continue
                 childVal = self._get_hwnd_val(child["hWnd"])
                 if childVal == val:
                     return child
+                pending.append(child)
         return None
 
     def findWindowWithCaret(self):
