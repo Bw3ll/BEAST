@@ -32,7 +32,12 @@ class SectionUc(UcIntel):
             self.beastSectionMaps = None
 
     def mem_write(self, address, data):
+        provenanceSource = getattr(self, 'beastProvenanceWriteSource', None)
+        self.beastProvenanceWriteSource = None
         result = super().mem_write(address, data)
+        process = getattr(self, 'beastProcess', None)
+        if data and process is not None and process.maps is not None:
+            process.maps.recordApiWrite(self, address, len(data))
         if data and self.beastSectionMaps is not None:
             end = address + len(data)
             for base, (size, handle) in self.beastSectionWriteHooks.items():
@@ -40,7 +45,12 @@ class SectionUc(UcIntel):
                 overlapEnd = min(end, base + size)
                 if begin < overlapEnd:
                     self.beastSectionMaps.recordImageWrite(self, begin, overlapEnd - begin, guest=False)
+        provenanceWriter = getattr(self, 'beastProvenanceWriter', None)
+        if data and provenanceWriter is not None:
+            provenanceWriter(self, address, len(data), provenanceSource)
         return result
+
+
 
 def sectionGuestWrite(uc, access, address, size, value, userData):
     if uc.beastSectionMaps is not None:

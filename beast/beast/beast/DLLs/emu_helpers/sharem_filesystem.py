@@ -281,19 +281,21 @@ class Directory_system:
         return destFileName, fileName, '\\'.join(destination), '\\'.join(origin)
 
     def deleteFile(self,path):
-        path = self.convertPath(path)
-        filename = path[-1]
-        # NOTE: this may cause orphan directories
-        folder = self.findAndCreateFolder(path[:-1])
-        if(filename in folder.files):
-            filedata = folder.files.get(filename)
-            del folder.files[filename]
-        else:
-            filedata = 'File did not exist when shellcode tried to delete'
-
-        self.deletedFiles.append({filename:filedata})
-        # print(self.deletedFiles)
-        return '\\'.join(path),filename
+        from .handles import HandleOperationError, HandlesDict
+        fullPath, folder, filename, error = self.resolveFileEntry(path)
+        if error:
+            raise HandleOperationError(0xC000003A, 'cannot resolve file for deletion', error)
+        checkTransactionFile(folder, filename, True)
+        if filename not in folder.files:
+            raise HandleOperationError(0xC0000034, 'file does not exist', 2)
+        if getattr(folder, 'fileAttributes', {}).get(filename, 0) & 1:
+            raise HandleOperationError(0xC0000022, 'file is read-only', 5)
+        if any(getattr(handle, 'fileShare', 7) & 4 == 0 and handle.data is folder and handle.name.casefold() == filename.casefold() for handle in HandlesDict.values()):
+            raise HandleOperationError(0xC0000043, 'file was not shared for deletion', 32)
+        data = folder.files.pop(filename)
+        getattr(folder, 'fileAttributes', {}).pop(filename, None)
+        self.deletedFiles.append({filename:data})
+        return fullPath, filename
 
     def readFile(self,node,filename):
         if(filename in node.files):
@@ -654,9 +656,11 @@ class Directory_system:
 
     def findFolder(self, path: _path_type):
         path = self.convertPath(path)
-        if path[0] == '..': # The Parent of Current Directory
+        if not path:
+            return self.currentDir
+        if path[0] == '..':
             return self.getNodeRelative(self.currentDir, path)
-        elif path[0] == '.': # The Current Directory
+        elif path[0] == '.':
             return self.getNodeRelative(self.currentDir, path)
         else:
             return self.getNodeAbsolute(self.rootDir, path, 1)
@@ -730,6 +734,274 @@ class Directory_system:
         #check if output is enabled or not.
         print(1)
         #output the files to the output directory given in the config
+
+
+def transactionRegistry():
+	from beast.beast.DLLs import hookAPIs
+	root = hookAPIs.SimFileSystem.rootDir
+	if not hasattr(root, 'transactions'):
+		root.transactions = {}
+		root.transactionLocks = {}
+	return root
+
+def transactionAccess(access):
+	from .handles import HandleOperationError
+	access &= 0xFFFFFFFF
+	for generic, specific in ((0x80000000, 0x120001), (0x40000000, 0x12007E), (0x20000000, 0x120018), (0x10000000, 0x1F007F), (0x02000000, 0x1F007F)):
+		if access & generic:
+			access = access & ~generic | specific
+	if not access or access & ~0x1F007F:
+		raise HandleOperationError(0xC0000022, 'invalid transaction access', 5)
+	return access
+
+def createTransactionHandle(transaction, access, inherit=False):
+	from .handles import Handle, HandleType, handleAccessNames
+	access = transactionAccess(access)
+	handle = Handle(HandleType.Transaction, data=transaction, name=transaction['description'] or 'Transaction')
+	handle.grantedAccess = access
+	handle.inherit = bool(inherit)
+	handle.validAccess = 0x1F007F
+	handle.genericAccess = {0x80000000: 0x120001, 0x40000000: 0x12007E, 0x20000000: 0x120018, 0x10000000: 0x1F007F, 0x02000000: 0x1F007F}
+	handle.accessNames = {**handleAccessNames, 1: 'TRANSACTION_QUERY_INFORMATION', 2: 'TRANSACTION_SET_INFORMATION', 4: 'TRANSACTION_ENLIST', 8: 'TRANSACTION_COMMIT', 16: 'TRANSACTION_ROLLBACK', 32: 'TRANSACTION_PROPAGATE', 64: 'TRANSACTION_RIGHT_RESERVED1'}
+	handle.onClose = releaseTransactionHandle
+	handle.onDuplicate = retainTransactionHandle
+	retainTransactionHandle(handle)
+	return handle
+
+def retainTransactionHandle(handle):
+	handle.data['handles'].add(handle.value)
+
+def releaseTransactionHandle(handle):
+	transaction = handle.data
+	transaction['handles'].discard(handle.value)
+	if not transaction['handles']:
+		if transaction['state'] == 'active':
+			endFileTransaction(transaction, False, True)
+		transaction['registry'].transactions.pop(transaction['uow'], None)
+
+def createFileTransaction(em, access, inherit, options, isolation, isolationFlags, timeout, description, uow=None, name=None):
+	import uuid
+	from .handles import HandleOperationError
+	access = transactionAccess(access)
+	if options & ~1 or isolation or isolationFlags:
+		raise HandleOperationError(0xC000000D, 'invalid transaction options or reserved isolation values', 87)
+	if len(description.encode('utf-16le')) > 128:
+		raise HandleOperationError(0xC000000D, 'transaction description exceeds 64 UTF-16 characters', 87)
+	root = transactionRegistry()
+	uow = uow or uuid.uuid4().bytes_le
+	if uow in root.transactions or name and any(item['name'] == name for item in root.transactions.values()):
+		raise HandleOperationError(0xC0000035, 'transaction identifier already exists', 183)
+	transaction = {'kind': 'transaction', 'registry': root, 'uow': uow, 'name': name, 'description': description, 'state': 'active', 'handles': set(), 'versions': {}, 'directories': [], 'em': em, 'deadline': None if timeout is None else em.currentTimeMs() + timeout}
+	root.transactions[uow] = transaction
+	return createTransactionHandle(transaction, access, inherit)
+
+def getFileTransaction(value, access=0, active=True):
+	from .handles import getHandle, HandleType, HandleOperationError
+	handle = getHandle(value)
+	if handle.type != HandleType.Transaction or not isinstance(handle.data, dict) or handle.data.get('kind') != 'transaction':
+		raise HandleOperationError(0xC0000024, 'handle is not a transaction', 6)
+	if access & ~handle.grantedAccess:
+		raise HandleOperationError(0xC0000022, 'transaction handle lacks required access', 5)
+	transaction = handle.data
+	if active:
+		checkFileTransaction(transaction)
+	return transaction
+
+def checkFileTransaction(transaction):
+	from .handles import HandleOperationError
+	if transaction['state'] == 'active' and transaction['deadline'] is not None and transaction['em'].currentTimeMs() >= transaction['deadline']:
+		endFileTransaction(transaction, False, True)
+	if transaction['state'] != 'active':
+		raise HandleOperationError(0xC0190003, 'transaction is no longer active', 6701)
+
+def transactionFileNode(node, name, transaction=None, writing=False):
+	from .handles import HandleOperationError
+	from beast.beast.DLLs import hookAPIs
+	if transaction is None and hookAPIs.SimFileSystem.rootDir is None:
+		return node, name
+	root = transactionRegistry()
+	key = (id(node), name.casefold())
+	owner = root.transactionLocks.get(key)
+	if owner is not None:
+		try:
+			checkFileTransaction(owner)
+		except HandleOperationError:
+			owner = None
+	if writing and owner is not None and owner is not transaction:
+		raise HandleOperationError(0xC0190001, 'file is locked by another transaction', 6800)
+	if transaction is None:
+		return node, name
+	checkFileTransaction(transaction)
+	version = transaction['versions'].get(key)
+	if version is None:
+		shadow = Dir_nodes(node.name, node.parentDir)
+		exists = name in node.files
+		data = node.files.get(name)
+		if isinstance(data, (bytearray, memoryview)):
+			data = bytes(data)
+		if exists:
+			shadow.files[name] = data
+		shadow.fileAttributes = {name: getattr(node, 'fileAttributes', {}).get(name, 0x80)}
+		version = {'transaction': transaction, 'node': node, 'name': name, 'shadow': shadow, 'exists': exists, 'before': data, 'attributes': shadow.fileAttributes[name], 'dirty': False, 'key': key, 'deleted': False}
+		shadow.transactionVersion = version
+		transaction['versions'][key] = version
+	if not version['dirty'] and root.transactionLocks.get(key) is not transaction:
+		version['exists'] = name in node.files
+		version['before'] = node.files.get(name)
+		version['attributes'] = getattr(node, 'fileAttributes', {}).get(name, 0x80)
+		version['shadow'].fileAttributes[name] = version['attributes']
+		if version['exists']:
+			version['shadow'].files[name] = node.files[name]
+		else:
+			version['shadow'].files.pop(name, None)
+	if writing:
+		root.transactionLocks[key] = transaction
+	return version['shadow'], version['name']
+
+def checkTransactionFile(node, name, writing=False):
+	from .handles import HandleOperationError
+	version = getattr(node, 'transactionVersion', None)
+	if version is not None:
+		transaction = version['transaction']
+		try:
+			checkFileTransaction(transaction)
+		except HandleOperationError as error:
+			raise HandleOperationError(0xC0190028, 'transacted file handle is no longer valid', 6815) from error
+		transactionFileNode(version['node'], version['name'], transaction, writing)
+		if getattr(node, 'transactionReadSnapshot', False) and (version['dirty'] or transaction['registry'].transactionLocks.get(version['key']) is transaction):
+			node.files[name] = version['shadow'].files[name]
+		if writing:
+			version['dirty'] = True
+		return
+	transactionFileNode(node, name, None, writing)
+
+def endFileTransaction(transaction, commit, automatic=False):
+	from .handles import HandleOperationError, Handle, HandlesDict
+	if transaction['state'] != 'active':
+		raise HandleOperationError(0xC0190016 if transaction['state'] == 'committed' else 0xC0190015, 'transaction has already completed', 6705 if transaction['state'] == 'committed' else 6704)
+	versions = list(transaction['versions'].values())
+	if not automatic:
+		for section in Handle.sectionObjects.values():
+			version = getattr(section.get('fileNode'), 'transactionVersion', None)
+			if version and version['transaction'] is transaction and not section.get('imageInfo') and (section['handles'] or section['viewCount']):
+				raise HandleOperationError(0xC0000243, 'flush and close transacted data mappings before completing the transaction', 1224)
+	if commit:
+		for version in versions:
+			if not version['dirty']:
+				continue
+			node, name = version['node'], version['name']
+			if (name in node.files) != version['exists'] or node.files.get(name) != version['before'] or getattr(node, 'fileAttributes', {}).get(name, 0x80) != version['attributes']:
+				raise HandleOperationError(0xC0190001, 'committed file changed during transaction', 6800)
+			if version['deleted'] and any(getattr(handle.data, 'transactionVersion', None) is version and handle.owners for handle in HandlesDict.values()):
+				raise HandleOperationError(0xC0000043, 'close file handles before committing a transactional deletion', 32)
+		for node, name, directory in transaction['directories']:
+			if node.childrenDir.get(name) is not directory or directory.childrenDir or any(not transaction['versions'].get((id(directory), item.casefold()), {}).get('deleted') for item in directory.files):
+				raise HandleOperationError(0xC0000101, 'directory is not empty at commit', 145)
+		for version in versions:
+			if not version['dirty']:
+				continue
+			node, name, shadow = version['node'], version['name'], version['shadow']
+			if version['deleted']:
+				node.files.pop(name, None)
+				getattr(node, 'fileAttributes', {}).pop(name, None)
+			else:
+				node.files[name] = shadow.files[name]
+				if not hasattr(node, 'fileAttributes'):
+					node.fileAttributes = {}
+				node.fileAttributes[name] = shadow.fileAttributes.get(name, 0x80)
+		for node, name, directory in transaction['directories']:
+			node.childrenDir.pop(name)
+	transaction['state'] = 'committed' if commit else 'aborted'
+	for key in list(transaction['registry'].transactionLocks):
+		if transaction['registry'].transactionLocks[key] is transaction:
+			del transaction['registry'].transactionLocks[key]
+	return 0
+
+def deleteTransactionFile(path, transaction, validateOnly=False):
+	from beast.beast.DLLs import hookAPIs
+	from .handles import HandleOperationError, HandlesDict
+	fullPath, node, name, error = hookAPIs.SimFileSystem.resolveFileEntry(path)
+	if error:
+		raise HandleOperationError(0xC000003A, 'cannot resolve transacted file', error)
+	shadow, name = transactionFileNode(node, name, transaction)
+	if name not in shadow.files or shadow.transactionVersion['deleted']:
+		raise HandleOperationError(0xC0000034, 'transacted file does not exist', 2)
+	if shadow.fileAttributes.get(name, 0) & 1:
+		raise HandleOperationError(0xC0000022, 'transacted file is read-only', 5)
+	if any(getattr(handle, 'fileShare', 7) & 4 == 0 and getattr(handle.data, 'transactionVersion', {}).get('node', handle.data) is node and handle.name.casefold() == name.casefold() for handle in HandlesDict.values()):
+		raise HandleOperationError(0xC0000043, 'file was not shared for deletion', 32)
+	owner = transaction['registry'].transactionLocks.get(shadow.transactionVersion['key'])
+	if owner is not None and owner is not transaction:
+		raise HandleOperationError(0xC0190001, 'file is locked by another transaction', 6800)
+	if validateOnly:
+		return 1
+	transactionFileNode(node, name, transaction, True)
+	shadow.transactionVersion['dirty'] = True
+	shadow.transactionVersion['deleted'] = True
+	return 1
+
+def moveTransactionFile(source, destination, flags, transaction):
+	from beast.beast.DLLs import hookAPIs
+	from .handles import HandleOperationError
+	if flags & ~9:
+		raise HandleOperationError(0xC00000BB, 'only same-volume file moves and MOVEFILE_REPLACE_EXISTING/WRITE_THROUGH are supported', 50)
+	fullPath, node, name, error = hookAPIs.SimFileSystem.resolveFileEntry(source)
+	if error:
+		raise HandleOperationError(0xC000003A, 'cannot resolve move source', error)
+	shadow, name = transactionFileNode(node, name, transaction)
+	if name not in shadow.files or shadow.transactionVersion['deleted']:
+		raise HandleOperationError(0xC0000034, 'move source does not exist', 2)
+	path, target, targetName, error = hookAPIs.SimFileSystem.resolveFileEntry(destination)
+	if error:
+		raise HandleOperationError(0xC000003A, 'cannot resolve move destination', error)
+	if node is target and name.casefold() == targetName.casefold():
+		return 1
+	targetShadow, targetName = transactionFileNode(target, targetName, transaction)
+	if targetName in targetShadow.files and not targetShadow.transactionVersion['deleted']:
+		if not flags & 1:
+			raise HandleOperationError(0xC0000035, 'move destination already exists', 183)
+		deleteTransactionFile(destination, transaction, True)
+	owner = transaction['registry'].transactionLocks.get(targetShadow.transactionVersion['key'])
+	if owner is not None and owner is not transaction:
+		raise HandleOperationError(0xC0190001, 'move destination is locked by another transaction', 6800)
+	deleteTransactionFile(source, transaction)
+	transactionFileNode(target, targetName, transaction, True)
+	targetShadow.files[targetName] = shadow.files[name]
+	targetShadow.fileAttributes[targetName] = shadow.fileAttributes.get(name, 0x80)
+	targetShadow.transactionVersion['dirty'] = True
+	targetShadow.transactionVersion['deleted'] = False
+	return 1
+
+def removeTransactionDirectory(path, transaction):
+	from .handles import HandleOperationError
+	checkFileTransaction(transaction)
+	fullPath, parent, name, directory = resolveTransactionDirectory(path)
+	if parent is None:
+		raise HandleOperationError(0xC0000022, 'root directory cannot be removed', 5)
+	if directory.childrenDir or any(not transaction['versions'].get((id(directory), item.casefold()), {}).get('deleted') for item in directory.files):
+		raise HandleOperationError(0xC0000101, 'directory is not empty', 145)
+	if (parent, name, directory) not in transaction['directories']:
+		transaction['directories'].append((parent, name, directory))
+	return 1
+
+def resolveTransactionDirectory(path):
+	import ntpath
+	from beast.beast.DLLs import hookAPIs
+	from .handles import HandleOperationError
+	fs = hookAPIs.SimFileSystem
+	fullPath = ntpath.normpath(ntpath.join(fs.currentDirPath, path))
+	drive, tail = ntpath.splitdrive(fullPath)
+	if drive.casefold() != fs.rootDir.name.rstrip('\\').casefold():
+		raise HandleOperationError(0xC000003A, 'directory drive is not present', 3)
+	node = fs.rootDir
+	parent = None
+	name = ''
+	for component in (item for item in tail.split('\\') if item):
+		name = next((item for item in node.childrenDir if item.casefold() == component.casefold()), None)
+		if name is None:
+			raise HandleOperationError(0xC000003A, 'directory does not exist', 3)
+		parent, node = node, node.childrenDir[name]
+	return fullPath, parent, name, node
 
 ############################################################################################
 ############################            Documentation            ############################

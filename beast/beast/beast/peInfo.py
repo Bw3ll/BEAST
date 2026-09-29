@@ -5,6 +5,7 @@ import hashlib
 import platform
 import re
 import os
+import pefile
 import struct
 import traceback
 signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -13,6 +14,7 @@ from .helper.moduleHelpers import *
 from .modules import *
 from . import state as st
 from . import exceptions as exp
+from . import processProvenance
 from .DLLs.emu_helpers import sectionHelpers
 platformType = platform.uname()[0]
 
@@ -597,7 +599,7 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
     global forwardedExports
 
     info=peDict[name]
-    # print("addSingleImgToEmulation")
+
     global saveForLater
     saveForLater = ""
     PAGE = 0x1000
@@ -605,7 +607,6 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
     def round_up(x, a=PAGE):
         return (x + (a - 1)) & ~(a - 1)
 
-    # primary name (exact index, no lower/joins)
     try:
         primaryName = peName
     except Exception:
@@ -613,34 +614,35 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
 
     mod_name = info.modName
     if 1==1:
+        loadingName = (maps.getByBase(int(getattr(info, 'emBase', 0) or 0)) or {}).get('name', mod_name)
+        maps.apiLoading.add(loadingName)
         try:
-            # ---------- decide base without redundant work ----------
+
             isPrimary = (primaryName is not None and mod_name == primaryName)
 
             actualBase = int(getattr(info, "emBase", 0) or 0)
             entry = maps.getByName(mod_name)
 
             if entry:
-                # Already mapped → use existing; do NOT compute span
+
                 actualBase = int(entry["base"])
                 info.emBase = actualBase
 
             else:
-                # Not in maps
+
                 if actualBase:
-                    # PEInfo already has a chosen base (worker did it) → register once (need span)
+
                     sizeOfImage, _ = maps.computeImageSpan(info)
                     try:
-                        # print (yel,"adding to maps", cya, mod_name,res)
 
                         maps.add(mod_name, actualBase, sizeOfImage)
                     except Exception:
                         pass
 
                 else:
-                    # No base anywhere
+
                     if isPrimary:
-                        # Primary (EXE or DLL): choose once here and register; span needed only now
+
                         sizeOfImage, _ = maps.computeImageSpan(info)
                         actualBase, _ignore = maps.chooseBase(info)
                         info.emBase = int(actualBase)
@@ -649,30 +651,25 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                         except Exception:
                             pass
 
-
-            # Normalize section VAs to chosen emBase
             for s in info.sections:
                 s["va"] = info.emBase + int(s.get("rva", 0) or 0)
 
             saveForLater += f"[{mod_name}] sections: {len(info.sections)}\n"
 
-            # ---------- map + write headers (MZ/PE at emBase) ----------
             headerFailed = False
             try:
                 sizeOfHeaders = int(info.pe.OPTIONAL_HEADER.SizeOfHeaders) if getattr(info, "pe", None) else 0
                 if sizeOfHeaders > 0:
                     hdrSize = round_up(sizeOfHeaders)
                     try:
-                        # print (hex(info.emBase), info.modName)
+
                         mu.mem_map(info.emBase, hdrSize)
                     except Exception as e1:
-                        # testingInfo(mu)
-                        # print (111,e1, traceback.format_exc())
+
                         try:
                             _ = mu.mem_read(info.emBase, 1)
-                            # print ("check here 3")
+
                         except Exception as e2:
-                            # print (222,e2, traceback.format_exc())
 
                             try:
                                 mu.mem_unmap(info.emBase, hdrSize)
@@ -680,7 +677,7 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                                 print (333,e3, traceback.format_exc())
                                 pass
                             mu.mem_map(info.emBase, hdrSize)
-                            # print ("check here")
+
                     hdrData = info.pe.__data__[:sizeOfHeaders] if getattr(info, "pe", None) else b""
                     if hdrData:
                         mu.mem_write(info.emBase, hdrData)
@@ -690,7 +687,6 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                 print(f"[{mod_name}] header map/write failed: {_e_hdr}")
                 headerFailed = True
 
-            # ---------- map/write all sections ----------
             sectionsFailed = False
             if not headerFailed:
                 for sec in info.sections:
@@ -734,57 +730,50 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                         sectionsFailed = True
                         break
 
-            # ---------- if mapping failed at this base, try up to 5 alternates ----------
             if headerFailed or sectionsFailed:
                 maxRetries = 5
                 retry = 0
                 while retry < maxRetries:
                     retry += 1
 
-                    # Determine sizeOfImage without redundant compute if possible
                     entryNow = maps.getByName(mod_name)
                     if entryNow and int(entryNow["size"]) > 0:
                         sizeOfImage = int(entryNow["size"])
                     else:
                         sizeOfImage, _ = maps.computeImageSpan(info)
 
-                    # Best-effort unmap old region (headers) to avoid leaks
                     try:
                         if entryNow:
                             mu.mem_unmap(int(info.emBase), sizeOfImage)
                     except Exception:
                         pass
 
-                    # Clear sticky emBase so chooseBase won't return the same address
                     info.emBase = 0
-                    # Remove the map entry so chooseBase can scan freely
+
                     if entryNow:
                         try:
                             maps.removeByName(mod_name)
                         except Exception:
                             pass
 
-                    newBase, _ = maps.chooseBase(info)  # scan for a genuinely different base
+                    newBase, _ = maps.chooseBase(info)
                     info.emBase = int(newBase)
-                    # Refresh per-section VAs
+
                     for s in info.sections:
                         s["va"] = info.emBase + int(s.get("rva", 0) or 0)
 
-                    # Re-register in maps
                     try:
                         maps.add(mod_name, info.emBase, sizeOfImage)
                     except Exception:
-                        # Fallback to rebase/resize if name collision
+
                         try:
                             maps.rebase(mod_name, info.emBase)
                             maps.resize(mod_name, sizeOfImage)
                         except Exception:
                             pass
 
-                    # Try mapping again at the new base
                     failedAgain = False
 
-                    # headers
                     try:
                         sizeOfHeaders = int(info.pe.OPTIONAL_HEADER.SizeOfHeaders) if getattr(info, "pe", None) else 0
                         if sizeOfHeaders > 0:
@@ -809,7 +798,6 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                         print(f"[{mod_name}] header map/write failed on retry {retry}: {_e_hdr2}")
                         failedAgain = True
 
-                    # sections
                     if not failedAgain:
                         for sec in info.sections:
                             try:
@@ -853,16 +841,14 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                                 break
 
                     if not failedAgain:
-                        # success at new base
+
                         break
 
-                # After trying 5 alternates
                 if headerFailed or sectionsFailed:
                     if retry >= maxRetries and failedAgain:
                         print(f"[{mod_name}] mapping failed after 5 alternate bases; skipping.")
                         return
 
-            # ---------- relocations (only for non-system) ----------
             try:
                 if getattr(info, "pe", None) and info.emBase:
                     if not info.systemWin:
@@ -882,8 +868,6 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
             except Exception as e:
                 print(f"[{mod_name}] relocation step failed: {e}")
 
-            # ---------- (optional) imports for non-system) ----------
-            # if not info.systemWin:
             if 1==1:
                 resolvedCount = resolveIAT(info, mu, reverseExports)
 
@@ -891,45 +875,21 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                     print (yel,"start - name:",gre,info.peName,info.modName,res)
                     print(gre,f"\n- [IAT] resolveIAT wrote {resolvedCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
 
-                # print (mag)
-                # auditIATPointers(info, mu, reverseExports, 1000)
-                # print (res)
-                # auditIATvsILT(info, mu, reverseExports, forwardedExports, limit=200)
-
                 resolvedDelayCount = resolveDelayIAT(info, mu, reverseExports)
                 if debug:
                     print(yel,f"\n[IAT] resolveDelayIAT wrote {resolvedDelayCount} entries (module: {getattr(info,'modName',info.peName)})\n",res)
-                
-                
-                # printDllForwarders(info, reverseExports, forwardedExports, peDict, limit=50)
-
-                # print (mag, "start resolve forward", len(forwardedExports))
 
                 resolveForwards(info, mu, reverseExports, forwardedExports, peDict,0)
-                
-
-                # showMemStuff()
-                # exit()
-
-                # print ("tls",gre)
-                # info.showTLS()
-                # print ("setupTLSRuntime",mag)
-                # setupTLSRuntime(info, mu, maps, threadId=0)
 
                 if debug:
                     print (red, "end", info.peName, info.modName,res)
-                # print (cya)
-                # printTLSRuntimeAudit(info, mu, maps)
-                # print (res)
-            # Do NOT re-add to maps here; we either used an existing entry
-            # or added exactly once above when it was truly needed.
-
 
         except Exception as e_outer:
             saveForLater += f"[{mod_name}] unexpected error - {e_outer}\n"
             saveForLater += traceback.format_exc() + "\n"
-            
-    # testingInfo(mu)
+        finally:
+            maps.apiLoading.discard(loadingName)
+
     from .modules import processReverseRVADict
     processReverseRVADict(mod_name)
 
@@ -1664,6 +1624,8 @@ def shouldApplyRelocations(pe, actualBase):
         return False
 
     delta = int(actualBase) - imageBase
+    if delta != 0 and not hasattr(pe, "DIRECTORY_ENTRY_BASERELOC"):
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_BASERELOC"]])
     hasRelocs = hasattr(pe, "DIRECTORY_ENTRY_BASERELOC") and bool(getattr(pe, "DIRECTORY_ENTRY_BASERELOC", []))
     # apply only if non-zero delta and relocations exist
     return (delta != 0) and hasRelocs
@@ -1782,12 +1744,17 @@ class MemoryMap:
     def __init__(self):
         self._byName = {}
         self._byBase = {}
-        self.hookPages = {}            # page_base (aligned to 0x10000) -> module name
-        self.hookGran = 0x10000        # Windows allocation granularity
+        self.hookPages = {}
+        self.hookGran = 0x10000
         self._hook_enabled = True
         self.perms = MemoryPermMap()
         self.peName=""
         self.allocationCursor = None
+        self.apiExcludedPages = set()
+        self.apiWriteTracking = False
+        self.apiProcess = None
+        self.apiLoading = set()
+
 
 
     def alignUp(self, x, a):
@@ -1802,6 +1769,7 @@ class MemoryMap:
         self._byBase[e["base"]] = e
 
     def _removeEntry(self, e):
+        self.apiExcludedPages.difference_update(range(e['base'] & ~0xFFF, self.alignUp(e['end'], 0x1000), 0x1000))
         self._byName.pop(e["name"], None)
         self._byBase.pop(e["base"], None)
 
@@ -1818,6 +1786,103 @@ class MemoryMap:
         return e
 
 
+    def registerImageApis(self, uc, entry, obj):
+        process = getattr(uc, 'beastProcess', None)
+        if process is None or entry.get('imageNoExecute'):
+            return
+        dllName, exports = sectionHelpers.getImageApiExports(obj, process)
+        if not exports:
+            return
+        addresses = [entry['base'] + symbol['rva'] for symbol in exports]
+        if any(address in process.liveExportDict for address in addresses):
+            raise RuntimeError('mapped image export overlaps a registered runtime export')
+        entry['apiModuleName'] = dllName
+        entry['apiExportAddresses'] = addresses
+        for address, symbol in zip(addresses, exports):
+            process.liveExportDict[address] = dict(symbol, dllName=dllName, va=address, apiMappingBase=entry['base'], apiMappingName=entry['name'])
+        self._indexhookPages(entry['name'], entry['base'], entry['size'])
+        self.apiWriteTracking = True
+        for other in sectionHelpers.Handle.sectionObjects.values():
+            if other.get('imageBackingAddress') != obj.get('imageBackingAddress'):
+                continue
+            for pageOffset in other.get('apiWrittenSharedPages', ()):
+                page = entry['base'] + pageOffset - entry['sectionOffset']
+                if page in entry['imageSharedPages']:
+                    self.apiExcludedPages.add(page)
+
+
+    def removeImageApis(self, entry):
+        process = self.apiProcess
+        if process is not None:
+            for address in entry.get('apiExportAddresses', ()):
+                record = process.liveExportDict.get(address)
+                if record is not None and record.get('apiMappingName') == entry['name'] and record.get('apiMappingBase') == entry['base']:
+                    process.liveExportDict.pop(address)
+        self.apiExcludedPages.difference_update(range(entry['base'] & ~0xFFF, self.alignUp(entry['end'], 0x1000), 0x1000))
+
+
+    def excludeApiPages(self, uc, address, size):
+        for page in range(address & ~0xFFF, self.alignUp(address + size, 0x1000), 0x1000):
+            owner = self.hookOwner(page)
+            entry = self.getByName(owner) if owner is not None else None
+            if entry is not None and entry['base'] <= page < entry['end'] and owner not in self.apiLoading:
+                self.apiExcludedPages.add(page)
+                uc.ctl_remove_cache(page, page + 0x1000)
+
+    def lockVirtualMemory(self, uc, em, address, size, flags, unlock=False, budget=0x1F8000):
+        from .DLLs.emu_helpers.handles import HandleOperationError
+        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        if size <= 0 or address < 0x10000 or address + size > limit:
+            raise HandleOperationError(0xC000000D, 'invalid page-lock range', 87)
+        base = address & ~0xFFF
+        end = self.alignUp(address + size, 0x1000)
+        if self.getVirtualAccessSize(uc, em, base, end - base, 0) != end - base:
+            raise HandleOperationError(0xC0000018, 'page-lock range contains uncommitted memory', 487)
+        regions = sorted(uc.mem_regions())
+        for page in range(base, end, 0x1000):
+            region = next(row for row in regions if row[0] <= page <= row[1])
+            protect = self.perms.getProtect(page, self.perms._ucToProtect(region[2]))
+            if protect & 0xFF == 1 or protect & 0x100:
+                raise HandleOperationError(0xC0000005, 'guard or inaccessible pages cannot be locked', 998)
+        if not hasattr(self.perms, 'lockedPages'):
+            self.perms.lockedPages = {}
+        locked = self.perms.lockedPages
+        pages = range(base, end, 0x1000)
+        previous = [locked.get(page, 0) for page in pages]
+        if unlock:
+            complete = all(value & flags == flags for value in previous)
+            for page in pages:
+                remaining = locked.get(page, 0) & ~flags
+                if remaining:
+                    locked[page] = remaining
+                else:
+                    locked.pop(page, None)
+            return base, end - base, 0 if complete else 0xC000002A
+        if flags & 1 and (sum(bool(value & 1) for value in locked.values()) + sum(not value & 1 for value in previous)) * 0x1000 > budget:
+            raise HandleOperationError(0xC00000A1, 'locked pages exceed the minimum working-set budget', 1453)
+        for page in pages:
+            locked[page] = locked.get(page, 0) | flags
+        return base, end - base, 0x40000019 if all(value & flags == flags for value in previous) else 0
+
+    def recordApiWrite(self, uc, address, size, guest=False):
+        if size <= 0 or not self.apiWriteTracking:
+            return
+        end = address + size
+        if not any(chunk in self.hookPages for chunk in range(address & ~(self.hookGran - 1), end, self.hookGran)):
+            return
+        if guest:
+            position = address
+            for begin, last, permissions in sorted(uc.mem_regions()):
+                if last < position:
+                    continue
+                if begin > position or not permissions & 2:
+                    return
+                position = min(end, last + 1)
+                if position == end:
+                    break
+            if position != end:
+                return
+        self.excludeApiPages(uc, address, size)
 
     def recordImageWrite(self, uc, address, size, guest=True):
         if size <= 0:
@@ -1826,14 +1891,26 @@ class MemoryMap:
         page = address & ~0xFFF
         while page < end:
             entry = self.containsAddr(page)
-            if entry is not None and entry.get('imageSection') and page not in entry['imageSharedPages']:
+            if entry is not None and entry.get('imageSection'):
                 protect = self.perms.getProtect(page, 1)
                 permissions = self.perms._protectToPermBits(protect) & 7
                 if not guest or permissions & 2:
-                    entry['imagePrivatePages'].add(page)
-                    if protect & 0xFF in (8, 0x80):
-                        privateProtect = (protect & ~0xFF) | (0x40 if protect & 0xFF == 0x80 else 4)
-                        self.perms.protectRange(page, 0x1000, privateProtect, source='ImageCopyOnWrite', owner=entry['name'])
+                    uc.ctl_remove_cache(page, page + 0x1000)
+                    if page not in entry['imageSharedPages']:
+                        entry['imagePrivatePages'].add(page)
+                        if protect & 0xFF in (8, 0x80):
+                            privateProtect = (protect & ~0xFF) | (0x40 if protect & 0xFF == 0x80 else 4)
+                            self.perms.protectRange(page, 0x1000, privateProtect, source='ImageCopyOnWrite', owner=entry['name'])
+                    else:
+                        obj = uc.beastSectionBackings[entry['sectionId']]
+                        offset = entry['sectionOffset'] + page - entry['base']
+                        for other in sectionHelpers.Handle.sectionObjects.values():
+                            if other.get('imageBackingAddress') != obj['imageBackingAddress']:
+                                continue
+                            for (targetUc, base), view in other.get('views', {}).items():
+                                targetPage = base + offset - view['sectionOffset']
+                                if targetPage in view['imageSharedPages'] and (targetUc is not uc or targetPage != page):
+                                    targetUc.ctl_remove_cache(targetPage, targetPage + 0x1000)
             page += 0x1000
 
     def allocateRegion(self, name, size, baseHint=None):
@@ -1852,17 +1929,24 @@ class MemoryMap:
             cand += step
         raise RuntimeError("allocateRegion: unable to reserve region")
 
-    def removeByName(self, name):
-        e = self._byName.get(name)
-        if not e: return False
-        self._unindexhookPages(name)
-        self._removeEntry(e)
-        return True
+    def _removeEntry(self, e):
+        self.removeImageApis(e)
+        self._byName.pop(e["name"], None)
+        self._byBase.pop(e["base"], None)
+
 
     def removeByBase(self, base):
         base = int(base)
         e = self._byBase.get(base)
         if not e: return False
+        self._unindexhookPages(e['name'])
+        self._removeEntry(e)
+        return True
+
+    def removeByName(self, name):
+        e = self._byName.get(name)
+        if not e: return False
+        self._unindexhookPages(name)
         self._removeEntry(e)
         return True
 
@@ -2000,6 +2084,7 @@ class MemoryMap:
                 emuSimVals.availMem = allocLoc + alignedSize
             else:
                 self.allocationCursor = allocLoc + alignedSize
+        processProvenance.trackMapping(uc, entry, source, allocLoc, alignedSize, 'memoryAllocate' if reserve else 'memoryCommit', allocationType=allocationType, protection=protect)
         return allocLoc, alignedSize
 
     def freeVirtualMemory(self, uc, em, baseAddress, regionSize, freeType):
@@ -2025,6 +2110,7 @@ class MemoryMap:
             alignedSize = self.alignUp(baseAddress + regionSize, 0x1000) - alignedBase
             if alignedBase + alignedSize > entry['end']:
                 raise HandleOperationError(0xC000000D, 'decommit crosses a reservation boundary')
+        captureEventIds = processProvenance.captureBeforeRelease(uc, alignedBase, alignedSize, 'MEM_RELEASE' if freeType == 0x8000 else 'MEM_DECOMMIT')
         for begin, last, permissions in list(uc.mem_regions()):
             start = max(begin, alignedBase)
             end = min(last + 1, alignedBase + alignedSize)
@@ -2032,9 +2118,12 @@ class MemoryMap:
                 uc.mem_unmap(start, end - start)
                 self.perms.removeRange(start, end - start)
         self.perms.removeRange(alignedBase, alignedSize)
+        processProvenance.releaseRange(uc, alignedBase, alignedSize, 'MEM_RELEASE' if freeType == 0x8000 else 'MEM_DECOMMIT', 'memoryRelease' if freeType == 0x8000 else 'memoryDecommit', captureEventIds)
         if freeType == 0x8000:
             self.removeByName(entry['name'])
         return alignedBase, alignedSize
+
+
 
     def protectVirtualMemory(self, uc, em, baseAddress, regionSize, protect, source):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
@@ -2090,10 +2179,10 @@ class MemoryMap:
                     self.perms.pageOverrides[page] = record
             del self.perms.changeLog[oldLogLength:]
             raise
+        processProvenance.recordRange(uc, 'memoryProtect', source, alignedBase, alignedSize, protection=protect, oldProtection=oldProtect, requestedAddress=baseAddress, requestedSize=regionSize)
         return alignedBase, alignedSize, oldProtect
 
 
-    
     def mapSectionView(self, uc, em, sectionHandle, baseAddress, sectionOffset, viewSize, protect, source, zeroBits=0, commitSize=0, inheritDisposition=2, allocationType=0, win32=False):
         import ctypes
         from unicorn import UcError, UC_ERR_NOMEM
@@ -2269,20 +2358,68 @@ class MemoryMap:
                 emuSimVals.availMem = baseAddr + mappedSize
             else:
                 self.allocationCursor = baseAddr + mappedSize
+        processProvenance.trackMapping(uc, entry, source, baseAddr, mappedSize, 'viewMap', protection=entry['allocationProtect'])
         return baseAddr, mappedSize, sectionOffset
-
 
     def unmapSectionView(self, uc, baseAddress, source='NtUnmapViewOfSection', finalize=True):
         from beast.beast.DLLs.emu_helpers.handles import Handle
         from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, finalizeSectionArtifact, flushFileSection
         entry = self.containsAddr(baseAddress)
-        if entry is not None and entry.get('kind') != 'mapped' and any(record['emu_va_start'] < entry['end'] and record['emu_va_end'] > entry['base'] for record in self.perms.baseRanges):
-            raise SectionOperationError(0xC00000BB, 'loaded-image unmapping is not implemented')
+        if entry is not None and entry.get('kind') != 'mapped':
+            process = getattr(uc, 'beastProcess', None)
+            images = [info for info in getattr(process, 'peDict', {}).values() if getattr(info, 'emBase', 0) == entry['base'] and getattr(info, 'pe', None) is not None and not getattr(info, 'imageUnmapped', False)]
+            image = entry.get('kind') == 'image' or entry.get('kind') is None and images
+            if not image:
+                raise SectionOperationError(0xC0000019, 'address is not a mapped image or section view', winError=487)
+            captureEventIds = processProvenance.captureBeforeRelease(uc, entry['base'], entry['size'], source)
+            uc.mem_unmap(entry['base'], entry['size'])
+            self.perms.removeRange(entry['base'], entry['size'])
+            self.perms.baseRanges[:] = [record for record in self.perms.baseRanges if not entry['base'] <= record['emu_va_start'] < entry['end']]
+            processProvenance.releaseRange(uc, entry['base'], entry['size'], source, 'viewUnmap', captureEventIds)
+            self.removeByName(entry['name'])
+            if process is not None:
+                names = {getattr(info, 'modName', '') for info in images}
+                names.update(key for key, info in process.peDict.items() if info in images and key != 'main')
+                for address in tuple(process.liveExportDict):
+                    if entry['base'] <= address < entry['end']:
+                        process.liveExportDict.pop(address)
+                for registry in (process.reverseExports, process.reverseExportsByName, process.forwarders):
+                    for name in names:
+                        registry.pop(name, None)
+                for key, forwarding in tuple(process.forwardedExports.items()):
+                    if key[0] in names:
+                        process.forwardedExports.pop(key)
+                    elif entry['base'] <= int(getattr(forwarding, 'resolvedVa', 0) or 0) < entry['end']:
+                        forwarding.resolved = False
+                        forwarding.resolvedVa = 0
+                for table in process.reverseExportsByName.values():
+                    for record in table.values():
+                        if entry['base'] <= int(record.get('va', 0) or 0) < entry['end']:
+                            record['va'] = 0
+                loader = getattr(process, 'loader', None)
+                if loader is not None:
+                    loader.mappedRanges[:] = [item for item in loader.mappedRanges if item[1] != entry['base']]
+                    for name in names:
+                        loader.exports.pop(name, None)
+                    for table in loader.exports.values():
+                        for record in table.values():
+                            if entry['base'] <= int(record.get('va', 0) or 0) < entry['end']:
+                                record['va'] = 0
+                    loader.initializers[:] = [item for item in loader.initializers if item[0] not in names]
+                indices = {(getattr(info, 'tls', None) or {}).get('index') for info in images}
+                if hasattr(process, 'threadTlsModules'):
+                    process.threadTlsModules[:] = [item for item in process.threadTlsModules if item[0] not in indices]
+                    for index in indices:
+                        process.threadTlsTemplates.pop(index, None)
+                for info in images:
+                    info.imageUnmapped = True
+            return entry['base'], entry['size']
         if entry is None or entry.get('kind') != 'mapped':
             raise SectionOperationError(0xC0000019, 'address is not a supported mapped view', winError=487)
         obj = getattr(uc, 'beastSectionBackings', {}).get(entry['sectionId'])
         if obj is None or obj['views'].get((uc, entry['base'])) is not entry:
             raise RuntimeError('section view and backing registry disagree')
+        captureEventIds = processProvenance.captureBeforeRelease(uc, entry['base'], entry['size'], source)
         if entry.get('imageSection'):
             sectionHelpers.captureImageView(uc, obj, entry, source)
         if obj.get('fileBacking') is not None:
@@ -2293,6 +2430,7 @@ class MemoryMap:
         if entry.get('imageSection'):
             uc.removeSectionWriteHook(entry['base'])
         self.perms.removeRange(entry['base'], entry['size'])
+        processProvenance.releaseRange(uc, entry['base'], entry['size'], source, 'viewUnmap', captureEventIds)
         self.removeByName(entry['name'])
         obj['views'].pop((uc, entry['base']))
         obj['viewCount'] = len(obj['views'])
@@ -2533,6 +2671,7 @@ class MemoryMap:
             cand += self.alignUp(totalSize, 0x10000)
 
         raise RuntimeError("allocateSlotsBlock: unable to reserve region")
+
     # helper: decide if a module should be hookable
     def _is_hookable_module(self, name):
         try:
@@ -2541,7 +2680,12 @@ class MemoryMap:
             if n.startswith("__forwarded"):
                 return True
 
-            info = peDict.get(n) or peDict.get(name) or peDict.get(n.upper())
+            entry = self.getByName(name)
+            if entry is not None and entry.get('kind') == 'mapped':
+                return False
+            process = self.apiProcess
+            modules = process.peDict if process is not None else peDict
+            info = modules.get(n) or modules.get(name) or modules.get(n.upper())
             if not info:
                 return False
 
@@ -2551,24 +2695,7 @@ class MemoryMap:
             pass
 
         return False
-    def _is_hookable_moduleOld(self, name):
-        # Uses global peDict; treat Windows system DLLs (info.systemWin) as hookable.
-        # Also include your forwarded-helper module(s) if present.
-        try:
-            n = (name or "").lower()
-            info = peDict.get(n) or peDict.get(name) or peDict.get(n.upper())
-            if not info:
-                # print ("not info")
-                return False
-            if getattr(info, "systemWin", False):
-                # print ("systemWin")
-                return True
-            if n.startswith("__forwarded"):
-                # print ("forwarded")
-                return True
-        except Exception:
-            pass
-        return False
+
     # helper: add all 64KB pages of [base, base+size) to the hook map for this module
     def _indexhookPages(self, name, base, size):
         if not self._hook_enabled:
@@ -2903,6 +3030,8 @@ class MemoryPermMap:
         for page in range(start, end, self.pageSize):
             self.mappedPages.pop(page, None)
             self.pageOverrides.pop(page, None)
+            getattr(self, 'lockedPages', {}).pop(page, None)
+
     def clearOwner(self, owner):
         owner = str(owner)
         self.baseRanges = [r for r in self.baseRanges if r.get("owner") != owner]
@@ -2923,6 +3052,7 @@ class MemoryPermMap:
         owner = str(getattr(info, "modName", "") or getattr(info, "peName", "") or "")
         imageBase = int(getattr(info, "imageBase", 0) or 0)
         emBase = int(getattr(info, "emBase", 0) or 0)
+        peSections = {int(section.VirtualAddress): int(section.Characteristics) for section in getattr(getattr(info, "pe", None), "sections", ())}
 
         if not emBase:
             return False
@@ -2938,7 +3068,10 @@ class MemoryPermMap:
             if size <= 0:
                 continue
 
-            chars = int(sec.get("characteristics", 0) or 0)
+            chars = sec.get("characteristics")
+            if chars is None:
+                chars = peSections.get(rva, 0)
+            chars = int(chars or 0)
 
             is_read = sec.get("is_readable")
             if is_read is None:
@@ -2983,6 +3116,7 @@ class MemoryPermMap:
 
         self.finalize()
         return True
+
 
     def addRegion(self, owner, base, size, protect, label="", kind="alloc", source="runtime-map"):
         owner = str(owner)
@@ -5286,6 +5420,9 @@ def aliasApiSet(nameLower):
     for prefix, target in _APISET_HINTS.items():
         if nameLower.startswith(prefix):
             return target
+    for prefix in ('api-ms-win-core-fibers-', 'api-ms-win-core-localization-', 'api-ms-win-appmodel-runtime-'):
+        if nameLower.startswith(prefix):
+            return 'kernelbase.dll'
     return None
 
 def findDllOnDisk(dllName, importerInfo, sourcePath, savePath, is64Target):
@@ -5389,6 +5526,8 @@ def findDllOnDisk(dllName, importerInfo, sourcePath, savePath, is64Target):
 # only for non-system modules.
 # tabs only
 def setupTLSRuntime(info, mu, maps, threadId=0, verbose=False):
+    if info.systemWin:
+        return False
     tls = getattr(info, "tls", None) or {}
     if not tls.get("present"):
         return False

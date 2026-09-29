@@ -4,7 +4,7 @@ from beast.beast.DLLs.emu_helpers.binaryArtifacts import isWindowsPath, recordBi
 import ctypes
 import hashlib
 import ntpath
-
+from .sharem_filesystem import checkTransactionFile
 sectionMaxBackingBytes = 800 * 1024 * 1024 *2
 
 sectionMaxFileBytes = 800 * 1024 * 1024
@@ -45,6 +45,37 @@ def releaseSectionHandle(handle):
         Handle.sectionObjects.pop(obj["sectionId"], None)
         if Handle.sectionNames.get(obj["objectName"]) is obj:
             Handle.sectionNames.pop(obj["objectName"], None)
+
+def getImageApiExports(obj, process):
+    import pefile
+
+    path = ntpath.normcase(ntpath.normpath(obj.get('filePath') or ''))
+    name = ntpath.basename(path)
+    info = obj.get('imageInfo') or {}
+    if not info.get('characteristics', 0) & 0x2000 or info.get('machine') != (0x14C if process.em.arch == 32 else 0x8664):
+        return name, []
+    known = process.peDict.get(name)
+    system = isWindowsPath(path) or known is not None and getattr(known, 'systemWin', False) and path == ntpath.normcase(ntpath.normpath(getattr(known, 'path', '') or ''))
+    if not system:
+        return name, []
+    if 'apiImageExports' in obj:
+        return name, obj['apiImageExports']
+    try:
+        image = pefile.PE(data=obj['fileBytes'], fast_load=True)
+        image.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
+        byRva = {}
+        for symbol in getattr(getattr(image, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', ()):
+            rva = int(symbol.address)
+            if not rva or symbol.forwarder or not any(section['rva'] <= rva < section['rva'] + max(section['virtualSize'], section['rawSize']) and section['characteristics'] & 0x20000000 for section in info['sections']):
+                continue
+            apiName = symbol.name.decode('ascii', errors='replace') if symbol.name else 'ord_' + str(symbol.ordinal)
+            if rva not in byRva or byRva[rva]['apiName'].startswith('ord_'):
+                byRva[rva] = {'apiName': apiName, 'rva': rva, 'ordinal': int(symbol.ordinal)}
+        obj['apiImageExports'] = list(byRva.values())
+    except pefile.PEFormatError as error:
+        obj['apiExportError'] = str(error)
+        obj['apiImageExports'] = []
+    return name, obj['apiImageExports']
 
 
 def getFileViewProtection(access):
@@ -300,6 +331,7 @@ def readSectionFile(handle):
         raise SectionOperationError(0xC0000024, "handle is not a disk file")
     if not hasattr(handle.data, "files") or handle.name not in handle.data.files:
         raise SectionOperationError(0xC0000008, "file handle has no simulated backing file")
+    checkTransactionFile(handle.data, handle.name)
     data = handle.data.files[handle.name]
     if isinstance(data, str):
         if data == "EMPTY":
@@ -491,6 +523,8 @@ def createSectionObject(name, maximum, protect, attributes, fileValue, access, i
             raise SectionOperationError(0xC0000022, "writable mapping requires file write access")
         if not image and protect in (16, 32, 64, 128) and not fileAccess & 0x30000020:
             raise SectionOperationError(0xC0000022, "executable mapping requires file execute access")
+        if not image and protect in (4, 64):
+            checkTransactionFile(fileHandle.data, fileHandle.name, True)
         if image:
             imageInfo = readSectionImage(fileData)
             maximum = imageInfo["sizeOfImage"]
@@ -531,7 +565,6 @@ def createSectionObject(name, maximum, protect, attributes, fileValue, access, i
         handle.forceHandleRelease()
         raise
     return handle, False
-
 
 def openSectionObject(name, access, inherit=False, insensitive=False):
     name = normalizeSectionName(name)
@@ -661,6 +694,7 @@ def captureSectionFile(obj, data, apiName):
 def readMappedFileBytes(obj):
     if obj['fileName'] not in obj['fileNode'].files:
         raise SectionOperationError(0xC0000098, 'mapped file no longer has simulated storage')
+    checkTransactionFile(obj['fileNode'], obj['fileName'])
     data = obj['fileNode'].files[obj['fileName']]
     if isinstance(data, str):
         if data == 'EMPTY':
@@ -669,7 +703,6 @@ def readMappedFileBytes(obj):
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise SectionOperationError(0xC0000098, 'unsupported mapped-file storage')
     return bytes(data)
-
 
 def prepareFileSectionBacking(uc, obj):
     from unicorn import UcError, UC_ERR_NOMEM
@@ -740,6 +773,9 @@ def flushFileSection(obj, offset, size):
     backing = obj.get('fileBacking')
     if backing is None or not size:
         return 0
+    version = getattr(obj.get('fileNode'), 'transactionVersion', None)
+    if version is not None and version['transaction']['state'] != 'active':
+        return 0
     data = readMappedFileBytes(obj)
     start = offset & ~0xFFF
     end = min((offset + size + 0xFFF) & ~0xFFF, backing['capacity'])
@@ -760,12 +796,17 @@ def flushFileSection(obj, offset, size):
                 written += count
             changes.append((position // 0x1000, digest))
         if updated is not None:
+            checkTransactionFile(obj['fileNode'], obj['fileName'], True)
             obj['fileNode'].files[obj['fileName']] = bytes(updated)
+            from .sharem_filesystem import touchFileMetadata
+            touchFileMetadata(obj['fileNode'], obj['fileName'], True)
     except MemoryError as error:
         raise SectionOperationError(0xC0000017, 'cannot flush simulated mapped file') from error
     for index, digest in changes:
         backing['pageHashes'][index] = digest
     return written
+
+
 
 
 def flushMappedFileHandle(fileValue):

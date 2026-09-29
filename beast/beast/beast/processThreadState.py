@@ -6,7 +6,7 @@ from unicorn import x86_const
 
 from . import state as st
 
-from . import exceptions, processApc, processExecution, processThreads
+from . import exceptions, processApc, processExecution, processThreads, processProvenance
 from .DLLs.emu_helpers import sim_values
 from .DLLs.emu_helpers.handles import HandleOperationError
 from .DLLs.emu_helpers.structures import CONTEXT, readContext, snapshotContext
@@ -57,6 +57,8 @@ def initializePrimaryThreadTls(process):
     previousVector = int.from_bytes(previousPointer, 'little')
     modules = {}
     for info in loader.modules:
+        if info.systemWin:
+            continue
         tls = getattr(info, 'tls', {}) or {}
         if not tls.get('present'):
             continue
@@ -146,6 +148,8 @@ def initializeThreadState(thread):
         tlsModules = []
         seenModules = set()
         for info in loader.modules:
+            if info.systemWin:
+                continue
             tls = getattr(info, 'tls', {}) or {}
             if not tls.get('present'):
                 continue
@@ -173,11 +177,14 @@ def initializeThreadState(thread):
         thread.tebAddress = loader.tebAddress
     else:
         label = 'thread:' + str(thread.threadId)
-        start = loader.mapRange(label + ':stack', 0x101000)
-        thread.stackBase = start + 0x101000
-        thread.stackLimit = start + 0x1000
-        uc.mem_protect(start, 0x1000, 0)
-        process.maps.perms.addRegion(label + ':stack', start, 0x1000, 1, label='stack guard', source='ProcessThread')
+        if getattr(thread, 'initialStack', None) is None:
+            size = getattr(thread, 'stackReserve', 0) or 0x100000
+            commit = getattr(thread, 'stackCommit', 0) or size
+            start = loader.mapRange(label + ':stack', size + 0x1000)
+            thread.stackBase = start + size + 0x1000
+            thread.stackLimit = thread.stackBase - commit
+            uc.mem_protect(start, size + 0x1000 - commit, 0)
+            process.maps.perms.addRegion(label + ':stack', start, size + 0x1000 - commit, 1, label='stack guard', source='ProcessThread')
         thread.tebAddress = loader.mapRange(label + ':teb', 0x2000)
         uc.mem_write(thread.tebAddress, process.threadTebTemplate)
         vector = loader.mapRange(label + ':tlsVector', (1 + max((item[0] for item in process.threadTlsModules), default=0)) * width)
@@ -194,6 +201,18 @@ def initializeThreadState(thread):
                     raise HandleOperationError(0xC000007B, 'truncated static TLS template')
                 uc.mem_write(address, raw)
             loader.writePointer(vector + index * width, address)
+    if getattr(thread, 'initialStack', None) is not None:
+        thread.stackBase, thread.stackLimit, thread.stackAllocationBase = thread.initialStack
+        thread.ownsStack = False
+    elif first and getattr(thread, 'stackReserve', 0):
+        size = thread.stackReserve
+        commit = thread.stackCommit or size
+        label = 'thread:' + str(thread.threadId) + ':stack'
+        start = loader.mapRange(label, size + 0x1000)
+        thread.stackBase = start + size + 0x1000
+        thread.stackLimit = thread.stackBase - commit
+        uc.mem_protect(start, size + 0x1000 - commit, 0)
+        process.maps.perms.addRegion(label, start, size + 0x1000 - commit, 1, label='stack guard', source='ProcessThread')
     thread.winStructs = copy.copy(process.winStructs)
     thread.winStructs.tib_addr = thread.tebAddress
     loader.writePointer(thread.tebAddress + width, thread.stackBase)
@@ -207,18 +226,22 @@ def initializeThreadState(thread):
     try:
         uc.context_restore(process.threadInitialContext)
         bindThreadSegments(thread)
-        stack = (thread.stackBase - 0x100) & ~0xF
-        if width == 8:
-            stack -= 0x28
-            uc.mem_write(stack, process.execution.returnAddress.to_bytes(8, 'little') + bytes(32))
-            uc.reg_write(x86_const.UC_X86_REG_RCX, thread.argument)
+        if getattr(thread, 'initialContext', None) is not None:
+            validateThreadContext(uc, arch, thread.initialContext, True)
+            applyThreadContext(uc, arch, thread.initialContext)
         else:
-            stack -= 8
-            uc.mem_write(stack, process.execution.returnAddress.to_bytes(4, 'little') + thread.argument.to_bytes(4, 'little'))
-        uc.reg_write(threadRegister('Rsp' if width == 8 else 'Esp'), stack)
-        uc.reg_write(threadRegister('Rbp' if width == 8 else 'Ebp'), 0)
-        uc.reg_write(threadRegister('Rip' if width == 8 else 'Eip'), thread.startAddress)
-        uc.reg_write(x86_const.UC_X86_REG_EFLAGS, 0x202)
+            stack = (thread.stackBase - 0x100) & ~0xF
+            if width == 8:
+                stack -= 0x28
+                uc.mem_write(stack, process.execution.returnAddress.to_bytes(8, 'little') + bytes(32))
+                uc.reg_write(x86_const.UC_X86_REG_RCX, thread.argument)
+            else:
+                stack -= 8
+                uc.mem_write(stack, process.execution.returnAddress.to_bytes(4, 'little') + thread.argument.to_bytes(4, 'little'))
+            uc.reg_write(threadRegister('Rsp' if width == 8 else 'Esp'), stack)
+            uc.reg_write(threadRegister('Rbp' if width == 8 else 'Ebp'), 0)
+            uc.reg_write(threadRegister('Rip' if width == 8 else 'Eip'), thread.startAddress)
+            uc.reg_write(x86_const.UC_X86_REG_EFLAGS, 0x202)
         thread.context = uc.context_save()
     finally:
         uc.mem_write(gdt + 16, descriptor)
@@ -282,25 +305,24 @@ def snapshotThreadContext(uc, arch):
     return context
 
 
-def restoreFloatingContext(uc, data, arch):
-    control, status, abbreviated, reserved, opcode = struct.unpack_from('<HHBBH', data)
-    uc.reg_write(x86_const.UC_X86_REG_FPCW, control)
-    uc.reg_write(x86_const.UC_X86_REG_FPSW, status)
-    uc.reg_write(x86_const.UC_X86_REG_FOP, opcode)
-    for offset, name, formatCode in ((8, 'FIP', '<I'), (12, 'FCS', '<H'), (16, 'FDP', '<I'), (20, 'FDS', '<H'), (24, 'MXCSR', '<I')):
-        value = struct.unpack_from(formatCode, data, offset)[0]
-        uc.reg_write(threadRegister(name), value & 0xFFFF if name == 'MXCSR' else value)
-    tags = 0
-    for index in range(8):
-        mantissa, exponent = struct.unpack_from('<QH', data, 32 + index * 16)
-        magnitude = exponent & 0x7FFF
-        tag = 3 if not abbreviated & (1 << index) else 1 if magnitude == 0 and mantissa == 0 else 2 if magnitude in (0, 0x7FFF) or not mantissa & (1 << 63) else 0
-        tags |= tag << (index * 2)
-        uc.reg_write(threadRegister('FP' + str(index)), (mantissa, exponent))
-    uc.reg_write(x86_const.UC_X86_REG_FPTAG, tags)
-    for index in range(8 if arch == 32 else 16):
-        uc.reg_write(threadRegister('XMM' + str(index)), int.from_bytes(data[160 + index * 16:176 + index * 16], 'little'))
-
+def restoreCurrentThreadContext(uc, em, address):
+    context = readThreadContext(uc, em, address)
+    validateThreadContext(uc, em.arch, context, True)
+    thread = processExecution.ensureInitialThread(uc, em)
+    if thread.process.uc is not uc or thread.state not in ('ready', 'running'):
+        raise HandleOperationError(0xC000004B, 'current thread has no active continuation')
+    previous = uc.context_save()
+    try:
+        applyThreadContext(uc, em.arch, context)
+        saved = uc.context_save()
+    except BaseException:
+        uc.context_restore(previous)
+        raise
+    processApc.unwindThreadApcFrames(thread, uc.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp')))
+    thread.context = saved
+    processProvenance.recordThread(thread, 'contextRestored', 'restoreCurrentThreadContext', uc.reg_read(threadRegister('Eip' if em.arch == 32 else 'Rip')), arm=True, contextFlags=context.ContextFlags)
+    em.api_control_transferred = True
+    return context
 
 def applyThreadContext(uc, arch, context):
     flags = context.ContextFlags
@@ -387,6 +409,8 @@ def raiseThreadContextStatus(uc, em, status, address):
     thread.context = uc.context_save()
                           
 def threadContextOperation(uc, em, handle, address, write=False, native=False):
+    if native and write and handle & ((1 << em.arch) - 1) == (1 << em.arch) - 2:
+        processExecution.ensureInitialThread(uc, em)
     thread = processThreads.getProcessThread(uc, em, handle, 0x10 if write else 8, not write)
     if address % (16 if em.arch == 64 else 4):
         raise HandleOperationError(0x80000002, 'CONTEXT buffer is not correctly aligned', 998)
@@ -395,22 +419,26 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
     processThreads.checkThreadBuffer(uc, em, address, size, 1 if write else 3)
     context = readContext(uc, address, em.arch)
     checkContextFlags(em.arch, context.ContextFlags)
+    current = native and write and thread is not None and thread.process.uc is uc and thread.threadId == sim_values.emuSimVals.currentThread and thread.state in ('running', 'ready')
     if thread is not None:
         if thread.state in ('completed', 'faulted', 'limited', 'stopped', 'error'):
             raise HandleOperationError(0xC000004B, 'thread no longer has a resumable context', 5)
-        if thread.suspendCount == 0 or thread.state != 'suspended':
+        if not current and (thread.suspendCount == 0 or thread.state != 'suspended'):
             raise HandleOperationError(0xC00000BB, 'suspend the managed thread before accessing its context')
     elif write:
         raise HandleOperationError(0xC00000BB, 'setting the running primary context is not implemented')
     target = thread.process.uc if thread is not None else uc
     previous = target.context_save()
     try:
-        if thread is not None:
+        if thread is not None and not current:
             target.context_restore(thread.context)
         if write:
             validateThreadContext(target, em.arch, context)
             applyThreadContext(target, em.arch, context)
             thread.context = target.context_save()
+            if current and context.ContextFlags & 1:
+                em.api_control_transferred = True
+            processProvenance.recordThread(thread, 'contextChanged', 'NtSetContextThread' if native else 'SetThreadContext', target.reg_read(threadRegister('Eip' if em.arch == 32 else 'Rip')), arm=bool(context.ContextFlags & 1), contextFlags=context.ContextFlags)
             if context.ContextFlags & 1:
                 processApc.unwindThreadApcFrames(thread, target.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp')))
         else:
@@ -422,9 +450,15 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
                 length = ctypes.sizeof(fields[name])
                 data[offset:offset + length] = saved[offset:offset + length]
             uc.mem_write(address, bytes(data))
-    finally:
+    except BaseException:
         target.context_restore(previous)
+        raise
+    finally:
+        if not current:
+            target.context_restore(previous)
     return 0 if native else 1
+
+
 
 def setManagedLastError(uc, em, value):
     value &= 0xFFFFFFFF

@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 from __future__ import annotations
 from __future__ import print_function
+from . import processProvenance
 from . import sectionMemory
 from beast.beast.helper.variable import Variables
 from unicorn import *
@@ -932,6 +933,7 @@ class CustomThunks():
             return True, 0            
     
 
+
 def handleGuardDispatchLike(uc, callAddr, size, em, valInstruction):
     global stopProcess
 
@@ -953,17 +955,12 @@ def handleGuardDispatchLike(uc, callAddr, size, em, valInstruction):
         catchThunk(uc, callAddr, callAddr, 0, target, thunkName, em, None)
         return True, 0
 
-    if (target & ~0xFFFF) in maps.hookPages:
-        if target in st.liveExportDict:
-            entry = st.liveExportDict.get(target)
-            apiName = entry["apiName"] if entry else "unknown"
-            dllName = entry["dllName"] if entry else "unknown"
-            print("\tguard dispatch -> api", hex(target), apiName, dllName)
-            catch_windows_api(uc, callAddr, callAddr, size, target, valInstruction, False)
-            return True, 0
-
-        print("guard dispatch target is inside hook page but not exact export:", hex(target))
-        stopProcess = True
+    if (target & ~0xFFFF) in maps.hookPages and target in st.liveExportDict and isApiHookTarget(target):
+        entry = st.liveExportDict.get(target)
+        apiName = entry["apiName"] if entry else "unknown"
+        dllName = entry["dllName"] if entry else "unknown"
+        print("\tguard dispatch -> api", hex(target), apiName, dllName)
+        catch_windows_api(uc, callAddr, callAddr, size, target, valInstruction, False)
         return True, 0
 
     if maps.containsAddr(target):
@@ -974,6 +971,7 @@ def handleGuardDispatchLike(uc, callAddr, size, em, valInstruction):
     print("guard dispatch target not mapped:", hex(target))
     stopProcess = True
     return True, 0
+
 def handleGuardDispatchLikeOld(uc, callAddr, size, em, valInstruction):
     global stopProcess
 
@@ -1015,6 +1013,44 @@ def regWriteIP(uc, em,val):
 
 #sys.stdout.reconfigure(line_buffering=False)
 
+def isApiHookTarget(address):
+    address = int(address)
+    if address & ~0xFFF in maps.apiExcludedPages:
+        return False
+    entry = st.liveExportDict.get(address)
+    if not isinstance(entry, dict):
+        return False
+    dllName = entry.get("dllName")
+    apiName = entry.get("apiName")
+    if not isinstance(dllName, str) or not dllName or not isinstance(apiName, str) or not apiName:
+        return False
+    owner = maps.hookOwner(address)
+    if owner is None:
+        return False
+    mapping = maps.getByName(owner)
+    if mapping is not None and (mapping.get('kind') == 'mapped' or not mapping['base'] <= address < mapping['end']):
+        return False
+    main = peDict.get("main")
+    if main is not None:
+        base = int(getattr(main, "emBase", 0) or 0)
+        size = int(getattr(main, "sizeOfImage", 0) or 0)
+        if base <= address < base + size:
+            return False
+    if isinstance(owner, str) and owner.lower().startswith("__forwarded"):
+        helper = maps.getByName(owner)
+        if helper is not None and helper["base"] <= address < helper["end"]:
+            return True
+        helper = peDict.get(owner)
+        if helper is not None:
+            base = int(getattr(helper, "emBase", 0) or 0)
+            size = int(getattr(helper, "sizeOfImage", 0) or 0)
+            if base <= address < base + size:
+                return True
+    name = dllName.lower()
+    info = peDict.get(name) or peDict.get(dllName) or peDict.get(name.upper())
+    if info is not None:
+        return bool(getattr(info, "systemWin", False))
+    return True
 
 def getApiHookName(funcName):
     global apiHookAliases
@@ -1041,6 +1077,13 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
 
     # print ("catch_windows_api funcAddress", funcAddress, "Ret", hex(ret), "size", size)
 
+
+    funcAddress = int(funcAddress, 16) if isinstance(funcAddress, str) and funcAddress.startswith("0x") else int(funcAddress)
+    if not isApiHookTarget(funcAddress):
+        print(f"[API ROUTING ERROR] target 0x{funcAddress:X} is not a modeled API export")
+        stopProcess = True
+        uc.emu_stop()
+        return ret
 
     isCall = bool(valInstruction and "call" in valInstruction)
     isJmp  = bool(valInstruction and "jmp" in valInstruction)
@@ -1114,6 +1157,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     except:
 
         try:
+            funcName2 = funcName
             foundNTtZw=False
             if funcName.startswith("Nt"):
                 funcName2="Zw" + funcName[2:]
@@ -1302,8 +1346,9 @@ def diagSnapshot(uc, trigger_addr, n_prev=32, n_next=32, n_stack=16):
 
 
 def hook_mem_access(uc, access, address, size, value, user_data):
-    # print ("hook mem access!!!!!!!!!!!!!")
-    if access == UC_MEM_WRITE:	
+
+    if access == UC_MEM_WRITE:
+        processProvenance.observeGuestWrite(uc, address, size)
 
         if 1==1:
             if 0x1000 <= address < 0x2000:
@@ -1312,34 +1357,25 @@ def hook_mem_access(uc, access, address, size, value, user_data):
                 bAddWriteTwice.add(address)
                 bAddWriteTwiceTuple.add((address, size))
             elif address in bAddWriteTwice:
-                # print (red+"doing thrice1!!!!!"+res)
+
                 bAddWriteThriceTuple.add(address)
                 bAddWriteThrice.add((address, size))
             else:
                 bAddWriteTuple.add((address, size))
                 bAddWrite.add(address)
-                
-        # CODE_ADDR = 0x12000000
-        # ENTRY_ADDR = 0x1000
-        # STACK_ADDR = 0x17000000
-        # EXTRA_ADDR = 0x18000000
-        # MOD_LOW = 0x14100000
-        # MOD_HIGH = 0x14100000
 
         if address < MOD_LOW or address > MOD_HIGH  and (address < STACK_ADDR-0x5000  or address > STACK_ADDR +0x5000 ) and address != ENTRY_ADDR and address != EXTRA_ADDR:
             bWriteListTuple.append((hex(address),size))
 
-    else:   # READ
-        # print(">>> Memory is being READ at 0x%x, data size = %u" \
-                # %(address, size))
-        # if address > 0x12000000 and address <0x12990070:
+    else:
+
         if 1==1:
 
             if address in bAddRead:
                 bAddReadTwice.add(address)
                 bAddReadTwiceTuple.add((address, size))
             elif address in bAddReadTwice:
-                # print (red+"doing thrice!!!!!"+res)
+
                 bAddReadThriceTuple.add(address)
                 bAddReadThrice.add((address, size))
             else:
@@ -1350,7 +1386,9 @@ def hook_mem_access(uc, access, address, size, value, user_data):
     check_guard_pages(uc, address, size, user_data)
     if address == 0:
         raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION)
-
+    if access == UC_MEM_WRITE:
+        maps.recordApiWrite(uc, address, size, guest=True)
+        
 def dumpRsp(uc):
     rsp = uc.reg_read(UC_X86_REG_RSP)
     try:
@@ -1895,7 +1933,7 @@ def hook_code(uc, address, size, user_data):
          print ("special end", hex(address))
 
     # if em.handling_exception == True:
-    #	 ctx = snapshotContext(uc, em.arch)
+    #    ctx = snapshotContext(uc, em.arch)
         # breakpoint()
 
     #commenting out by making impossible
@@ -1926,9 +1964,9 @@ def hook_code(uc, address, size, user_data):
     debug=False
     exceptions = exp.exceptionStack
     # if exceptions:
-    #	 info = exceptions[-1]
-    #	 if info.in_filter:
-    #		 print(f"[FILTER] EIP=0x{address:x}  bytes={bytes(uc.mem_read(address, 8)).hex()}")
+    #    info = exceptions[-1]
+    #    if info.in_filter:
+    #        print(f"[FILTER] EIP=0x{address:x}  bytes={bytes(uc.mem_read(address, 8)).hex()}")
     if exp.cached_security_cookie is None and exp.eh4cookieaddr is not None:
         #print("cached cookie: ", exp.cached_security_cookie)
         #print("addr:", exp.eh4cookieaddr)
@@ -2007,12 +2045,12 @@ def hook_code(uc, address, size, user_data):
         print(hex(address),": ",opcode_bytes)
     
     lastAddress=address
-    showInstructions=False	 #have both of these commentted off if you are using advancedShowInstructions
+    showInstructions=False   #have both of these commentted off if you are using advancedShowInstructions
     # showInstructions=True
     advancedShowInstructions=False
     # advancedShowInstructions=True
 
-    if advancedShowInstructions:	 #You only want to see disassembly for certain section
+    if advancedShowInstructions:     #You only want to see disassembly for certain section
         disassemblyStart=0x401a5e
         disassemblyEnd=0x402754
         if address==disassemblyStart:
@@ -2074,7 +2112,7 @@ def hook_code(uc, address, size, user_data):
         return
 
     if address != EXTRA_ADDR and (address & ~0xFFFF) in maps.hookPages:
-        if address in st.liveExportDict:
+        if address in st.liveExportDict and isApiHookTarget(address):
             entry = st.liveExportDict.get(address)
             apiName = entry["apiName"] if entry else "unknown"
             dllName = entry["dllName"] if entry else "unknown"
@@ -2111,6 +2149,7 @@ def hook_code(uc, address, size, user_data):
     if checkDivideByZero(uc, em, shells, address, size):
         return
 
+    processProvenance.observeInstruction(uc, address, size)
     ret = address
     base = 0
     # Print out the instruction
@@ -2136,7 +2175,7 @@ def hook_code(uc, address, size, user_data):
     
     # shell_hex = shells.hex()
 
-    # if shell_hex.startswith('0f33'):	  # RDPMC - 2 bytes
+    # if shell_hex.startswith('0f33'):    # RDPMC - 2 bytes
     if shells.startswith(b"\x0f\x33"):  # more efficient!!        
         tsc = em.currentTimeRDTSC()
         uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
@@ -2253,25 +2292,25 @@ def hook_code(uc, address, size, user_data):
         #     # cvg.giveAddress(jumpAddr)
         #     # cvg.giveAddress(address + size)
 
-        #	 # if boolFollowJump(jmpFlag, mnemonic, eflags):
-        #	 #	 print ("boolFollowJump true - adding:", hex(jumpAddr))
-        #	 #	 cvg.giveAddress(jumpAddr)
-        #	 # else:
-        #	 #	 cvg.giveAddress(address + size)
-        #	 #	 print ("boolFollowJump false - adding:", hex(address + size))
+        #    # if boolFollowJump(jmpFlag, mnemonic, eflags):
+        #    #   print ("boolFollowJump true - adding:", hex(jumpAddr))
+        #    #   cvg.giveAddress(jumpAddr)
+        #    # else:
+        #    #   cvg.giveAddress(address + size)
+        #    #   print ("boolFollowJump false - adding:", hex(address + size))
 
-        #	 if jumpAddr not in coverageAdds:
-        #		 cvg1 = Coverage(uc, jumpAddr)
-        #		 coverage_num += 1
-        #		 coverage_objects.append(cvg1)
-        #		 if em.showCCDebugInfo:
-        #			 print (cya+"\t[*] "+cya+ "Creating code coverage object:" +res2, cvg1.coverage_num, gre+"   Address:"+res2, hex(jumpAddr))
-        #	 if address + size not in coverageAdds:
-        #		 cvg2 = Coverage(uc, address + size)
-        #		 coverage_num += 1
-        #		 coverage_objects.append(cvg2)
-        #		 if em.showCCDebugInfo:
-        #			 print (cya+"\t[*] "+cya+ "Creating code coverage object:" +res2, cvg2.coverage_num, gre+"   Address:"+res2, hex(address + size), )
+        #    if jumpAddr not in coverageAdds:
+        #        cvg1 = Coverage(uc, jumpAddr)
+        #        coverage_num += 1
+        #        coverage_objects.append(cvg1)
+        #        if em.showCCDebugInfo:
+        #            print (cya+"\t[*] "+cya+ "Creating code coverage object:" +res2, cvg1.coverage_num, gre+"   Address:"+res2, hex(jumpAddr))
+        #    if address + size not in coverageAdds:
+        #        cvg2 = Coverage(uc, address + size)
+        #        coverage_num += 1
+        #        coverage_objects.append(cvg2)
+        #        if em.showCCDebugInfo:
+        #            print (cya+"\t[*] "+cya+ "Creating code coverage object:" +res2, cvg2.coverage_num, gre+"   Address:"+res2, hex(address + size), )
     elif "call" in mnemonic and em.includeCallInCC and em.codeCoverage:
         if address + size not in coverageAdds and address + size not in skipForCoverage and address + size not in traversedAdds:
             cvg2 = Coverage(uc, address + size)
@@ -2283,7 +2322,7 @@ def hook_code(uc, address, size, user_data):
             if em.showCCDebugInfo:
                 print(yel+"\t[*] "+cya+ "Code Coverage CALL - adding address"+res2, hex(address + size), cya+"- coverage object:"+res2, cvg2.coverage_num)
 
-    elif "jmp" in mnemonic and em.codeCoverage and em.includeJmpInCC:	# we are adding CALL as well.
+    elif "jmp" in mnemonic and em.codeCoverage and em.includeJmpInCC:   # we are adding CALL as well.
         if address + size not in coverageAdds and address + size not in skipForCoverage and address + size not in traversedAdds:
           
             cvg2 = Coverage(uc, address + size)
@@ -2355,7 +2394,7 @@ def hook_code(uc, address, size, user_data):
             retTarget, retSp, retPtrSize = readStackPointerForRet(uc, em)
 
             if (int(retTarget) & ~0xFFFF) in maps.hookPages:
-                if int(retTarget) in st.liveExportDict:
+                if int(retTarget) in st.liveExportDict and isApiHookTarget(retTarget):
                     entry = st.liveExportDict.get(int(retTarget))
                     apiName = entry["apiName"] if entry else "unknown"
                     dllName = entry["dllName"] if entry else "unknown"
@@ -2392,7 +2431,7 @@ def hook_code(uc, address, size, user_data):
             ret = catchThunk(uc, address, address, i_size, int(jumpAddr), thunkName, em, valInstruction)
         else:
             ret = catchThunk(uc, address, ret, size, int(jumpAddr), thunkName, em, valInstruction)        
-    elif (int(jumpAddr) & ~0xFFFF) in maps.hookPages:
+    elif (int(jumpAddr) & ~0xFFFF) in maps.hookPages and jumpAddr in st.liveExportDict and isApiHookTarget(jumpAddr):
         ##### need a more precise look up - this could also inflate bigger values
         print ("\t",hex(address),"jumpAddr", hex(jumpAddr), hex(MOD_LOW), hex(MOD_HIGH))
 
@@ -2415,13 +2454,13 @@ def hook_code(uc, address, size, user_data):
         print ("Stop: bad_instruct")
     # Begin code coverage if the shellcode is finished, and the option is enabled
     # if stopProcess and em.codeCoverage and not em.beginCoverage:
-    #	 stopProcess = False
-    #	 em.beginCoverage = True
-    #	 coverage_branch(uc, address, mnemonic, bad_instruct)
+    #    stopProcess = False
+    #    em.beginCoverage = True
+    #    coverage_branch(uc, address, mnemonic, bad_instruct)
 
     # Prevent the emulation from stopping if code coverage still has objects left
     # if len(coverage_objects) > 0 and em.beginCoverage:
-    #	 stopProcess = False
+    #    stopProcess = False
 
     # If parameters were used in the function, we need to clean the stack
     if address == EXTRA_ADDR:
@@ -2435,6 +2474,7 @@ def hook_code(uc, address, size, user_data):
 
     if mnemonic == 'pcmpistri':
         emulatePcmpistri(uc, em, address, size, mnemonic, op_str)
+
 
 CPUID_SIZE = 2 # CPUID is 2 bytes long
 CPU_HYPERVISOR = (1 << 31)
@@ -2561,8 +2601,66 @@ def hook_syscallDefault(uc, eip, esp, funcAddress, funcName, sysCallID, callLoc)
     except:
         hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, sysCallID)
 
-
 def hook_sysCall(uc, address, size):
+    global logged_dlls
+    global stopProcess
+    syscallID = uc.reg_read(UC_X86_REG_EAX)
+    sysCallName = syscall_dict.get(em.winVersion, {}).get(em.winSP, {}).get(str(syscallID))
+    if sysCallName is None and syscallID & 0x1000:
+        numbers = getattr(em.process, 'windowSyscallNumbers', None)
+        if numbers is None:
+            numbers = {}
+            from csv import DictReader
+            fileName = 'win32k64.csv' if em.arch == 64 else 'win32k.csv'
+            column = em.winVersion + ' (' + em.winSP + ')'
+            with open(os.path.join(os.path.dirname(__file__), fileName), newline='', encoding='utf-8-sig') as inputFile:
+                for row in DictReader(inputFile):
+                    if row['System call'] == 'NtUserMessageCall' and row.get(column):
+                        numbers[int(row[column], 16)] = row['System call']
+            em.process.windowSyscallNumbers = numbers
+        for module in em.process.peDict.values():
+            pe = getattr(module, 'pe', None)
+            exports = getattr(getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', [])
+            for symbol in exports:
+                if symbol.name != b'NtUserMessageCall' or symbol.forwarder:
+                    continue
+                data = pe.get_data(symbol.address, 32)
+                offset = 3 if data.startswith(b'\x4C\x8B\xD1\xB8') else 0
+                if data[offset:offset + 1] == b'\xB8':
+                    numbers[int.from_bytes(data[offset + 1:offset + 5], 'little')] = 'NtUserMessageCall'
+        sysCallName = numbers.get(syscallID)
+    if sysCallName is None:
+        raise RuntimeError('unmapped syscall ' + hex(syscallID) + ' for ' + em.winVersion + ' ' + em.winSP + ' x' + str(em.arch))
+    ret = address + size
+    stackRegister = UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP
+    width = em.arch // 8
+    stack = uc.reg_read(stackRegister) - width
+    uc.mem_write(stack, ret.to_bytes(width, 'little'))
+    uc.reg_write(stackRegister, stack)
+    exportAddress = 0
+    eip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+    esp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
+    em.api_control_transferred = False
+    try:
+        funcInfo = getattr(WinSysCall, sysCallName)(uc, eip, esp, address, em)
+        funcInfo.append(syscallID)
+        logSysCall(sysCallName, funcInfo)
+    except:
+        try:
+            hook_syscallDefault(uc, eip, esp, exportAddress, sysCallName, syscallID, address)
+        except Exception as e:
+            print("\n\tHook failed at " + str(hex(exportAddress)) + ".")
+    if getattr(em, 'api_control_transferred', False):
+        em.api_control_transferred = False
+        return
+    if sysCallName == 'NtTerminateProcess' and (getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
+        stopProcess = True
+        print("Stop: NtTerminateProcess syscall")
+    if 'LoadLibrary' in sysCallName and uc.reg_read(UC_X86_REG_EAX) == 0:
+        print("\t[*] LoadLibrary failed. Emulation ceasing.")
+    regWriteIP(uc, em, EXTRA_ADDR)
+
+def hook_sysCallOld2(uc, address, size):
     # print ("hook_sysCall")
     global logged_dlls
     global stopProcess
@@ -3358,7 +3456,13 @@ def buildIdtGateDescriptor(offset: int, selector: int = 0x33, ist: int = 0,
                         type_attr, offset_mid, offset_high)
 
 
+
+
 def registerPrimaryProcess(uc, em):
+    processProvenance.resetProvenance()
+    maps.apiExcludedPages.clear()
+    maps.apiWriteTracking = False
+    maps.apiLoading.clear()
     processInfo = emuSimVals.getProcessByPid(emuSimVals.getCurrentProcessId())
     if processInfo is None:
         raise ValueError('primary process is missing from the process registry')
@@ -3376,6 +3480,8 @@ def registerPrimaryProcess(uc, em):
     processState.outFile = outFile
     processState.stackFile = stackFile
     return processState
+
+
 
 def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
@@ -3475,6 +3581,19 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         except Exception as e:
             breakpoint()
             print(f"KUSER_SHARED_DATA loading error: {traceback.format_exc()}")
+        primaryInfo = peDict["main"]
+        primaryBase = int(primaryInfo.emBase)
+        primarySize, _ = maps.computeImageSpan(primaryInfo)
+        primaryName = primaryInfo.modName
+        primaryMap = maps.getByName(primaryName)
+        if primaryMap is None:
+            conflict = maps.firstConflict(primaryBase, primarySize)
+            if conflict is None:
+                maps.add(primaryName, primaryBase, primarySize)
+            elif conflict["name"] != "main" or conflict["base"] != primaryBase or conflict["size"] < primarySize:
+                raise RuntimeError(f"primary image overlaps {conflict['name']}")
+        elif primaryMap["base"] != primaryBase or primaryMap["size"] < primarySize:
+            raise RuntimeError("primary image reservation does not match the PE")            
         mods = loadDlls(mu, fullPath, PE_path)
         exp.initSEH(mu)
         mu.mem_write(CODE_ADDR, code)
@@ -5416,7 +5535,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
       
         
     maps.finalizeSectionArtifacts(mu)
-    maps.clearSectionViews(mu)      
+    maps.clearSectionViews(mu)  
+    processProvenance.captureReport(mu)    
     closeWinsockHandles()
     st.wsaRefCount = 0
 

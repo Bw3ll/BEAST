@@ -21,9 +21,18 @@ REQUIREMENTS = [
     "unicorn>=1.0.2",
     "textwrap3>=0.9.2",
     "dnspython>=2.6.1",
+    # "mini-racer>=0.14.1",   #### need version of python for this....
     "urllib3"
 
 ]
+
+# c:\beast\BEAST>py -m pip install mini-racer==0.14.1
+# WARNING: Ignoring invalid distribution -ip (c:\python39\lib\site-packages)
+# ERROR: Ignored the following versions that require a different python version: 0.13.0 Requires-Python >=3.10; 0.13.1 Req
+# uires-Python >=3.10; 0.13.2 Requires-Python >=3.10; 0.14.0 Requires-Python >=3.10; 0.14.1 Requires-Python >=3.10
+# ERROR: Could not find a version that satisfies the requirement mini-racer==0.14.1 (from versions: 0.7.0, 0.8.0, 0.8.1, 0
+# .9.0, 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3, 0.12.4)
+# ERROR: No matching distribution found for mini-racer==0.14.1
 
 setup(
     name=NAME,

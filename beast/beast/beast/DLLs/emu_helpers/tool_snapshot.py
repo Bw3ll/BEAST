@@ -60,11 +60,32 @@ class System_SnapShot:
         self.resetOffsets()
 
     def fakeThreads(self):
-        for k, v in self.processDict.items():
-            for i in range(v.cntThreads):
-                self.threadDict.update(
-                    {self.baseThreadID: THREADENTRY32(self.baseThreadID, v.th32ProcessID, v.pcPriClassBase)})
-                self.baseThreadID += 1
+        from beast.beast import state as st
+
+        tracked = {process.getProcessID(): process for process in emuSimVals.getProcessList()}
+        used = {threadId for process in st.processes.values() for threadId in process.threads}
+        used.update(process.getThreadID() for process in tracked.values())
+        for processId, entry in tuple(self.processDict.items()):
+            process = st.processes.get(processId)
+            if processId in tracked:
+                if process is not None and getattr(process, 'exited', False):
+                    self.processDict.pop(processId)
+                    continue
+                threads = [thread for thread in process.threads.values() if thread.state != 'completed'] if process is not None else []
+                threadIds = [thread.threadId for thread in threads]
+                if not threadIds and (process is None or not process.threads):
+                    threadId = tracked[processId].getThreadID()
+                    if threadId:
+                        threadIds.append(threadId)
+                entry.cntThreads = len(threadIds)
+                for threadId in threadIds:
+                    self.threadDict[threadId] = THREADENTRY32(threadId, processId, entry.pcPriClassBase)
+            else:
+                for index in range(entry.cntThreads):
+                    while self.baseThreadID in used or self.baseThreadID in self.threadDict:
+                        self.baseThreadID += 1
+                    self.threadDict[self.baseThreadID] = THREADENTRY32(self.baseThreadID, processId, entry.pcPriClassBase)
+                    self.baseThreadID += 1
 
     def resetOffsets(self):
         try:

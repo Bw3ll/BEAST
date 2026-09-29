@@ -26,6 +26,9 @@ fullDir="c:\\temp"
 fullPath="c:\\temp\\pe.exe"
 unhandledExceptionFilter=0
 
+# processImages = {'child.exe': r'C:\beast\children\child.exe', 'worker.exe': r'D:\samples\worker.exe', 'notepad.exe': r'C:\beast\targets\notepad.exe'}
+# processDllDirectories = [r'C:\beast\extra_dlls', r'D:\samples\dlls']
+
 def prepareProcessEnvironment(processId, settings, imagePath=None, dllDirectories=None):
     global processImages, processDllDirectories
 
@@ -100,6 +103,7 @@ processes = {}
 class ProcessState:
     def __init__(self, processInfo, em, maps=None, peDict=None):
         self.processInfo = processInfo
+        self.creationTime = em.currentFileTime()
         self.em = em
         self.uc = None
         self.maps = maps
@@ -124,43 +128,47 @@ class ProcessState:
 
 
 def registerProcessState(processInfo, em, maps=None, peDict=None, uc=None):
-    pid = processInfo.getProcessID()
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid < 0:
-        raise ValueError('process state requires an assigned process ID')
-    processState = processes.get(pid)
-    if processState is not None:
-        if processState.processInfo is not processInfo or processState.em is not em:
-            raise ValueError('process ID already has a different runtime')
-        if maps is not None and processState.maps is not None and processState.maps is not maps:
-            raise ValueError('process runtime already has a different memory map')
-        if peDict is not None and processState.peDict is not peDict:
-            raise ValueError('process runtime already has a different PE dictionary')
-        if uc is not None and processState.uc is not None and processState.uc is not uc:
-            raise ValueError('process runtime already has a different Unicorn instance')
-    if em.process is not None and em.process is not processState:
-        raise ValueError('execution state already belongs to another process')
-    for other in processes.values():
-        if other is processState:
-            continue
-        if maps is not None and other.maps is maps:
-            raise ValueError('memory map already belongs to another process')
-        if peDict is not None and other.peDict is peDict:
-            raise ValueError('PE dictionary already belongs to another process')
-    if uc is not None:
-        owner = getattr(uc, 'beastProcess', None)
-        if owner is not None and owner is not processState:
-            raise ValueError('Unicorn instance already belongs to another process')
-    if processState is None:
-        processState = ProcessState(processInfo, em, maps, peDict)
-    elif maps is not None and processState.maps is None:
-        processState.maps = maps
-    if uc is not None:
-        uc.beastProcess = processState
-        processState.uc = uc
-    em.process = processState
-    em.pid = pid
-    processes[pid] = processState
-    return processState
+	pid = processInfo.getProcessID()
+	if not isinstance(pid, int) or isinstance(pid, bool) or pid < 0:
+		raise ValueError('process state requires an assigned process ID')
+	processState = processes.get(pid)
+	if processState is not None:
+		if processState.processInfo is not processInfo or processState.em is not em:
+			raise ValueError('process ID already has a different runtime')
+		if maps is not None and processState.maps is not None and processState.maps is not maps:
+			raise ValueError('process runtime already has a different memory map')
+		if peDict is not None and processState.peDict is not peDict:
+			raise ValueError('process runtime already has a different PE dictionary')
+		if uc is not None and processState.uc is not None and processState.uc is not uc:
+			raise ValueError('process runtime already has a different Unicorn instance')
+	if em.process is not None and em.process is not processState:
+		raise ValueError('execution state already belongs to another process')
+	for other in processes.values():
+		if other is processState:
+			continue
+		if maps is not None and other.maps is maps:
+			raise ValueError('memory map already belongs to another process')
+		if peDict is not None and other.peDict is peDict:
+			raise ValueError('PE dictionary already belongs to another process')
+	if uc is not None:
+		owner = getattr(uc, 'beastProcess', None)
+		if owner is not None and owner is not processState:
+			raise ValueError('Unicorn instance already belongs to another process')
+	if processState is None:
+		processState = ProcessState(processInfo, em, maps, peDict)
+	elif maps is not None and processState.maps is None:
+		processState.maps = maps
+	if uc is not None:
+		uc.beastProcess = processState
+		processState.uc = uc
+		if processState.maps is not None:
+			processState.maps.apiProcess = processState
+	em.process = processState
+	em.pid = pid
+	processes[pid] = processState
+	return processState
+
+
 
 def unregisterProcessState(pid):
     processState = processes.get(pid)
@@ -180,10 +188,13 @@ def unregisterProcessState(pid):
         processState.uc = None
     return processState
 
-
 def clearProcessStates():
-    for pid in tuple(processes):
-        unregisterProcessState(pid)
+	from .DLLs.emu_helpers.atom import AtomTable, MINSTRINGATOM
+	AtomTable.Atoms.clear()
+	AtomTable.IdCounter = MINSTRINGATOM
+	for pid in tuple(processes):
+		unregisterProcessState(pid)
+ 
 
 def prepareProcessMemory(processId, settings):
     from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_MODE_64, UC_ERR_NOMEM
