@@ -484,7 +484,7 @@ class ProcessLoader:
                         self.checkRange(offset, width, info.sizeOfImage)
                         address = info.emBase + offset
                         current = int.from_bytes(self.process.uc.mem_read(address, width), 'little')
-                        token = int(entry.hint_name_table_rva) if entry.name else (1 << (width * 8 - 1)) | int(entry.ordinal)
+                        token = int(entry.hint_name_table_rva) if not entry.import_by_ordinal else (1 << (width * 8 - 1)) | int(entry.ordinal)
                         unresolved = current == 0 or current == token
                         record = self.exports.get(imported.modName, {}).get(symbol)
                         if record is not None and 'forwarder' in record:
