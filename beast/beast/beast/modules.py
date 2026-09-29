@@ -917,20 +917,22 @@ def _chaseForwarderChain(startDll, startFunc, reverseExports, forwardedExports, 
         sPrint (dP,key)
         chain.append(f"{dll}!{func}")
 
+        fwd = forwardedExports.get(key)
         rva = reverseExports.get(key)
-        if isinstance(rva, int):
+        if isinstance(rva, int) and fwd is None:
             va = None
 
             try:
                 if peDict and dll in peDict:
-                    va = int(rva)
+                    emBase = int(getattr(peDict[dll], 'emBase', 0) or 0)
+                    if emBase:
+                        va = emBase + int(rva)
             except Exception:
                 va = None
-            sPrint (dP,hex(va))
+            sPrint (dP,hex(va) if va is not None else 'unmapped')
 
             return (dll, func, rva, chain, i, True, va)
 
-        fwd = forwardedExports.get(key)
         if fwd:
             nextDll = fwd.targetDll
             nextFunc = fwd.targetFunc
@@ -953,6 +955,8 @@ def _chaseForwarderChain(startDll, startFunc, reverseExports, forwardedExports, 
         return (dll, func, None, chain, i, False, None)
 
     return (dll, func, None, chain, maxHops, False, None)
+
+
 
 def _chaseForwarderChainOld(startDll, startFunc, reverseExports, forwardedExports, peDict=None, maxHops=32):
     global missingForwarderDlls
@@ -1785,6 +1789,14 @@ def beastLoadDll(name, genPeInfo1, mu ):
             name = name + ".dll"
         # ---- resolve path (recursive under System32/SysWOW64) ----
         path = None
+        if path is None and not os.path.isabs(name) and "\\" not in name and "/" not in name:
+            process = getattr(genPeInfo1, "process", None)
+            main = process.peDict.get("main") if process is not None else peDict.get("main")
+            imagePath = getattr(getattr(process, "loader", None), "imagePath", "") or (process.processInfo.getPath() if process is not None else "") or getattr(state, "fullPath", "")
+            imageDir = Path(imagePath).parent if imagePath else Path(getattr(main, "path", "") or "")
+            candidate = imageDir / name
+            if candidate.is_file():
+                path = str(candidate)
         if platformType == "Windows":
             systemRoot = os.environ.get("SystemRoot", r"C:\Windows")
             sysDir = os.path.join(systemRoot, "System32") if bits == 64 else os.path.join(systemRoot, "SysWOW64")

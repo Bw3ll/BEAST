@@ -1027,9 +1027,9 @@ def isApiHookTarget(address):
     owner = maps.hookOwner(address)
     if owner is None:
         return False
-    if entry.get('apiMappingBase') is not None:
-        mapping = maps.getByBase(entry['apiMappingBase'])
-        return bool(mapping is not None and mapping.get('apiModuleName') == dllName and mapping['name'] == entry.get('apiMappingName') and mapping['base'] <= address < mapping['end'])
+    mapping = maps.getByName(owner)
+    if mapping is not None and (mapping.get('kind') == 'mapped' or not mapping['base'] <= address < mapping['end']):
+        return False
     main = peDict.get("main")
     if main is not None:
         base = int(getattr(main, "emBase", 0) or 0)
@@ -2601,8 +2601,66 @@ def hook_syscallDefault(uc, eip, esp, funcAddress, funcName, sysCallID, callLoc)
     except:
         hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, sysCallID)
 
-
 def hook_sysCall(uc, address, size):
+    global logged_dlls
+    global stopProcess
+    syscallID = uc.reg_read(UC_X86_REG_EAX)
+    sysCallName = syscall_dict.get(em.winVersion, {}).get(em.winSP, {}).get(str(syscallID))
+    if sysCallName is None and syscallID & 0x1000:
+        numbers = getattr(em.process, 'windowSyscallNumbers', None)
+        if numbers is None:
+            numbers = {}
+            from csv import DictReader
+            fileName = 'win32k64.csv' if em.arch == 64 else 'win32k.csv'
+            column = em.winVersion + ' (' + em.winSP + ')'
+            with open(os.path.join(os.path.dirname(__file__), fileName), newline='', encoding='utf-8-sig') as inputFile:
+                for row in DictReader(inputFile):
+                    if row['System call'] == 'NtUserMessageCall' and row.get(column):
+                        numbers[int(row[column], 16)] = row['System call']
+            em.process.windowSyscallNumbers = numbers
+        for module in em.process.peDict.values():
+            pe = getattr(module, 'pe', None)
+            exports = getattr(getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', [])
+            for symbol in exports:
+                if symbol.name != b'NtUserMessageCall' or symbol.forwarder:
+                    continue
+                data = pe.get_data(symbol.address, 32)
+                offset = 3 if data.startswith(b'\x4C\x8B\xD1\xB8') else 0
+                if data[offset:offset + 1] == b'\xB8':
+                    numbers[int.from_bytes(data[offset + 1:offset + 5], 'little')] = 'NtUserMessageCall'
+        sysCallName = numbers.get(syscallID)
+    if sysCallName is None:
+        raise RuntimeError('unmapped syscall ' + hex(syscallID) + ' for ' + em.winVersion + ' ' + em.winSP + ' x' + str(em.arch))
+    ret = address + size
+    stackRegister = UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP
+    width = em.arch // 8
+    stack = uc.reg_read(stackRegister) - width
+    uc.mem_write(stack, ret.to_bytes(width, 'little'))
+    uc.reg_write(stackRegister, stack)
+    exportAddress = 0
+    eip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+    esp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
+    em.api_control_transferred = False
+    try:
+        funcInfo = getattr(WinSysCall, sysCallName)(uc, eip, esp, address, em)
+        funcInfo.append(syscallID)
+        logSysCall(sysCallName, funcInfo)
+    except:
+        try:
+            hook_syscallDefault(uc, eip, esp, exportAddress, sysCallName, syscallID, address)
+        except Exception as e:
+            print("\n\tHook failed at " + str(hex(exportAddress)) + ".")
+    if getattr(em, 'api_control_transferred', False):
+        em.api_control_transferred = False
+        return
+    if sysCallName == 'NtTerminateProcess' and (getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
+        stopProcess = True
+        print("Stop: NtTerminateProcess syscall")
+    if 'LoadLibrary' in sysCallName and uc.reg_read(UC_X86_REG_EAX) == 0:
+        print("\t[*] LoadLibrary failed. Emulation ceasing.")
+    regWriteIP(uc, em, EXTRA_ADDR)
+
+def hook_sysCallOld2(uc, address, size):
     # print ("hook_sysCall")
     global logged_dlls
     global stopProcess
@@ -3399,6 +3457,7 @@ def buildIdtGateDescriptor(offset: int, selector: int = 0x33, ist: int = 0,
 
 
 
+
 def registerPrimaryProcess(uc, em):
     processProvenance.resetProvenance()
     maps.apiExcludedPages.clear()
@@ -3421,6 +3480,7 @@ def registerPrimaryProcess(uc, em):
     processState.outFile = outFile
     processState.stackFile = stackFile
     return processState
+
 
 
 def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):

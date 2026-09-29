@@ -409,6 +409,8 @@ def raiseThreadContextStatus(uc, em, status, address):
     thread.context = uc.context_save()
                           
 def threadContextOperation(uc, em, handle, address, write=False, native=False):
+    if native and write and handle & ((1 << em.arch) - 1) == (1 << em.arch) - 2:
+        processExecution.ensureInitialThread(uc, em)
     thread = processThreads.getProcessThread(uc, em, handle, 0x10 if write else 8, not write)
     if address % (16 if em.arch == 64 else 4):
         raise HandleOperationError(0x80000002, 'CONTEXT buffer is not correctly aligned', 998)
@@ -417,22 +419,25 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
     processThreads.checkThreadBuffer(uc, em, address, size, 1 if write else 3)
     context = readContext(uc, address, em.arch)
     checkContextFlags(em.arch, context.ContextFlags)
+    current = native and write and thread is not None and thread.process.uc is uc and thread.threadId == sim_values.emuSimVals.currentThread and thread.state in ('running', 'ready')
     if thread is not None:
         if thread.state in ('completed', 'faulted', 'limited', 'stopped', 'error'):
             raise HandleOperationError(0xC000004B, 'thread no longer has a resumable context', 5)
-        if thread.suspendCount == 0 or thread.state != 'suspended':
+        if not current and (thread.suspendCount == 0 or thread.state != 'suspended'):
             raise HandleOperationError(0xC00000BB, 'suspend the managed thread before accessing its context')
     elif write:
         raise HandleOperationError(0xC00000BB, 'setting the running primary context is not implemented')
     target = thread.process.uc if thread is not None else uc
     previous = target.context_save()
     try:
-        if thread is not None:
+        if thread is not None and not current:
             target.context_restore(thread.context)
         if write:
             validateThreadContext(target, em.arch, context)
             applyThreadContext(target, em.arch, context)
             thread.context = target.context_save()
+            if current and context.ContextFlags & 1:
+                em.api_control_transferred = True
             processProvenance.recordThread(thread, 'contextChanged', 'NtSetContextThread' if native else 'SetThreadContext', target.reg_read(threadRegister('Eip' if em.arch == 32 else 'Rip')), arm=bool(context.ContextFlags & 1), contextFlags=context.ContextFlags)
             if context.ContextFlags & 1:
                 processApc.unwindThreadApcFrames(thread, target.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp')))
@@ -445,9 +450,14 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
                 length = ctypes.sizeof(fields[name])
                 data[offset:offset + length] = saved[offset:offset + length]
             uc.mem_write(address, bytes(data))
-    finally:
+    except BaseException:
         target.context_restore(previous)
+        raise
+    finally:
+        if not current:
+            target.context_restore(previous)
     return 0 if native else 1
+
 
 
 def setManagedLastError(uc, em, value):

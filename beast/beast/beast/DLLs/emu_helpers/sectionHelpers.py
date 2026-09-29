@@ -4,7 +4,7 @@ from beast.beast.DLLs.emu_helpers.binaryArtifacts import isWindowsPath, recordBi
 import ctypes
 import hashlib
 import ntpath
-
+from .sharem_filesystem import checkTransactionFile
 sectionMaxBackingBytes = 800 * 1024 * 1024 *2
 
 sectionMaxFileBytes = 800 * 1024 * 1024
@@ -331,6 +331,7 @@ def readSectionFile(handle):
         raise SectionOperationError(0xC0000024, "handle is not a disk file")
     if not hasattr(handle.data, "files") or handle.name not in handle.data.files:
         raise SectionOperationError(0xC0000008, "file handle has no simulated backing file")
+    checkTransactionFile(handle.data, handle.name)
     data = handle.data.files[handle.name]
     if isinstance(data, str):
         if data == "EMPTY":
@@ -522,6 +523,8 @@ def createSectionObject(name, maximum, protect, attributes, fileValue, access, i
             raise SectionOperationError(0xC0000022, "writable mapping requires file write access")
         if not image and protect in (16, 32, 64, 128) and not fileAccess & 0x30000020:
             raise SectionOperationError(0xC0000022, "executable mapping requires file execute access")
+        if not image and protect in (4, 64):
+            checkTransactionFile(fileHandle.data, fileHandle.name, True)
         if image:
             imageInfo = readSectionImage(fileData)
             maximum = imageInfo["sizeOfImage"]
@@ -562,7 +565,6 @@ def createSectionObject(name, maximum, protect, attributes, fileValue, access, i
         handle.forceHandleRelease()
         raise
     return handle, False
-
 
 def openSectionObject(name, access, inherit=False, insensitive=False):
     name = normalizeSectionName(name)
@@ -692,6 +694,7 @@ def captureSectionFile(obj, data, apiName):
 def readMappedFileBytes(obj):
     if obj['fileName'] not in obj['fileNode'].files:
         raise SectionOperationError(0xC0000098, 'mapped file no longer has simulated storage')
+    checkTransactionFile(obj['fileNode'], obj['fileName'])
     data = obj['fileNode'].files[obj['fileName']]
     if isinstance(data, str):
         if data == 'EMPTY':
@@ -700,7 +703,6 @@ def readMappedFileBytes(obj):
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise SectionOperationError(0xC0000098, 'unsupported mapped-file storage')
     return bytes(data)
-
 
 def prepareFileSectionBacking(uc, obj):
     from unicorn import UcError, UC_ERR_NOMEM
@@ -771,6 +773,9 @@ def flushFileSection(obj, offset, size):
     backing = obj.get('fileBacking')
     if backing is None or not size:
         return 0
+    version = getattr(obj.get('fileNode'), 'transactionVersion', None)
+    if version is not None and version['transaction']['state'] != 'active':
+        return 0
     data = readMappedFileBytes(obj)
     start = offset & ~0xFFF
     end = min((offset + size + 0xFFF) & ~0xFFF, backing['capacity'])
@@ -791,12 +796,17 @@ def flushFileSection(obj, offset, size):
                 written += count
             changes.append((position // 0x1000, digest))
         if updated is not None:
+            checkTransactionFile(obj['fileNode'], obj['fileName'], True)
             obj['fileNode'].files[obj['fileName']] = bytes(updated)
+            from .sharem_filesystem import touchFileMetadata
+            touchFileMetadata(obj['fileNode'], obj['fileName'], True)
     except MemoryError as error:
         raise SectionOperationError(0xC0000017, 'cannot flush simulated mapped file') from error
     for index, digest in changes:
         backing['pageHashes'][index] = digest
     return written
+
+
 
 
 def flushMappedFileHandle(fileValue):

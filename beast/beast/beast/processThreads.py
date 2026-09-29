@@ -210,9 +210,9 @@ def getProcessThreadIdentity(uc, em, value, processId=False):
 		return sv.emuSimVals.currentProcess if processId else sv.emuSimVals.currentThread
 	return thread.process.processInfo.getProcessID() if processId else thread.threadId
 
-
 def queryProcessThreadInformation(uc, em, arguments):
 	from .modules import getTIBAddr
+	from . import processNative
 
 	value, infoClass, output, outputSize, returnLength = arguments
 	infoClass &= 0xFFFFFFFF
@@ -233,7 +233,9 @@ def queryProcessThreadInformation(uc, em, arguments):
 		exitCode = processThreadExitCode(thread)
 		teb = thread.tebAddress if thread is not None else getTIBAddr(em.arch)
 		tid = thread.threadId if thread is not None else sv.emuSimVals.currentThread
-		data = pack('<I4xQQQQii' if width == 8 else '<IIIIIii', exitCode, teb, processInfo.getProcessID(), tid, 1, 8, 0)
+		values = processNative.processInformationState(em, processInfo)
+		priority = int(getattr(thread, 'basePriority', values['basePriority']))
+		data = pack('<I4xQQQQii' if width == 8 else '<IIIIIii', exitCode, teb, processInfo.getProcessID(), tid, int(getattr(thread, 'affinityMask', values['affinity'])), priority, priority)
 	elif infoClass == 9:
 		if thread is None:
 			raise HandleOperationError(0xC00000BB, 'primary Win32 start address is not recorded')
@@ -246,8 +248,8 @@ def queryProcessThreadInformation(uc, em, arguments):
 def usesProcessThreadWait(em, value):
     value &= (1 << em.arch) - 1
     handle = HandlesDict.get(value)
-    return value in ((1 << em.arch) - 2, (1 << em.arch) - 1) or handle is None or handle.type in (HandleType.Thread, HandleType.Process, HandleType.Timer, HandleType.Event, HandleType.Mutex, HandleType.Semaphore) or sv.emuSimVals.currentProcess not in handle.owners
-    
+    return value in ((1 << em.arch) - 2, (1 << em.arch) - 1) or handle is None or handle.type in (HandleType.Thread, HandleType.Process, HandleType.Timer, HandleType.Event, HandleType.Mutex, HandleType.Semaphore) or hasattr(handle, 'fileIoState') or sv.emuSimVals.currentProcess not in handle.owners
+   
 def waitForProcessThread(uc, em, value, milliseconds, alertable=0, nativeTimeout=False):
     return waitForThreadObjects(uc, em, [value], milliseconds, False, alertable, nativeTimeout)
 
@@ -377,7 +379,6 @@ def readThreadWaitHandles(uc, em, address, count):
     if len(set(handles)) != count:
         raise HandleOperationError(0xC000000D, 'multiple-object waits cannot repeat a handle')
     return handles
-
 def resolveThreadWaitObjects(uc, em, values):
     from .DLLs.emu_helpers.handles import getProcessIdFromHandle
 
@@ -403,6 +404,11 @@ def resolveThreadWaitObjects(uc, em, values):
             if process is None:
                 raise HandleOperationError(0xC00000BB, 'process completion is not tracked for this process')
             objects.append(process)
+        elif hasattr(handle, 'fileIoState'):
+            from .DLLs.emu_helpers.handles import mapHandleAccess
+            if not mapHandleAccess(handle, getattr(handle, 'grantedAccess', getattr(handle, 'fileAccess', 0))) & 0x100000:
+                raise HandleOperationError(0xC0000022, 'file wait requires SYNCHRONIZE', 5)
+            objects.append(handle)
         elif handle.type == HandleType.Timer:
             if not getattr(handle, 'grantedAccess', 0x100000) & (0x100000 | 0x10000000):
                 raise HandleOperationError(0xC0000022, 'timer wait requires SYNCHRONIZE')
@@ -413,7 +419,7 @@ def resolveThreadWaitObjects(uc, em, values):
             objects.append(handle)
         else:
             raise HandleOperationError(0xC00000BB, 'this object type has no scheduler completion state')
-    return objects      
+    return objects
 
 def evaluateThreadWait(request, em):
     from .DLLs.emu_helpers.handles import isHandleSignaled
@@ -428,6 +434,8 @@ def evaluateThreadWait(request, em):
             ready.append(item.state == 'completed')
         elif isinstance(item, st.ProcessState):
             ready.append(getattr(item, 'exited', False))
+        elif hasattr(item, 'fileIoState'):
+            ready.append(bool(item.fileIoState.get('signaled')))
         elif item.type in (HandleType.Event, HandleType.Mutex, HandleType.Semaphore):
             ready.append(syncObjectReady(item.data, thread))
         else:
@@ -441,6 +449,8 @@ def evaluateThreadWait(request, em):
     for index in selected:
         item = request['objects'][index]
         if isinstance(item, Handle):
+            if hasattr(item, 'fileIoState'):
+                continue
             if item.type in (HandleType.Event, HandleType.Mutex, HandleType.Semaphore):
                 if consumeSyncObject(item.data, thread):
                     abandoned.append(index)
@@ -453,41 +463,44 @@ def evaluateThreadWait(request, em):
     return 0 if request['all'] else selected[0]
 
 def waitForThreadObjects(uc, em, values, milliseconds, waitAll=False, alertable=0, native=False):
-    if not values or len(values) > 64 or len(set(values)) != len(values):
-        raise HandleOperationError(0xC000000D, 'invalid wait handle list')
-    if not native:
-        milliseconds &= 0xFFFFFFFF
-        if milliseconds == 0xFFFFFFFF:
-            milliseconds = None
-    objects = resolveThreadWaitObjects(uc, em, values)
-    if waitAll and len({id(item.data) if isinstance(item, Handle) else id(item) for item in objects}) != len(objects):
-        raise HandleOperationError(0xC0000030, 'wait-all cannot repeat the same underlying object', 87)
-    thread = execution.ensureInitialThread(uc, em)
-    request = {'objects': objects, 'all': bool(waitAll), 'deadline': None if milliseconds is None else em.currentTimeMs() + milliseconds, 'native': native, 'record': None, 'alertable': bool(alertable), 'thread': thread}
-    if alertable:
-        from .processApc import prepareAlertableApc
-        if prepareAlertableApc(uc, em):
-            return 0xC0
-    result = evaluateThreadWait(request, em)
-    if result is not None:
-        return result
-    if milliseconds == 0:
-        return 0x102
-    primary = execution.getSchedulerProcess(em)
-    pendingWorker = any(item is not thread and item.state in ('ready', 'running', 'waiting', 'suspended') for process in st.processes.values() for item in process.threads.values() if item.owner is primary)
-    if milliseconds is not None and not pendingWorker:
-        dueTimes = [(item.data or {}).get('due_time_ms') for item in objects if isinstance(item, Handle) and item.type == HandleType.Timer]
-        dueTimes = [value for value in dueTimes if value is not None]
-        if not dueTimes:
-            em.emuSleep(milliseconds * 1000000)
-            return 0x102
-    if thread.waitRequest is not None:
-        raise RuntimeError('thread already owns a pending wait')
-    thread.waitRequest = request
-    thread.pendingWait = True
-    primary = execution.getSchedulerProcess(em)
-    primary.em.processExecutionPending = True
-    return 0x103
+	if not values or len(values) > 64 or len(set(values)) != len(values):
+		raise HandleOperationError(0xC000000D, 'invalid wait handle list')
+	if not native:
+		milliseconds &= 0xFFFFFFFF
+		if milliseconds == 0xFFFFFFFF:
+			milliseconds = None
+	objects = resolveThreadWaitObjects(uc, em, values)
+	if waitAll and len({id(item.data) if isinstance(item, Handle) else id(item) for item in objects}) != len(objects):
+		raise HandleOperationError(0xC0000030, 'wait-all cannot repeat the same underlying object', 87)
+	thread = execution.ensureInitialThread(uc, em)
+	request = {'objects': objects, 'all': bool(waitAll), 'deadline': None if milliseconds is None else em.currentTimeMs() + milliseconds, 'native': native, 'record': None, 'alertable': bool(alertable), 'thread': thread}
+	if alertable:
+		from . import processApc
+		if processApc.prepareAlertableApc(uc, em):
+			return 0xC0
+	if alertable and processApc.consumeThreadAlert(uc, em) and native:
+		return 0x101
+	result = evaluateThreadWait(request, em)
+	if result is not None:
+		return result
+	if milliseconds == 0:
+		return 0x102
+	primary = execution.getSchedulerProcess(em)
+	pendingWorker = any(item is not thread and item.state in ('ready', 'running', 'waiting', 'suspended') for process in st.processes.values() for item in process.threads.values() if item.owner is primary)
+	if milliseconds is not None and not pendingWorker and not alertable:
+		dueTimes = [(item.data or {}).get('due_time_ms') for item in objects if isinstance(item, Handle) and item.type == HandleType.Timer]
+		dueTimes = [value for value in dueTimes if value is not None]
+		from .processApc import timerWaitDeadlines
+		if not dueTimes and not timerWaitDeadlines(primary):
+			em.emuSleep(milliseconds * 1000000)
+			return 0x102
+	if thread.waitRequest is not None:
+		raise RuntimeError('thread already owns a pending wait')
+	thread.waitRequest = request
+	thread.pendingWait = True
+	primary = execution.getSchedulerProcess(em)
+	primary.em.processExecutionPending = True
+	return 0x103
 
 def waitForThreadHandleArray(uc, em, address, count, milliseconds, waitAll, alertable=0, native=False):
     if native and waitAll not in (0, 1):

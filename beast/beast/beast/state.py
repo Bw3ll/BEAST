@@ -26,6 +26,9 @@ fullDir="c:\\temp"
 fullPath="c:\\temp\\pe.exe"
 unhandledExceptionFilter=0
 
+# processImages = {'child.exe': r'C:\beast\children\child.exe', 'worker.exe': r'D:\samples\worker.exe', 'notepad.exe': r'C:\beast\targets\notepad.exe'}
+# processDllDirectories = [r'C:\beast\extra_dlls', r'D:\samples\dlls']
+
 def prepareProcessEnvironment(processId, settings, imagePath=None, dllDirectories=None):
     global processImages, processDllDirectories
 
@@ -100,6 +103,7 @@ processes = {}
 class ProcessState:
     def __init__(self, processInfo, em, maps=None, peDict=None):
         self.processInfo = processInfo
+        self.creationTime = em.currentFileTime()
         self.em = em
         self.uc = None
         self.maps = maps
@@ -184,10 +188,13 @@ def unregisterProcessState(pid):
         processState.uc = None
     return processState
 
-
 def clearProcessStates():
-    for pid in tuple(processes):
-        unregisterProcessState(pid)
+	from .DLLs.emu_helpers.atom import AtomTable, MINSTRINGATOM
+	AtomTable.Atoms.clear()
+	AtomTable.IdCounter = MINSTRINGATOM
+	for pid in tuple(processes):
+		unregisterProcessState(pid)
+ 
 
 def prepareProcessMemory(processId, settings):
     from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_MODE_64, UC_ERR_NOMEM

@@ -120,6 +120,21 @@ def signedSyncCount(value):
     value &= 0xFFFFFFFF
     return value - 0x100000000 if value & 0x80000000 else value
 
+def signalAndWait(uc, em, signalHandle, waitHandle, milliseconds, alertable, native=False):
+    from .DLLs.emu_helpers.handles import getHandle
+    signal = getHandle(signalHandle)
+    obj = getSyncObject(signalHandle)
+    processThreads.resolveThreadWaitObjects(uc, em, [waitHandle])
+    if native:
+        milliseconds = processThreads.nativeThreadWaitTimeout(uc, em, milliseconds)
+    if obj['syncKind'] == 'Event':
+        changeSyncEvent(uc, em, signalHandle, True)
+    elif obj['syncKind'] == 'Semaphore':
+        releaseSyncSemaphore(uc, em, signalHandle, 1)
+    else:
+        releaseSyncMutex(uc, em, signalHandle)
+    return processThreads.waitForThreadObjects(uc, em, [waitHandle], milliseconds, False, bool(alertable), native)
+
 
 def createWin32Sync(uc, em, arguments, kind, wide, extended=False):
     inherit = readSectionSecurity(uc, arguments[0], em)

@@ -9,7 +9,7 @@ from pathlib import Path
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP, UC_X86_REG_EAX
 from unicorn import x86_const, UcError
-from . import state
+from . import state, processTokens
 from . import processExecution
 from . import processThreads
 from .DLLs.emu_helpers.handles import Handle, HandleType, HandleOperationError, HandlesDict, processHandleGenericAccess
@@ -37,12 +37,11 @@ def readProcessString(uc, em, address, wide, limit=32767):
                     raise HandleOperationError(0xC000000D, 'invalid process string encoding', 87) from error
     raise HandleOperationError(0xC000000D, 'unterminated or oversized process string', 206)
 
-
 def readProcessEnvironment(uc, em, address, unicodeEnvironment, ansiCall):
     from .DLLs.emu_helpers import structures
 
     if not address:
-        return dict(getattr(em, 'envManager', structures.envManager).envVars)
+        return dict(processEnvironmentManager(em).envVars)
     width = 2 if unicodeEnvironment else 1
     maximum = 32767 * width if ansiCall else 0x40000
     data = bytearray()
@@ -70,7 +69,6 @@ def readProcessEnvironment(uc, em, address, unicodeEnvironment, ansiCall):
                     names.add(name.casefold())
             return environment
     raise HandleOperationError(0xC000000D, 'unterminated or oversized process environment', 87)
-
 
 def processDirectoryNode(fileSystem, path):
     drive, tail = ntpath.splitdrive(ntpath.normpath(path))
@@ -123,7 +121,6 @@ def readCreatedProcessImage(guestPath, parent, fileSystem):
             raise HandleOperationError(0xC0000022, 'cannot read child image: ' + str(candidate), 5) from error
     return None
 
-
 def resolveCreatedProcessImage(application, commandLine, parent, fileSystem):
     from .DLLs.emu_helpers import structures
 
@@ -141,7 +138,7 @@ def resolveCreatedProcessImage(application, commandLine, parent, fileSystem):
             names.append(text.rstrip())
     else:
         raise HandleOperationError(0xC000000D, 'process creation requires an application or command line', 87)
-    environment = getattr(parent.em, 'envManager', structures.envManager).envVars
+    environment = processEnvironmentManager(parent.em).envVars
     pathValue = next((str(value) for key, value in environment.items() if key.casefold() == 'path'), '')
     systemRoot = next((str(value) for key, value in environment.items() if key.casefold() == 'systemroot'), r'C:\Windows')
     parentPath = getattr(parent.loader, 'processPath', '') or parent.processInfo.getPath() or ''
@@ -411,7 +408,9 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
         emuSimVals.addNewProcess(name, processId, threadId, parentProcess.processInfo.getProcessID(), guestPath)
         process = state.prepareProcessMemory(processId, em)
         process.startup = startup
-        process.primaryToken = copy.deepcopy(token if token is not None else getattr(parentProcess, 'primaryToken', {'kind': 'token', 'tokenType': 1, 'identityProcessId': parentProcess.processInfo.getProcessID()}))
+        # process.primaryToken = copy.deepcopy(token if token is not None else getattr(parentProcess, 'primaryToken', {'kind': 'token', 'tokenType': 1, 'identityProcessId': parentProcess.processInfo.getProcessID()}))
+        process.primaryToken = processTokens.cloneToken(token if token is not None else processTokens.processToken(parentProcess), 1)
+
         bundle['process'] = process
         process.exited = False
         process.exitCode = None
@@ -520,11 +519,10 @@ def runProcessApiOperation(operation, *arguments, native=False):
         print(error, traceback.format_exc())
         raise
 
-
 def copyProcessDirectory(uc, em, capacity, output, wide):
-    from .DLLs.hookAPIs import SimFileSystem
-
-    data = SimFileSystem.currentDirPath.encode('utf-16-le' if wide else 'cp1252', errors='replace')
+    from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
+    from .DLLs import hookAPIs
+    data = fileSystemFor(em).currentDirPath.encode('utf-16-le' if wide else hookAPIs._codepage_to_python_enc(0), errors='replace')
     width = 2 if wide else 1
     length = len(data) // width
     if capacity <= length:
@@ -532,7 +530,6 @@ def copyProcessDirectory(uc, em, capacity, output, wide):
     processThreads.checkThreadBuffer(uc, em, output, len(data) + width)
     uc.mem_write(output, data + bytes(width))
     return length
-
 
 def writeCreatedProcessStartup(uc, address, em, wide):
     from .DLLs.emu_helpers.structures import newStartupInfo
@@ -552,3 +549,159 @@ def writeCreatedProcessStartup(uc, address, em, wide):
             setattr(si, field, pointer)
     uc.mem_write(address, bytes(si))
     return si
+
+def processEnvironmentManager(em):
+    from .DLLs.emu_helpers import structures
+    manager = getattr(em, 'envManager', None)
+    if manager is None:
+        manager = getattr(getattr(em.process, 'execution', None), 'environment', None)
+    if manager is None:
+        manager = structures.EmuEnvManager()
+        manager.envVars = dict(getattr(em.process, 'startup', {}).get('environment', structures.envManager.envVars))
+        if 'environment' not in getattr(em.process, 'startup', {}):
+            manager.envVars['PROCESSOR_ARCHITECTURE'] = 'x86' if em.arch == 32 else 'AMD64'
+    em.envManager = manager
+    return manager
+
+def processEnvironmentBytes(environment, wide=True):
+    from .DLLs import hookAPIs
+    text = '\0'.join(name + '=' + str(environment[name]) for name in sorted(environment, key=str.upper)) + '\0\0'
+    return text.encode('utf-16-le' if wide else 'cp437', errors='replace')
+
+def updateProcessEnvironmentBlock(uc, em, environment):
+    from . import processNative
+    from .DLLs.emu_helpers import structures
+    manager = processEnvironmentManager(em)
+    parameters, address = processNative.currentParameterRecord(uc, em)
+    if not address:
+        return
+    kind = type(parameters)
+    width = em.arch // 8
+    processThreads.checkThreadBuffer(uc, em, address + kind.Environment.offset, width)
+    sizeAddress = address + kind.EnvironmentSize.offset if parameters.Length >= kind.EnvironmentSize.offset + width else 0
+    if sizeAddress:
+        processThreads.checkThreadBuffer(uc, em, sizeAddress, width)
+    data = processEnvironmentBytes(environment)
+    allocation = em.crt.malloc(uc, len(data), em.process.maps, emuSimVals, label='Process environment')
+    try:
+        uc.mem_write(allocation, data)
+        uc.mem_write(address + kind.Environment.offset, allocation.to_bytes(width, 'little'))
+        if sizeAddress:
+            uc.mem_write(sizeAddress, len(data).to_bytes(width, 'little'))
+    except BaseException:
+        em.crt.free(allocation)
+        raise
+    previous = getattr(manager, 'parameterAllocation', 0)
+    manager.parameterAllocation = allocation
+    if previous and previous == parameters.Environment:
+        em.crt.free(previous)
+
+def setProcessEnvironmentVariable(uc, em, nameAddress, valueAddress, wide):
+    from .DLLs import hookAPIs
+    name = hookAPIs.readSimFilePath(uc, nameAddress, wide) if nameAddress else ''
+    if not name or '=' in name:
+        raise HandleOperationError(0xC000000D, 'invalid environment variable name', 87)
+    value = hookAPIs.readSimFilePath(uc, valueAddress, wide) if valueAddress else None
+    manager = processEnvironmentManager(em)
+    environment = {key: item for key, item in manager.envVars.items() if key.casefold() != name.casefold()}
+    if value is not None:
+        if len(value.encode('utf-16-le')) // 2 > 32766:
+            raise HandleOperationError(0xC000000D, 'environment variable value is too long', 87)
+        environment[name] = value
+    elif len(environment) == len(manager.envVars):
+        raise HandleOperationError(0xC0000100, 'environment variable does not exist', 203)
+    updateProcessEnvironmentBlock(uc, em, environment)
+    manager.envVars = environment
+    return 1
+
+def queryProcessEnvironmentVariable(uc, em, nameAddress, output, capacity, wide):
+    from .DLLs import hookAPIs
+    name = hookAPIs.readSimFilePath(uc, nameAddress, wide) if nameAddress else ''
+    environment = processEnvironmentManager(em).envVars
+    value = next((str(value) for key, value in environment.items() if key.casefold() == name.casefold()), None)
+    if value is None:
+        raise HandleOperationError(0xC0000100, 'environment variable does not exist', 203)
+    data = value.encode('utf-16-le' if wide else hookAPIs._codepage_to_python_enc(0), errors='replace')
+    width = 2 if wide else 1
+    count = len(data) // width
+    if capacity <= count:
+        return count + 1
+    processThreads.checkThreadBuffer(uc, em, output, len(data) + width)
+    uc.mem_write(output, data + bytes(width))
+    if not count:
+        emuSimVals.setLastErrorCode(0)
+    return count
+
+def expandProcessEnvironment(uc, em, source, output, capacity, wide):
+    import re
+    from .DLLs import hookAPIs
+    if not source:
+        raise HandleOperationError(0xC000000D, 'source string is null', 87)
+    text = hookAPIs.readSimFilePath(uc, source, wide)
+    environment = {key.casefold(): str(value) for key, value in processEnvironmentManager(em).envVars.items()}
+    chunks = []
+    position = 0
+    for match in re.finditer(r'%([^%]+)%', text):
+        chunks.extend((text[position:match.start()], environment.get(match.group(1).casefold(), match.group(0))))
+        position = match.end()
+    chunks.append(text[position:])
+    data = (''.join(chunks) + '\0').encode('utf-16-le' if wide else hookAPIs._codepage_to_python_enc(0), errors='replace')
+    width = 2 if wide else 1
+    required = len(data) // width
+    if capacity >= required:
+        if source < output + len(data) and output < source + (len(text.encode('utf-16-le' if wide else hookAPIs._codepage_to_python_enc(0), errors='replace')) + width):
+            raise HandleOperationError(0xC000000D, 'environment expansion buffers overlap', 87)
+        processThreads.checkThreadBuffer(uc, em, output, len(data))
+        uc.mem_write(output, data)
+    return required
+
+def getProcessEnvironmentStrings(uc, em, wide):
+    manager = processEnvironmentManager(em)
+    data = processEnvironmentBytes(manager.envVars, wide)
+    address = em.crt.malloc(uc, len(data), em.process.maps, emuSimVals, label='Environment snapshot')
+    try:
+        uc.mem_write(address, data)
+        if not hasattr(manager, 'snapshots'):
+            manager.snapshots = {}
+        manager.snapshots[address] = (wide, len(data))
+    except BaseException:
+        em.crt.free(address)
+        raise
+    return address
+
+def freeProcessEnvironmentStrings(uc, em, address, wide):
+    manager = processEnvironmentManager(em)
+    allocation = getattr(manager, 'snapshots', {}).get(address)
+    if allocation is None or allocation[0] != wide:
+        raise HandleOperationError(0xC000000D, 'environment snapshot is not owned by this process or encoding', 87)
+    em.crt.free(address)
+    del manager.snapshots[address]
+    return 1
+
+def setProcessDirectory(uc, em, address, wide):
+    from .DLLs import hookAPIs
+    from .DLLs.emu_helpers import sharem_filesystem
+    from . import processNative
+    path = hookAPIs.readSimFilePath(uc, address, wide) if address else ''
+    fullPath, node, name, directory = sharem_filesystem.fileEntry(em, path)
+    if not directory:
+        raise HandleOperationError(0xC0000103, 'current directory must be a directory', 267)
+    parameters, parameterAddress = processNative.currentParameterRecord(uc, em)
+    if parameterAddress:
+        descriptor = parameters.CurrentDirectory.DosPath
+        data = (fullPath.rstrip('\\') + '\\\0').encode('utf-16-le')
+        if len(data) > 65534:
+            raise HandleOperationError(0xC0000106, 'current directory is too long', 206)
+        descriptorAddress = parameterAddress + type(parameters).CurrentDirectory.offset
+        processThreads.checkThreadBuffer(uc, em, descriptorAddress, ctypes.sizeof(descriptor))
+        allocation = em.crt.malloc(uc, len(data), em.process.maps, emuSimVals, label='Current directory')
+        uc.mem_write(allocation, data)
+        descriptor.Length, descriptor.MaximumLength, descriptor.Buffer = len(data) - 2, len(data), allocation
+        uc.mem_write(descriptorAddress, bytes(descriptor))
+        previous = getattr(em.process, 'directoryAllocation', 0)
+        em.process.directoryAllocation = allocation
+        if previous:
+            em.crt.free(previous)
+    fs = sharem_filesystem.fileSystemFor(em)
+    fs.currentDirPath, fs.currentDir = fullPath, node
+    return 1

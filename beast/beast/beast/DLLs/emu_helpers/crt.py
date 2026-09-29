@@ -193,3 +193,77 @@ class CRT:
 
         mem_region.free(address)
         del self.alloc_addr_to_region[address]        
+
+    def globalAllocate(self, uc, em, flags, size, label='GlobalAlloc'):
+        from .handles import Handle, HandleType, HandleOperationError
+        from .sim_values import emuSimVals
+        flags &= 0xFFFFFFFF
+        if flags & ~0x7F72 or size < 0:
+            raise HandleOperationError(0xC000000D, 'invalid global allocation flags or size', 87)
+        if size > 0x20000000:
+            raise HandleOperationError(0xC0000017, 'global allocation exceeds the modeled heap limit', 8)
+        if not hasattr(self, 'globalAllocations'):
+            self.globalAllocations = {}
+        address = 0 if flags & 2 and not size else self.malloc(uc, max(1, size), em.process.maps, emuSimVals, label=label)
+        try:
+            if flags & 0x40 and address:
+                uc.mem_write(address, bytes(max(1, size)))
+            value = Handle(HandleType.HGLOBAL, data=address, name=label).value if flags & 2 else address
+            self.globalAllocations[value] = {'address': address, 'size': size, 'flags': flags, 'locks': 0, 'movable': bool(flags & 2)}
+            return value
+        except BaseException:
+            self.free(address)
+            raise
+
+    def globalLookup(self, value):
+        from .handles import HandleOperationError
+        allocation = getattr(self, 'globalAllocations', {}).get(value)
+        if allocation is None:
+            raise HandleOperationError(0xC0000008, 'invalid global memory handle', 6)
+        return allocation
+
+    def globalRelease(self, value):
+        from .handles import HandlesDict
+        if not value:
+            return 0
+        allocation = self.globalLookup(value)
+        self.free(allocation['address'])
+        if allocation['movable']:
+            HandlesDict.pop(value, None)
+        del self.globalAllocations[value]
+        return 0
+
+    def globalResize(self, uc, em, value, size, flags):
+        from .handles import HandlesDict, HandleOperationError
+        from .sim_values import emuSimVals
+        allocation = self.globalLookup(value)
+        flags &= 0xFFFFFFFF
+        if flags & ~0x7FF2 or size > 0x20000000:
+            raise HandleOperationError(0xC000000D, 'invalid global reallocation flags or size', 87)
+        if flags & 0x80:
+            allocation['flags'] = allocation['flags'] & 0x42 | flags & 0x100
+            return value
+        if allocation['movable'] and allocation['locks'] and size != allocation['size']:
+            raise HandleOperationError(0xC000000D, 'global memory is locked', 158)
+        if not allocation['movable'] and size > allocation['size'] and not flags & 2:
+            raise HandleOperationError(0xC0000017, 'fixed block cannot grow without GMEM_MOVEABLE', 8)
+        if not allocation['movable'] and size <= allocation['size']:
+            allocation['size'] = size
+            return value
+        address = 0 if allocation['movable'] and not size else self.malloc(uc, max(1, size), em.process.maps, emuSimVals, label='GlobalReAlloc')
+        try:
+            if address and allocation['address']:
+                uc.mem_write(address, bytes(uc.mem_read(allocation['address'], min(size, allocation['size']))))
+            if flags & 0x40 and size > allocation['size']:
+                uc.mem_write(address + allocation['size'], bytes(size - allocation['size']))
+        except BaseException:
+            self.free(address)
+            raise
+        self.free(allocation['address'])
+        allocation.update({'address': address, 'size': size})
+        if allocation['movable']:
+            HandlesDict[value].data = address
+            return value
+        del self.globalAllocations[value]
+        self.globalAllocations[address] = allocation
+        return address        
