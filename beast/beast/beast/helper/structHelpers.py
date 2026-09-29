@@ -190,7 +190,7 @@ class UcStructure(AnnotateInit, LittleEndianStructure):
         return self
     
     @classmethod
-    def read(cls, uc: Uc, address: int):
+    def read(cls, uc: Uc, address: int) -> Self:
         data = uc.mem_read(address, sizeof(cls))
         return cls.from_buffer_copy(data)
 
@@ -496,6 +496,10 @@ class _VersionedMeta(type(LittleEndianStructure)):
 
         for index, field in enumerate(_field for _field in self._versioned_fields if matchesVersion(_field)):
             f_type = field.field_type
+            if issubclass(f_type, ctypes.Array):
+                if isinstance(f_type._type_, _VersionedMeta):
+                    f_type = f_type._type_._buildstruct(arch, osMajor, osMinor, osBuild) * f_type._length_
+
             if isinstance(f_type, _VersionedMeta):
                 f_type = f_type._buildstruct(arch, osMajor, osMinor, osBuild)
 

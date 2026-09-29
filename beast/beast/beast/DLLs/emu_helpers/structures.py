@@ -9762,6 +9762,71 @@ class TOKEN_PRIVILEGES(LittleEndianStructure, metaclass=StructFieldsFromTypeHint
         uc.mem_write(address, bytes(self))
 
 
+class SID_IDENTIFIER_AUTHORITY(UcStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['BYTE']
+    lookUps = {}
+
+    Value: UBYTE * 6
+
+
+def SID(subAuthCount: int):
+    class SID(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['BYTE', 'BYTE', 'SID_IDENTIFIER_AUTHORITY', 'DWORD']
+        lookUps = {}
+
+        Revision: UBYTE
+        SubAuthorityCount: UBYTE
+        IdentifierAuthority: SID_IDENTIFIER_AUTHORITY
+        SubAuthority: DWORD * subAuthCount
+
+        def __str__(self):
+            idAuth = int.from_bytes(bytes(self.IdentifierAuthority), 'little')
+            subAuths = '-'.join(map(str, self.SubAuthority[:]))
+            return f"S-{self.Revision}-{idAuth}-{subAuths}"
+
+    return SID
+
+def _sid_from_string(string: str):
+    if not string.startswith("S-"):
+        raise ValueError("SIDs must start with \"S-\"")
+
+    string = string.removeprefix("S-")
+
+    revision, identifier, *subauthorities = map(int, string.split("-"))
+
+    subAuthCount = len(subauthorities)
+
+    sid = SID(subAuthCount)(
+        Revision=revision,
+        SubAuthorityCount=subAuthCount,
+        IdentifierAuthority=SID_IDENTIFIER_AUTHORITY.from_buffer_copy(identifier.to_bytes(6, 'little')),
+        SubAuthority=(DWORD * subAuthCount)(*subauthorities)
+    )
+
+    return sid
+
+SID.from_string = _sid_from_string
+del _sid_from_string
+
+PSID = POINTER
+
+class SID_AND_ATTRIBUTES(VersionedStructure):
+    Sid:        PSID
+    Attributes: DWORD
+
+
+class TOKEN_USER(VersionedStructure):
+    User: SID_AND_ATTRIBUTES
+
+def TOKEN_GROUPS(groupCount: int):
+    class TOKEN_GROUPS(VersionedStructure):
+        GroupCount: DWORD
+        Groups:     SID_AND_ATTRIBUTES * groupCount = FieldProperties(typename="SID_AND_ATTRIBUTES")
+
+    return TOKEN_GROUPS
+
+
+
 # Struct INTERNET_CACHE_ENTRY_INFOA
 # Alias Names: _INTERNET_CACHE_ENTRY_INFOA
 # Alias Pointer Names: LPINTERNET_CACHE_ENTRY_INFOA
