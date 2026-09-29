@@ -173,6 +173,40 @@ class STRING:
 # BITMAPs
 # ============================================================
 
+class COLORREF(DWORD):
+    
+    @property
+    def red(self) -> int:
+        return self.value & 0xFF
+
+    @red.setter
+    def red(self, value: int):
+        self.value = (self.value & 0xFFFFFF00) | (value & 0xFF)
+
+    @property
+    def green(self) -> int:
+        return (self.value >> 8) & 0xFF
+
+    @green.setter
+    def green(self, value: int):
+        self.value = (self.value & 0xFFFF00FF) | ((value & 0xFF) << 8)
+
+    @property
+    def blue(self) -> int:
+        return (self.value >> 16) & 0xFF
+
+    @blue.setter
+    def blue(self, value: int):
+        self.value = (self.value & 0xFF00FFFF) | ((value & 0xFF) << 16)
+
+    @classmethod
+    def rgb(cls, red: int, green: int, blue: int) -> Self:
+        color = cls()
+        color.red   = red
+        color.green = green
+        color.blue  = blue
+        return color
+
 class RGBQUAD(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     types = ['BYTE', 'BYTE', 'BYTE', 'BYTE']
     lookUps = {}
@@ -9854,6 +9888,71 @@ class TOKEN_PRIVILEGES(LittleEndianStructure, metaclass=StructFieldsFromTypeHint
 
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
+
+
+class SID_IDENTIFIER_AUTHORITY(UcStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['BYTE']
+    lookUps = {}
+
+    Value: UBYTE * 6
+
+
+def SID(subAuthCount: int):
+    class SID(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['BYTE', 'BYTE', 'SID_IDENTIFIER_AUTHORITY', 'DWORD']
+        lookUps = {}
+
+        Revision: UBYTE
+        SubAuthorityCount: UBYTE
+        IdentifierAuthority: SID_IDENTIFIER_AUTHORITY
+        SubAuthority: DWORD * subAuthCount
+
+        def __str__(self):
+            idAuth = int.from_bytes(bytes(self.IdentifierAuthority), 'little')
+            subAuths = '-'.join(map(str, self.SubAuthority[:]))
+            return f"S-{self.Revision}-{idAuth}-{subAuths}"
+
+    return SID
+
+def _sid_from_string(string: str):
+    if not string.startswith("S-"):
+        raise ValueError("SIDs must start with \"S-\"")
+
+    string = string.removeprefix("S-")
+
+    revision, identifier, *subauthorities = map(int, string.split("-"))
+
+    subAuthCount = len(subauthorities)
+
+    sid = SID(subAuthCount)(
+        Revision=revision,
+        SubAuthorityCount=subAuthCount,
+        IdentifierAuthority=SID_IDENTIFIER_AUTHORITY.from_buffer_copy(identifier.to_bytes(6, 'little')),
+        SubAuthority=(DWORD * subAuthCount)(*subauthorities)
+    )
+
+    return sid
+
+SID.from_string = _sid_from_string
+del _sid_from_string
+
+PSID = POINTER
+
+class SID_AND_ATTRIBUTES(VersionedStructure):
+    Sid:        PSID
+    Attributes: DWORD
+
+
+class TOKEN_USER(VersionedStructure):
+    User: SID_AND_ATTRIBUTES
+
+def TOKEN_GROUPS(groupCount: int):
+    class TOKEN_GROUPS(VersionedStructure):
+        GroupCount: DWORD
+        Groups:     SID_AND_ATTRIBUTES * groupCount = FieldProperties(typename="SID_AND_ATTRIBUTES")
+
+    return TOKEN_GROUPS
+
 
 
 # Struct INTERNET_CACHE_ENTRY_INFOA

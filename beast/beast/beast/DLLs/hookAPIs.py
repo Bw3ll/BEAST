@@ -7187,8 +7187,6 @@ class CustomWinAPIs():
 
                     randOutput = randBytes(outputSize)
 
-                    breakpoint()
-
                     uc.mem_write(lpvBits, randOutput)
 
                     return outputLines
@@ -7205,6 +7203,30 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print("GetDIBits", e,traceback.format_exc(), '\n\n')
+            breakpoint()
+
+    def CreateSolidBrush(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['COLORREF']
+            pNames = ['color']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            color = pVals[0]
+
+            brush = HBRUSH(style=BrushStyle.BS_SOLID, color=color)
+
+            retVal = brush.value #internalGetDIBits()
+
+            retValStr = hex(retVal)
+            
+            regWriteEax(uc, em, retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[5])
+
+            logged_calls = ("CreateSolidBrush", hex(callAddr), (retValStr), 'HBRUSH', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print("CreateSolidBrush", e,traceback.format_exc(), '\n\n')
             breakpoint()
 
     def ProcessPrng(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -30324,6 +30346,8 @@ class CustomWinAPIs():
                 retVal = 0
                 retValStr = "0 (FALSE - Memory Write Fault)"
 
+
+        pTypes,pVals= findStringsParms(uc, pTypes, pVals, skip=[1,2])
 
         regWriteEax(uc, em, retVal)
         logged_calls = ("IsWow64Process", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)

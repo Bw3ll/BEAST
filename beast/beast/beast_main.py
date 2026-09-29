@@ -23871,7 +23871,7 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 
 	txt_output += mag + "\n*** HOOK DEFAULTS ***\n" + res
 
-	txt_output += "\n".join(f"{name}: {count}" for name,count in logged_defaults.most_common())
+	txt_output += "\n".join(f"{name}: {count}" for name,count in logged_defaults.items())
 
 	no_colors_out = Variables.cleanColors(self = Variables, out = txt_output)
 	# print(txt_output)
