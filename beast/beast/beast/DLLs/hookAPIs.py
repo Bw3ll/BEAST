@@ -27085,182 +27085,190 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     
     def MapVirtualKeyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'MapVirtualKeyA': (2, ['UINT', 'UINT'], ['uCode', 'uMapType'], 'UINT')
-        pTypes= ['UINT', 'UINT']
-        pNames= ['uCode', 'uMapType']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        #get key from GeeksForGeeks, https://www.geeksforgeeks.org/python-get-key-from-value-in-dictionary/
-        def get_key(val):
-            for key, value in ReverseLookUps.KeyBoard.VirtualKey.items():
-                 if val == value:
-                     return key
- 
-            return 0x999
+        try:
+            #'MapVirtualKeyA': (2, ['UINT', 'UINT'], ['uCode', 'uMapType'], 'UINT')
+            pTypes= ['UINT', 'UINT']
+            pNames= ['uCode', 'uMapType']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            #get key from GeeksForGeeks, https://www.geeksforgeeks.org/python-get-key-from-value-in-dictionary/
+            def get_key(val):
+                for key, value in ReverseLookUps.KeyBoard.VirtualKey.items():
+                    if val == value:
+                        return key
+    
+                return 0x999
 
-        def checkRightCodeVK(keysVal):
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            if re.search('VK_R.+',charMapping):
-                charMapping = list(charMapping)
-                charMapping[3] = 'L'
-                charMapping = ''.join(charMapping)
+            def checkRightCodeVK(keysVal):
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                if re.search('VK_R.+',charMapping):
+                    charMapping = list(charMapping)
+                    charMapping[3] = 'L'
+                    charMapping = ''.join(charMapping)
                 return get_key(charMapping)
 
-        def checkRightCodeSC(keysVal):
-            result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
-            leftVK = checkRightCodeVK(result)
-            return ReverseLookUps.KeyBoard.VKtoSC.get(leftVK)
+            def checkRightCodeSC(keysVal):
+                result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
+                leftVK = checkRightCodeVK(result)
+                return ReverseLookUps.KeyBoard.VKtoSC.get(leftVK)
 
-        def VKtoSCretVal(keysVal):
-            result = ReverseLookUps.KeyBoard.VKtoSC.get(keysVal,0)
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            keysVal = hex(keysVal)+" ("+charMapping+")"
-            if(result == 0):
+            def VKtoSCretVal(keysVal):
+                result = ReverseLookUps.KeyBoard.VKtoSC.get(keysVal,0)
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                keysVal = hex(keysVal)+" ("+charMapping+")"
+                if(result == 0):
+                    retVal = 0x90
+                    retValStr= hex(retVal)
+                    return retVal, retValStr, keysVal
+                else:
+                    retVal = result
+                    retValStr= hex(retVal)
+                    return retVal, retValStr, keysVal
+
+            def SCtoVKretVal(keysVal):
+                result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
+                charMapping = getLookUpVal(result,ReverseLookUps.KeyBoard.VirtualKey)
+                resultStr = hex(result)+" ("+charMapping+")"
+                if(result == 0):
+                    retVal = 0x90
+                    retValStr= hex(retVal)
+                    return retVal, retValStr
+                else:
+                    retVal = result
+                    retValStr= resultStr
+                    return retVal, retValStr
+
+            mapType = pVals[1]
+            keysVal = pVals[0]
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            if(mapType == 0):
+                #print('virtual -> scan | left code return')
+                #need to check for any right codes and return the left only
+                keysVal = checkRightCodeVK(keysVal)
+                retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
+            elif(mapType == 1):
+                #print('scan -> virtual | left code return')
+                keysVal = checkRightCodeSC(keysVal)
+                #need to check for any right codes and return the left only
+                retVal,retValStr = SCtoVKretVal(keysVal)
+            elif(mapType == 2):
+                #print('virtual -> unshifted char val in lowest order word')
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                retVal = keysVal
+                retValStr = charMapping
+            elif(mapType == 3):
+                #print('scan -> virtual | left and right codes return')
+                retVal,retValStr = SCtoVKretVal(keysVal)
+            elif(mapType == 4):
+                #print('virtual -> scan | look at documentation')
+                retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
+            else:
                 retVal = 0x90
                 retValStr= hex(retVal)
-                return retVal, retValStr, keysVal
-            else:
-                retVal = result
-                retValStr= hex(retVal)
-                return retVal, retValStr, keysVal
 
-        def SCtoVKretVal(keysVal):
-            result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
-            charMapping = getLookUpVal(result,ReverseLookUps.KeyBoard.VirtualKey)
-            resultStr = hex(result)+" ("+charMapping+")"
-            if(result == 0):
-                retVal = 0x90
-                retValStr= hex(retVal)
-                return retVal, retValStr
-            else:
-                retVal = result
-                retValStr= resultStr
-                return retVal, retValStr
+            #pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.KeyBoard.MapKey_MapType_ReverseLookUp)
+            regWriteEax(uc,em,retVal)    
 
-        mapType = pVals[1]
-        keysVal = pVals[0]
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-
-        if(mapType == 0):
-            #print('virtual -> scan | left code return')
-            #need to check for any right codes and return the left only
-            keysVal = checkRightCodeVK(keysVal)
-            retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
-        elif(mapType == 1):
-            #print('scan -> virtual | left code return')
-            keysVal = checkRightCodeSC(keysVal)
-            #need to check for any right codes and return the left only
-            retVal,retValStr = SCtoVKretVal(keysVal)
-        elif(mapType == 2):
-            #print('virtual -> unshifted char val in lowest order word')
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            retVal = keysVal
-            retValStr = charMapping
-        elif(mapType == 3):
-            #print('scan -> virtual | left and right codes return')
-            retVal,retValStr = SCtoVKretVal(keysVal)
-        elif(mapType == 4):
-            #print('virtual -> scan | look at documentation')
-            retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
-        else:
-            retVal = 0x90
-            retValStr= hex(retVal)
-
-        #pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.KeyBoard.MapKey_MapType_ReverseLookUp)
-        regWriteEax(uc,em,retVal)    
-
-        logged_calls= ("MapVirtualKeyA", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls= ("MapVirtualKeyA", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+            breakpoint()
 
     def MapVirtualKeyW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'MapVirtualKeyW': (2, ['UINT', 'UINT'], ['uCode', 'uMapType'], 'UINT')
-        pTypes= ['UINT', 'UINT']
-        pNames= ['uCode', 'uMapType']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        #get key from GeeksForGeeks, https://www.geeksforgeeks.org/python-get-key-from-value-in-dictionary/
-        def get_key(val):
-            for key, value in ReverseLookUps.KeyBoard.VirtualKey.items():
-                 if val == value:
-                     return key
- 
-            return 0x999
+        try:
+            #'MapVirtualKeyW': (2, ['UINT', 'UINT'], ['uCode', 'uMapType'], 'UINT')
+            pTypes= ['UINT', 'UINT']
+            pNames= ['uCode', 'uMapType']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            #get key from GeeksForGeeks, https://www.geeksforgeeks.org/python-get-key-from-value-in-dictionary/
+            def get_key(val):
+                for key, value in ReverseLookUps.KeyBoard.VirtualKey.items():
+                    if val == value:
+                        return key
+    
+                return 0x999
 
-        def checkRightCodeVK(keysVal):
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            if re.search('VK_R.+',charMapping):
-                charMapping = list(charMapping)
-                charMapping[3] = 'L'
-                charMapping = ''.join(charMapping)
+            def checkRightCodeVK(keysVal):
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                if re.search('VK_R.+',charMapping):
+                    charMapping = list(charMapping)
+                    charMapping[3] = 'L'
+                    charMapping = ''.join(charMapping)
                 return get_key(charMapping)
 
-        def checkRightCodeSC(keysVal):
-            result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
-            leftVK = checkRightCodeVK(result)
-            return ReverseLookUps.KeyBoard.VKtoSC.get(leftVK)
+            def checkRightCodeSC(keysVal):
+                result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
+                leftVK = checkRightCodeVK(result)
+                return ReverseLookUps.KeyBoard.VKtoSC.get(leftVK)
 
-        def VKtoSCretVal(keysVal):
-            result = ReverseLookUps.KeyBoard.VKtoSC.get(keysVal,0)
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            keysVal = hex(keysVal)+" ("+charMapping+")"
-            if(result == 0):
+            def VKtoSCretVal(keysVal):
+                result = ReverseLookUps.KeyBoard.VKtoSC.get(keysVal,0)
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                keysVal = hex(keysVal)+" ("+charMapping+")"
+                if(result == 0):
+                    retVal = 0x90
+                    retValStr= hex(retVal)
+                    return retVal, retValStr, keysVal
+                else:
+                    retVal = result
+                    retValStr= hex(retVal)
+                    return retVal, retValStr, keysVal
+
+            def SCtoVKretVal(keysVal):
+                result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
+                charMapping = getLookUpVal(result,ReverseLookUps.KeyBoard.VirtualKey)
+                resultStr = hex(result)+" ("+charMapping+")"
+                if(result == 0):
+                    retVal = 0x90
+                    retValStr= hex(retVal)
+                    return retVal, retValStr
+                else:
+                    retVal = result
+                    retValStr= resultStr
+                    return retVal, retValStr
+
+            mapType = pVals[1]
+            keysVal = pVals[0]
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            if(mapType == 0):
+                #print('virtual -> scan | left code return')
+                #need to check for any right codes and return the left only
+                keysVal = checkRightCodeVK(keysVal)
+                retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
+            elif(mapType == 1):
+                #print('scan -> virtual | left code return')
+                keysVal = checkRightCodeSC(keysVal)
+                #need to check for any right codes and return the left only
+                retVal,retValStr = SCtoVKretVal(keysVal)
+            elif(mapType == 2):
+                #print('virtual -> unshifted char val in lowest order word')
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                retVal = keysVal
+                retValStr = charMapping
+            elif(mapType == 3):
+                #print('scan -> virtual | left and right codes return')
+                retVal,retValStr = SCtoVKretVal(keysVal)
+            elif(mapType == 4):
+                #print('virtual -> scan | look at documentation')
+                retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
+            else:
                 retVal = 0x90
                 retValStr= hex(retVal)
-                return retVal, retValStr, keysVal
-            else:
-                retVal = result
-                retValStr= hex(retVal)
-                return retVal, retValStr, keysVal
 
-        def SCtoVKretVal(keysVal):
-            result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
-            charMapping = getLookUpVal(result,ReverseLookUps.KeyBoard.VirtualKey)
-            resultStr = hex(result)+" ("+charMapping+")"
-            if(result == 0):
-                retVal = 0x90
-                retValStr= hex(retVal)
-                return retVal, retValStr
-            else:
-                retVal = result
-                retValStr= resultStr
-                return retVal, retValStr
+            #pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.KeyBoard.MapKey_MapType_ReverseLookUp)
+            regWriteEax(uc,em,retVal)    
 
-        mapType = pVals[1]
-        keysVal = pVals[0]
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-
-        if(mapType == 0):
-            #print('virtual -> scan | left code return')
-            #need to check for any right codes and return the left only
-            keysVal = checkRightCodeVK(keysVal)
-            retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
-        elif(mapType == 1):
-            #print('scan -> virtual | left code return')
-            keysVal = checkRightCodeSC(keysVal)
-            #need to check for any right codes and return the left only
-            retVal,retValStr = SCtoVKretVal(keysVal)
-        elif(mapType == 2):
-            #print('virtual -> unshifted char val in lowest order word')
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            retVal = keysVal
-            retValStr = charMapping
-        elif(mapType == 3):
-            #print('scan -> virtual | left and right codes return')
-            retVal,retValStr = SCtoVKretVal(keysVal)
-        elif(mapType == 4):
-            #print('virtual -> scan | look at documentation')
-            retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
-        else:
-            retVal = 0x90
-            retValStr= hex(retVal)
-
-        #pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.KeyBoard.MapKey_MapType_ReverseLookUp)
-        regWriteEax(uc,em,retVal)    
-
-        logged_calls= ("MapVirtualKeyW", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls= ("MapVirtualKeyW", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+            breakpoint()
 
     def MapVirtualKeyExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'MapVirtualKeyExA': (3, ['UINT', 'UINT', 'HKL'], ['uCode', 'uMapType', 'dwhkl'], 'UINT')
