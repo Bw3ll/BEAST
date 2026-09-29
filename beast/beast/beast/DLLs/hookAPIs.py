@@ -7939,6 +7939,44 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+    def MessageBoxIndirectA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPMSGBOXPARAMSW']
+            pNames = ['lpmbp']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pParams = pVals[0]
+
+            dwStyle = 0
+            if pParams != 0:
+                params = get_MSGBOXPARAMSW(uc, pParams, em)
+                dwStyle = params.dwStyle
+
+            MB_TYPE_MASK = 0xF
+            MB_ABORTRETRYIGNORE = 0x2
+            MB_YESNO = 0x4
+            MB_YESNOCANCEL = 0x3
+            IDOK, IDIGNORE, IDYES = 1, 5, 6
+
+            baseType = dwStyle & MB_TYPE_MASK
+            if baseType in (MB_YESNO, MB_YESNOCANCEL):
+                retVal = IDYES
+            elif baseType == MB_ABORTRETRYIGNORE:
+                retVal = IDIGNORE
+            else:
+                retVal = IDOK
+
+            em.timer.emuSleep(random.randint(800, 4000) * 1_000_000)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("MessageBoxIndirectA", hex(callAddr), retValStr, 'INT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
     def EndDialog(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['HWND', 'INT_PTR']
@@ -22841,6 +22879,37 @@ class CustomWinAPIs():
         logged_calls= ("DeleteFileW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def CharLowerA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPSTR']
+            pNames = ['lpsz']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpsz = pVals[0]
+
+            if lpsz <= 0x0000FFFF:  # If high order is zero, low order must be a character; otherwise it is a pointer.
+                ch = chr(lpsz & 0xFF).lower()
+                retVal = ord(ch)
+            else:
+                strAddr = lpsz
+                while True:
+                    rawStr = uc.mem_read(strAddr, 1)
+                    if rawStr == b'\x00':
+                        break
+                    lowStr = bytes((chr(rawStr[0]).lower().encode('ascii')[0],))
+                    uc.mem_write(strAddr, lowStr)
+                    strAddr += 1
+                retVal = lpsz
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CharLowerA", hex(callAddr), retValStr, 'LPSTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
     def CharNextW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['PWSTR']
@@ -22864,6 +22933,28 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+    def CharNextA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR']
+            pNames = ['lpsz']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpsz = pVals[0]
+
+            if lpsz == 0:
+                retVal = 0
+            else:
+                ch = int.from_bytes(uc.mem_read(lpsz, 2), 'little')
+                retVal = lpsz if ch == 0 else lpsz + 2  # never advance past the null terminator
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CharNextA", hex(callAddr), retValStr, 'LPCSTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
 
     def CharPrevW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -22887,22 +22978,51 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+        #
+
+    def CharPrevA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPCSTR', 'LPCSTR']
+            pNames = ['lpszStart', 'lpszCurrent']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpszStart, lpszCurrent = pVals
+
+            if lpszCurrent <= lpszStart or lpszStart == 0:
+                retVal = lpszStart
+            else:
+                retVal = lpszCurrent - 2  # never retreat before the string's start
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CharPrevA", hex(callAddr), retValStr, 'LPCSTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
     def DeleteFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes =['LPCSTR'] 
-        pNames = ['lpFilename'] 
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            pTypes =['LPCSTR'] 
+            pNames = ['lpFilename'] 
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        path, filename = SimFileSystem.deleteFile(pVals[0])
-        art.path_artifacts.append(path)
-        art.files_delete.append(filename)
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
+            path, filename = SimFileSystem.deleteFile(pVals[0])
+            art.path_artifacts.append(path)
+            art.files_delete.append(filename)
 
-        retVal = 0x1
-        retValStr = "SUCCESS"
-        regWriteEax(uc,em,retVal)
+            retVal = 0x1
+            retValStr = "SUCCESS"
+            regWriteEax(uc,em,retVal)
 
-        logged_calls= ("DeleteFileA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls= ("DeleteFileA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
 
     def SetFileTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['HANDLE', 'FILETIME', 'FILETIME', 'FILETIME'] 
@@ -24849,6 +24969,42 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
             breakpoint()
+
+    def SHGetFileInfoA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+            try:
+                pTypes = ['LPCSTR', 'DWORD', 'PVOID', 'DWORD', 'DWORD']
+                pNames = ['pszPath', 'dwFileAttributes', 'psfi', 'cbFileInfo', 'uFlags']
+                pVals = makeArgVals(uc, em, esp, len(pTypes))
+                pszPath, dwFileAttributes, psfi, cbFileInfo, uFlags = pVals
+    
+                SHGFI_ICON       = 0x000000100
+                SHGFI_SYSICONINDEX = 0x000004000
+                SHGFI_TYPENAME   = 0x000000400
+                SHGFI_DISPLAYNAME = 0x000000200
+    
+                path = read_unicode(uc, pszPath) if pszPath != 0 else ""
+    
+                if psfi != 0 and cbFileInfo >= C.sizeof(SHFILEINFOW):
+                    info = SHFILEINFOW()
+                    info.hIcon = 0
+                    info.iIcon = 0
+                    info.dwAttributes = dwFileAttributes
+                    displayName = path.split('\\')[-1] if path else ""
+                    info.szDisplayName = displayName[:259]
+                    info.szTypeName = "File" if path else ""
+                    uc.mem_write(psfi, bytes(info))
+    
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                # Real return meaning depends on uFlags
+                retVal = 1
+                retValStr = hex(retVal)
+                regWriteEax(uc, em, retVal)
+                logged_calls = ("SHGetFileInfoA", hex(callAddr), retValStr, 'DWORD_PTR', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            except Exception as e:
+                print(e)
+                print(traceback.format_exc())
+                breakpoint()
 
     def OleInitialize(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
