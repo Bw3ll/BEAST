@@ -31,7 +31,7 @@ class EMU(metaclass=Singleton):
         self.ranSigsLoad=False
         self.runSigsBefore=True
         self.ranSigsBefore=False
-        self.verbose = True #replacing emulation options
+        self.verbose = False #replacing emulation options
         self.comRuntime = None
 
         self.runSigsAfter=False
