@@ -1111,6 +1111,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         else:
             funcName = entry["apiName"]
             dllName = entry["dllName"]
+
+            
             print("catch_windows_api", whi,hex(addr), gre,funcName, yel,dllName,res)
             try:
                 outFile.write("\n\t^*^*^*^*  CALL TO:\t" +funcName +"\t"+dllName)

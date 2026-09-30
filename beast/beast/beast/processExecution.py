@@ -400,7 +400,6 @@ def queueProcessThread(primary, thread):
 	thread.owner = primary
 	if thread.state == 'ready':
 		primary.em.processExecutionPending = True
-
 def processExecutionBoundary(uc, em):
     from . import sharemu
 
@@ -425,6 +424,10 @@ def processExecutionBoundary(uc, em):
             uc.emu_stop()
             return True
 
+        if getattr(thread, 'serviceFrames', None) and address == getattr(em.process, 'serviceReturnAddress', None):
+            from .processServices import continueServiceOperation
+            continueServiceOperation(uc, em, thread)
+            return True
         if getattr(thread, 'windowFrames', None) and address == getattr(em.process, 'windowReturnAddress', None):
             from .windowMessages import continueWindowOperation
             continueWindowOperation(uc, em, thread)
@@ -825,45 +828,47 @@ class PrimaryThreadRuntimeScope:
         return False    
 
 def completeProcessThread(thread, exitCode):
-	from .processSync import abandonThreadMutexes
+    from .processSync import abandonThreadMutexes
 
-	if thread.state == 'completed':
-		return
-	abandonThreadMutexes(thread)
-	from .windowMessages import releaseThreadWindows
-	releaseThreadWindows(thread)
-	thread.exitCode = exitCode & 0xFFFFFFFF
-	thread.state = 'completed'
-	thread.exitTime = thread.process.em.currentFileTime()
-	thread.pendingSuspend = False
-	thread.pendingWait = False
-	thread.waitRequest = None
-	thread.suspendCount = 0
-	for metadata in getattr(thread, 'apcMetadataQueues', {}).values():
-		for options in metadata:
-			if options.get('reserve') is not None:
-				options['reserve'].data['inUse'] = False
-		metadata.clear()
-	thread.apcQueue.clear()
-	thread.apcFrames.clear()
-	if hasattr(thread, 'apcFrameContexts'):
-		thread.apcFrameContexts.clear()
-	thread.apcFramePending.clear()
-	thread.specialApcQueue.clear()
-	thread.apcPending = False
-	processProvenance.finishThread(thread)
-	process = thread.process
-	initial = getattr(process, 'initialThread', None)
-	if initial is not None and not any(item.state != 'completed' for item in process.threads.values()):
-		process.exitCode = thread.exitCode
-		process.exited = True
-		process.exitTime = thread.exitTime
-		getattr(process.maps.perms, 'lockedPages', {}).clear()
-		if hasattr(process, 'startup'):
-			from .processCreation import closeCreatedProcessHandles
-			closeCreatedProcessHandles(process.processInfo.getProcessID())
-	if thread.owner is not None:
-		thread.owner.em.processExecutionPending = True
+    if thread.state == 'completed':
+        return
+    abandonThreadMutexes(thread)
+    from .windowMessages import releaseThreadWindows
+    releaseThreadWindows(thread)
+    thread.exitCode = exitCode & 0xFFFFFFFF
+    thread.state = 'completed'
+    from .processServices import serviceThreadExited
+    serviceThreadExited(thread)
+    thread.exitTime = thread.process.em.currentFileTime()
+    thread.pendingSuspend = False
+    thread.pendingWait = False
+    thread.waitRequest = None
+    thread.suspendCount = 0
+    for metadata in getattr(thread, 'apcMetadataQueues', {}).values():
+        for options in metadata:
+            if options.get('reserve') is not None:
+                options['reserve'].data['inUse'] = False
+        metadata.clear()
+    thread.apcQueue.clear()
+    thread.apcFrames.clear()
+    if hasattr(thread, 'apcFrameContexts'):
+        thread.apcFrameContexts.clear()
+    thread.apcFramePending.clear()
+    thread.specialApcQueue.clear()
+    thread.apcPending = False
+    processProvenance.finishThread(thread)
+    process = thread.process
+    initial = getattr(process, 'initialThread', None)
+    if initial is not None and not any(item.state != 'completed' for item in process.threads.values()):
+        process.exitCode = thread.exitCode
+        process.exited = True
+        process.exitTime = thread.exitTime
+        getattr(process.maps.perms, 'lockedPages', {}).clear()
+        if hasattr(process, 'startup'):
+            from .processCreation import closeCreatedProcessHandles
+            closeCreatedProcessHandles(process.processInfo.getProcessID())
+    if thread.owner is not None:
+        thread.owner.em.processExecutionPending = True
 
 def terminateCurrentThread(uc, em, exitCode):
     thread = ensureInitialThread(uc, em)
@@ -897,80 +902,107 @@ def finishThreadWait(thread, result):
             record[2] = {0: 'WAIT_OBJECT_0', 0xC0: 'WAIT_IO_COMPLETION', 0x102: 'WAIT_TIMEOUT'}.get(result, hex(result))
 
 def settleThreadWaits(primary):
-	from .processThreads import evaluateThreadWait
-	from . import processApc
+    from .processThreads import evaluateThreadWait
+    from . import processApc
 
-	processApc.timerWaitDeadlines(primary)
-	waiting = [thread for process in st.processes.values() for thread in process.threads.values() if thread.owner is primary and thread.waitRequest is not None and not thread.pendingWait]
-	for thread in waiting:
-		request = thread.waitRequest
-		if request.get('window'):
-			from .windowMessages import settleWindowWait
-			settleWindowWait(thread)
-			continue
-		if getattr(thread, 'apcInterruptedWait', False):
-			continue
-		if thread.specialApcQueue and not request.get('alertable') and not thread.suspendCount:
-			thread.apcInterruptedWait = True
-			thread.state = 'ready'
-			continue
-		if request.get('addressAlert') and getattr(thread, 'addressAlerted', False):
-			thread.addressAlerted = False
-			finishThreadWait(thread, 0x101)
-			continue
-		if request.get('alertable') and (thread.apcQueue or thread.specialApcQueue):
-			thread.apcPending = True
-			finishThreadWait(thread, 0xC0)
-			continue
-		if request.get('alertable') and getattr(thread, 'userAlerted', False):
-			thread.userAlerted = False
-			if request['native']:
-				finishThreadWait(thread, 0x101)
-				continue
-		try:
-			result = evaluateThreadWait(request, thread.process.em)
-		except HandleOperationError as e:
-			result = e.status if request['native'] else 0xFFFFFFFF
-			if not request['native']:
-				thread.lastErrorCode = e.winError
-		if result is None and request['deadline'] is not None and thread.process.em.currentTimeMs() >= request['deadline']:
-			result = request.get('timeoutResult', 0x102)
-		if result is not None:
-			finishThreadWait(thread, result)
-	return [thread for thread in waiting if thread.waitRequest is not None]
-
+    from . import processServices
+    processServices.pollServiceState(primary)
+    processApc.timerWaitDeadlines(primary)
+    waiting = [thread for process in st.processes.values() for thread in process.threads.values() if thread.owner is primary and thread.waitRequest is not None and not thread.pendingWait]
+    for thread in waiting:
+        request = thread.waitRequest
+        if request.get('registry'):
+            if request['registry']['done']:
+                processServices.completeServiceApi(thread.process.uc, thread.process.em, request['record'], request['arguments'], request['completion'], request['registry']['result'])
+                finishThreadWait(thread, request['registry']['result'])
+            continue
+        if request.get('service'):
+            processServices.settleServiceWait(thread)
+            continue
+        if request.get('window'):
+            from .windowMessages import settleWindowWait
+            settleWindowWait(thread)
+            continue
+        if getattr(thread, 'apcInterruptedWait', False):
+            continue
+        if thread.specialApcQueue and not request.get('alertable') and not thread.suspendCount:
+            thread.apcInterruptedWait = True
+            thread.state = 'ready'
+            continue
+        if request.get('addressAlert') and getattr(thread, 'addressAlerted', False):
+            thread.addressAlerted = False
+            finishThreadWait(thread, 0x101)
+            continue
+        if request.get('alertable') and (thread.apcQueue or thread.specialApcQueue):
+            thread.apcPending = True
+            finishThreadWait(thread, 0xC0)
+            continue
+        if request.get('alertable') and getattr(thread, 'userAlerted', False):
+            thread.userAlerted = False
+            if request['native']:
+                finishThreadWait(thread, 0x101)
+                continue
+        try:
+            result = evaluateThreadWait(request, thread.process.em)
+        except HandleOperationError as e:
+            result = e.status if request['native'] else 0xFFFFFFFF
+            if not request['native']:
+                thread.lastErrorCode = e.winError
+        if result is None and request['deadline'] is not None and thread.process.em.currentTimeMs() >= request['deadline']:
+            result = request.get('timeoutResult', 0x102)
+        if result is not None:
+            finishThreadWait(thread, result)
+    return [thread for thread in waiting if thread.waitRequest is not None]
 
 def advanceThreadWaits(primary, waiting):
-	from .processApc import timerWaitDeadlines
-	deadlines = timerWaitDeadlines(primary)
-	for thread in waiting:
-		request = thread.waitRequest
-		now = thread.process.em.currentTimeMs()
-		if request.get('window') and not thread.suspendCount:
-			from .windowMessages import windowDescendants
-			wait = thread.windowFrames[-1]['waiting']
-			if wait['kind'] == 'get' and (wait['minimum'] == wait['maximum'] == 0 or wait['minimum'] <= 275 <= wait['maximum']):
-				hwnd = wait['hwnd']
-				allowed = None if not hwnd else {0} if hwnd & ((1 << thread.process.em.arch) - 1) == (1 << thread.process.em.arch) - 1 else {hwnd, *windowDescendants(wait['desktop'], hwnd)}
-				for timer in thread.windowTimer.pending_timers.values():
-					if timer.active and (allowed is None or timer.hwnd in allowed):
-						deadlines.append(max(0, timer.target_time_ms - now))
-		if request['deadline'] is not None:
-			deadlines.append(max(0, request['deadline'] - now))
-		for item in request['objects']:
-			if getattr(item, 'type', None) is not None and item.type.name == 'Timer':
-				due = (item.data or {}).get('due_time_ms')
-				if due is not None and due > now:
-					deadlines.append(due - now)
-	if not deadlines:
-		primary.em.threadSchedulerBlocked = True
-		print('[ThreadScheduler] stopped: no runnable thread or scheduled timeout can satisfy the pending waits')
-		return False
+    from .processApc import timerWaitDeadlines
+    from .processServices import pollServiceState
+    deadlines = timerWaitDeadlines(primary) + pollServiceState(primary)
+    for thread in waiting:
+        request = thread.waitRequest
+        now = thread.process.em.currentTimeMs()
+        if request.get('window') and not thread.suspendCount:
+            from .windowMessages import windowDescendants
+            wait = thread.windowFrames[-1]['waiting']
+            if wait['kind'] == 'get' and (wait['minimum'] == wait['maximum'] == 0 or wait['minimum'] <= 275 <= wait['maximum']):
+                hwnd = wait['hwnd']
+                allowed = None if not hwnd else {0} if hwnd & ((1 << thread.process.em.arch) - 1) == (1 << thread.process.em.arch) - 1 else {hwnd, *windowDescendants(wait['desktop'], hwnd)}
+                for timer in thread.windowTimer.pending_timers.values():
+                    if timer.active and (allowed is None or timer.hwnd in allowed):
+                        deadlines.append(max(0, timer.target_time_ms - now))
+        if request['deadline'] is not None:
+            deadlines.append(max(0, request['deadline'] - now))
+        for item in request['objects']:
+            if getattr(item, 'type', None) is not None and item.type.name == 'Timer':
+                due = (item.data or {}).get('due_time_ms')
+                if due is not None and due > now:
+                    deadlines.append(due - now)
+    if not deadlines:
+        primary.em.threadSchedulerBlocked = True
+        print('[ThreadScheduler] stopped: no runnable thread or scheduled timeout can satisfy the pending waits')
+        return False
 
-	elapsed = min(deadlines)
-	primary.em.emuSleep(elapsed * 1000000)
-	return True
+    elapsed = min(deadlines)
+    primary.em.emuSleep(elapsed * 1000000)
+    return True
 
+def setManagedThreadArguments(thread, arguments):
+    width = thread.process.em.arch // 8
+    mask = (1 << thread.process.em.arch) - 1
+    if any(not isinstance(value, int) or not 0 <= value <= mask for value in arguments):
+        raise HandleOperationError(0xC000000D, 'invalid managed thread arguments')
+    stack = thread.context.reg_read(UC_X86_REG_RSP if width == 8 else UC_X86_REG_ESP)
+    required = width * (len(arguments) + 1) if width == 4 else 40 + 8 * max(0, len(arguments) - 4)
+    if stack < thread.stackLimit or stack + required > thread.stackBase:
+        raise HandleOperationError(0xC0000005, 'managed thread arguments exceed its stack')
+    if width == 4:
+        thread.process.uc.mem_write(stack + width, b''.join(value.to_bytes(width, 'little') for value in arguments))
+    else:
+        from unicorn.x86_const import UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9
+        for register, value in zip((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9), arguments):
+            thread.context.reg_write(register, value)
+        if len(arguments) > 4:
+            thread.process.uc.mem_write(stack + 40, b''.join(value.to_bytes(width, 'little') for value in arguments[4:]))
 
 def bindThreadEmulationState(thread, previous):
     from .windowMessages import prepareWindowThread

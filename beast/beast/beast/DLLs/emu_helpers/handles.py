@@ -322,11 +322,12 @@ def duplicateHandleCore(hSourceHandle: int, dwDesiredAccess: int, bInheritHandle
 
     Returns (retValBOOL, newHandleValue)."""
 
+
     import beast.beast.DLLs.emu_helpers.sim_values as sv
     duplicate = None
     try:
         source = getHandle(hSourceHandle)
-        if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile):
+        if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
             raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
         try:
             if dwOptions & ~3:
@@ -350,7 +351,6 @@ def duplicateHandleCore(hSourceHandle: int, dwDesiredAccess: int, bInheritHandle
             duplicate.forceHandleRelease()
         sv.emuSimVals.setLastErrorCode(31)
         return 0, 0
-
 
 
 class HandleOperationError(Exception):
@@ -440,7 +440,7 @@ def mapHandleAccess(handle, access):
 
 
 def copyHandle(source, desiredAccess, inherit, options, targetProcessID, attributes=0):
-    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile):
+    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
         raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
     oldAccess = getattr(source, "grantedAccess", getattr(source, "fileAccess", getattr(source, "processAccess", 0x1FFFFF)))
     access = oldAccess if options & 2 else mapHandleAccess(source, desiredAccess)
@@ -490,7 +490,7 @@ def duplicateHandle(uc, em, args, display, native=False):
         sourceValue = temporary.value
     source = getHandle(sourceValue, sourceProcessID)
     source = getHandle(sourceValue, sourceProcessID)
-    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile):
+    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
         raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
     try:
         try:
@@ -522,14 +522,13 @@ def duplicateHandle(uc, em, args, display, native=False):
 
 def closeHandle(value, native=False):
     handle = getHandle(value)
-    if handle.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile) or handle.type == HandleType.HKEY and not native:
+    if handle.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE) or handle.type == HandleType.HKEY and not native:
         raise HandleOperationError(0xC0000008, "handle requires its own close API")
     if getattr(handle, "protectFromClose", False):
         raise HandleOperationError(0xC0000235, "handle is protected from closing")
     if not handle.relinquishHandle():
         raise HandleOperationError(0xC0000008, "handle could not be closed")
     return 0 if native else 1
-
 
 
 def runHandleOperation(operation, *args, native=False):

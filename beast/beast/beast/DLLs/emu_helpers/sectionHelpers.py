@@ -36,7 +36,6 @@ def createSectionHandle(obj, handleType, access, inherit=False):
 def addSectionHandle(handle):
     handle.data["handles"].add(handle.value)
 
-
 def releaseSectionHandle(handle):
     obj = handle.data
     obj["handles"].discard(handle.value)
@@ -45,6 +44,9 @@ def releaseSectionHandle(handle):
         Handle.sectionObjects.pop(obj["sectionId"], None)
         if Handle.sectionNames.get(obj["objectName"]) is obj:
             Handle.sectionNames.pop(obj["objectName"], None)
+        if obj["fileNode"] is not None:
+            from beast.beast.DLLs.hookAPIs import finishSimFileDeletion
+            finishSimFileDeletion(obj["fileNode"], obj["fileName"], obj["filePath"])
 
 def getImageApiExports(obj, process):
     import pefile
