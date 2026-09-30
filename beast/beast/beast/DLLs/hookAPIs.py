@@ -49,7 +49,8 @@ from beast.beast.DLLs.emu_helpers.structures import *
 import datetime
 import random
 import functools
-from beast.beast import exceptions, processApc, processExecution, processThreadState, processThreads, windowMessages,processTokens
+from beast.beast import exceptions, processApc, processExecution, processThreadState, processThreads, windowMessages,processTokens,processServices
+from .emu_helpers import registry
 from unicorn import Uc, UcError
 from unicorn.unicorn_const import *
 from unicorn.x86_const import *
@@ -447,16 +448,19 @@ noisyCounts = {}
 noisyLimit=5
 
 def logCall(funcName, funcInfo):
-    global paramValues, loggedList, noisyCounts, noisyLimit
-    if funcName in _NOISY_SYNC_APIS:
-        count = noisyCounts.get(funcName, 0)
-        noisyCounts[funcName] = count + 1
-        if count > noisyLimit:   
-            paramValues += funcInfo[4]
-            return
-    loggedList.append(funcInfo)
-    paramValues += funcInfo[4]
-
+    try:
+        global paramValues, loggedList, noisyCounts, noisyLimit
+        if funcName in _NOISY_SYNC_APIS:
+            count = noisyCounts.get(funcName, 0)
+            noisyCounts[funcName] = count + 1
+            if count > noisyLimit:   
+                paramValues += funcInfo[4]
+                # print (red, "ENDING", res)
+                return
+        loggedList.append(funcInfo)
+        paramValues += funcInfo[4]
+    except Exception as e:
+        print(e,traceback.format_exc())
 logged_URLs = []
 
 def logUrl(address, apiName):
@@ -887,16 +891,18 @@ class CustomWinAPIs():
         return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'GetCurrentDirectoryA', pTypes, pNames, pVals, result, 'DWORD', False)
 
     def GetCurrentDirectoryW(self, uc, eip, esp, export_dict, callAddr, em):
-        pTypes = ['DWORD', 'LPWSTR']
-        pNames = ['nBufferLength', 'lpBuffer']
-        arguments = makeArgVals(uc, em, esp, len(pTypes))
-        arguments = [value & (0xFF if kind == 'BOOLEAN' else 0xFFFFFFFF) if kind in ('DWORD', 'ULONG', 'BOOL', 'BOOLEAN', 'FINDEX_INFO_LEVELS', 'FINDEX_SEARCH_OPS', 'GET_FILEEX_INFO_LEVELS', 'FILE_INFORMATION_CLASS', 'FS_INFORMATION_CLASS', 'FILE_INFO_BY_HANDLE_CLASS') else value for kind, value in zip(pTypes, arguments)]
-        pVals = logFileApiArguments(uc, em, pTypes, pNames, arguments, (1,))
-        result = runFileBatchOperation(processCreation.copyProcessDirectory, uc, em, [arguments[0], arguments[1], True], native=False, failure=0)
-        if result and result < arguments[0]:
-            pVals[1] = logFileOutputText(uc, arguments[1], result + 1, True)
-        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'GetCurrentDirectoryW', pTypes, pNames, pVals, result, 'DWORD', False)
-
+        try:    
+            pTypes = ['DWORD', 'LPWSTR']
+            pNames = ['nBufferLength', 'lpBuffer']
+            arguments = makeArgVals(uc, em, esp, len(pTypes))
+            arguments = [value & (0xFF if kind == 'BOOLEAN' else 0xFFFFFFFF) if kind in ('DWORD', 'ULONG', 'BOOL', 'BOOLEAN', 'FINDEX_INFO_LEVELS', 'FINDEX_SEARCH_OPS', 'GET_FILEEX_INFO_LEVELS', 'FILE_INFORMATION_CLASS', 'FS_INFORMATION_CLASS', 'FILE_INFO_BY_HANDLE_CLASS') else value for kind, value in zip(pTypes, arguments)]
+            pVals = logFileApiArguments(uc, em, pTypes, pNames, arguments, (1,))
+            result = runFileBatchOperation(processCreation.copyProcessDirectory, uc, em, [arguments[0], arguments[1], True], native=False, failure=0)
+            if result and result < arguments[0]:
+                pVals[1] = logFileOutputText(uc, arguments[1], result + 1, True)
+            return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'GetCurrentDirectoryW', pTypes, pNames, pVals, result, 'DWORD', False)
+        except Exception as e:
+            print (e,traceback.format_exc())
 
     def GetFullPathNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -2708,95 +2714,50 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             input() # To pause
 
+
     def EnumServicesStatusExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="EnumServicesStatusExA", type="API")
+        AntiDebugLogger.log(name='EnumServicesStatusExA', type='API')
+        pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
+        pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName = pVals
+        args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
+        ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSA.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSA.ARCH32
+        success, errorCode = False, None
         try:
-            pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
-            pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+            groupName = processTokens.tokenString(uc, em, pszGroupName, False) if pszGroupName else None
+            pVals[9] = groupName if groupName is not None else hex(pszGroupName)
+            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'cp1252', groupName, *args)
+            if success or errorCode == 234:
+                count = processTokens.tokenNumber(uc, em, lpServicesReturned)
+                entries = []
+                for index in range(count):
+                    address = lpServices + index * sizeof(ENUM_STRUCT)
+                    info = ENUM_STRUCT.from_buffer_copy(uc.mem_read(address, sizeof(ENUM_STRUCT)))
+                    entry = makeStructVals(uc, info, address)
+                    status = makeStructVals(uc, info.ServiceStatusProcess, address + em.arch // 4)
+                    status[2][0] = getLookUpVal(info.ServiceStatusProcess.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                    status[2][2] = getLookUpVal(info.ServiceStatusProcess.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                    status[2][4] = hex(info.ServiceStatusProcess.dwServiceSpecificExitCode)
+                    entry[2][2] = ', '.join(name + '=' + str(value) for name, value in zip(status[1], status[2]))
+                    entries.append(entry)
+                pVals[4] = (['ENUM_SERVICE_STATUS_PROCESSA'] * len(entries), ['Service[' + str(index) + ']' for index in range(len(entries))], [entry[:3] for entry in entries], hex(lpServices))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            success, errorCode = False, getattr(error, 'winError', 998)
+        if errorCode is not None:
+            emuSimVals.setLastErrorCode(errorCode)
+        pVals[1] = getLookUpVal(InfoLevel, {0: 'SC_ENUM_PROCESS_INFO'})
+        pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE, True)
+        pVals[3] = getLookUpVal(dwServiceState, {1: 'SERVICE_ACTIVE', 2: 'SERVICE_INACTIVE', 3: 'SERVICE_STATE_ALL'})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 9])
+        retValStr = getLookUpVal(int(success), {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, int(success))
+        logged_calls = ('EnumServicesStatusExA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-            hSCManager = pVals[0]
-            InfoLevel  = pVals[1]
-            dwServiceType = pVals[2]
-            dwServiceState = pVals[3]
-            lpServices = pVals[4]
-            cbBufSize = pVals[5]
-            pcbBytesNeeded = pVals[6]
-            lpServicesReturned = pVals[7]
-            lpResumeHandle = pVals[8]
-            pszGroupName = pVals[9]
 
-            args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
-
-            ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSA.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSA.ARCH32
-
-            groupName = read_string(uc, pszGroupName, raw=True) if pszGroupName != 0 else None
-
-            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'utf-8', groupName, *args)
-
-            if errorCode is not None:
-                emuSimVals.setLastErrorCode(errorCode)
-
-            regWriteEax(uc, em, int(success))
-            retValStr = "TRUE" if success else "FALSE"
-
-            pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE)
-            pVals[3] = getLookUpVal(dwServiceState, {0x1:"SERVICE_ACTIVE", 0x2:"SERVICE_INACTIVE", 0x3:"SERVICE_STATE_ALL"})
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3] if pszGroupName != 0 else [2,3,9])
-
-            logged_calls = ("EnumServicesStatusExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-        except Exception as e:
-            print(f"EnumServicesStatusExA EXCEPTION: {e}")
-            print(traceback.format_exc())
-            input() # To pause
-
-    def EnumServicesStatusExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="EnumServicesStatusExW", type="API")
-        try:
-            pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCWSTR']
-            pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
-
-            hSCManager = pVals[0]
-            InfoLevel  = pVals[1]
-            dwServiceType = pVals[2]
-            dwServiceState = pVals[3]
-            lpServices = pVals[4]
-            cbBufSize = pVals[5]
-            pcbBytesNeeded = pVals[6]
-            lpServicesReturned = pVals[7]
-            lpResumeHandle = pVals[8]
-            pszGroupName = pVals[9]
-
-            args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
-
-            ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSW.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSW.ARCH32
-
-            groupName = read_unicode(uc, pszGroupName, raw=True) if pszGroupName != 0 else None
-
-            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'utf-16le', groupName, *args)
-
-            if errorCode is not None:
-                emuSimVals.setLastErrorCode(errorCode)
-
-            regWriteEax(uc, em, int(success))
-            retValStr = "TRUE" if success else "FALSE"
-
-            pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE)
-            pVals[3] = getLookUpVal(dwServiceState, {0x1:"SERVICE_ACTIVE", 0x2:"SERVICE_INACTIVE", 0x3:"SERVICE_STATE_ALL"})
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2,3] if pszGroupName != 0 else [2,3,9])
-
-            logged_calls = ("EnumServicesStatusExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-        except Exception as e:
-            print(f"EnumServicesStatusExW EXCEPTION: {e}")
-            print(traceback.format_exc())
-            input() # To pause
 
     def GetSystemFirmwareTable(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="GetSystemFirmwareTable", type="API")
@@ -7388,345 +7349,503 @@ class CustomWinAPIs():
         logged_calls = ("CreateRemoteThreadEx", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def CreateServiceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # SC_HANDLE CreateServiceA([in]SC_HANDLE hSCManager,[in] LPCSTR lpServiceName,[in, optional]  LPCSTR lpDisplayName,[in] DWORD dwDesiredAccess,[in] DWORD dwServiceType,[in] DWORD dwStartType,[in] DWORD dwErrorControl,[in, optional]  LPCSTR    lpBinaryPathName,[in, optional]  LPCSTR    lpLoadOrderGroup,[out, optional] LPDWORD lpdwTagId,[in, optional]  LPCSTR lpDependencies,[in, optional]  LPCSTR lpServiceStartName,[in, optional] LPCSTR lpPassword);
-        pTypes=['SC_HANDLE', 'LPCSTR', 'LPCSTR', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'LPCSTR', 'LPCSTR', 'LPDWORD', 'LPCSTR', 'LPCSTR', 'LPCSTR']
-        pNames=['hSCManager', 'lpServiceName', 'lpDisplayName', 'dwDesiredAccess', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword']
+    def EnumServicesStatusExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        AntiDebugLogger.log(name='EnumServicesStatusExA', type='API')
+        pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
+        pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwDesiredAccessReverseLookUp={0xf01ff: 'SERVICE_ALL_ACCESS', 0x0002: 'SERVICE_CHANGE_CONFIG', 0x0008: 'SERVICE_ENUMERATE_DEPENDENTS', 0x0080: 'SERVICE_INTERROGATE', 0x0040: 'SERVICE_PAUSE_COUNTINUE', 0x0001: 'SERVICE_QUERY_CONFIG', 0x0004: 'SERVICE_QUERY_STATUS', 0X0010: 'SERVICE_START', 0x0020: 'SERVICE_STOP', 0x0100: 'SERVICE_USER_DEFINED_CONTROL', 0x10000: 'DELETE', 0x20000: 'READ_CONTROL', 0x40000: 'WRITE_DAC', 0x80000: 'WRITE_OWNER'}
-        dwServiceTypeReverseLookUp={0x00000004: 'SERVICE_ADAPTER', 0x00000002: 'SERVICE_FILE_SYSTEM_DRIVER', 0x00000001: 'SERVICE_KERNEL_DRIVER', 0x00000008: 'SERVICE_RECOGNIZER_DRIVER', 0x00000010: 'SERVICE_WIN32_OWN_PROCESS', 0x00000020: 'SERVICE_WIN32_SHARE_PROCESS', 0x00000100: 'SERVICE_INTERACTIVE_PROCESS'}
-        dwStartTypeReverseLookUp={0x00000002: 'SERVICE_AUTO_START', 0x00000000: 'SERVICE_BOOT_START', 0x00000003: 'SERVICE_DEMAND_START', 0x00000004: 'SERVICE_DISABLED', 0x00000001: 'SERVICE_SYSTEM_START'}
-        dwErrorControlReverseLookUp={0x00000003: 'SERVICE_ERROR_CRITICAL', 0x00000000: 'SERVICE_ERROR_IGNORE', 0x00000001: 'SERVICE_ERROR_NORMAL', 0x00000002: 'SERVICE_ERROR_SEVERE'}
+        hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName = pVals
+        args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
+        ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSA.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSA.ARCH32
+        success, errorCode = False, None
+        try:
+            groupName = processTokens.tokenString(uc, em, pszGroupName, False) if pszGroupName else None
+            pVals[9] = groupName if groupName is not None else hex(pszGroupName)
+            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'cp1252', groupName, *args)
+            if success or errorCode == 234:
+                count = processTokens.tokenNumber(uc, em, lpServicesReturned)
+                entries = []
+                for index in range(count):
+                    address = lpServices + index * sizeof(ENUM_STRUCT)
+                    info = ENUM_STRUCT.from_buffer_copy(uc.mem_read(address, sizeof(ENUM_STRUCT)))
+                    entry = makeStructVals(uc, info, address)
+                    status = makeStructVals(uc, info.ServiceStatusProcess, address + em.arch // 4)
+                    status[2][0] = getLookUpVal(info.ServiceStatusProcess.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                    status[2][2] = getLookUpVal(info.ServiceStatusProcess.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                    status[2][4] = hex(info.ServiceStatusProcess.dwServiceSpecificExitCode)
+                    entry[2][2] = status
+                    entries.append(entry)
+                pVals[4] = (hex(lpServices), entries)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            success, errorCode = False, getattr(error, 'winError', 998)
+        if errorCode is not None:
+            emuSimVals.setLastErrorCode(errorCode)
+        pVals[1] = getLookUpVal(InfoLevel, {0: 'SC_ENUM_PROCESS_INFO'})
+        pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE, True)
+        pVals[3] = getLookUpVal(dwServiceState, {1: 'SERVICE_ACTIVE', 2: 'SERVICE_INACTIVE', 3: 'SERVICE_STATE_ALL'})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 9])
+        retValStr = getLookUpVal(int(success), {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, int(success))
+        logged_calls = ('EnumServicesStatusExA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def EnumServicesStatusExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            AntiDebugLogger.log(name='EnumServicesStatusExW', type='API')
+            pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCWSTR']
+            pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName = pVals
+            args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
+            ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSW.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSW.ARCH32
+            success, errorCode = False, None
+            try:
+                groupName = read_unicode(uc, pszGroupName, raw=True) if pszGroupName else None
+                pVals[9] = groupName if groupName is not None else hex(pszGroupName)
+                success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'utf-16-le', groupName, *args)
+                if success or errorCode == 234:
+                    count = processTokens.tokenNumber(uc, em, lpServicesReturned)
+                    entries = []
+                    for index in range(count):
+                        address = lpServices + index * sizeof(ENUM_STRUCT)
+                        info = ENUM_STRUCT.from_buffer_copy(uc.mem_read(address, sizeof(ENUM_STRUCT)))
+                        entry = makeStructVals(uc, info, address)
+                        status = makeStructVals(uc, info.ServiceStatusProcess, address + em.arch // 4)
+                        status[2][0] = getLookUpVal(info.ServiceStatusProcess.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                        status[2][2] = getLookUpVal(info.ServiceStatusProcess.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                        status[2][4] = hex(info.ServiceStatusProcess.dwServiceSpecificExitCode)
+                        entry[2][2] = ', '.join(name + '=' + str(value) for name, value in zip(status[1], status[2]))
+                        entries.append(entry)
+                    pVals[4] = (['ENUM_SERVICE_STATUS_PROCESSW'] * len(entries), ['Service[' + str(index) + ']' for index in range(len(entries))], [entry[:3] for entry in entries], hex(lpServices))
+            except (HandleOperationError, UcError, UnicodeError) as error:
+                success, errorCode = False, getattr(error, 'winError', 998)
+            if errorCode is not None:
+                emuSimVals.setLastErrorCode(errorCode)
+            pVals[1] = getLookUpVal(InfoLevel, {0: 'SC_ENUM_PROCESS_INFO'})
+            pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE, True)
+            pVals[3] = getLookUpVal(dwServiceState, {1: 'SERVICE_ACTIVE', 2: 'SERVICE_INACTIVE', 3: 'SERVICE_STATE_ALL'})
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 9])
+            retValStr = getLookUpVal(int(success), {0: 'FALSE', 1: 'TRUE'})
+            if errorCode:
+                retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+            regWriteEax(uc, em, int(success))
+            logged_calls = ('EnumServicesStatusExW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+
+    def CreateServiceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['SC_HANDLE', 'LPCSTR', 'LPCSTR', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'LPCSTR', 'LPCSTR', 'LPDWORD', 'LPCSTR', 'LPCSTR', 'LPCSTR']
+        pNames = ['hSCManager', 'lpServiceName', 'lpDisplayName', 'dwDesiredAccess', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        dwDesiredAccessReverseLookUp = processServices.serviceAccessNames | {0xF01FF: 'SERVICE_ALL_ACCESS'}
+        dwServiceTypeReverseLookUp = ReverseLookUps.Service.TYPE
+        dwStartTypeReverseLookUp = {2: 'SERVICE_AUTO_START', 0: 'SERVICE_BOOT_START', 3: 'SERVICE_DEMAND_START', 4: 'SERVICE_DISABLED', 1: 'SERVICE_SYSTEM_START'}
+        dwErrorControlReverseLookUp = {3: 'SERVICE_ERROR_CRITICAL', 0: 'SERVICE_ERROR_IGNORE', 1: 'SERVICE_ERROR_NORMAL', 2: 'SERVICE_ERROR_SEVERE'}
         from shlex import split
         from pathlib import PureWindowsPath
         from beast.beast.DLLs.emu_helpers.sim_values import Service_Info
-
-        hSCManager = pVals[0]
-        lpServiceName = pVals[1]
-        lpDisplayName = pVals[2]
-        dwDesiredAccess = pVals[3]
-        dwServiceType = pVals[4]
-        dwStartType = pVals[5]
-        dwErrorControl = pVals[6]
-        lpBinaryPathName = pVals[7]
-        lpLoadOrderGroup = pVals[8]
-        lpdwTagId = pVals[9]
-        lpDependencies = pVals[10]
-        lpServiceStartName = pVals[11]
-        lpPassword = pVals[12]
-
-        serviceName = read_string(uc, lpServiceName, raw = True)
-        displayName = read_string(uc, lpDisplayName, raw = True) if lpDisplayName != 0 else serviceName
-        binaryPathName = read_string(uc, lpBinaryPathName, raw = True) if lpBinaryPathName != 0 else ""
-        loadOrderGroup = read_string(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
-        dependencies = read_null_separated_string_array(uc, lpDependencies) if lpDependencies != 0 else []
-
-        splitpath = split(binaryPathName, posix=False)
-        peName = PureWindowsPath(splitpath[0].strip('"')).name if len(splitpath) > 0 else ""
-
-        groupDeps = []
-        serviceDeps = []
-        for dep in dependencies:
-            if dep.startswith('SC_GROUP_IDENTIFIER'):
-                groupDeps.append(dep.removeprefix('SC_GROUP_IDENTIFIER'))
-            else:
-                serviceDeps.append(dep)
-
-        # TODO: Consider storing more information
-        serviceInfo = Service_Info(
-            name = serviceName,
-            display = displayName,
-            processName = peName,
-            path = binaryPathName,
-            type = dwServiceType,
-            group = loadOrderGroup,
-            errorControl = dwErrorControl,
-            startType = dwStartType,
-            serviceDependencies = serviceDeps,
-            groupDependencies = groupDeps,
-        )
-
-        handle = emuSimVals.registerService(serviceInfo)
-
-        pVals[3] = getLookUpVal(pVals[3],dwDesiredAccessReverseLookUp)
-        pVals[4] = getLookUpVal(pVals[4],dwServiceTypeReverseLookUp)
-        pVals[5] = getLookUpVal(pVals[5],dwStartTypeReverseLookUp)
-        pVals[6] = getLookUpVal(pVals[6],dwErrorControlReverseLookUp)
-
-        pVals[10] = str(dependencies)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6, 10])
-
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CreateServiceA", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def CreateServiceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        hSCManager, lpServiceName, lpDisplayName, dwDesiredAccess, dwServiceType, dwStartType, dwErrorControl, lpBinaryPathName, lpLoadOrderGroup, lpdwTagId, lpDependencies, lpServiceStartName, lpPassword = pVals
+        retVal = 0
+        errorCode = 0
         try:
-            # SC_HANDLE CreateServiceW([in]SC_HANDLE hSCManager,[in] LPCSTR lpServiceName,[in, optional]  LPCSTR lpDisplayName,[in] DWORD dwDesiredAccess,[in] DWORD dwServiceType,[in] DWORD dwStartType,[in] DWORD dwErrorControl,[in, optional]  LPCSTR    lpBinaryPathName,[in, optional]  LPCSTR    lpLoadOrderGroup,[out, optional] LPDWORD lpdwTagId,[in, optional]  LPCSTR lpDependencies,[in, optional]  LPCSTR lpServiceStartName,[in, optional] LPCSTR lpPassword);
-            pTypes=['SC_HANDLE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'LPDWORD', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR']
-            pNames=['hSCManager', 'lpServiceName', 'lpDisplayName', 'dwDesiredAccess', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-            dwDesiredAccessReverseLookUp={0xf01ff: 'SERVICE_ALL_ACCESS', 0x0002: 'SERVICE_CHANGE_CONFIG', 0x0008: 'SERVICE_ENUMERATE_DEPENDENTS', 0x0080: 'SERVICE_INTERROGATE', 0x0040: 'SERVICE_PAUSE_COUNTINUE', 0x0001: 'SERVICE_QUERY_CONFIG', 0x0004: 'SERVICE_QUERY_STATUS', 0X0010: 'SERVICE_START', 0x0020: 'SERVICE_STOP', 0x0100: 'SERVICE_USER_DEFINED_CONTROL', 0x10000: 'DELETE', 0x20000: 'READ_CONTROL', 0x40000: 'WRITE_DAC', 0x80000: 'WRITE_OWNER'}
-            dwServiceTypeReverseLookUp={0x00000004: 'SERVICE_ADAPTER', 0x00000002: 'SERVICE_FILE_SYSTEM_DRIVER', 0x00000001: 'SERVICE_KERNEL_DRIVER', 0x00000008: 'SERVICE_RECOGNIZER_DRIVER', 0x00000010: 'SERVICE_WIN32_OWN_PROCESS', 0x00000020: 'SERVICE_WIN32_SHARE_PROCESS', 0x00000100: 'SERVICE_INTERACTIVE_PROCESS'}
-            dwStartTypeReverseLookUp={0x00000002: 'SERVICE_AUTO_START', 0x00000000: 'SERVICE_BOOT_START', 0x00000003: 'SERVICE_DEMAND_START', 0x00000004: 'SERVICE_DISABLED', 0x00000001: 'SERVICE_SYSTEM_START'}
-            dwErrorControlReverseLookUp={0x00000003: 'SERVICE_ERROR_CRITICAL', 0x00000000: 'SERVICE_ERROR_IGNORE', 0x00000001: 'SERVICE_ERROR_NORMAL', 0x00000002: 'SERVICE_ERROR_SEVERE'}
-
-            from shlex import split
-            from pathlib import PureWindowsPath
-            from beast.beast.DLLs.emu_helpers.sim_values import Service_Info
-
-            hSCManager = pVals[0]
-            lpServiceName = pVals[1]
-            lpDisplayName = pVals[2]
-            dwDesiredAccess = pVals[3]
-            dwServiceType = pVals[4]
-            dwStartType = pVals[5]
-            dwErrorControl = pVals[6]
-            lpBinaryPathName = pVals[7]
-            lpLoadOrderGroup = pVals[8]
-            lpdwTagId = pVals[9]
-            lpDependencies = pVals[10]
-            lpServiceStartName = pVals[11]
-            lpPassword = pVals[12]
-
-            serviceName = read_unicode(uc, lpServiceName, raw=True)
-            displayName = read_unicode(uc, lpDisplayName, raw=True) if lpDisplayName != 0 else serviceName
-            binaryPathName = read_unicode(uc, lpBinaryPathName, raw = True) if lpBinaryPathName != 0 else ""
-            loadOrderGroup = read_unicode(uc, lpLoadOrderGroup, raw = True) if lpLoadOrderGroup != 0 else ""
-            dependencies = read_null_separated_unicode_array(uc, lpDependencies) if lpDependencies != 0 else []
-
+            processServices.serviceHandle(hSCManager, 'manager', 2)
+            serviceName = processTokens.tokenString(uc, em, lpServiceName, False) if lpServiceName else ''
+            displayName = processTokens.tokenString(uc, em, lpDisplayName, False) if lpDisplayName else serviceName
+            binaryPathName = processTokens.tokenString(uc, em, lpBinaryPathName, False) if lpBinaryPathName else ''
+            loadOrderGroup = processTokens.tokenString(uc, em, lpLoadOrderGroup, False) if lpLoadOrderGroup else ''
+            dependencies = processServices.serviceMultiString(uc, em, lpDependencies, False)
+            accountName = processTokens.tokenString(uc, em, lpServiceStartName, False) if lpServiceStartName else 'LocalSystem'
+            password = processTokens.tokenString(uc, em, lpPassword, False) if lpPassword else ''
+            if lpdwTagId:
+                processThreads.checkThreadBuffer(uc, em, lpdwTagId, 4)
             splitpath = split(binaryPathName, posix=False)
-            peName = PureWindowsPath(splitpath[0].strip('"')).name if len(splitpath) > 0 else ""
-
+            peName = PureWindowsPath(splitpath[0].strip('"')).name if splitpath else ''
             groupDeps = []
             serviceDeps = []
             for dep in dependencies:
-                if dep.startswith('SC_GROUP_IDENTIFIER'):
-                    groupDeps.append(dep.removeprefix('SC_GROUP_IDENTIFIER'))
+                if dep.startswith('+'):
+                    groupDeps.append(dep[1:])
                 else:
                     serviceDeps.append(dep)
+            values = {'name': serviceName, 'display': displayName or serviceName, 'type': dwServiceType, 'startType': dwStartType, 'errorControl': dwErrorControl, 'binaryPath': binaryPathName, 'group': loadOrderGroup, 'serviceDependencies': serviceDeps, 'groupDependencies': groupDeps, 'account': accountName}
+            processServices.validateServiceConfiguration(None, values)
+            serviceInfo = Service_Info(name=serviceName, display=values['display'], processName=peName, path=binaryPathName, type=dwServiceType, state=1, controlsAccepted=0, group=loadOrderGroup, errorControl=dwErrorControl, startType=dwStartType, serviceDependencies=serviceDeps, groupDependencies=groupDeps)
+            processServices.prepareService(serviceInfo)
+            serviceInfo.account, serviceInfo.password, serviceInfo.simulated = values['account'], password, False
+            owner = processTokens.effectiveToken(uc, em)['userSid']
+            serviceInfo.security = processTokens.defaultObjectSecurity(owner, [(owner, 0xF01FF), ('S-1-5-18', 0xF01FF), ('S-1-5-32-544', 0xF01FF), ('S-1-5-11', 0x2018D)])
+            serviceInfo.tagId = max((item.tagId for item in processServices.serviceDatabase()), default=0) + 1 if loadOrderGroup else 0
+            handle = processServices.newServiceHandle(uc, em, serviceInfo, dwDesiredAccess)
+            emuSimVals.registerService(serviceInfo)
+            if lpdwTagId:
+                uc.mem_write(lpdwTagId, pack('<I', serviceInfo.tagId))
+                pVals[9] = f'{hex(lpdwTagId)} -> {serviceInfo.tagId}'
+            processServices.notifyServiceChange(serviceInfo, 128)
+            pVals[1], pVals[2], pVals[7], pVals[8], pVals[10], pVals[11], pVals[12] = serviceName, displayName, binaryPathName, loadOrderGroup, str(dependencies), accountName, password
+            retVal = handle
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            errorCode = getattr(error, 'winError', 87 if isinstance(error, ValueError) else 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[3] = getLookUpVal(dwDesiredAccess, dwDesiredAccessReverseLookUp, True)
+        pVals[4] = getLookUpVal(dwServiceType, dwServiceTypeReverseLookUp, True)
+        pVals[5] = getLookUpVal(dwStartType, dwStartTypeReverseLookUp)
+        pVals[6] = getLookUpVal(dwErrorControl, dwErrorControlReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('CreateServiceA', hex(callAddr), retValStr, 'SC_HANDLE', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-            # TODO: Consider storing more information
-            serviceInfo = Service_Info(
-                name = serviceName,
-                display = displayName,
-                processName = peName,
-                path = binaryPathName,
-                type = dwServiceType,
-                group = loadOrderGroup,
-                errorControl = dwErrorControl,
-                startType = dwStartType,
-                serviceDependencies = serviceDeps,
-                groupDependencies = groupDeps,
-            )
-
-            handle = emuSimVals.registerService(serviceInfo)
-
-            pVals[3] = getLookUpVal(pVals[3],dwDesiredAccessReverseLookUp)
-            pVals[4] = getLookUpVal(pVals[4],dwServiceTypeReverseLookUp)
-            pVals[5] = getLookUpVal(pVals[5],dwStartTypeReverseLookUp)
-            pVals[6] = getLookUpVal(pVals[6],dwErrorControlReverseLookUp)
-
-            pVals[10] = str(dependencies)
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip = [3, 4, 5, 6, 10])
-
-            retVal = handle.value
-            retValStr = hex(retVal)
-            regWriteEax(uc,em,retVal)
-
-            logged_calls = ("CreateServiceW", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(f"CreateServiceW EXCEPTION: {e}")
-            print(traceback.format_exc())
-            input() # To pause
+    def CreateServiceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['SC_HANDLE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'LPDWORD', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR']
+        pNames = ['hSCManager', 'lpServiceName', 'lpDisplayName', 'dwDesiredAccess', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        dwDesiredAccessReverseLookUp = processServices.serviceAccessNames | {0xF01FF: 'SERVICE_ALL_ACCESS'}
+        dwServiceTypeReverseLookUp = ReverseLookUps.Service.TYPE
+        dwStartTypeReverseLookUp = {2: 'SERVICE_AUTO_START', 0: 'SERVICE_BOOT_START', 3: 'SERVICE_DEMAND_START', 4: 'SERVICE_DISABLED', 1: 'SERVICE_SYSTEM_START'}
+        dwErrorControlReverseLookUp = {3: 'SERVICE_ERROR_CRITICAL', 0: 'SERVICE_ERROR_IGNORE', 1: 'SERVICE_ERROR_NORMAL', 2: 'SERVICE_ERROR_SEVERE'}
+        from shlex import split
+        from pathlib import PureWindowsPath
+        from beast.beast.DLLs.emu_helpers.sim_values import Service_Info
+        hSCManager, lpServiceName, lpDisplayName, dwDesiredAccess, dwServiceType, dwStartType, dwErrorControl, lpBinaryPathName, lpLoadOrderGroup, lpdwTagId, lpDependencies, lpServiceStartName, lpPassword = pVals
+        retVal = 0
+        errorCode = 0
+        try:
+            processServices.serviceHandle(hSCManager, 'manager', 2)
+            serviceName = read_unicode(uc, lpServiceName, raw=True) if lpServiceName else ''
+            displayName = read_unicode(uc, lpDisplayName, raw=True) if lpDisplayName else serviceName
+            binaryPathName = read_unicode(uc, lpBinaryPathName, raw=True) if lpBinaryPathName else ''
+            loadOrderGroup = read_unicode(uc, lpLoadOrderGroup, raw=True) if lpLoadOrderGroup else ''
+            dependencies = processServices.serviceMultiString(uc, em, lpDependencies, True)
+            accountName = read_unicode(uc, lpServiceStartName, raw=True) if lpServiceStartName else 'LocalSystem'
+            password = read_unicode(uc, lpPassword, raw=True) if lpPassword else ''
+            if lpdwTagId:
+                processThreads.checkThreadBuffer(uc, em, lpdwTagId, 4)
+            splitpath = split(binaryPathName, posix=False)
+            peName = PureWindowsPath(splitpath[0].strip('"')).name if splitpath else ''
+            groupDeps = []
+            serviceDeps = []
+            for dep in dependencies:
+                if dep.startswith('+'):
+                    groupDeps.append(dep[1:])
+                else:
+                    serviceDeps.append(dep)
+            values = {'name': serviceName, 'display': displayName or serviceName, 'type': dwServiceType, 'startType': dwStartType, 'errorControl': dwErrorControl, 'binaryPath': binaryPathName, 'group': loadOrderGroup, 'serviceDependencies': serviceDeps, 'groupDependencies': groupDeps, 'account': accountName}
+            processServices.validateServiceConfiguration(None, values)
+            serviceInfo = Service_Info(name=serviceName, display=values['display'], processName=peName, path=binaryPathName, type=dwServiceType, state=1, controlsAccepted=0, group=loadOrderGroup, errorControl=dwErrorControl, startType=dwStartType, serviceDependencies=serviceDeps, groupDependencies=groupDeps)
+            processServices.prepareService(serviceInfo)
+            serviceInfo.account, serviceInfo.password, serviceInfo.simulated = values['account'], password, False
+            owner = processTokens.effectiveToken(uc, em)['userSid']
+            serviceInfo.security = processTokens.defaultObjectSecurity(owner, [(owner, 0xF01FF), ('S-1-5-18', 0xF01FF), ('S-1-5-32-544', 0xF01FF), ('S-1-5-11', 0x2018D)])
+            serviceInfo.tagId = max((item.tagId for item in processServices.serviceDatabase()), default=0) + 1 if loadOrderGroup else 0
+            handle = processServices.newServiceHandle(uc, em, serviceInfo, dwDesiredAccess)
+            emuSimVals.registerService(serviceInfo)
+            if lpdwTagId:
+                uc.mem_write(lpdwTagId, pack('<I', serviceInfo.tagId))
+                pVals[9] = f'{hex(lpdwTagId)} -> {serviceInfo.tagId}'
+            processServices.notifyServiceChange(serviceInfo, 128)
+            pVals[1], pVals[2], pVals[7], pVals[8], pVals[10], pVals[11], pVals[12] = serviceName, displayName, binaryPathName, loadOrderGroup, str(dependencies), accountName, password
+            retVal = handle
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            errorCode = getattr(error, 'winError', 87 if isinstance(error, ValueError) else 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[3] = getLookUpVal(dwDesiredAccess, dwDesiredAccessReverseLookUp, True)
+        pVals[4] = getLookUpVal(dwServiceType, dwServiceTypeReverseLookUp, True)
+        pVals[5] = getLookUpVal(dwStartType, dwStartTypeReverseLookUp)
+        pVals[6] = getLookUpVal(dwErrorControl, dwErrorControlReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('CreateServiceW', hex(callAddr), retValStr, 'SC_HANDLE', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def OpenServiceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE', 'LPCSTR', 'DWORD']
         pNames = ['hSCManager', 'lpServiceName', 'dwDesiredAccess']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwDesiredAccessReverseLookUp = {0xf01ff: 'SERVICE_ALL_ACCESS', 0x0002: 'SERVICE_CHANGE_CONFIG', 0x0008: 'SERVICE_ENUMERATE_DEPENDENTS', 0x0080: 'SERVICE_INTERROGATE', 0x0040: 'SERVICE_PAUSE_COUNTINUE', 0x0001: 'SERVICE_QUERY_CONFIG', 0x0004: 'SERVICE_QUERY_STATUS', 0X0010: 'SERVICE_START', 0x0020: 'SERVICE_STOP', 0x0100: 'SERVICE_USER_DEFINED_CONTROL', 0x10000: 'DELETE', 0x20000: 'READ_CONTROL', 0x40000: 'WRITE_DAC', 0x80000: 'WRITE_OWNER'}
-
-        serviceName = read_string(uc, pVals[1])
-
+        dwDesiredAccessReverseLookUp = processServices.serviceAccessNames | {0xF01FF: 'SERVICE_ALL_ACCESS'}
         retVal = 0
-        for key, handle in HandlesDict.items():
-            if handle.name == serviceName:
-                retVal = handle.value
-                break
-
-        pVals[2] = getLookUpVal(pVals[2],dwDesiredAccessReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-        
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("OpenServiceA", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
+        errorCode = 0
+        try:
+            name = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            pVals[1] = name
+            processServices.serviceHandle(pVals[0], 'manager', 1)
+            serviceInfo = processServices.findService(name)
+            if serviceInfo.markedForDelete:
+                processServices.serviceError(1072, 'service is marked for deletion')
+            retVal = processServices.newServiceHandle(uc, em, serviceInfo, pVals[2])
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[2] = getLookUpVal(pVals[2], dwDesiredAccessReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('OpenServiceA', hex(callAddr), retValStr, 'SC_HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def OpenServiceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE', 'LPCWSTR', 'DWORD']
         pNames = ['hSCManager', 'lpServiceName', 'dwDesiredAccess']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwDesiredAccessReverseLookUp = {0xf01ff: 'SERVICE_ALL_ACCESS', 0x0002: 'SERVICE_CHANGE_CONFIG', 0x0008: 'SERVICE_ENUMERATE_DEPENDENTS', 0x0080: 'SERVICE_INTERROGATE', 0x0040: 'SERVICE_PAUSE_COUNTINUE', 0x0001: 'SERVICE_QUERY_CONFIG', 0x0004: 'SERVICE_QUERY_STATUS', 0X0010: 'SERVICE_START', 0x0020: 'SERVICE_STOP', 0x0100: 'SERVICE_USER_DEFINED_CONTROL', 0x10000: 'DELETE', 0x20000: 'READ_CONTROL', 0x40000: 'WRITE_DAC', 0x80000: 'WRITE_OWNER'}
-
-        serviceName = read_unicode(uc, pVals[1])
-
+        dwDesiredAccessReverseLookUp = processServices.serviceAccessNames | {0xF01FF: 'SERVICE_ALL_ACCESS'}
         retVal = 0
-        for key, handle in HandlesDict.items():
-            if handle.name == serviceName:
-                retVal = handle.value
-                break
-
-        pVals[2] = getLookUpVal(pVals[2],dwDesiredAccessReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-        
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("OpenServiceW", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
+        errorCode = 0
+        try:
+            name = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            pVals[1] = name
+            processServices.serviceHandle(pVals[0], 'manager', 1)
+            serviceInfo = processServices.findService(name)
+            if serviceInfo.markedForDelete:
+                processServices.serviceError(1072, 'service is marked for deletion')
+            retVal = processServices.newServiceHandle(uc, em, serviceInfo, pVals[2])
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[2] = getLookUpVal(pVals[2], dwDesiredAccessReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('OpenServiceW', hex(callAddr), retValStr, 'SC_HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def StartServiceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE', 'DWORD', 'LPCSTR *']
         pNames = ['hService', 'dwNumServiceArgs', 'lpServiceArgVectors']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("StartServiceA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        retVal, errorCode = 0, 0
+        operation = None
+        if completion is not None:
+            retVal, errorCode = completion['result'], completion['error'] or 0
+            pVals = list(completion['parameters'])
+        else:
+            try:
+                serviceInfo = processServices.serviceHandle(pVals[0], access=16).data['service']
+                if pVals[1] > 1024 or pVals[1] and not pVals[2]:
+                    processServices.serviceError(87, 'invalid service argument vector')
+                serviceArguments = []
+                for index in range(pVals[1]):
+                    address = processTokens.tokenNumber(uc, em, pVals[2] + index * (em.arch // 8), em.arch // 8)
+                    serviceArguments.append(processTokens.tokenString(uc, em, address, False))
+                pVals[2] = serviceArguments
+                operation = processServices.startServiceOperation(uc, em, serviceInfo, serviceArguments)
+            except (HandleOperationError, UcError, UnicodeError) as error:
+                errorCode = getattr(error, 'winError', 998)
+                emuSimVals.lastErrorCode = errorCode
+        if completion is None:
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+        retValStr = 'PENDING' if operation is not None else getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        logged_calls = ['StartServiceA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False]
+        if operation is not None:
+            processServices.beginServiceOperation(uc, em, esp, len(pTypes), logged_calls, operation, arguments=arguments, completion=(self.StartServiceA, (eip, esp, export_dict, callAddr)))
+            return logged_calls, 0
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0 if completion is not None else stackCleanup(uc, em, esp, len(pTypes))
 
     def StartServiceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE', 'DWORD', 'LPCWSTR *']
         pNames = ['hService', 'dwNumServiceArgs', 'lpServiceArgVectors']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("StartServiceW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        retVal, errorCode = 0, 0
+        operation = None
+        if completion is not None:
+            retVal, errorCode = completion['result'], completion['error'] or 0
+            pVals = list(completion['parameters'])
+        else:
+            try:
+                serviceInfo = processServices.serviceHandle(pVals[0], access=16).data['service']
+                if pVals[1] > 1024 or pVals[1] and not pVals[2]:
+                    processServices.serviceError(87, 'invalid service argument vector')
+                serviceArguments = []
+                for index in range(pVals[1]):
+                    address = processTokens.tokenNumber(uc, em, pVals[2] + index * (em.arch // 8), em.arch // 8)
+                    serviceArguments.append(processTokens.tokenString(uc, em, address, True))
+                pVals[2] = serviceArguments
+                operation = processServices.startServiceOperation(uc, em, serviceInfo, serviceArguments)
+            except (HandleOperationError, UcError, UnicodeError) as error:
+                errorCode = getattr(error, 'winError', 998)
+                emuSimVals.lastErrorCode = errorCode
+        if completion is None:
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+        retValStr = 'PENDING' if operation is not None else getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        logged_calls = ['StartServiceW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False]
+        if operation is not None:
+            processServices.beginServiceOperation(uc, em, esp, len(pTypes), logged_calls, operation, arguments=arguments, completion=(self.StartServiceW, (eip, esp, export_dict, callAddr)))
+            return logged_calls, 0
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0 if completion is not None else stackCleanup(uc, em, esp, len(pTypes))
 
     def ControlService(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE', 'DWORD', 'LPSERVICE_STATUS']
         pNames = ['hService', 'dwControl', 'lpServiceStatus']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwControlReverseLookUp = {3: 'SERVICE_CONTROL_CONTINUE', 4: 'SERVICE_CONTROL_INTERROGATE',
-                                  7: 'SERVICE_CONTROL_NETBINDADD', 10: 'SERVICE_CONTROL_NETBINDDISABLE',
-                                  9: 'SERVICE_CONTROL_NETBINDENABLE', 8: 'SERVICE_CONTROL_NETBINDREMOVE',
-                                  6: 'SERVICE_CONTROL_PARAMCHANGE', 2: 'SERVICE_CONTROL_PAUSE',
-                                  1: 'SERVICE_CONTROL_STOP'}
-
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        dwControlReverseLookUp = processServices.serviceControlNames | {value: f'SERVICE_CONTROL_USER_DEFINED({value})' for value in range(128, 256)}
+        retVal, errorCode = (completion['result'], completion['error'] or 0) if completion is not None else (0, 0)
+        if completion is not None and pVals[2] and (retVal or errorCode in (1051, 1052, 1061, 1062)):
+            try:
+                status = SERVICE_STATUS.from_buffer_copy(uc.mem_read(pVals[2], sizeof(SERVICE_STATUS)))
+                pVals[2] = makeStructVals(uc, status, pVals[2])
+                pVals[2][2][0] = getLookUpVal(status.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                pVals[2][2][2] = getLookUpVal(status.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+            except UcError:
+                pVals[2] = hex(pVals[2])
         pVals[1] = getLookUpVal(pVals[1], dwControlReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("ControlService", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = 'PENDING' if completion is None else getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        logged_calls = ['ControlService', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False]
+        if completion is None:
+            operation = processServices.controlServiceOperation(uc, em, *arguments)
+            processServices.beginServiceOperation(uc, em, esp, len(pTypes), logged_calls, operation, arguments=arguments, completion=(self.ControlService, (eip, esp, export_dict, callAddr)))
+            return logged_calls, 0
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0
     def ControlServiceExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE', 'DWORD', 'DWORD', 'PVOID']
         pNames = ['hService', 'dwControl', 'dwInfoLevel', 'pControlParams']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwControlReverseLookUp = {3: 'SERVICE_CONTROL_CONTINUE', 4: 'SERVICE_CONTROL_INTERROGATE',
-                                  7: 'SERVICE_CONTROL_NETBINDADD', 10: 'SERVICE_CONTROL_NETBINDDISABLE',
-                                  9: 'SERVICE_CONTROL_NETBINDENABLE', 8: 'SERVICE_CONTROL_NETBINDREMOVE',
-                                  6: 'SERVICE_CONTROL_PARAMCHANGE', 2: 'SERVICE_CONTROL_PAUSE',
-                                  1: 'SERVICE_CONTROL_STOP'}
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        dwControlReverseLookUp = processServices.serviceControlNames | {value: f'SERVICE_CONTROL_USER_DEFINED({value})' for value in range(128, 256)}
         dwInfoLevelReverseLookUp = {1: 'SERVICE_CONTROL_STATUS_REASON_INFO'}
-
+        reasonFlagsReverseLookUp = {0x10000000: 'SERVICE_STOP_REASON_FLAG_UNPLANNED', 0x20000000: 'SERVICE_STOP_REASON_FLAG_CUSTOM', 0x40000000: 'SERVICE_STOP_REASON_FLAG_PLANNED'}
+        reasonMajorReverseLookUp = {0x10000: 'SERVICE_STOP_REASON_MAJOR_OTHER', 0x20000: 'SERVICE_STOP_REASON_MAJOR_HARDWARE', 0x30000: 'SERVICE_STOP_REASON_MAJOR_OPERATINGSYSTEM', 0x40000: 'SERVICE_STOP_REASON_MAJOR_SOFTWARE', 0x50000: 'SERVICE_STOP_REASON_MAJOR_APPLICATION', 0x60000: 'SERVICE_STOP_REASON_MAJOR_NONE'}
+        reasonMinorReverseLookUp = {1: 'SERVICE_STOP_REASON_MINOR_OTHER', 2: 'SERVICE_STOP_REASON_MINOR_MAINTENANCE', 3: 'SERVICE_STOP_REASON_MINOR_INSTALLATION', 4: 'SERVICE_STOP_REASON_MINOR_UPGRADE', 5: 'SERVICE_STOP_REASON_MINOR_RECONFIG', 6: 'SERVICE_STOP_REASON_MINOR_HUNG', 7: 'SERVICE_STOP_REASON_MINOR_UNSTABLE', 8: 'SERVICE_STOP_REASON_MINOR_DISK', 9: 'SERVICE_STOP_REASON_MINOR_NETWORKCARD', 10: 'SERVICE_STOP_REASON_MINOR_ENVIRONMENT', 11: 'SERVICE_STOP_REASON_MINOR_HARDWARE_DRIVER', 12: 'SERVICE_STOP_REASON_MINOR_OTHERDRIVER', 13: 'SERVICE_STOP_REASON_MINOR_SERVICEPACK', 14: 'SERVICE_STOP_REASON_MINOR_SOFTWARE_UPDATE', 15: 'SERVICE_STOP_REASON_MINOR_SECURITYFIX', 16: 'SERVICE_STOP_REASON_MINOR_SECURITY', 17: 'SERVICE_STOP_REASON_MINOR_NETWORK_CONNECTIVITY', 18: 'SERVICE_STOP_REASON_MINOR_WMI', 19: 'SERVICE_STOP_REASON_MINOR_SERVICEPACK_UNINSTALL', 20: 'SERVICE_STOP_REASON_MINOR_SOFTWARE_UPDATE_UNINSTALL', 21: 'SERVICE_STOP_REASON_MINOR_SECURITYFIX_UNINSTALL', 22: 'SERVICE_STOP_REASON_MINOR_MMC', 23: 'SERVICE_STOP_REASON_MINOR_NONE', 24: 'SERVICE_STOP_REASON_MINOR_MEMORYLIMIT'}
+        retVal, errorCode = (completion['result'], completion['error'] or 0) if completion is not None else (0, 0)
+        try:
+            if pVals[2] == 1 and pVals[3]:
+                info = get_SERVICE_CONTROL_STATUS_REASON_PARAMS(uc, pVals[3], em, False)
+                pVals[3] = makeStructVals(uc, info, pVals[3])
+                pVals[3][2][0] = ' | '.join((getLookUpVal(info.dwReason & 0xFF000000, reasonFlagsReverseLookUp, True), getLookUpVal(info.dwReason & 0x00FF0000, reasonMajorReverseLookUp), getLookUpVal(info.dwReason & 0xFFFF, reasonMinorReverseLookUp)))
+                if completion is not None and (retVal or errorCode in (1051, 1052, 1061, 1062)):
+                    status = makeStructVals(uc, info.ServiceStatus, arguments[3] + (16 if em.arch == 64 else 8))
+                    status[2][0] = getLookUpVal(info.ServiceStatus.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                    status[2][2] = getLookUpVal(info.ServiceStatus.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                    status[2][4] = hex(info.ServiceStatus.dwServiceSpecificExitCode)
+                    pVals[3][2][2] = status[:3]
+                else:
+                    pVals[3][2][2] = 'output pending' if completion is None else 'output unavailable'
+        except (UcError, UnicodeError):
+            pVals[3] = hex(arguments[3])
         pVals[1] = getLookUpVal(pVals[1], dwControlReverseLookUp)
         pVals[2] = getLookUpVal(pVals[2], dwInfoLevelReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+        retValStr = 'PENDING' if completion is None else getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        logged_calls = ['ControlServiceExA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False]
+        if completion is None:
+            operation = processServices.controlServiceOperation(uc, em, arguments[0], arguments[1], arguments[3], True, arguments[2], False)
+            processServices.beginServiceOperation(uc, em, esp, len(pTypes), logged_calls, operation, arguments=arguments, completion=(self.ControlServiceExA, (eip, esp, export_dict, callAddr)))
+            return logged_calls, 0
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("ControlServiceExA", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def ControlServiceExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE', 'DWORD', 'DWORD', 'PVOID']
         pNames = ['hService', 'dwControl', 'dwInfoLevel', 'pControlParams']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwControlReverseLookUp = {3: 'SERVICE_CONTROL_CONTINUE', 4: 'SERVICE_CONTROL_INTERROGATE',
-                                  7: 'SERVICE_CONTROL_NETBINDADD', 10: 'SERVICE_CONTROL_NETBINDDISABLE',
-                                  9: 'SERVICE_CONTROL_NETBINDENABLE', 8: 'SERVICE_CONTROL_NETBINDREMOVE',
-                                  6: 'SERVICE_CONTROL_PARAMCHANGE', 2: 'SERVICE_CONTROL_PAUSE',
-                                  1: 'SERVICE_CONTROL_STOP'}
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        dwControlReverseLookUp = processServices.serviceControlNames | {value: f'SERVICE_CONTROL_USER_DEFINED({value})' for value in range(128, 256)}
         dwInfoLevelReverseLookUp = {1: 'SERVICE_CONTROL_STATUS_REASON_INFO'}
-
+        reasonFlagsReverseLookUp = {0x10000000: 'SERVICE_STOP_REASON_FLAG_UNPLANNED', 0x20000000: 'SERVICE_STOP_REASON_FLAG_CUSTOM', 0x40000000: 'SERVICE_STOP_REASON_FLAG_PLANNED'}
+        reasonMajorReverseLookUp = {0x10000: 'SERVICE_STOP_REASON_MAJOR_OTHER', 0x20000: 'SERVICE_STOP_REASON_MAJOR_HARDWARE', 0x30000: 'SERVICE_STOP_REASON_MAJOR_OPERATINGSYSTEM', 0x40000: 'SERVICE_STOP_REASON_MAJOR_SOFTWARE', 0x50000: 'SERVICE_STOP_REASON_MAJOR_APPLICATION', 0x60000: 'SERVICE_STOP_REASON_MAJOR_NONE'}
+        reasonMinorReverseLookUp = {1: 'SERVICE_STOP_REASON_MINOR_OTHER', 2: 'SERVICE_STOP_REASON_MINOR_MAINTENANCE', 3: 'SERVICE_STOP_REASON_MINOR_INSTALLATION', 4: 'SERVICE_STOP_REASON_MINOR_UPGRADE', 5: 'SERVICE_STOP_REASON_MINOR_RECONFIG', 6: 'SERVICE_STOP_REASON_MINOR_HUNG', 7: 'SERVICE_STOP_REASON_MINOR_UNSTABLE', 8: 'SERVICE_STOP_REASON_MINOR_DISK', 9: 'SERVICE_STOP_REASON_MINOR_NETWORKCARD', 10: 'SERVICE_STOP_REASON_MINOR_ENVIRONMENT', 11: 'SERVICE_STOP_REASON_MINOR_HARDWARE_DRIVER', 12: 'SERVICE_STOP_REASON_MINOR_OTHERDRIVER', 13: 'SERVICE_STOP_REASON_MINOR_SERVICEPACK', 14: 'SERVICE_STOP_REASON_MINOR_SOFTWARE_UPDATE', 15: 'SERVICE_STOP_REASON_MINOR_SECURITYFIX', 16: 'SERVICE_STOP_REASON_MINOR_SECURITY', 17: 'SERVICE_STOP_REASON_MINOR_NETWORK_CONNECTIVITY', 18: 'SERVICE_STOP_REASON_MINOR_WMI', 19: 'SERVICE_STOP_REASON_MINOR_SERVICEPACK_UNINSTALL', 20: 'SERVICE_STOP_REASON_MINOR_SOFTWARE_UPDATE_UNINSTALL', 21: 'SERVICE_STOP_REASON_MINOR_SECURITYFIX_UNINSTALL', 22: 'SERVICE_STOP_REASON_MINOR_MMC', 23: 'SERVICE_STOP_REASON_MINOR_NONE', 24: 'SERVICE_STOP_REASON_MINOR_MEMORYLIMIT'}
+        retVal, errorCode = (completion['result'], completion['error'] or 0) if completion is not None else (0, 0)
+        try:
+            if pVals[2] == 1 and pVals[3]:
+                info = get_SERVICE_CONTROL_STATUS_REASON_PARAMS(uc, pVals[3], em, True)
+                pVals[3] = makeStructVals(uc, info, pVals[3])
+                pVals[3][2][0] = ' | '.join((getLookUpVal(info.dwReason & 0xFF000000, reasonFlagsReverseLookUp, True), getLookUpVal(info.dwReason & 0x00FF0000, reasonMajorReverseLookUp), getLookUpVal(info.dwReason & 0xFFFF, reasonMinorReverseLookUp)))
+                if completion is not None and (retVal or errorCode in (1051, 1052, 1061, 1062)):
+                    status = makeStructVals(uc, info.ServiceStatus, arguments[3] + (16 if em.arch == 64 else 8))
+                    status[2][0] = getLookUpVal(info.ServiceStatus.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                    status[2][2] = getLookUpVal(info.ServiceStatus.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                    status[2][4] = hex(info.ServiceStatus.dwServiceSpecificExitCode)
+                    pVals[3][2][2] = status[:3]
+                else:
+                    pVals[3][2][2] = 'output pending' if completion is None else 'output unavailable'
+        except (UcError, UnicodeError):
+            pVals[3] = hex(arguments[3])
         pVals[1] = getLookUpVal(pVals[1], dwControlReverseLookUp)
         pVals[2] = getLookUpVal(pVals[2], dwInfoLevelReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+        retValStr = 'PENDING' if completion is None else getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        logged_calls = ['ControlServiceExW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False]
+        if completion is None:
+            operation = processServices.controlServiceOperation(uc, em, arguments[0], arguments[1], arguments[3], True, arguments[2], True)
+            processServices.beginServiceOperation(uc, em, esp, len(pTypes), logged_calls, operation, arguments=arguments, completion=(self.ControlServiceExW, (eip, esp, export_dict, callAddr)))
+            return logged_calls, 0
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0
 
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("ControlServiceExW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def DeleteService(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE']
         pNames = ['hService']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[0] in HandlesDict:
-            handle = HandlesDict.pop(pVals[0])
-            if handle in emuSimVals.services:
-                del emuSimVals.services[handle]
-
+        retVal = 1
+        errorCode = 0
+        try:
+            handle = processServices.serviceHandle(pVals[0], access=0x10000)
+            serviceInfo = handle.data['service']
+            if serviceInfo.markedForDelete:
+                processServices.serviceError(1072, 'service is already marked for deletion')
+            serviceInfo.markedForDelete, serviceInfo.restartDeadline = True, None
+            processServices.notifyServiceChange(serviceInfo, 512)
+            processServices.finalizeServiceDeletion(serviceInfo)
+        except HandleOperationError as error:
+            retVal, errorCode = 0, error.winError
+            emuSimVals.lastErrorCode = errorCode
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("DeleteService", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('DeleteService', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CloseServiceHandle(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['SC_HANDLE']
         pNames = ['hSCObject']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[0] in HandlesDict:
-            HandlesDict.pop(pVals[0])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        retVal = 0x1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("CloseServiceHandle", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+        retVal = 1
+        errorCode = 0
+        try:
+            handle = getHandle(pVals[0])
+            if handle.type != HandleType.SC_HANDLE or not isinstance(handle.data, dict) or handle.data.get('kind') not in ('manager', 'service'):
+                processServices.serviceError(6, 'invalid SCM or service handle')
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            if not handle.relinquishHandle():
+                processServices.serviceError(6, 'service handle could not be closed')
+        except HandleOperationError as error:
+            retVal, errorCode = 0, error.winError
+            emuSimVals.lastErrorCode = errorCode
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('CloseServiceHandle', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     def CryptDecrypt(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HCRYPTKEY', 'HCRYPTHASH', 'BOOL', 'DWORD', 'BYTE', 'DWORD']
@@ -10731,6 +10850,75 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
 
+
+    def WinHttpGetIEProxyConfigForCurrentUser(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['WINHTTP_CURRENT_USER_IE_PROXY_CONFIG *']
+        pNames = ['pProxyConfig']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        display = {}
+        retVal = runWinHttpOperation(winHttpCurrentUserProxy, uc, em, tuple(pVals), display, 'WinHttpGetIEProxyConfigForCurrentUser')
+        return finishWinHttpHook(uc, em, esp, callAddr, 'WinHttpGetIEProxyConfigForCurrentUser', pTypes, pNames, pVals, retVal, display, 'BOOL')
+
+    def WinHttpGetProxyForUrl(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HINTERNET', 'LPCWSTR', 'WINHTTP_AUTOPROXY_OPTIONS *', 'WINHTTP_PROXY_INFO *']
+        pNames = ['hSession', 'lpcwszUrl', 'pAutoProxyOptions', 'pProxyInfo']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        display = {}
+        retVal = runWinHttpOperation(winHttpResolveProxy, uc, em, tuple(pVals), display, 'WinHttpGetProxyForUrl')
+        return finishWinHttpHook(uc, em, esp, callAddr, 'WinHttpGetProxyForUrl', pTypes, pNames, pVals, retVal, display, 'BOOL')
+
+    def WinHttpDetectAutoProxyConfigUrl(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['DWORD', 'LPWSTR *']
+        pNames = ['dwAutoDetectFlags', 'ppwstrAutoConfigUrl']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        display = {}
+        retVal = runWinHttpOperation(winHttpDetectProxy, uc, em, tuple(pVals), display, 'WinHttpDetectAutoProxyConfigUrl')
+        return finishWinHttpHook(uc, em, esp, callAddr, 'WinHttpDetectAutoProxyConfigUrl', pTypes, pNames, pVals, retVal, display, 'BOOL')
+
+    def WinHttpGetDefaultProxyConfiguration(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['WINHTTP_PROXY_INFO *']
+        pNames = ['pProxyInfo']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        display = {}
+        retVal = runWinHttpOperation(winHttpDefaultProxy, uc, em, tuple(pVals), display, 'WinHttpGetDefaultProxyConfiguration')
+        return finishWinHttpHook(uc, em, esp, callAddr, 'WinHttpGetDefaultProxyConfiguration', pTypes, pNames, pVals, retVal, display, 'BOOL')
+
+    def WinHttpSetDefaultProxyConfiguration(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['WINHTTP_PROXY_INFO *']
+        pNames = ['pProxyInfo']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        display = {}
+        retVal = runWinHttpOperation(winHttpChangeDefaultProxy, uc, em, tuple(pVals), display, 'WinHttpSetDefaultProxyConfiguration')
+        return finishWinHttpHook(uc, em, esp, callAddr, 'WinHttpSetDefaultProxyConfiguration', pTypes, pNames, pVals, retVal, display, 'BOOL')
+
+    def WinHttpSetCredentials(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HINTERNET', 'DWORD', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'LPVOID']
+        pNames = ['hRequest', 'AuthTargets', 'AuthScheme', 'pwszUserName', 'pwszPassword', 'pAuthParams']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        display = {}
+        retVal = runWinHttpOperation(winHttpCredentials, uc, em, tuple(pVals), display, 'WinHttpSetCredentials')
+        return finishWinHttpHook(uc, em, esp, callAddr, 'WinHttpSetCredentials', pTypes, pNames, pVals, retVal, display, 'BOOL')
+
+    def WinHttpQueryAuthSchemes(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HINTERNET', 'LPDWORD', 'LPDWORD', 'LPDWORD']
+        pNames = ['hRequest', 'lpdwSupportedSchemes', 'lpdwFirstScheme', 'pdwAuthTarget']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        display = {}
+        retVal = runWinHttpOperation(winHttpAuthenticationSchemes, uc, em, tuple(pVals), display, 'WinHttpQueryAuthSchemes')
+        return finishWinHttpHook(uc, em, esp, callAddr, 'WinHttpQueryAuthSchemes', pTypes, pNames, pVals, retVal, display, 'BOOL')
+
+    def WSAConnect(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SOCKET', 'const sockaddr *', 'int', 'LPWSABUF', 'LPWSABUF', 'LPQOS', 'LPQOS']
+        pNames = ['s', 'name', 'namelen', 'lpCallerData', 'lpCalleeData', 'lpSQOS', 'lpGQOS']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        display = {}
+        retVal = runWinsockOperation(winsockConnectExtended, uc, em, tuple(pVals), display)
+        for index, value in display.items():
+            pVals[index] = value
+        return finishWinsockHook(uc, em, esp, callAddr, 'WSAConnect', pTypes, pNames, pVals, retVal, list(display))
+
+
+
     def IsOS(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['DWORD']
@@ -10944,259 +11132,188 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
 
-    
     def RegCreateKeyExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'DWORD', 'LPSTR', 'DWORD', 'REGSAM', 'LPSECURITY_ATTRIBUTES', 'PHKEY', 'LPDWORD']
-        pNames = ['hKey', 'lpSubKey', 'Reserved', 'lpClass', 'dwOptions', 'samDesired', 'lpSecurityAttributes','phkResult','lpdwDisposition']
+        pNames = ['hKey', 'lpSubKey', 'Reserved', 'lpClass', 'dwOptions', 'samDesired', 'lpSecurityAttributes', 'phkResult', 'lpdwDisposition']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwOptionsReverseLookUp = {4: 'REG_OPTION_BACKUP_RESTORE', 2: 'REG_OPTION_CREATE_LINK',
-                                  0: 'REG_OPTION_NON_VOLATILE',
-                                  1: 'REG_OPTION_VOLATILE'}
+        dwOptionsReverseLookUp = {4: 'REG_OPTION_BACKUP_RESTORE', 2: 'REG_OPTION_CREATE_LINK', 0: 'REG_OPTION_NON_VOLATILE', 1: 'REG_OPTION_VOLATILE'}
         lpdwDispostitionReverseLookUp = {1: 'REG_CREATED_NEW_KEY', 2: 'REG_OPENED_EXISTING_KEY'}
-
-        
-
         keyPath = ''
-
-        lpSubKey = read_string(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        hKey = foundKey.handle.value
-                        createKey = False
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            createKey = False
-            hKey = pVals[0]
-            
-        if createKey: # Create New
-            newKey = RegKey(keyPath)
-            hKey = newKey.handle.value
-
+        retVal = 0
         try:
-            uc.mem_write(pVals[7], pack('<I',hKey))
-        except:
-            pass
-        
-        pVals[4] = getLookUpVal(pVals[4], dwOptionsReverseLookUp)
-        pVals[5] = getLookUpVal(pVals[5], RegKey.securityAccessRights)
-        pVals[8] = getLookUpVal(pVals[8], lpdwDispostitionReverseLookUp)
-
-        if pVals[6] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[6], em)
-            pVals[6] = makeStructVals(uc, sa, pVals[6])
-        else:
-            hex(pVals[6])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 4, 5, 6, 8])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(keyPath)
-
-        logged_calls = ("RegCreateKeyExA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            lpClass = processTokens.tokenString(uc, em, pVals[3], False) if pVals[3] else ''
+            if pVals[2]:
+                raise HandleOperationError(0xC000000D, 'Reserved must be zero', 87)
+            if pVals[4] & ~1:
+                raise HandleOperationError(0xC00000BB, 'registry link and backup options are not modeled', 50)
+            processThreads.checkThreadBuffer(uc, em, pVals[7], em.arch // 8)
+            if pVals[8]:
+                processThreads.checkThreadBuffer(uc, em, pVals[8], 4)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            samDesired = pVals[5] | (getattr(hKey, 'registryView', 0) if not pVals[5] & 0x300 else 0)
+            if samDesired & 0x300 == 0x300:
+                raise HandleOperationError(0xC000000D, 'conflicting registry views', 87)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, samDesired, em)
+            foundKey = registry.findRegistryKey(keyPath)
+            createKey = foundKey is None
+            inherit = processThreads.threadHandleInherit(uc, em, pVals[6], False)
+            security = None
+            if pVals[6]:
+                sa = get_SECURITY_ATTRIBUTES(uc, pVals[6], em)
+                security = processTokens.readObjectSecurity(uc, em, sa.lpSecurityDescriptor) if sa.lpSecurityDescriptor else None
+                pVals[6] = makeStructVals(uc, sa, pVals[6])
+            else:
+                pVals[6] = hex(pVals[6])
+            if createKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+                newKey = RegKey(keyPath)
+                newKey.className, newKey.volatile = lpClass, bool(pVals[4] & 1)
+                newKey.security = security if security is not None else registry.copyRegistrySecurity(registry.registryKeySecurity(rKey))
+                foundKey = newKey
+                art.registry_add_keys.add(keyPath)
+            hKey = registry.newRegistryHandle(uc, em, foundKey, samDesired, inherit)
+            uc.mem_write(pVals[7], hKey.value.to_bytes(em.arch // 8, 'little'))
+            pVals[7] = f'{hex(pVals[7])} -> {hex(hKey.value)} ({foundKey.path})'
+            if pVals[8]:
+                disposition = 1 if createKey else 2
+                uc.mem_write(pVals[8], pack('<I', disposition))
+                pVals[8] = f'{hex(pVals[8])} -> {getLookUpVal(disposition, lpdwDispostitionReverseLookUp)}'
+            pVals[1], pVals[3] = lpSubKey, lpClass
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[4] = getLookUpVal(pVals[4], dwOptionsReverseLookUp, True)
+        pVals[5] = getLookUpVal(pVals[5], RegKey.securityAccessRights | ReverseLookUps.ACCESS_MASK.RegKey, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 3, 4, 5, 6, 7, 8])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegCreateKeyExA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegCreateKeyExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # LSTATUS RegCreateKeyExW([in] HKEY hKey,[in] LPCSTR lpSubKey,DWORD Reserved,[in, optional]  LPSTR lpClass,[in] DWORD dwOptions,[in] REGSAM samDesired,[in, optional] const LPSECURITY_ATTRIBUTES lpSecurityAttributes,[out] PHKEY phkResult,[out, optional] LPDWORD lpdwDisposition);
         pTypes = ['HKEY', 'LPCWSTR', 'DWORD', 'LPWSTR', 'DWORD', 'REGSAM', 'LPSECURITY_ATTRIBUTES', 'PHKEY', 'LPDWORD']
-        pNames = ['hKey', 'lpSubKey', 'Reserved', 'lpClass', 'dwOptions', 'samDesired', 'lpSecurityAttributes','phkResult','lpdwDisposition']
+        pNames = ['hKey', 'lpSubKey', 'Reserved', 'lpClass', 'dwOptions', 'samDesired', 'lpSecurityAttributes', 'phkResult', 'lpdwDisposition']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwOptionsReverseLookUp = {4: 'REG_OPTION_BACKUP_RESTORE', 2: 'REG_OPTION_CREATE_LINK',
-                                  0: 'REG_OPTION_NON_VOLATILE',
-                                  1: 'REG_OPTION_VOLATILE'}
+        dwOptionsReverseLookUp = {4: 'REG_OPTION_BACKUP_RESTORE', 2: 'REG_OPTION_CREATE_LINK', 0: 'REG_OPTION_NON_VOLATILE', 1: 'REG_OPTION_VOLATILE'}
         lpdwDispostitionReverseLookUp = {1: 'REG_CREATED_NEW_KEY', 2: 'REG_OPENED_EXISTING_KEY'}
-
-        
-
-        lpSubKey = read_unicode(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        hKey = foundKey.handle.value
-                        createKey = False
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            createKey = False
-            hKey = pVals[0]
-            
-        if createKey: # Create New
-            newKey = RegKey(keyPath)
-            hKey = newKey.handle.value
-
+        keyPath = ''
+        retVal = 0
         try:
-            uc.mem_write(pVals[7], pack('<I',hKey))
-        except:
-            pass
-
-        pVals[4] = getLookUpVal(pVals[4], dwOptionsReverseLookUp)
-        pVals[5] = getLookUpVal(pVals[5], RegKey.securityAccessRights)
-        pVals[8] = getLookUpVal(pVals[8], lpdwDispostitionReverseLookUp)
-
-        if pVals[6] != 0x0:
-            sa = get_SECURITY_ATTRIBUTES(uc, pVals[6], em)
-            pVals[6] = makeStructVals(uc, sa, pVals[6])
-        else:
-            hex(pVals[6])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 4, 5, 6, 8])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(keyPath)
-
-        logged_calls = ("RegCreateKeyExW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            lpClass = read_unicode(uc, pVals[3], raw=True) if pVals[3] else ''
+            if pVals[2]:
+                raise HandleOperationError(0xC000000D, 'Reserved must be zero', 87)
+            if pVals[4] & ~1:
+                raise HandleOperationError(0xC00000BB, 'registry link and backup options are not modeled', 50)
+            processThreads.checkThreadBuffer(uc, em, pVals[7], em.arch // 8)
+            if pVals[8]:
+                processThreads.checkThreadBuffer(uc, em, pVals[8], 4)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            samDesired = pVals[5] | (getattr(hKey, 'registryView', 0) if not pVals[5] & 0x300 else 0)
+            if samDesired & 0x300 == 0x300:
+                raise HandleOperationError(0xC000000D, 'conflicting registry views', 87)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, samDesired, em)
+            foundKey = registry.findRegistryKey(keyPath)
+            createKey = foundKey is None
+            inherit = processThreads.threadHandleInherit(uc, em, pVals[6], True)
+            security = None
+            if pVals[6]:
+                sa = get_SECURITY_ATTRIBUTES(uc, pVals[6], em)
+                security = processTokens.readObjectSecurity(uc, em, sa.lpSecurityDescriptor) if sa.lpSecurityDescriptor else None
+                pVals[6] = makeStructVals(uc, sa, pVals[6])
+            else:
+                pVals[6] = hex(pVals[6])
+            if createKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+                newKey = RegKey(keyPath)
+                newKey.className, newKey.volatile = lpClass, bool(pVals[4] & 1)
+                newKey.security = security if security is not None else registry.copyRegistrySecurity(registry.registryKeySecurity(rKey))
+                foundKey = newKey
+                art.registry_add_keys.add(keyPath)
+            hKey = registry.newRegistryHandle(uc, em, foundKey, samDesired, inherit)
+            uc.mem_write(pVals[7], hKey.value.to_bytes(em.arch // 8, 'little'))
+            pVals[7] = f'{hex(pVals[7])} -> {hex(hKey.value)} ({foundKey.path})'
+            if pVals[8]:
+                disposition = 1 if createKey else 2
+                uc.mem_write(pVals[8], pack('<I', disposition))
+                pVals[8] = f'{hex(pVals[8])} -> {getLookUpVal(disposition, lpdwDispostitionReverseLookUp)}'
+            pVals[1], pVals[3] = lpSubKey, lpClass
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[4] = getLookUpVal(pVals[4], dwOptionsReverseLookUp, True)
+        pVals[5] = getLookUpVal(pVals[5], RegKey.securityAccessRights | ReverseLookUps.ACCESS_MASK.RegKey, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 3, 4, 5, 6, 7, 8])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegCreateKeyExW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegCreateKeyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'PHKEY']
         pNames = ['hkey', 'lpSubKey', 'phkResult']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        lpSubKey = read_string(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        hKey = foundKey.handle.value
-                        createKey = False
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            createKey = False
-            hKey = pVals[0]
-            
-        if createKey: # Create New
-            newKey = RegKey(keyPath)
-            hKey = newKey.handle.value
-
+        keyPath = ''
+        retVal = 0
         try:
-            uc.mem_write(pVals[2], pack('<I',hKey))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-           
-        art.registry_add_keys.add(keyPath)
-
-        logged_calls = ("RegCreateKeyA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            processThreads.checkThreadBuffer(uc, em, pVals[2], em.arch // 8)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            createKey = foundKey is None
+            if createKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+                newKey = RegKey(keyPath)
+                newKey.security = registry.copyRegistrySecurity(registry.registryKeySecurity(rKey))
+                foundKey = newKey
+                art.registry_add_keys.add(keyPath)
+            if not lpSubKey:
+                hKey = pVals[0]
+            else:
+                hKey = registry.newRegistryHandle(uc, em, foundKey, 0xF003F | getattr(hKey, 'registryView', 0)).value
+            uc.mem_write(pVals[2], hKey.to_bytes(em.arch // 8, 'little'))
+            pVals[2] = f'{hex(pVals[2])} -> {hex(hKey)} ({foundKey.path})'
+            pVals[1] = lpSubKey
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegCreateKeyA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegCreateKeyW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'PHKEY']
         pNames = ['hkey', 'lpSubKey', 'phkResult']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        lpSubKey = read_unicode(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        hKey = foundKey.handle.value
-                        createKey = False
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            createKey = False
-            hKey = pVals[0]
-            
-        if createKey: # Create New
-            newKey = RegKey(keyPath)
-            hKey = newKey.handle.value
-
+        keyPath = ''
+        retVal = 0
         try:
-            uc.mem_write(pVals[2], pack('<I',hKey))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(keyPath)
-    
-        logged_calls = ("RegCreateKeyW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            processThreads.checkThreadBuffer(uc, em, pVals[2], em.arch // 8)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            createKey = foundKey is None
+            if createKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+                newKey = RegKey(keyPath)
+                newKey.security = registry.copyRegistrySecurity(registry.registryKeySecurity(rKey))
+                foundKey = newKey
+                art.registry_add_keys.add(keyPath)
+            if not lpSubKey:
+                hKey = pVals[0]
+            else:
+                hKey = registry.newRegistryHandle(uc, em, foundKey, 0xF003F | getattr(hKey, 'registryView', 0)).value
+            uc.mem_write(pVals[2], hKey.to_bytes(em.arch // 8, 'little'))
+            pVals[2] = f'{hex(pVals[2])} -> {hex(hKey)} ({foundKey.path})'
+            pVals[1] = lpSubKey
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegCreateKeyW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegCreateKeyTransactedA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -11466,316 +11583,170 @@ class CustomWinAPIs():
         pTypes = ['HKEY', 'LPCSTR', 'PHKEY']
         pNames = ['hkey', 'lpSubKey', 'phkResult']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-
-        lpSubKey = read_string(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        hKey = foundKey.handle.value
-                        createKey = False
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            createKey = False
-            hKey = pVals[0]
-            
-        if createKey: # Create New
-            newKey = RegKey(keyPath)
-            hKey = newKey.handle.value
-
+        keyPath = ''
+        retVal = 0
         try:
-            uc.mem_write(pVals[2], pack('<I',hKey))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(keyPath)
- 
-        logged_calls = ("RegOpenKeyA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            processThreads.checkThreadBuffer(uc, em, pVals[2], em.arch // 8)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            hKey = pVals[0] if not lpSubKey else registry.newRegistryHandle(uc, em, foundKey, 0x2000000 | getattr(hKey, 'registryView', 0)).value
+            uc.mem_write(pVals[2], hKey.to_bytes(em.arch // 8, 'little'))
+            pVals[2] = f'{hex(pVals[2])} -> {hex(hKey)} ({foundKey.path})'
+            pVals[1] = lpSubKey
+            art.registry_misc.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegOpenKeyA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegOpenKeyW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'PHKEY']
         pNames = ['hkey', 'lpSubKey', 'phkResult']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        lpSubKey = read_unicode(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        hKey = foundKey.handle.value
-                        createKey = False
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            createKey = False
-            hKey = pVals[0]
-            
-        if createKey: # Create New
-            newKey = RegKey(keyPath)
-            hKey = newKey.handle.value
-
+        keyPath = ''
+        retVal = 0
         try:
-            uc.mem_write(pVals[2], pack('<I',hKey))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(keyPath)
-        
-        logged_calls = ("RegOpenKeyW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            processThreads.checkThreadBuffer(uc, em, pVals[2], em.arch // 8)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            hKey = pVals[0] if not lpSubKey else registry.newRegistryHandle(uc, em, foundKey, 0x2000000 | getattr(hKey, 'registryView', 0)).value
+            uc.mem_write(pVals[2], hKey.to_bytes(em.arch // 8, 'little'))
+            pVals[2] = f'{hex(pVals[2])} -> {hex(hKey)} ({foundKey.path})'
+            pVals[1] = lpSubKey
+            art.registry_misc.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegOpenKeyW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegDeleteKeyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR']
         pNames = ['hKey', 'lpSubKey']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
         keyPath = ''
-        lpSubKey = read_string(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
+        retVal = 0
+        try:
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
             pVals[1] = lpSubKey
-
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        foundKey.deleteKey()
-                    else: # KeyPath Not Found
-                        pass
-                else:
-                    keyPath = hKey.name + lpSubKey
-            else:
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    rKey.deleteKey()
-                else:
-                    keyPath = hKey.name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_delete_keys.add(keyPath)
-
-        logged_calls = ("RegDeleteKeyA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0x10000 if not lpSubKey else 0)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            if foundKey.parentKey is None:
+                raise HandleOperationError(0xC0000022, 'cannot delete a predefined registry root', 5)
+            processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 0x10000, {0x10000000: 0xF003F}, 0xF003F)
+            foundKey.deleteKey()
+            art.registry_delete_keys.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteKeyA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegDeleteKeyW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR']
         pNames = ['hKey', 'lpSubKey']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        
-
         keyPath = ''
-        lpSubKey = read_unicode(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
+        retVal = 0
+        try:
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
             pVals[1] = lpSubKey
-
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        foundKey.deleteKey()
-                    else: # KeyPath Not Found
-                        pass
-                else:
-                    keyPath = hKey.name + lpSubKey
-            else:
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    rKey.deleteKey()
-                else:
-                    keyPath = hKey.name
-
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0x10000 if not lpSubKey else 0)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            if foundKey.parentKey is None:
+                raise HandleOperationError(0xC0000022, 'cannot delete a predefined registry root', 5)
+            processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 0x10000, {0x10000000: 0xF003F}, 0xF003F)
+            foundKey.deleteKey()
+            art.registry_delete_keys.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_delete_keys.add(keyPath)
-
-        logged_calls = ("RegDeleteKeyW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteKeyW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegDeleteKeyExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'REGSAM', 'DWORD']
         pNames = ['hKey', 'lpSubKey', 'samDesired', 'Reserved']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        
-
         samDesiredReverseLookUp = {512: 'KEY_WOW64_32KEY', 256: 'KEY_WOW64_64KEY'}
-
-        pVals[2] = getLookUpVal(pVals[2], samDesiredReverseLookUp)
-
         keyPath = ''
-        lpSubKey = read_string(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
+        retVal = 0
+        try:
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
             pVals[1] = lpSubKey
-
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        foundKey.deleteKey()
-                    else: # KeyPath Not Found
-                        pass
-                else:
-                    keyPath = hKey.name + lpSubKey
-            else:
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    rKey.deleteKey()
-                else:
-                    keyPath = hKey.name
-
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_delete_keys.add(keyPath)
-
-        logged_calls = ("RegDeleteKeyExA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            if pVals[3] or pVals[2] & ~0x300 or pVals[2] & 0x300 == 0x300:
+                raise HandleOperationError(0xC000000D, 'invalid registry deletion view or Reserved', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0x10000 if not lpSubKey else 0)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, pVals[2] or getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            if foundKey.parentKey is None:
+                raise HandleOperationError(0xC0000022, 'cannot delete a predefined registry root', 5)
+            processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 0x10000, {0x10000000: 0xF003F}, 0xF003F)
+            foundKey.deleteKey()
+            art.registry_delete_keys.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[2] = getLookUpVal(pVals[2], samDesiredReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteKeyExA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegDeleteKeyExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'REGSAM', 'DWORD']
         pNames = ['hKey', 'lpSubKey', 'samDesired', 'Reserved']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
         samDesiredReverseLookUp = {512: 'KEY_WOW64_32KEY', 256: 'KEY_WOW64_64KEY'}
-
-        pVals[2] = getLookUpVal(pVals[2], samDesiredReverseLookUp)
-
         keyPath = ''
-        lpSubKey = read_unicode(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
+        retVal = 0
+        try:
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
             pVals[1] = lpSubKey
-
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        foundKey.deleteKey()
-                    else: # KeyPath Not Found
-                        pass
-                else:
-                    keyPath = hKey.name + lpSubKey
-            else:
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    rKey.deleteKey()
-                else:
-                    keyPath = hKey.name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_delete_keys.add(keyPath)
-
-        logged_calls = ("RegDeleteKeyExW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            if pVals[3] or pVals[2] & ~0x300 or pVals[2] & 0x300 == 0x300:
+                raise HandleOperationError(0xC000000D, 'invalid registry deletion view or Reserved', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0x10000 if not lpSubKey else 0)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, pVals[2] or getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            if foundKey.parentKey is None:
+                raise HandleOperationError(0xC0000022, 'cannot delete a predefined registry root', 5)
+            processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 0x10000, {0x10000000: 0xF003F}, 0xF003F)
+            foundKey.deleteKey()
+            art.registry_delete_keys.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[2] = getLookUpVal(pVals[2], samDesiredReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteKeyExW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegDeleteKeyTransactedA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -12033,1305 +12004,668 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
+    def RegDeleteTreeA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HKEY', 'LPCSTR']
+        pNames = ['hKey', 'lpSubKey']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        keysToDelete = set()
+        keyPath = ''
+        retVal = 0
+        try:
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            pVals[1] = lpSubKey
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0x1000B)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            keysToDelete = {key for path, key in RegistryKeys.items() if path.casefold().startswith(foundKey.path.casefold() + '\\')}
+            if lpSubKey:
+                keysToDelete.add(foundKey)
+            for rKey in keysToDelete:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 0x1000B, {0x10000000: 0xF003F}, 0xF003F)
+            for depth, path, rKey in sorted(((len(key.path), key.path, key) for key in keysToDelete), reverse=True):
+                rKey.deleteKey()
+            if not lpSubKey and foundKey.values:
+                foundKey.values.clear()
+                registry.registryChange(foundKey, 4)
+            art.registry_delete_keys.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteTreeA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RegDeleteTreeW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HKEY', 'LPCWSTR']
+        pNames = ['hKey', 'lpSubKey']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        keysToDelete = set()
+        keyPath = ''
+        retVal = 0
+        try:
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            pVals[1] = lpSubKey
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0x1000B)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            keysToDelete = {key for path, key in RegistryKeys.items() if path.casefold().startswith(foundKey.path.casefold() + '\\')}
+            if lpSubKey:
+                keysToDelete.add(foundKey)
+            for rKey in keysToDelete:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 0x1000B, {0x10000000: 0xF003F}, 0xF003F)
+            for depth, path, rKey in sorted(((len(key.path), key.path, key) for key in keysToDelete), reverse=True):
+                rKey.deleteKey()
+            if not lpSubKey and foundKey.values:
+                foundKey.values.clear()
+                registry.registryChange(foundKey, 4)
+            art.registry_delete_keys.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteTreeW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def RegGetValueA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'LPCSTR', 'DWORD', 'LPDWORD', 'PVOID', 'LPDWORD']
         pNames = ['hKey', 'lpSubKey', 'lpValue', 'dwFlags', 'pdwType', 'pvData', 'pcbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        dwFlagsReverseLookUp = {65535: 'RRF_RT_ANY', 24: 'RRF_RT_DWORD', 72: 'RRF_RT_QWORD', 8: 'RRF_RT_REG_BINARY',
-                                16: 'RRF_RT_REG_DWORD', 4: 'RRF_RT_REG_EXPAND_SZ', 32: 'RRF_RT_REG_MULTI_SZ',
-                                1: 'RRF_RT_REG_NONE', 64: 'RRF_RT_REG_QWORD', 2: 'RRF_RT_REG_SZ',
-                                268435456: 'RRF_NOEXPAND',
-                                536870912: 'RRF_ZEROONFAILURE', 65536: 'RRF_SUBKEY_WOW6464KEY',
-                                131072: 'RRF_SUBKEY_WOW6432KEY'}
-
-        lpSubKey = read_string(uc, pVals[1])
-        lpValue = read_string(uc, pVals[2])
-
+        dwFlagsReverseLookUp = {65535: 'RRF_RT_ANY', 24: 'RRF_RT_DWORD', 72: 'RRF_RT_QWORD', 8: 'RRF_RT_REG_BINARY', 16: 'RRF_RT_REG_DWORD', 4: 'RRF_RT_REG_EXPAND_SZ', 32: 'RRF_RT_REG_MULTI_SZ', 1: 'RRF_RT_REG_NONE', 64: 'RRF_RT_REG_QWORD', 2: 'RRF_RT_REG_SZ', 268435456: 'RRF_NOEXPAND', 536870912: 'RRF_ZEROONFAILURE', 65536: 'RRF_SUBKEY_WOW6464KEY', 131072: 'RRF_SUBKEY_WOW6432KEY'}
         keyPath = ''
         keyValue = None
-
-        if lpSubKey == '[NULL]':
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    if keyPath in RegistryKeys: # If Key Found Get Value
-                        foundKey = RegistryKeys[keyPath]
-                        registry_key_address = foundKey
-                        if lpValue == '[NULL]':
-                            keyValue = foundKey.getValue()
-                        else:
-                            keyValue = foundKey.getValue(lpValue)
-        else:
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-                pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Get Value
-                        foundKey = RegistryKeys[keyPath]
-                        registry_key_address = foundKey
-                        if lpValue == '[NULL]':
-                            keyValue = foundKey.getValue()
-                        else:
-                            keyValue = foundKey.getValue(lpValue)
-
-        if keyValue is not None:
-            # info grab here 
-            # print(keyValue.name)
-            #registry_values.add(())
-            type = keyValue.type
-            try:
-                uc.mem_write(pVals[4],pack('<I',keyValue.type.value))
-                if type == RegValueTypes.REG_BINARY:
-                    uc.mem_write(pVals[5],pack(f'<{len(keyValue.data)}s',keyValue.data))
-                    uc.mem_write(pVals[6],pack('<I',len(keyValue.data)))
-                elif type == RegValueTypes.REG_DWORD:
-                    uc.mem_write(pVals[5],pack(f'<I',keyValue.data))
-                    uc.mem_write(pVals[6],pack('<I',4))
-                elif type == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    uc.mem_write(pVals[5],pack(f'>I',keyValue.data))
-                    uc.mem_write(pVals[6],pack('<I',4))
-                elif type == RegValueTypes.REG_QWORD:
-                    uc.mem_write(pVals[5],pack(f'<Q',keyValue.data))
-                    uc.mem_write(pVals[6],pack('<I',8))
-                elif type == RegValueTypes.REG_SZ:
-                    uc.mem_write(pVals[5],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                    uc.mem_write(pVals[6],pack('<I',len(keyValue.dataAsStr)+1))
-                elif type == RegValueTypes.REG_EXPAND_SZ:
-                    uc.mem_write(pVals[5],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                    uc.mem_write(pVals[6],pack('<I',len(keyValue.dataAsStr)+1))
-                elif type == RegValueTypes.REG_MULTI_SZ:
-                    uc.mem_write(pVals[5],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                    uc.mem_write(pVals[6],pack('<I',len(keyValue.dataAsStr)+1))
-                elif type == RegValueTypes.REG_LINK:
-                    uc.mem_write(pVals[5],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[6],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_NONE:
-                    uc.mem_write(pVals[5],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                    uc.mem_write(pVals[6],pack('<I',len(keyValue.dataAsStr)+1))         
-            except:
-                pass
-            retVal = 0x0
-            retValStr = 'ERROR_SUCCESS'
-        else:
-            retVal = 0x2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-             # Another Possible ErrorCode 161: 'ERROR_BAD_PATHNAME'
-
-        pVals[3] = getLookUpVal(pVals[3], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
-        
-        regWriteEax(uc,em,retVal)
-
-        written_values = registry_key_address.getValue(lpSubKey)
-        if(lpSubKey == '[NULL]'):
-            art.registry_edit_keys.add((keyPath,'(Default)', written_values.dataAsStr))
-        else: 
-            art.registry_edit_keys.add((keyPath,written_values.name, written_values.dataAsStr))
-        
-
-        logged_calls = ("RegGetValueA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        capacity = 0
+        retVal = 0
+        try:
+            capacity = processTokens.tokenNumber(uc, em, pVals[6]) if pVals[6] else 0
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            lpValue = processTokens.tokenString(uc, em, pVals[2], False) if pVals[2] else ''
+            pVals[1], pVals[2] = lpSubKey, lpValue or '(Default)'
+            if pVals[3] & ~0x3003FFFF or pVals[3] & 0x30000 == 0x30000:
+                raise HandleOperationError(0xC000000D, 'invalid RegGetValue flags', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 1)
+            view = 0x200 if pVals[3] & 0x20000 else 0x100 if pVals[3] & 0x10000 else getattr(hKey, 'registryView', 0)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, view, em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry subkey does not exist', 2)
+            if lpSubKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 1, {}, 0xF003F)
+            keyValue = registry.findRegistryValue(foundKey, lpValue)
+            if keyValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            data, kind = registry.registryGetValueBytes(keyValue, pVals[3], False, em)
+            if pVals[5] and not pVals[6]:
+                raise HandleOperationError(0xC000000D, 'data output requires pcbData', 87)
+            if pVals[4]:
+                processTokens.tokenWrite(uc, em, pVals[4], pack('<I', kind))
+                pVals[4] = f'{hex(pVals[4])} -> {getLookUpVal(kind, {item.value: item.name for item in RegValueTypes})}'
+            if pVals[6]:
+                processTokens.tokenWrite(uc, em, pVals[6], pack('<I', len(data)))
+                pVals[6] = f'{hex(pVals[6])} -> {len(data)}'
+            if pVals[5]:
+                if capacity < len(data):
+                    raise HandleOperationError(0x80000005, 'registry value buffer is too small', 234)
+                processTokens.tokenWrite(uc, em, pVals[5], data)
+                pVals[5] = data.decode('cp1252', errors='replace').rstrip('\x00') if kind in (1, 2, 7) else keyValue.dataAsStr
+            art.registry_misc.add((keyPath, keyValue.name, keyValue.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+            if pVals[3] & 0x20000000 and isinstance(pVals[5], int) and pVals[5] and capacity:
+                try:
+                    processTokens.tokenWrite(uc, em, pVals[5], bytes(capacity))
+                except (HandleOperationError, UcError):
+                    retVal = 998
+        pVals[3] = getLookUpVal(pVals[3], dwFlagsReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 5, 6])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegGetValueA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegGetValueW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPDWORD', 'PVOID', 'LPDWORD']
         pNames = ['hKey', 'lpSubKey', 'lpValue', 'dwFlags', 'pdwType', 'pvData', 'pcbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        dwFlagsReverseLookUp = {65535: 'RRF_RT_ANY', 24: 'RRF_RT_DWORD', 72: 'RRF_RT_QWORD', 8: 'RRF_RT_REG_BINARY',16: 'RRF_RT_REG_DWORD', 4: 'RRF_RT_REG_EXPAND_SZ', 32: 'RRF_RT_REG_MULTI_SZ',1: 'RRF_RT_REG_NONE', 64: 'RRF_RT_REG_QWORD', 2: 'RRF_RT_REG_SZ',268435456: 'RRF_NOEXPAND',536870912: 'RRF_ZEROONFAILURE', 65536: 'RRF_SUBKEY_WOW6464KEY',131072: 'RRF_SUBKEY_WOW6432KEY'}
-
-        lpSubKey = read_unicode(uc, pVals[1])
-        lpValue = read_unicode(uc, pVals[2])
-
+        dwFlagsReverseLookUp = {65535: 'RRF_RT_ANY', 24: 'RRF_RT_DWORD', 72: 'RRF_RT_QWORD', 8: 'RRF_RT_REG_BINARY', 16: 'RRF_RT_REG_DWORD', 4: 'RRF_RT_REG_EXPAND_SZ', 32: 'RRF_RT_REG_MULTI_SZ', 1: 'RRF_RT_REG_NONE', 64: 'RRF_RT_REG_QWORD', 2: 'RRF_RT_REG_SZ', 268435456: 'RRF_NOEXPAND', 536870912: 'RRF_ZEROONFAILURE', 65536: 'RRF_SUBKEY_WOW6464KEY', 131072: 'RRF_SUBKEY_WOW6432KEY'}
         keyPath = ''
         keyValue = None
-
-        if lpSubKey == '[NULL]':
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    if keyPath in RegistryKeys: # If Key Found Get Value
-                        foundKey = RegistryKeys[keyPath]
-                        registry_key_address = foundKey
-                        if lpValue == '[NULL]':
-                            keyValue = foundKey.getValue()
-                        else:
-                            keyValue = foundKey.getValue(lpValue)
-        else:
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-                pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Get Value
-                        foundKey = RegistryKeys[keyPath]
-                        registry_key_address = foundKey
-                        if lpValue == '[NULL]':
-
-                            keyValue = foundKey.getValue()
-                        else:
-                            keyValue = foundKey.getValue(lpValue)
-
-        if keyValue is not None:
-            # info grab here 
-            # print(keyValue.name)
-            type = keyValue.type
-            try:
-                uc.mem_write(pVals[4],pack('<I',keyValue.type.value))
-                if type == RegValueTypes.REG_BINARY:
-                    uc.mem_write(pVals[5],pack(f'<{len(keyValue.data)}s',keyValue.data))
-                    uc.mem_write(pVals[6],pack('<I',len(keyValue.data)))
-                elif type == RegValueTypes.REG_DWORD:
-                    uc.mem_write(pVals[5],pack(f'<I',keyValue.data))
-                    uc.mem_write(pVals[6],pack('<I',4))
-                elif type == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    uc.mem_write(pVals[5],pack(f'>I',keyValue.data))
-                    uc.mem_write(pVals[6],pack('<I',4))
-                elif type == RegValueTypes.REG_QWORD:
-                    uc.mem_write(pVals[5],pack(f'<Q',keyValue.data))
-                    uc.mem_write(pVals[6],pack('<I',8))
-                elif type == RegValueTypes.REG_SZ:
-                    uc.mem_write(pVals[5],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[6],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_EXPAND_SZ:
-                    uc.mem_write(pVals[5],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[6],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_MULTI_SZ:
-                    uc.mem_write(pVals[5],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[6],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_LINK:
-                    uc.mem_write(pVals[5],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[6],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_NONE:
-                    uc.mem_write(pVals[5],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[6],pack('<I',(len(keyValue.dataAsStr)*2)+2))         
-            except:
-                pass
-            retVal = 0x0
-            retValStr = 'ERROR_SUCCESS'
-        else:
-            retVal = 0x2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-             # Another Possible ErrorCode 161: 'ERROR_BAD_PATHNAME'
-
-        pVals[3] = getLookUpVal(pVals[3], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[3])
-        
-        regWriteEax(uc,em,retVal)
-        
-        written_values = registry_key_address.getValue(lpSubKey)
-        art.registry_edit_keys.add((keyPath,written_values.name, written_values.dataAsStr))
-
-        logged_calls = ("RegGetValueW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        capacity = 0
+        retVal = 0
+        try:
+            capacity = processTokens.tokenNumber(uc, em, pVals[6]) if pVals[6] else 0
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            lpValue = read_unicode(uc, pVals[2], raw=True) if pVals[2] else ''
+            pVals[1], pVals[2] = lpSubKey, lpValue or '(Default)'
+            if pVals[3] & ~0x3003FFFF or pVals[3] & 0x30000 == 0x30000:
+                raise HandleOperationError(0xC000000D, 'invalid RegGetValue flags', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 1)
+            view = 0x200 if pVals[3] & 0x20000 else 0x100 if pVals[3] & 0x10000 else getattr(hKey, 'registryView', 0)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, view, em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry subkey does not exist', 2)
+            if lpSubKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 1, {}, 0xF003F)
+            keyValue = registry.findRegistryValue(foundKey, lpValue)
+            if keyValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            data, kind = registry.registryGetValueBytes(keyValue, pVals[3], True, em)
+            if pVals[5] and not pVals[6]:
+                raise HandleOperationError(0xC000000D, 'data output requires pcbData', 87)
+            if pVals[4]:
+                processTokens.tokenWrite(uc, em, pVals[4], pack('<I', kind))
+                pVals[4] = f'{hex(pVals[4])} -> {getLookUpVal(kind, {item.value: item.name for item in RegValueTypes})}'
+            if pVals[6]:
+                processTokens.tokenWrite(uc, em, pVals[6], pack('<I', len(data)))
+                pVals[6] = f'{hex(pVals[6])} -> {len(data)}'
+            if pVals[5]:
+                if capacity < len(data):
+                    raise HandleOperationError(0x80000005, 'registry value buffer is too small', 234)
+                processTokens.tokenWrite(uc, em, pVals[5], data)
+                pVals[5] = data.decode('utf-16-le', errors='replace').rstrip('\x00') if kind in (1, 2, 7) else keyValue.dataAsStr
+            art.registry_misc.add((keyPath, keyValue.name, keyValue.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+            if pVals[3] & 0x20000000 and isinstance(pVals[5], int) and pVals[5] and capacity:
+                try:
+                    processTokens.tokenWrite(uc, em, pVals[5], bytes(capacity))
+                except (HandleOperationError, UcError):
+                    retVal = 998
+        pVals[3] = getLookUpVal(pVals[3], dwFlagsReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 5, 6])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegGetValueW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-    
+
     def RegQueryValueA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'LPSTR', 'PLONG']
         pNames = ['hKey', 'lpSubKey', 'lpData', 'lpcbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        lpSubKey = read_string(uc, pVals[1])
-        pVals[1] = lpSubKey
-
         keyPath = ''
         keyValue = None
-
-        if lpSubKey == '[NULL]':
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    if keyPath in RegistryKeys: # If Key Found Get Value
-                        foundKey = RegistryKeys[keyPath]
-                        keyValue = foundKey.getValue()
-        else:
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
+        retVal = 0
+        try:
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
             pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Get Value
-                        foundKey = RegistryKeys[keyPath]
-                        keyValue = foundKey.getValue()
-                    else:
-                        rKey = RegKey(keyPath)
-                        keyValue = rKey.getValue()
-
-        if keyValue is not None:
-            # info grab here 
-            # registry_keys.add()
-            # print(keyValue.name)
-            #registry_values.add(())
-            art.registry_edit_keys.add((rKey.path,keyValue.name,keyValue.dataAsStr))
-            #art.registry_edit_keys.add((keyPath,keyValue.name,keyValue.dataAsStr))
-            try:
-                uc.mem_write(pVals[2],pack(f'<{len(keyValue.data)}s',keyValue.dataAsStr.encode('ascii')))
-                uc.mem_write(pVals[3],pack('<I',len(keyValue.data)))
-            except:
-                pass
-            retVal = 0x0
-            retValStr = 'ERROR_SUCCESS'
-        else:
-            retVal = 0x2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-             # Another Possible ErrorCode 161: 'ERROR_BAD_PATHNAME'
-
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegQueryValueA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 1)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry subkey does not exist', 2)
+            if lpSubKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 1, {}, 0xF003F)
+            keyValue = registry.findRegistryValue(foundKey, '')
+            if keyValue is not None and int(keyValue.type) not in (1, 2, 7):
+                raise HandleOperationError(0xC0000024, 'legacy registry query requires a string value', 13)
+            data = registry.registryValueBytes(keyValue, False) if keyValue is not None else b'\x00'
+            capacity = processTokens.tokenNumber(uc, em, pVals[3]) if pVals[3] else 0
+            if pVals[2] and not pVals[3] or capacity > 0x7FFFFFFF:
+                raise HandleOperationError(0xC000000D, 'invalid legacy registry buffer length', 87)
+            if pVals[3]:
+                processTokens.tokenWrite(uc, em, pVals[3], pack('<I', len(data)))
+                pVals[3] = f'{hex(pVals[3])} -> {len(data)}'
+            if pVals[2]:
+                if capacity < len(data):
+                    raise HandleOperationError(0x80000005, 'registry string buffer is too small', 234)
+                processTokens.tokenWrite(uc, em, pVals[2], data)
+                pVals[2] = data.decode('cp1252', errors='replace').rstrip('\x00')
+            art.registry_misc.add((keyPath, '(Default)', keyValue.dataAsStr if keyValue is not None else ''))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegQueryValueA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegQueryValueW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'LPWSTR', 'PLONG']
         pNames = ['hKey', 'lpSubKey', 'lpData', 'lpcbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        lpSubKey = read_unicode(uc, pVals[1])
-        pVals[1] = lpSubKey
-
         keyPath = ''
         keyValue = None
-
-        if lpSubKey == '[NULL]':
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    if keyPath in RegistryKeys: # If Key Found Get Value
-                        foundKey = RegistryKeys[keyPath]
-                        keyValue = foundKey.getValue()
-        else:
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
+        retVal = 0
+        try:
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
             pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Get Value
-                        foundKey = RegistryKeys[keyPath]
-                        keyValue = foundKey.getValue()
-                    else:
-                        rKey = RegKey(keyPath)
-                        keyValue = rKey.getValue()
-
-        if keyValue is not None:
-            # info grab here 
-            # registry_keys.add()
-            # print(keyValue.name)
-            #registry_values.add(())
-            art.registry_edit_keys.add((rKey.path,keyValue.name,keyValue.dataAsStr))
-            #art.registry_edit_keys.add((keyPath,keyValue.name,keyValue.dataAsStr))
-
-            try:
-                uc.mem_write(pVals[2],pack(f'<{len(keyValue.data)*2}s',keyValue.dataAsStr.encode('utf-16')[2:]))
-                uc.mem_write(pVals[3],pack('<I',(len(keyValue.data)*2)))
-            except:
-                pass
-            retVal = 0x0
-            retValStr = 'ERROR_SUCCESS'
-        else:
-            retVal = 0x2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-             # Another Possible ErrorCode 161: 'ERROR_BAD_PATHNAME'
-
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegQueryValueW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 1)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry subkey does not exist', 2)
+            if lpSubKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 1, {}, 0xF003F)
+            keyValue = registry.findRegistryValue(foundKey, '')
+            if keyValue is not None and int(keyValue.type) not in (1, 2, 7):
+                raise HandleOperationError(0xC0000024, 'legacy registry query requires a string value', 13)
+            data = registry.registryValueBytes(keyValue, True) if keyValue is not None else b'\x00\x00'
+            capacity = processTokens.tokenNumber(uc, em, pVals[3]) if pVals[3] else 0
+            if pVals[2] and not pVals[3] or capacity > 0x7FFFFFFF:
+                raise HandleOperationError(0xC000000D, 'invalid legacy registry buffer length', 87)
+            if pVals[3]:
+                processTokens.tokenWrite(uc, em, pVals[3], pack('<I', len(data)))
+                pVals[3] = f'{hex(pVals[3])} -> {len(data)}'
+            if pVals[2]:
+                if capacity < len(data):
+                    raise HandleOperationError(0x80000005, 'registry string buffer is too small', 234)
+                processTokens.tokenWrite(uc, em, pVals[2], data)
+                pVals[2] = data.decode('utf-16-le', errors='replace').rstrip('\x00')
+            art.registry_misc.add((keyPath, '(Default)', keyValue.dataAsStr if keyValue is not None else ''))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegQueryValueW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegQueryValueExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'LPDWORD', 'LPDWORD', 'LPBYTE', 'LPDWORD']
         pNames = ['hKey', 'lpValueName', 'lpReserved', 'lpType', 'lpData', 'lpcbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        lpValue = read_string(uc, pVals[1])
-
         keyPath = ''
         keyValue = None
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if lpValue == '[NULL]':
-                    keyValue = rKey.getValue()
-                else:
-                    keyValue = rKey.getValue(lpValue)
-            else: # key Not Found
-                keyPath = hKey.name
-                rKey = RegKey(keyPath)
-                if lpValue == '[NULL]':
-                    keyValue = rKey.getValue()
-                else:
-                    keyValue = rKey.getValue(lpValue)
-        else: # Handle Not Found
-            pass
-
-        if keyValue is not None:
-            # info grab here 
-            # registry_keys.add()
-            # print(keyValue.name)
-            #registry_values.add(())
-            art.registry_edit_keys.add((rKey.path,keyValue.name,keyValue.dataAsStr))
-            type = keyValue.type
-            try:
-                uc.mem_write(pVals[3],pack('<I',keyValue.type.value))
-                if type == RegValueTypes.REG_BINARY:
-                    uc.mem_write(pVals[4],pack(f'<{len(keyValue.data)}s',keyValue.data))
-                    uc.mem_write(pVals[5],pack('<I',len(keyValue.data)))
-                elif type == RegValueTypes.REG_DWORD:
-                    uc.mem_write(pVals[4],pack(f'<I',keyValue.data))
-                    uc.mem_write(pVals[5],pack('<I',4))
-                elif type == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    uc.mem_write(pVals[4],pack(f'>I',keyValue.data))
-                    uc.mem_write(pVals[5],pack('<I',4))
-                elif type == RegValueTypes.REG_QWORD:
-                    uc.mem_write(pVals[4],pack(f'<Q',keyValue.data))
-                    uc.mem_write(pVals[5],pack('<I',8))
-                elif type == RegValueTypes.REG_SZ:
-                    uc.mem_write(pVals[4],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                    uc.mem_write(pVals[5],pack('<I',len(keyValue.dataAsStr)+1))
-                elif type == RegValueTypes.REG_EXPAND_SZ:
-                    uc.mem_write(pVals[4],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                    uc.mem_write(pVals[5],pack('<I',len(keyValue.dataAsStr)+1))
-                elif type == RegValueTypes.REG_MULTI_SZ:
-                    uc.mem_write(pVals[4],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                    uc.mem_write(pVals[5],pack('<I',len(keyValue.dataAsStr)+1))
-                elif type == RegValueTypes.REG_LINK:
-                    uc.mem_write(pVals[4],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[5],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_NONE:
-                    uc.mem_write(pVals[4],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                    uc.mem_write(pVals[5],pack('<I',len(keyValue.dataAsStr)+1))         
-            except:
-                pass
-            retVal = 0x0
-            retValStr = 'ERROR_SUCCESS'
-        else:
-            retVal = 0x2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-             # Another Possible ErrorCode 161: 'ERROR_BAD_PATHNAME'
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegQueryValueExA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            lpValue = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            pVals[1] = lpValue or '(Default)'
+            if pVals[2]:
+                raise HandleOperationError(0xC000000D, 'lpReserved must be NULL', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 1)
+            keyPath = rKey.path
+            keyValue = registry.findRegistryValue(rKey, lpValue)
+            if keyValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            data = registry.registryValueBytes(keyValue, False)
+            capacity = processTokens.tokenNumber(uc, em, pVals[5]) if pVals[5] else 0
+            if pVals[4] and not pVals[5]:
+                raise HandleOperationError(0xC000000D, 'data output requires lpcbData', 87)
+            if pVals[3]:
+                processTokens.tokenWrite(uc, em, pVals[3], pack('<I', int(keyValue.type)))
+                pVals[3] = f'{hex(pVals[3])} -> {getLookUpVal(int(keyValue.type), {item.value: item.name for item in RegValueTypes})}'
+            if pVals[5]:
+                processTokens.tokenWrite(uc, em, pVals[5], pack('<I', len(data)))
+                pVals[5] = f'{hex(pVals[5])} -> {len(data)}'
+            if pVals[4]:
+                if capacity < len(data):
+                    raise HandleOperationError(0x80000005, 'registry value buffer is too small', 234)
+                processTokens.tokenWrite(uc, em, pVals[4], data)
+                pVals[4] = keyValue.dataAsStr
+            art.registry_misc.add((keyPath, keyValue.name, keyValue.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 3, 4, 5])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegQueryValueExA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegQueryValueExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'LPDWORD', 'LPDWORD', 'LPBYTE', 'LPDWORD']
         pNames = ['hKey', 'lpValueName', 'lpReserved', 'lpType', 'lpData', 'lpcbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        lpValue = read_unicode(uc, pVals[1])
-
         keyPath = ''
         keyValue = None
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if lpValue == '[NULL]':
-                    keyValue = rKey.getValue()
-                else:
-                    keyValue = rKey.getValue(lpValue)
-            else: # key Not Found
-                keyPath = hKey.name
-                rKey = RegKey(keyPath)
-                if lpValue == '[NULL]':
-                    keyValue = rKey.getValue()
-                else:
-                    keyValue = rKey.getValue(lpValue)
-        else: # Handle Not Found
-            #print("handle not found")
-            pass
-
-        if keyValue is not None:
-            # info grab here 
-            art.registry_edit_keys.add((rKey.path,keyValue.name,keyValue.dataAsStr))
-
-            type = keyValue.type
-            try:
-                uc.mem_write(pVals[3],pack('<I',keyValue.type.value))
-                if type == RegValueTypes.REG_BINARY:
-                    uc.mem_write(pVals[4],pack(f'<{len(keyValue.data)}s',keyValue.data))
-                    uc.mem_write(pVals[5],pack('<I',len(keyValue.data)))
-                elif type == RegValueTypes.REG_DWORD:
-                    uc.mem_write(pVals[4],pack(f'<I',keyValue.data))
-                    uc.mem_write(pVals[5],pack('<I',4))
-                elif type == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    uc.mem_write(pVals[4],pack(f'>I',keyValue.data))
-                    uc.mem_write(pVals[5],pack('<I',4))
-                elif type == RegValueTypes.REG_QWORD:
-                    uc.mem_write(pVals[4],pack(f'<Q',keyValue.data))
-                    uc.mem_write(pVals[5],pack('<I',8))
-                elif type == RegValueTypes.REG_SZ:
-                    uc.mem_write(pVals[4],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[5],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_EXPAND_SZ:
-                    uc.mem_write(pVals[4],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[5],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_MULTI_SZ:
-                    uc.mem_write(pVals[4],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[5],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_LINK:
-                    uc.mem_write(pVals[4],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[5],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                elif type == RegValueTypes.REG_NONE:
-                    uc.mem_write(pVals[4],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')))
-                    uc.mem_write(pVals[5],pack('<I',(len(keyValue.dataAsStr)*2)+2))         
-            except:
-                pass
-            retVal = 0x0
-            retValStr = 'ERROR_SUCCESS'
-        else:
-            retVal = 0x2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-             # Another Possible ErrorCode 161: 'ERROR_BAD_PATHNAME'
-        
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegQueryValueExW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            lpValue = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            pVals[1] = lpValue or '(Default)'
+            if pVals[2]:
+                raise HandleOperationError(0xC000000D, 'lpReserved must be NULL', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 1)
+            keyPath = rKey.path
+            keyValue = registry.findRegistryValue(rKey, lpValue)
+            if keyValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            data = registry.registryValueBytes(keyValue, True)
+            capacity = processTokens.tokenNumber(uc, em, pVals[5]) if pVals[5] else 0
+            if pVals[4] and not pVals[5]:
+                raise HandleOperationError(0xC000000D, 'data output requires lpcbData', 87)
+            if pVals[3]:
+                processTokens.tokenWrite(uc, em, pVals[3], pack('<I', int(keyValue.type)))
+                pVals[3] = f'{hex(pVals[3])} -> {getLookUpVal(int(keyValue.type), {item.value: item.name for item in RegValueTypes})}'
+            if pVals[5]:
+                processTokens.tokenWrite(uc, em, pVals[5], pack('<I', len(data)))
+                pVals[5] = f'{hex(pVals[5])} -> {len(data)}'
+            if pVals[4]:
+                if capacity < len(data):
+                    raise HandleOperationError(0x80000005, 'registry value buffer is too small', 234)
+                processTokens.tokenWrite(uc, em, pVals[4], data)
+                pVals[4] = keyValue.dataAsStr
+            art.registry_misc.add((keyPath, keyValue.name, keyValue.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 3, 4, 5])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegQueryValueExW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegSetValueA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'DWORD', 'LPCSTR', 'DWORD']
         pNames = ['hKey', 'lpSubKey', 'dwType', 'lpData', 'cbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        
-
-        lpSubKey = read_string(uc, pVals[1])
-        lpData = read_string(uc, pVals[3])
-
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-                pVals[1] = lpSubKey
-
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Set Value
-                        foundKey = RegistryKeys[keyPath]
-                        foundKey.setValue(RegValueTypes(pVals[2]),lpData)
-                        createKey = False
-                        registry_key_address = foundKey
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    rKey.setValue(RegValueTypes(pVals[2]),lpData)
-                    registry_key_address = rKey
-            createKey = False
-            
-        if createKey: # Create New Key
-            newKey = RegKey(keyPath)
-            newKey.setValue(RegValueTypes(pVals[2]),lpData)
-            registry_key_address = newKey
-
-        pVals[2] = RegValueTypes(pVals[2]).name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        written_values = registry_key_address.getValue()
-        art.registry_edit_keys.add((keyPath,written_values.name, written_values.dataAsStr))
-
-        logged_calls = ("RegSetValueA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            if pVals[2] != 1 or not pVals[3]:
+                raise HandleOperationError(0xC000000D, 'RegSetValue requires a non-NULL REG_SZ string', 87)
+            lpData = processTokens.tokenString(uc, em, pVals[3], False)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 2)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            createKey = foundKey is None
+            if createKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+                newKey = RegKey(keyPath)
+                newKey.security = registry.copyRegistrySecurity(registry.registryKeySecurity(rKey))
+                foundKey = newKey
+                art.registry_add_keys.add(keyPath)
+            if lpSubKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 2, {}, 0xF003F)
+            foundKey.setValue(RegValueTypes.REG_SZ, lpData)
+            written_values = foundKey.getValue()
+            art.registry_edit_keys.add((keyPath, written_values.name, written_values.dataAsStr))
+            pVals[1], pVals[3] = lpSubKey, lpData
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[2] = getLookUpVal(pVals[2], {item.value: item.name for item in RegValueTypes})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegSetValueA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegSetValueW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'DWORD', 'LPCWSTR', 'DWORD']
         pNames = ['hKey', 'lpSubKey', 'dwType', 'lpData', 'cbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        lpSubKey = read_unicode(uc, pVals[1])
-        lpData = read_unicode(uc, pVals[3])
-        
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-                pVals[1] = lpSubKey
-
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Set Value
-                        foundKey = RegistryKeys[keyPath]
-                        foundKey.setValue(RegValueTypes(pVals[2]),lpData)
-                        createKey = False
-                        registry_key_address = foundKey
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey 
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    rKey.setValue(RegValueTypes(pVals[2]),lpData)
-                    registry_key_address = rKey
-            createKey = False
-            
-        if createKey: # Create New Key
-            newKey = RegKey(keyPath)
-            newKey.setValue(RegValueTypes(pVals[2]),lpData)
-            registry_key_address = newKey
-
-        pVals[2] = RegValueTypes(pVals[2]).name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        written_values = registry_key_address.getValue()
-        art.registry_edit_keys.add((keyPath,written_values.name, written_values.dataAsStr))
-
-        logged_calls = ("RegSetValueW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            if pVals[2] != 1 or not pVals[3]:
+                raise HandleOperationError(0xC000000D, 'RegSetValue requires a non-NULL REG_SZ string', 87)
+            lpData = read_unicode(uc, pVals[3], raw=True)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 2)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            createKey = foundKey is None
+            if createKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+                newKey = RegKey(keyPath)
+                newKey.security = registry.copyRegistrySecurity(registry.registryKeySecurity(rKey))
+                foundKey = newKey
+                art.registry_add_keys.add(keyPath)
+            if lpSubKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 2, {}, 0xF003F)
+            foundKey.setValue(RegValueTypes.REG_SZ, lpData)
+            written_values = foundKey.getValue()
+            art.registry_edit_keys.add((keyPath, written_values.name, written_values.dataAsStr))
+            pVals[1], pVals[3] = lpSubKey, lpData
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[2] = getLookUpVal(pVals[2], {item.value: item.name for item in RegValueTypes})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegSetValueW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegSetValueExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-            #'RegSetValueExA': (6, ['HKEY', 'LPCSTR', 'DWORD', 'DWORD', 'BYTE *', 'DWORD'], ['hKey', 'lpValueName', 'Reserved', 'dwType', 'lpData', 'cbData'], 'LSTATUS')
         pTypes = ['HKEY', 'LPCSTR', 'DWORD', 'DWORD', 'BYTE *', 'DWORD']
         pNames = ['hKey', 'lpValueName', 'Reserved', 'dwType', 'lpData', 'cbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        valType = RegValueTypes(pVals[3])
-        valName = read_string(uc,pVals[1])
-        if valName == '[NULL]':
-            valName = '(Default)'
-        pVals[1] = valName
-
-        if pVals[0] in HandlesDict: # Handle Not Found
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name] # Key Found
-                if valType == RegValueTypes.REG_BINARY:
-                    bin = uc.mem_read(pVals[4],pVals[5])
-                    rKey.setValue(valType,bin,valName)
-                    pVals[4] = bin.hex()
-                elif valType == RegValueTypes.REG_DWORD:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('<I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('>I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_QWORD: # Needs to Be Tested with 64bit
-                    if em.arch == 32:
-                        mem = uc.mem_read(pVals[4],8)
-                        val = unpack('<Q',mem)[0]
-                    else:
-                        val = pVals[4]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_SZ:
-                    val = read_string(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_EXPAND_SZ:
-                    val = read_string(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_LINK:
-                    val = read_unicode(uc,pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_MULTI_SZ:
-                    mem = uc.mem_read(pVals[4],pVals[5])
-                    hexStrings = mem.hex()
-                    string = bytes.fromhex(hexStrings).decode('ascii')
-                    multiString = string.split('\x00')[:-1]
-                    rKey.setValue(valType,multiString,valName)
-                    kVal = rKey.getValue(valName)
-                    pVals[4] = kVal.dataAsStr
-                elif valType == RegValueTypes.REG_NONE:
-                    rKey.setValue(valType,pVals[4],valName)
-                registry_key_address = rKey
-                written_values = registry_key_address.getValue(valName)
-                art.registry_edit_keys.add((registry_key_address.path,written_values.name,written_values.dataAsStr))
-            else: # Key Not Found
-                pass # need error codes
-        else: # Handle Not Found
-            pass # need error codes
-        
-        # RegKey.printInfoAllKeys()
-
-        pVals[3] = RegValueTypes(pVals[3]).name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,3,4])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegSetValueExA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            valType = RegValueTypes(pVals[3])
+            valName = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            valName = valName or '(Default)'
+            pVals[1] = valName
+            if pVals[2]:
+                raise HandleOperationError(0xC000000D, 'Reserved must be zero', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 2)
+            mem = processTokens.tokenBytes(uc, em, pVals[4], pVals[5]) if pVals[5] else b''
+            written_values = registry.setRegistryRawValue(rKey, valName, int(valType), mem, False)
+            if valType in (RegValueTypes.REG_DWORD, RegValueTypes.REG_DWORD_BIG_ENDIAN, RegValueTypes.REG_QWORD):
+                pVals[4] = hex(written_values.data)
+            elif valType in (RegValueTypes.REG_SZ, RegValueTypes.REG_EXPAND_SZ, RegValueTypes.REG_LINK, RegValueTypes.REG_MULTI_SZ):
+                pVals[4] = written_values.dataAsStr
+            else:
+                pVals[4] = mem.hex()
+            art.registry_edit_keys.add((rKey.path, written_values.name, written_values.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            retVal = getattr(error, 'winError', 87 if isinstance(error, ValueError) else 998)
+        pVals[3] = getLookUpVal(pVals[3], {item.value: item.name for item in RegValueTypes})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 3, 4])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegSetValueExA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegSetValueExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-            #'RegSetValueExW': (6, ['HKEY', 'LPCWSTR', 'DWORD', 'DWORD', 'BYTE *', 'DWORD'], ['hKey', 'lpValueName', 'Reserved', 'dwType', 'lpData', 'cbData'], 'LSTATUS'
         pTypes = ['HKEY', 'LPCWSTR', 'DWORD', 'DWORD', 'BYTE *', 'DWORD']
         pNames = ['hKey', 'lpValueName', 'Reserved', 'dwType', 'lpData', 'cbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        valType = RegValueTypes(pVals[3])
-        valName = read_unicode(uc,pVals[1])
-        if valName == '[NULL]':
-            valName = '(Default)'
-        pVals[1] = valName
-
-        if pVals[0] in HandlesDict: # Handle Not Found
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name] # Key Found
-                if valType == RegValueTypes.REG_BINARY:
-                    bin = uc.mem_read(pVals[4],pVals[5])
-                    rKey.setValue(valType,bin,valName)
-                    pVals[4] = bin.hex()
-                elif valType == RegValueTypes.REG_DWORD:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('<I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('>I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_QWORD: # Needs to Be Tested with 64bit
-                    if em.arch == 32:
-                        mem = uc.mem_read(pVals[4],8)
-                        val = unpack('<Q',mem)[0]
-                    else:
-                        val = pVals[4]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_SZ:
-                    val = read_unicode(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_EXPAND_SZ:
-                    val = read_unicode(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_LINK:
-                    val = read_unicode(uc,pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_MULTI_SZ:
-                    mem = uc.mem_read(pVals[4],pVals[5])
-                    hexStrings = mem.hex()
-                    string = bytes.fromhex(hexStrings).decode('utf-16')
-                    multiString = string.split('\x00')[:-1]
-                    rKey.setValue(valType,multiString,valName)
-                    kVal = rKey.getValue(valName)
-                    pVals[4] = kVal.dataAsStr
-                elif valType == RegValueTypes.REG_NONE:
-                    rKey.setValue(valType,pVals[4],valName)
-                registry_key_address = rKey
-                written_values = registry_key_address.getValue(valName)
-                art.registry_edit_keys.add((registry_key_address.path,written_values.name,written_values.dataAsStr))
-            else: # Key Not Found
-                pass # need error codes
-        else: # Handle Not Found
-            pass # need error codes
-
-
-        pVals[3] = RegValueTypes(pVals[3]).name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,3,4])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegSetValueExW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            valType = RegValueTypes(pVals[3])
+            valName = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            valName = valName or '(Default)'
+            pVals[1] = valName
+            if pVals[2]:
+                raise HandleOperationError(0xC000000D, 'Reserved must be zero', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 2)
+            mem = processTokens.tokenBytes(uc, em, pVals[4], pVals[5]) if pVals[5] else b''
+            written_values = registry.setRegistryRawValue(rKey, valName, int(valType), mem, True)
+            if valType in (RegValueTypes.REG_DWORD, RegValueTypes.REG_DWORD_BIG_ENDIAN, RegValueTypes.REG_QWORD):
+                pVals[4] = hex(written_values.data)
+            elif valType in (RegValueTypes.REG_SZ, RegValueTypes.REG_EXPAND_SZ, RegValueTypes.REG_LINK, RegValueTypes.REG_MULTI_SZ):
+                pVals[4] = written_values.dataAsStr
+            else:
+                pVals[4] = mem.hex()
+            art.registry_edit_keys.add((rKey.path, written_values.name, written_values.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            retVal = getattr(error, 'winError', 87 if isinstance(error, ValueError) else 998)
+        pVals[3] = getLookUpVal(pVals[3], {item.value: item.name for item in RegValueTypes})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 3, 4])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegSetValueExW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegSetKeyValueA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'LPCSTR', 'DWORD', 'LPCVOID', 'DWORD']
         pNames = ['hKey', 'lpSubKey', 'lpValueName', 'dwType', 'lpData', 'cbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        valType = RegValueTypes(pVals[3])
-        valName = read_string(uc,pVals[2])
-        if valName == '[NULL]':
-            valName = '(Default)'
-        pVals[2] = valName
-        lpSubKey = read_string(uc,pVals[1])
-    
-        if lpSubKey == '[NULL]':
-            pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict: # Handle Not Found
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys: # Key Found
-                    rKey = RegistryKeys[hKey.name] 
-                else: # Key Not Found Create It
-                    rKey = RegKey(hKey.name,hKey.value)
-                    
-                if valType == RegValueTypes.REG_BINARY:
-                    bin = uc.mem_read(pVals[4],pVals[5])
-                    rKey.setValue(valType,bin,valName)
-                    pVals[4] = bin.hex()
-                elif valType == RegValueTypes.REG_DWORD:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('<I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('>I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_QWORD: # Needs to Be Tested with 64bit
-                    if em.arch == 32:
-                        mem = uc.mem_read(pVals[4],8)
-                        val = unpack('<Q',mem)[0]
-                    else:
-                        val = pVals[4]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_SZ:
-                    val = read_string(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_EXPAND_SZ:
-                    val = read_string(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_LINK:
-                    val = read_unicode(uc,pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_MULTI_SZ:
-                    mem = uc.mem_read(pVals[4],pVals[5])
-                    hexStrings = mem.hex()
-                    string = bytes.fromhex(hexStrings).decode('ascii')
-                    multiString = string.split('\x00')[:-1]
-                    rKey.setValue(valType,multiString,valName)
-                    kVal = rKey.getValue(valName)
-                    pVals[4] = kVal.dataAsStr
-                elif valType == RegValueTypes.REG_NONE:
-                    rKey.setValue(valType,pVals[4],valName)
-                else:
-                    rKey.setValue(valType,RegValueTypes.REG_NONE,valName)
-
-                registry_key_address = rKey
-            else: # Handle Not Found
-                pass
-        else:
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            if pVals[0] in HandlesDict: # Handle Not Found
-                hKey = HandlesDict[pVals[0]]
-                keyPath = hKey.name + lpSubKey
-                if keyPath in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name] # Key Found
-                else: # Create Key
-                    rKey = RegKey(keyPath)
-
-                if valType == RegValueTypes.REG_BINARY:
-                    bin = uc.mem_read(pVals[4],pVals[5])
-                    rKey.setValue(valType,bin,valName)
-                    pVals[4] = bin.hex()
-                elif valType == RegValueTypes.REG_DWORD:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('<I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('>I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_QWORD: # Needs to Be Tested with 64bit
-                    if em.arch == 32:
-                        mem = uc.mem_read(pVals[4],8)
-                        val = unpack('<Q',mem)[0]
-                    else:
-                        val = pVals[4]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_SZ:
-                    val = read_string(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_EXPAND_SZ:
-                    val = read_string(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_LINK:
-                    val = read_unicode(uc,pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_MULTI_SZ:
-                    mem = uc.mem_read(pVals[4],pVals[5])
-                    hexStrings = mem.hex()
-                    string = bytes.fromhex(hexStrings).decode('ascii')
-                    multiString = string.split('\x00')[:-1]
-                    rKey.setValue(valType,multiString,valName)
-                    kVal = rKey.getValue(valName)
-                    pVals[4] = kVal.dataAsStr
-                elif valType == RegValueTypes.REG_NONE:
-                    rKey.setValue(valType,pVals[4],valName)
-                registry_key_address = rKey
-            else: # Handle Not Found
-                pass
-        
-        pVals[3] = RegValueTypes(pVals[3]).name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,3,4])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        written_values = registry_key_address.getValue()
-        art.registry_edit_keys.add((registry_key_address.path,written_values.name,written_values.dataAsStr))
-
-        logged_calls = ("RegSetKeyValueA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            valType = RegValueTypes(pVals[3])
+            valName = processTokens.tokenString(uc, em, pVals[2], False) if pVals[2] else ''
+            valName = valName or '(Default)'
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            pVals[1], pVals[2] = lpSubKey, valName
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 2)
+            if lpSubKey:
+                keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+                foundKey = registry.findRegistryKey(keyPath)
+                if foundKey is None:
+                    processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+                    foundKey = RegKey(keyPath)
+                    foundKey.security = registry.copyRegistrySecurity(registry.registryKeySecurity(rKey))
+                    art.registry_add_keys.add(keyPath)
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 2, {}, 0xF003F)
+                rKey = foundKey
+            mem = processTokens.tokenBytes(uc, em, pVals[4], pVals[5]) if pVals[5] else b''
+            written_values = registry.setRegistryRawValue(rKey, valName, int(valType), mem, False)
+            if valType in (RegValueTypes.REG_DWORD, RegValueTypes.REG_DWORD_BIG_ENDIAN, RegValueTypes.REG_QWORD):
+                pVals[4] = hex(written_values.data)
+            elif valType in (RegValueTypes.REG_SZ, RegValueTypes.REG_EXPAND_SZ, RegValueTypes.REG_LINK, RegValueTypes.REG_MULTI_SZ):
+                pVals[4] = written_values.dataAsStr
+            else:
+                pVals[4] = mem.hex()
+            art.registry_edit_keys.add((rKey.path, written_values.name, written_values.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            retVal = getattr(error, 'winError', 87 if isinstance(error, ValueError) else 998)
+        pVals[3] = getLookUpVal(pVals[3], {item.value: item.name for item in RegValueTypes})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegSetKeyValueA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegSetKeyValueW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPCVOID', 'DWORD']
         pNames = ['hKey', 'lpSubKey', 'lpValueName', 'dwType', 'lpData', 'cbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        valType = RegValueTypes(pVals[3])
-        valName = read_unicode(uc,pVals[2])
-        if valName == '[NULL]':
-            valName = '(Default)'
-        pVals[2] = valName
-        lpSubKey = read_unicode(uc,pVals[1])
-    
-        if lpSubKey == '[NULL]':
-            pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict: # Handle Not Found
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys: # Key Found
-                    rKey = RegistryKeys[hKey.name] 
-                else: # Key Not Found Create It
-                    rKey = RegKey(hKey.name,hKey.value)
-
-                if valType == RegValueTypes.REG_BINARY:
-                    bin = uc.mem_read(pVals[4],pVals[5])
-                    rKey.setValue(valType,bin,valName)
-                    pVals[4] = bin.hex()
-                elif valType == RegValueTypes.REG_DWORD:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('<I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('>I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_QWORD: # Needs to Be Tested with 64bit
-                    if em.arch == 32:
-                        mem = uc.mem_read(pVals[4],8)
-                        val = unpack('<Q',mem)[0]
-                    else:
-                        val = pVals[4]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_SZ:
-                    val = read_unicode(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_EXPAND_SZ:
-                    val = read_unicode(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_LINK:
-                    val = read_unicode(uc,pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_MULTI_SZ:
-                    mem = uc.mem_read(pVals[4],pVals[5])
-                    hexStrings = mem.hex()
-                    string = bytes.fromhex(hexStrings).decode('utf-16')
-                    multiString = string.split('\x00')[:-1]
-                    rKey.setValue(valType,multiString,valName)
-                    kVal = rKey.getValue(valName)
-                    pVals[4] = kVal.dataAsStr
-                elif valType == RegValueTypes.REG_NONE:
-                    rKey.setValue(valType,pVals[4],valName)
-                else:
-                    rKey.setValue(RegValueTypes.REG_NONE,pVals[4],valName)
-                
-                registry_key_address = rKey
-            else: # Handle Not Found
-                pass
-        else:
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            if pVals[0] in HandlesDict: # Handle Not Found
-                hKey = HandlesDict[pVals[0]]
-                keyPath = hKey.name + lpSubKey
-                if keyPath in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name] # Key Found
-                else: # Create Key
-                    rKey = RegKey(keyPath)
-
-                if valType == RegValueTypes.REG_BINARY:
-                    bin = uc.mem_read(pVals[4],pVals[5])
-                    rKey.setValue(valType,bin,valName)
-                    pVals[4] = bin.hex()
-                elif valType == RegValueTypes.REG_DWORD:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('<I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('>I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_QWORD: # Needs to Be Tested with 64bit
-                    if em.arch == 32:
-                        mem = uc.mem_read(pVals[4],8)
-                        val = unpack('<Q',mem)[0]
-                    else:
-                        val = pVals[4]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_SZ:
-                    val = read_unicode(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_EXPAND_SZ:
-                    val = read_unicode(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_LINK:
-                    val = read_unicode(uc,pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_MULTI_SZ:
-                    mem = uc.mem_read(pVals[4],pVals[5])
-                    hexStrings = mem.hex()
-                    string = bytes.fromhex(hexStrings).decode('utf-16')
-                    multiString = string.split('\x00')[:-1]
-                    rKey.setValue(valType,multiString,valName)
-                    kVal = rKey.getValue(valName)
-                    pVals[4] = kVal.dataAsStr
-                elif valType == RegValueTypes.REG_NONE:
-                    rKey.setValue(valType,pVals[4],valName)
-                registry_key_address = rKey
-            else: # Handle Not Found
-                pass
-        
-        pVals[3] = RegValueTypes(pVals[3]).name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,3,4])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        written_values = registry_key_address.getValue()
-        art.registry_edit_keys.add((registry_key_address.path,written_values.name,written_values.dataAsStr))
-
-        logged_calls = ("RegSetKeyValueW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            valType = RegValueTypes(pVals[3])
+            valName = read_unicode(uc, pVals[2], raw=True) if pVals[2] else ''
+            valName = valName or '(Default)'
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            pVals[1], pVals[2] = lpSubKey, valName
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 2)
+            if lpSubKey:
+                keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+                foundKey = registry.findRegistryKey(keyPath)
+                if foundKey is None:
+                    processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(rKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+                    foundKey = RegKey(keyPath)
+                    foundKey.security = registry.copyRegistrySecurity(registry.registryKeySecurity(rKey))
+                    art.registry_add_keys.add(keyPath)
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 2, {}, 0xF003F)
+                rKey = foundKey
+            mem = processTokens.tokenBytes(uc, em, pVals[4], pVals[5]) if pVals[5] else b''
+            written_values = registry.setRegistryRawValue(rKey, valName, int(valType), mem, True)
+            if valType in (RegValueTypes.REG_DWORD, RegValueTypes.REG_DWORD_BIG_ENDIAN, RegValueTypes.REG_QWORD):
+                pVals[4] = hex(written_values.data)
+            elif valType in (RegValueTypes.REG_SZ, RegValueTypes.REG_EXPAND_SZ, RegValueTypes.REG_LINK, RegValueTypes.REG_MULTI_SZ):
+                pVals[4] = written_values.dataAsStr
+            else:
+                pVals[4] = mem.hex()
+            art.registry_edit_keys.add((rKey.path, written_values.name, written_values.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            retVal = getattr(error, 'winError', 87 if isinstance(error, ValueError) else 998)
+        pVals[3] = getLookUpVal(pVals[3], {item.value: item.name for item in RegValueTypes})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegSetKeyValueW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegDeleteValueA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR']
         pNames = ['hKey', 'lpValueName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        
-
-        valName = read_string(uc,pVals[1])
-        if valName == '[NULL]':
-            valName = '(Default)'
-        pVals[1] = valName
-
         keyPath = ''
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                keyPath = rKey.path
-                deletedValue = rKey.deleteValue(valName)
-            else: # Key Not Found
-                keyPath = hKey.name
-        else: # Handle Not Found
-            pass
-            
+        retVal = 0
+        try:
+            valName = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            valName = valName or '(Default)'
+            pVals[1] = valName
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 2)
+            keyPath = rKey.path
+            deletedValue = rKey.deleteValue(valName)
+            if deletedValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            art.registry_delete_keys.add((keyPath, deletedValue.name))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        #print(deletedValue)
-        art.registry_delete_keys.add((keyPath,valName))
-
-        logged_calls = ("RegDeleteValueA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteValueA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegDeleteValueW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR']
         pNames = ['hKey', 'lpValueName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        
-
-        valName = read_unicode(uc,pVals[1])
-        if valName == '[NULL]':
-            valName = '(Default)'
-        pVals[1] = valName
-
         keyPath = ''
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                keyPath = rKey.path
-                deletedValue = rKey.deleteValue(valName)
-            else: # Key Not Found
-                keyPath = hKey.name
-        else: # Handle Not Found
-            pass
-
+        retVal = 0
+        try:
+            valName = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            valName = valName or '(Default)'
+            pVals[1] = valName
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 2)
+            keyPath = rKey.path
+            deletedValue = rKey.deleteValue(valName)
+            if deletedValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            art.registry_delete_keys.add((keyPath, deletedValue.name))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        #print(deletedValue)
-        art.registry_delete_keys.add((keyPath,valName))
-
-        logged_calls = ("RegDeleteValueW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteValueW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
 
     def RegDeleteKeyValueA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCSTR', 'LPCSTR']
         pNames = ['hKey', 'lpSubKey', 'lpValueName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        
-
-        valName = read_string(uc,pVals[2])
-        if valName == '[NULL]':
-            valName = '(Default)'
-        pVals[2] = valName
-        lpSubKey = read_string(uc, pVals[1])
-
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        deletedValue = foundKey.deleteValue(valName)
-                    else: # KeyPath Not Found
-                        pass
-                else:
-                    keyPath = hKey.name + lpSubKey
-            else:
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    deletedValue = rKey.deleteValue(valName)
-                else:
-                    keyPath = hKey.name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_delete_keys.add((keyPath,valName))
-
-        logged_calls = ("RegDeleteKeyValueA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        keyPath = ''
+        retVal = 0
+        try:
+            valName = processTokens.tokenString(uc, em, pVals[2], False) if pVals[2] else ''
+            valName = valName or '(Default)'
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            pVals[1], pVals[2] = lpSubKey, valName
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 2)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry subkey does not exist', 2)
+            if lpSubKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 2, {}, 0xF003F)
+            deletedValue = foundKey.deleteValue(valName)
+            if deletedValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            art.registry_delete_keys.add((keyPath, deletedValue.name))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteKeyValueA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegDeleteKeyValueW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'LPCWSTR']
         pNames = ['hKey', 'lpSubKey', 'lpValueName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        valName = read_unicode(uc,pVals[2])
-        if valName == '[NULL]':
-            valName = '(Default)'
-        pVals[2] = valName
-        lpSubKey = read_unicode(uc, pVals[1])
-
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        deletedValue = foundKey.deleteValue(valName)
-                    else: # KeyPath Not Found
-                        pass
-                else:
-                    keyPath = hKey.name + lpSubKey
-            else:
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path
-                    deletedValue = rKey.deleteValue(valName)
-                else:
-                    keyPath = hKey.name
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        #print(deletedValue)
-        art.registry_delete_keys.add((keyPath,valName))
-        
-
-        logged_calls = ("RegDeleteKeyValueW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        keyPath = ''
+        retVal = 0
+        try:
+            valName = read_unicode(uc, pVals[2], raw=True) if pVals[2] else ''
+            valName = valName or '(Default)'
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            pVals[1], pVals[2] = lpSubKey, valName
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0 if lpSubKey else 2)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry subkey does not exist', 2)
+            if lpSubKey:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(foundKey), 2, {}, 0xF003F)
+            deletedValue = foundKey.deleteValue(valName)
+            if deletedValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            art.registry_delete_keys.add((keyPath, deletedValue.name))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegDeleteKeyValueW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
@@ -13383,166 +12717,89 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegOpenKeyExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-            #'RegOpenKeyExA': (5, ['HKEY', 'LPCSTR', 'DWORD', 'REGSAM', 'PHKEY'], ['hKey', 'lpSubKey', 'ulOptions', 'samDesired', 'phkResult'], 'LSTATUS')
         pTypes = ['HKEY', 'LPCSTR', 'DWORD', 'REGSAM', 'PHKEY']
         pNames = ['hKey', 'lpSubKey', 'ulOptions', 'samDesired', 'phkResult']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        ulOptionReverseLookUp = {0x00000008: 'REG_OPTION_OPEN_LINK'}
-        samDesiredReverseLookUp = {512: 'KEY_WOW64_32KEY', 256: 'KEY_WOW64_64KEY'}
-        
-        pVals[2] = getLookUpVal(pVals[2], ulOptionReverseLookUp)
-        pVals[3] = getLookUpVal(pVals[3], samDesiredReverseLookUp)     
-
-        
-
-        lpSubKey = read_string(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        hKey = foundKey.handle.value
-                        createKey = False
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            createKey = False
-            hKey = pVals[0]
-            
-        if createKey: # Create New
-            newKey = RegKey(keyPath)
-            hKey = newKey.handle.value
-
+        ulOptionReverseLookUp = {0: 'REG_OPTION_NON_VOLATILE', 0x00000008: 'REG_OPTION_OPEN_LINK'}
+        samDesiredReverseLookUp = RegKey.securityAccessRights | ReverseLookUps.ACCESS_MASK.RegKey
+        keyPath = ''
+        retVal = 0
         try:
-            uc.mem_write(pVals[4], pack('<I',hKey))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,3])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(keyPath)
-        #written_values = registry_key_address.getValue()
-        #registry_values.add((written_values.name,written_values.data))
-
-        logged_calls = ("RegOpenKeyExA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            if pVals[2]:
+                raise HandleOperationError(0xC00000BB, 'registry link open options are not modeled', 50)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            processThreads.checkThreadBuffer(uc, em, pVals[4], em.arch // 8)
+            samDesired = pVals[3] | (getattr(hKey, 'registryView', 0) if not pVals[3] & 0x300 else 0)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, samDesired, em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            hKey = pVals[0] if not lpSubKey and pVals[0] & 0xFFFFFFFF in RegKey.PreDefinedKeys else registry.newRegistryHandle(uc, em, foundKey, samDesired).value
+            uc.mem_write(pVals[4], hKey.to_bytes(em.arch // 8, 'little'))
+            pVals[4] = f'{hex(pVals[4])} -> {hex(hKey)} ({foundKey.path})'
+            pVals[1] = lpSubKey
+            art.registry_misc.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[2] = getLookUpVal(pVals[2], ulOptionReverseLookUp, True)
+        pVals[3] = getLookUpVal(pVals[3], samDesiredReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegOpenKeyExA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegOpenKeyExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-            #RegOpenKeyExW': (5, ['HKEY', 'LPCWSTR', 'DWORD', 'REGSAM', 'PHKEY'], ['hKey', 'lpSubKey', 'ulOptions', 'samDesired', 'phkResult'], 'LSTATUS')
         pTypes = ['HKEY', 'LPCWSTR', 'DWORD', 'REGSAM', 'PHKEY']
         pNames = ['hKey', 'lpSubKey', 'ulOptions', 'samDesired', 'phkResult']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        ulOptionReverseLookUp = {0x00000008: 'REG_OPTION_OPEN_LINK'}
-        samDesiredReverseLookUp = {512: 'KEY_WOW64_32KEY', 256: 'KEY_WOW64_64KEY'}
-
-        pVals[2] = getLookUpVal(pVals[2], ulOptionReverseLookUp)
-        pVals[3] = getLookUpVal(pVals[3], samDesiredReverseLookUp)
-
-        
-
-        lpSubKey = read_unicode(uc, pVals[1])
-        if lpSubKey != '[NULL]':
-            if lpSubKey[0] != '\\':
-                lpSubKey = '\\' + lpSubKey
-            pVals[1] = lpSubKey
-
-            keyPath = ''
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    keyPath = rKey.path + lpSubKey
-                    if keyPath in RegistryKeys: # If Key Found Return Handle
-                        foundKey = RegistryKeys[keyPath]
-                        hKey = foundKey.handle.value
-                        createKey = False
-                    else:
-                        createKey = True
-                else:
-                    createKey = True
-                    keyPath = hKey.name + lpSubKey
-            else:
-                createKey = True
-                keyPath += lpSubKey
-        else: # [NULL] lpSubKey Return hKey
-            pVals[1] = lpSubKey
-            createKey = False
-            hKey = pVals[0]
-            
-        if createKey: # Create New
-            newKey = RegKey(keyPath)
-            hKey = newKey.handle.value
-
+        ulOptionReverseLookUp = {0: 'REG_OPTION_NON_VOLATILE', 0x00000008: 'REG_OPTION_OPEN_LINK'}
+        samDesiredReverseLookUp = RegKey.securityAccessRights | ReverseLookUps.ACCESS_MASK.RegKey
+        keyPath = ''
+        retVal = 0
         try:
-            uc.mem_write(pVals[4], pack('<I',hKey))
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,3])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(keyPath)
-        #written_values = registry_key_address.getValue()
-        #registry_values.add((written_values.name,written_values.data))
-
-        logged_calls = ("RegOpenKeyExW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            if pVals[2]:
+                raise HandleOperationError(0xC00000BB, 'registry link open options are not modeled', 50)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            processThreads.checkThreadBuffer(uc, em, pVals[4], em.arch // 8)
+            samDesired = pVals[3] | (getattr(hKey, 'registryView', 0) if not pVals[3] & 0x300 else 0)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, samDesired, em)
+            foundKey = registry.findRegistryKey(keyPath)
+            if foundKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            hKey = pVals[0] if not lpSubKey and pVals[0] & 0xFFFFFFFF in RegKey.PreDefinedKeys else registry.newRegistryHandle(uc, em, foundKey, samDesired).value
+            uc.mem_write(pVals[4], hKey.to_bytes(em.arch // 8, 'little'))
+            pVals[4] = f'{hex(pVals[4])} -> {hex(hKey)} ({foundKey.path})'
+            pVals[1] = lpSubKey
+            art.registry_misc.add(keyPath)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[2] = getLookUpVal(pVals[2], ulOptionReverseLookUp, True)
+        pVals[3] = getLookUpVal(pVals[3], samDesiredReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegOpenKeyExW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegFlushKey(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'RegFlushKey': (1, ['HKEY'], ['hKey'], 'LSTATUS')
         pTypes = ['HKEY']
         pNames = ['hKey']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        keyPath =''
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                keyPath = rKey.path
-            else: # RegKey Not Found Use handle Name Instead Might Not Be KeyPath
-              keyPath = hKey.name 
-        else:
-            #print("figure out what to do in the case of key not in dict")
-            keyPath = 'Error in retreving key'
-             
-
+        keyPath = ''
+        retVal = 0
+        try:
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            keyPath = rKey.path
+            art.registry_misc.add(keyPath)
+        except HandleOperationError as error:
+            retVal = error.winError
         pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(keyPath)
-
-        logged_calls = ("RegFlushKey", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegFlushKey', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegLoadKeyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -13761,127 +13018,76 @@ class CustomWinAPIs():
 
 
     def RegCloseKey(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'RegCloseKey': (1, ['HKEY'], ['hKey'], 'LSTATUS')
         pTypes = ['HKEY']
         pNames = ['hKey']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        
-
-        keyPath =''
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                keyPath = rKey.path
-            else:
-                keyPath = hKey.name
-        else:
-            #print("figure out what to do in the case of key not in dict")
-            keyPath = 'Error in retreving key - closeKey'
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(keyPath)
-
-        logged_calls = ("RegCloseKey", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        keyPath = ''
+        retVal = 0
+        try:
+            hKey = getHandle(pVals[0] & 0xFFFFFFFF if pVals[0] & 0xFFFFFFFF in RegKey.PreDefinedKeys else pVals[0])
+            if hKey.type != HandleType.HKEY:
+                raise HandleOperationError(0xC0000008, 'handle is not a registry key', 6)
+            keyPath = hKey.name
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            if hKey.value & 0xFFFFFFFF not in RegKey.PreDefinedKeys and not hKey.relinquishHandle():
+                raise HandleOperationError(0xC0000008, 'registry handle cannot be closed', 6)
+            art.registry_misc.add(keyPath)
+        except HandleOperationError as error:
+            retVal = error.winError
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegCloseKey', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegRenameKey(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'LPCWSTR', 'LPCWSTR']
         pNames = ['hKey', 'lpSubKeyName', 'lpNewKeyName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
         keysToRename = set()
         keyPath = ''
-
-        lpSubKey = read_unicode(uc, pVals[1])
-        newKeyName = read_unicode(uc, pVals[2])
-
-        if newKeyName != '[NULL]':
-            if '\\' in newKeyName: # Clean new Name
-                newKeyName = newKeyName.replace('\\','')
-
-            if lpSubKey != '[NULL]':
-                if lpSubKey[0] != '\\':
-                    lpSubKey = '\\' + lpSubKey
-                pVals[1] = lpSubKey
-
-                oldKeyName = lpSubKey.split('\\')[-1] # Get Key Name
-
-                if pVals[0] in HandlesDict:
-                    hKey = HandlesDict[pVals[0]]
-                    if hKey.name in RegistryKeys:
-                        rKey = RegistryKeys[hKey.name]
-                        keyPath = rKey.path + lpSubKey
-                        if keyPath in RegistryKeys:
-                            fKey = RegistryKeys[keyPath]
-                            keysToRename.add(fKey)
-                            for key, val in RegistryKeys.items():
-                                if keyPath in key:
-                                    keysToRename.add(val)
-                        else:
-                            for key, val in RegistryKeys.items():
-                                if keyPath in key:
-                                    keysToRename.add(val)
-                    else: # Key Not Found
-                        keyPath = hKey.name + lpSubKey
-                        for key, val in RegistryKeys.items():
-                                if keyPath in key:
-                                    keysToRename.add(val)
-                else: # Handle Not Found
-                    pass
-            else:
-                pVals[1] = lpSubKey
-                if pVals[0] in HandlesDict:
-                    hKey = HandlesDict[pVals[0]]
-                    if hKey.name in RegistryKeys:
-                        rKey = RegistryKeys[hKey.name]
-                        keyPath = rKey.path
-                        oldKeyName = rKey.name
-                        for key, val in RegistryKeys.items():
-                            if keyPath in key:
-                                keysToRename.add(val)
-                    else: # Key Not Found
-                        oldKeyName = hKey.name.split('\\')[-1] # Get Key Name
-                        keyPath = hKey.name
-                        for key, val in RegistryKeys.items():
-                                if keyPath in key:
-                                    keysToRename.add(val)
-                else: # Handle Not Found
-                    pass
-        else: # No New Name Given
-            pass
-
-        if len(keysToRename) > 0:
-            newKeyPath = '\\'.join(keyPath.split('\\')[:-1]) + '\\' + newKeyName
+        retVal = 0
+        try:
+            lpSubKey = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            newKeyName = read_unicode(uc, pVals[2], raw=True) if pVals[2] else ''
+            pVals[1], pVals[2] = lpSubKey, newKeyName
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0x20006)
+            keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
+            fKey = registry.findRegistryKey(keyPath)
+            if fKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            if not newKeyName or len(newKeyName) > 255 or '\\' in newKeyName:
+                raise HandleOperationError(0xC0000033, 'invalid new registry key name', 123)
+            if fKey.parentKey is None:
+                raise HandleOperationError(0xC0000022, 'cannot rename a predefined registry root', 5)
+            oldKeyName = fKey.name
+            newKeyPath = fKey.parentKey.path + '\\' + newKeyName
+            collision = registry.findRegistryKey(newKeyPath)
+            if collision is not None and collision is not fKey:
+                raise HandleOperationError(0xC0000035, 'new registry key name already exists', 183)
+            processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(fKey.parentKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+            keysToRename = {key for path, key in RegistryKeys.items() if key is fKey or path.casefold().startswith(keyPath.casefold() + '\\')}
             for key in keysToRename:
-                if isinstance(key,RegKey):
-                    if key.path == keyPath: # Update Exact Key
-                        key.name = newKeyName
-                        key.path = key.path.replace(keyPath,newKeyPath)
-                        key.handle.name = key.path
-                        if isinstance(key.parentKey,RegKey): # Update Parent Key
-                            if oldKeyName in key.parentKey.childKeys:
-                                key.parentKey.childKeys.pop(oldKeyName)
-                                key.parentKey.childKeys.update({key.name: key})
-                    else: 
-                        key.path = key.path.replace(keyPath,newKeyPath)
-                        key.handle.name = key.path
-        
-        pVals[2] = newKeyName
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-
-        retVal = 0x0
-        retValStr = 'ERROR_SUCCESS'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegRenameKey", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(key), 0x10000, {0x10000000: 0xF003F}, 0xF003F)
+            fKey.parentKey.childKeys.pop(oldKeyName)
+            for key in keysToRename:
+                RegistryKeys.pop(key.path)
+                key.path = newKeyPath + key.path[len(keyPath):]
+                RegistryKeys[key.path] = key
+                key.handle.name = key.path
+                for hKey in HandlesDict.values():
+                    if hKey.type == HandleType.HKEY and hKey.data is key:
+                        hKey.name, hKey.path = key.path, key.path
+            fKey.name = newKeyName
+            fKey.parentKey.childKeys[newKeyName] = fKey
+            registry.registryChange(fKey.parentKey, 1)
+            registry.registryChange(fKey, 1)
+            art.registry_misc.add((keyPath, newKeyPath))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegRenameKey', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegCopyTreeA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -14171,287 +13377,199 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegEnumKeyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'RegEnumKeyA': (4, ['HKEY', 'DWORD', 'LPSTR', 'DWORD'], ['hKey', 'dwIndex', 'lpName', 'cchName'], 'LSTATUS')
         pTypes = ['HKEY', 'DWORD', 'LPSTR', 'DWORD']
         pNames = ['hKey', 'dwIndex', 'lpName', 'cchName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            keyPath = hKey.name
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] < len(rKey.childKeys):
-                    ChildKeysList = list(rKey.childKeys)
-                    childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
-                    try:
-                        uc.mem_write(pVals[2],pack(f'<{len(childKey.name)+1}s',childKey.name.encode('ascii')))
-                    except:
-                        pass
-                    retVal = 0
-                    retValStr = 'ERROR_SUCCESS'
-                else:
-                    retVal = 18
-                    retValStr = 'ERROR_NO_MORE_FILES'
-        else: # Handle Not Found
-            retVal = 2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-    
-        regWriteEax(uc,em,retVal)
-        art.registry_add_keys.add(keyPath)
-        logged_calls = ("RegEnumKeyA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 8)
+            keyPath = rKey.path
+            ChildKeysList = list(rKey.childKeys)
+            if pVals[1] >= len(ChildKeysList):
+                raise HandleOperationError(0x8000001A, 'no more registry subkeys', 259)
+            childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
+            data = childKey.name.encode('cp1252', errors='replace')
+            if pVals[3] <= len(data):
+                raise HandleOperationError(0x80000005, 'registry key name buffer is too small', 234)
+            processTokens.tokenWrite(uc, em, pVals[2], data + b'\x00')
+            pVals[2] = childKey.name
+            art.registry_misc.add(childKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegEnumKeyA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegEnumKeyW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'DWORD', 'LPWSTR', 'DWORD']
         pNames = ['hKey', 'dwIndex', 'lpName', 'cchName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            keyPath = hKey.name
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] < len(rKey.childKeys):
-                    ChildKeysList = list(rKey.childKeys)
-                    childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
-                    try:
-                        uc.mem_write(pVals[2],pack(f'<{(len(childKey.name)*2)+1}s',childKey.name.encode('utf-16')[2:]))
-                    except:
-                        pass
-                    retVal = 0
-                    retValStr = 'ERROR_SUCCESS'
-                else:
-                    retVal = 18
-                    retValStr = 'ERROR_NO_MORE_FILES'
-        else: # Handle Not Found
-            retVal = 2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        regWriteEax(uc,em,retVal)
-        art.registry_add_keys.add(keyPath)
-
-        logged_calls = ("RegEnumKeyW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 8)
+            keyPath = rKey.path
+            ChildKeysList = list(rKey.childKeys)
+            if pVals[1] >= len(ChildKeysList):
+                raise HandleOperationError(0x8000001A, 'no more registry subkeys', 259)
+            childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
+            data = childKey.name.encode('utf-16-le', errors='replace')
+            if pVals[3] <= len(data) // 2:
+                raise HandleOperationError(0x80000005, 'registry key name buffer is too small', 234)
+            processTokens.tokenWrite(uc, em, pVals[2], data + b'\x00\x00')
+            pVals[2] = childKey.name
+            art.registry_misc.add(childKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegEnumKeyW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegEnumKeyExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'DWORD', 'LPSTR', 'LPDWORD', 'LPDWORD', 'LPSTR', 'LPDWORD', 'PFILETIME']
         pNames = ['hKey', 'dwIndex', 'lpName', 'lpcchName', 'lpReserved', 'lpClass', 'lpcchClass', 'lpftLastWriteTime']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        fileTime = get_FILETIME(uc, pVals[7], em)
-        fileTime.genTime()
-
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            keyPath = hKey.name
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] < len(rKey.childKeys):
-                    ChildKeysList = list(rKey.childKeys)
-                    childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
-                    art.registry_add_keys.add(childKey.path)
-                    try:
-                        uc.mem_write(pVals[2],pack(f'<{len(childKey.name)+1}s',childKey.name.encode('ascii')))
-                        fileTime.writeToMemory(uc, pVals[7])
-                    except:
-                        pass
-                    retVal = 0
-                    retValStr = 'ERROR_SUCCESS'
-                    pVals[7] = makeStructVals(uc, fileTime, pVals[7])
-                else:
-                    retVal = 18
-                    retValStr = 'ERROR_NO_MORE_FILES'
-                    pVals[7] = hex(pVals[7])
-        else: # Handle Not Found
-            retVal = 2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-            pVals[7] = hex(pVals[7])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[7])
-    
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegEnumKeyExA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            if pVals[4]:
+                raise HandleOperationError(0xC000000D, 'lpReserved must be NULL', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 8)
+            ChildKeysList = list(rKey.childKeys)
+            if pVals[1] >= len(ChildKeysList):
+                raise HandleOperationError(0x8000001A, 'no more registry subkeys', 259)
+            childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
+            registry.writeRegistryName(uc, em, childKey.name, pVals[2], pVals[3], False)
+            pVals[2] = childKey.name
+            if pVals[5] or pVals[6]:
+                registry.writeRegistryName(uc, em, childKey.className, pVals[5], pVals[6], False)
+                if pVals[5]:
+                    pVals[5] = childKey.className
+            if pVals[7]:
+                processTokens.tokenWrite(uc, em, pVals[7], childKey.lastWriteTime.to_bytes(8, 'little'))
+                fileTime = get_FILETIME(uc, pVals[7], em)
+                pVals[7] = makeStructVals(uc, fileTime, pVals[7])
+            art.registry_misc.add(childKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 5, 7])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegEnumKeyExA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegEnumKeyExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'DWORD', 'LPWSTR', 'LPDWORD', 'LPDWORD', 'LPWSTR', 'LPDWORD', 'PFILETIME']
         pNames = ['hKey', 'dwIndex', 'lpName', 'lpcchName', 'lpReserved', 'lpClass', 'lpcchClass', 'lpftLastWriteTime']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        fileTime = get_FILETIME(uc, pVals[7], em)
-        fileTime.genTime()
-
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] < len(rKey.childKeys):
-                    ChildKeysList = list(rKey.childKeys)
-                    childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
-                    art.registry_add_keys.add(childKey.path)
-                    try:
-                        uc.mem_write(pVals[2],pack(f'<{(len(childKey.name)*2)+2}s',childKey.name.encode('utf-16')[2:]))
-                        fileTime.writeToMemory(uc, pVals[7])
-                    except:
-                        pass
-                    retVal = 0
-                    retValStr = 'ERROR_SUCCESS'
-                    pVals[7] = makeStructVals(uc, fileTime, pVals[7])
-                else:
-                    retVal = 18
-                    retValStr = 'ERROR_NO_MORE_FILES'
-                    pVals[7] = hex(pVals[7])
-        else: # Handle Not Found
-            retVal = 2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-            pVals[7] = hex(pVals[7])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[7])
-    
-        regWriteEax(uc,em,retVal)
-        
-        logged_calls = ("RegEnumKeyExW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            if pVals[4]:
+                raise HandleOperationError(0xC000000D, 'lpReserved must be NULL', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 8)
+            ChildKeysList = list(rKey.childKeys)
+            if pVals[1] >= len(ChildKeysList):
+                raise HandleOperationError(0x8000001A, 'no more registry subkeys', 259)
+            childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
+            registry.writeRegistryName(uc, em, childKey.name, pVals[2], pVals[3], True)
+            pVals[2] = childKey.name
+            if pVals[5] or pVals[6]:
+                registry.writeRegistryName(uc, em, childKey.className, pVals[5], pVals[6], True)
+                if pVals[5]:
+                    pVals[5] = childKey.className
+            if pVals[7]:
+                processTokens.tokenWrite(uc, em, pVals[7], childKey.lastWriteTime.to_bytes(8, 'little'))
+                fileTime = get_FILETIME(uc, pVals[7], em)
+                pVals[7] = makeStructVals(uc, fileTime, pVals[7])
+            art.registry_misc.add(childKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 5, 7])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegEnumKeyExW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegEnumValueA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'DWORD', 'LPSTR', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPBYTE', 'LPDWORD']
         pNames = ['hKey', 'dwIndex', 'lpValueName', 'lpcchValueName', 'lpReserved', 'lpType', 'lpData', 'lpcbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-    
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] < len(rKey.values):
-                    valuesList = list(rKey.values)
-                    keyValue = rKey.values[valuesList[pVals[1]]]
-                    try:
-                        uc.mem_write(pVals[2],pack(f'<{len(keyValue.name)+1}s',keyValue.name.encode('ascii')))
-                        uc.mem_write(pVals[5],pack('<I',keyValue.type.value))
-                        type = keyValue.type
-                        if type == RegValueTypes.REG_BINARY:
-                            uc.mem_write(pVals[6],pack(f'<{len(keyValue.data)}s',keyValue.data))
-                            uc.mem_write(pVals[7],pack('<I',len(keyValue.data)))
-                        elif type == RegValueTypes.REG_DWORD:
-                            uc.mem_write(pVals[6],pack(f'<I',keyValue.data))
-                            uc.mem_write(pVals[7],pack('<I',4))
-                        elif type == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                            uc.mem_write(pVals[6],pack(f'>I',keyValue.data))
-                            uc.mem_write(pVals[7],pack('<I',4))
-                        elif type == RegValueTypes.REG_QWORD:
-                            uc.mem_write(pVals[6],pack(f'<Q',keyValue.data))
-                            uc.mem_write(pVals[7],pack('<I',8))
-                        elif type == RegValueTypes.REG_SZ:
-                            uc.mem_write(pVals[6],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                            uc.mem_write(pVals[7],pack('<I',len(keyValue.dataAsStr)+1))
-                        elif type == RegValueTypes.REG_EXPAND_SZ:
-                            uc.mem_write(pVals[6],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                            uc.mem_write(pVals[7],pack('<I',len(keyValue.dataAsStr)+1))
-                        elif type == RegValueTypes.REG_MULTI_SZ:
-                            uc.mem_write(pVals[6],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                            uc.mem_write(pVals[7],pack('<I',len(keyValue.dataAsStr)+1))
-                        elif type == RegValueTypes.REG_LINK:
-                            uc.mem_write(pVals[6],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')[2:]))
-                            uc.mem_write(pVals[7],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                        elif type == RegValueTypes.REG_NONE:
-                            uc.mem_write(pVals[6],pack(f'<{len(keyValue.dataAsStr)+1}s',keyValue.dataAsStr.encode('ascii')))
-                            uc.mem_write(pVals[7],pack('<I',len(keyValue.dataAsStr)+1))         
-                    except:
-                        pass
-                    retVal = 0
-                    retValStr = 'ERROR_SUCCESS'
-                    pVals[6] = keyValue.dataAsStr
-                    pVals[5] = type.name
-                else:
-                    retVal = 18
-                    retValStr = 'ERROR_NO_MORE_FILES'
-                    pVals[6] = hex(pVals[6])
-                    pVals[5] = hex(pVals[5])
-        else: # Handle Not Found
-            retVal = 2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-            pVals[6] = hex(pVals[6])
-            pVals[5] = hex(pVals[5])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[5,6])
-    
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegEnumValueA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            if pVals[4]:
+                raise HandleOperationError(0xC000000D, 'lpReserved must be NULL', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 1)
+            valuesList = list(rKey.values)
+            if pVals[1] >= len(valuesList):
+                raise HandleOperationError(0x8000001A, 'no more registry values', 259)
+            keyValue = rKey.values[valuesList[pVals[1]]]
+            valName = '' if keyValue.name == '(Default)' else keyValue.name
+            registry.writeRegistryName(uc, em, valName, pVals[2], pVals[3], False)
+            pVals[2] = valName
+            data = registry.registryValueBytes(keyValue, False)
+            capacity = processTokens.tokenNumber(uc, em, pVals[7]) if pVals[7] else 0
+            if pVals[6] and not pVals[7]:
+                raise HandleOperationError(0xC000000D, 'data output requires lpcbData', 87)
+            if pVals[5]:
+                processTokens.tokenWrite(uc, em, pVals[5], pack('<I', int(keyValue.type)))
+                pVals[5] = f'{hex(pVals[5])} -> {getLookUpVal(int(keyValue.type), {item.value: item.name for item in RegValueTypes})}'
+            if pVals[7]:
+                processTokens.tokenWrite(uc, em, pVals[7], pack('<I', len(data)))
+                pVals[7] = f'{hex(pVals[7])} -> {len(data)}'
+            if pVals[6]:
+                if capacity < len(data):
+                    raise HandleOperationError(0x80000005, 'registry value buffer is too small', 234)
+                processTokens.tokenWrite(uc, em, pVals[6], data)
+                pVals[6] = keyValue.dataAsStr
+            art.registry_misc.add((rKey.path, keyValue.name, keyValue.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 5, 6, 7])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegEnumValueA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegEnumValueW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'DWORD', 'LPWSTR', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPBYTE', 'LPDWORD']
         pNames = ['hKey', 'dwIndex', 'lpValueName', 'lpcchValueName', 'lpReserved', 'lpType', 'lpData', 'lpcbData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-    
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] < len(rKey.values):
-                    valuesList = list(rKey.values)
-                    keyValue = rKey.values[valuesList[pVals[1]]]
-                    try:
-                        uc.mem_write(pVals[2],pack(f'<{(len(keyValue.name)*2)+2}s',keyValue.name.encode('utf-16')[2:]))
-                        uc.mem_write(pVals[5],pack('<I',keyValue.type.value))
-                        type = keyValue.type
-                        if type == RegValueTypes.REG_BINARY:
-                            uc.mem_write(pVals[6],pack(f'<{len(keyValue.data)}s',keyValue.data))
-                            uc.mem_write(pVals[7],pack('<I',len(keyValue.data)))
-                        elif type == RegValueTypes.REG_DWORD:
-                            uc.mem_write(pVals[6],pack(f'<I',keyValue.data))
-                            uc.mem_write(pVals[7],pack('<I',4))
-                        elif type == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                            uc.mem_write(pVals[6],pack(f'>I',keyValue.data))
-                            uc.mem_write(pVals[7],pack('<I',4))
-                        elif type == RegValueTypes.REG_QWORD:
-                            uc.mem_write(pVals[6],pack(f'<Q',keyValue.data))
-                            uc.mem_write(pVals[7],pack('<I',8))
-                        elif type == RegValueTypes.REG_SZ:
-                            uc.mem_write(pVals[6],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')[2:]))
-                            uc.mem_write(pVals[7],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                        elif type == RegValueTypes.REG_EXPAND_SZ:
-                            uc.mem_write(pVals[6],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')[2:]))
-                            uc.mem_write(pVals[7],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                        elif type == RegValueTypes.REG_MULTI_SZ:
-                            uc.mem_write(pVals[6],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')[2:]))
-                            uc.mem_write(pVals[7],pack('<I',len(keyValue.dataAsStr)+1))
-                        elif type == RegValueTypes.REG_LINK:
-                            uc.mem_write(pVals[6],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')[2:]))
-                            uc.mem_write(pVals[7],pack('<I',(len(keyValue.dataAsStr)*2)+2))
-                        elif type == RegValueTypes.REG_NONE:
-                            uc.mem_write(pVals[6],pack(f'<{(len(keyValue.dataAsStr)*2)+2}s',keyValue.dataAsStr.encode('utf-16')[2:]))
-                            uc.mem_write(pVals[7],pack('<I',(len(keyValue.dataAsStr)*2)+2))         
-                    except:
-                        pass
-                    retVal = 0
-                    retValStr = 'ERROR_SUCCESS'
-                    pVals[6] = keyValue.dataAsStr
-                    pVals[5] = type.name
-                else:
-                    retVal = 18
-                    retValStr = 'ERROR_NO_MORE_FILES'
-                    pVals[6] = hex(pVals[6])
-                    pVals[5] = hex(pVals[5])
-        else: # Handle Not Found
-            retVal = 2 
-            retValStr = 'ERROR_FILE_NOT_FOUND'
-            pVals[6] = hex(pVals[6])
-            pVals[5] = hex(pVals[5])
-
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[5,6])
-    
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegEnumValueW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            if pVals[4]:
+                raise HandleOperationError(0xC000000D, 'lpReserved must be NULL', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 1)
+            valuesList = list(rKey.values)
+            if pVals[1] >= len(valuesList):
+                raise HandleOperationError(0x8000001A, 'no more registry values', 259)
+            keyValue = rKey.values[valuesList[pVals[1]]]
+            valName = '' if keyValue.name == '(Default)' else keyValue.name
+            registry.writeRegistryName(uc, em, valName, pVals[2], pVals[3], True)
+            pVals[2] = valName
+            data = registry.registryValueBytes(keyValue, True)
+            capacity = processTokens.tokenNumber(uc, em, pVals[7]) if pVals[7] else 0
+            if pVals[6] and not pVals[7]:
+                raise HandleOperationError(0xC000000D, 'data output requires lpcbData', 87)
+            if pVals[5]:
+                processTokens.tokenWrite(uc, em, pVals[5], pack('<I', int(keyValue.type)))
+                pVals[5] = f'{hex(pVals[5])} -> {getLookUpVal(int(keyValue.type), {item.value: item.name for item in RegValueTypes})}'
+            if pVals[7]:
+                processTokens.tokenWrite(uc, em, pVals[7], pack('<I', len(data)))
+                pVals[7] = f'{hex(pVals[7])} -> {len(data)}'
+            if pVals[6]:
+                if capacity < len(data):
+                    raise HandleOperationError(0x80000005, 'registry value buffer is too small', 234)
+                processTokens.tokenWrite(uc, em, pVals[6], data)
+                pVals[6] = keyValue.dataAsStr
+            art.registry_misc.add((rKey.path, keyValue.name, keyValue.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 5, 6, 7])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegEnumValueW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
@@ -14855,171 +13973,155 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegQueryInfoKeyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HKEY', 'LPSTR', 'LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','PFILETIME']
-        pNames = ['hKey', 'lpClass', 'lpcchClass', 'lpReserved','lpcSubKeys','lpcbMaxSubKeyLen','lpcbMaxClassLen','lpcValues','lpcbMaxValueNameLen','lpcbMaxValueLen','lpcbSecurityDescriptor','lpftLastWriteTime']
+        pTypes = ['HKEY', 'LPSTR', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'PFILETIME']
+        pNames = ['hKey', 'lpClass', 'lpcchClass', 'lpReserved', 'lpcSubKeys', 'lpcbMaxSubKeyLen', 'lpcbMaxClassLen', 'lpcValues', 'lpcbMaxValueNameLen', 'lpcbMaxValueLen', 'lpcbSecurityDescriptor', 'lpftLastWriteTime']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        fileTime = get_FILETIME(uc, pVals[11], em)
-        fileTime.genTime()
-        
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                art.registry_add_keys.add(rKey.path)
-                try:
-                    uc.mem_write(pVals[1],pack('<I',0)) # Class Name Don't Do Reg Classes Currently
-                    uc.mem_write(pVals[2],pack('<I',0)) # Class Length
-                    uc.mem_write(pVals[4],pack('<I',len(rKey.childKeys))) # SubKey Count
-                    maxSubKey = 0
-                    for sKey in rKey.childKeys:
-                        if len(sKey) > maxSubKey: 
-                            maxSubKey = len(sKey)
-                    uc.mem_write(pVals[5],pack('<I',maxSubKey)) # Max SubKey Length
-                    uc.mem_write(pVals[6],pack('<I',0)) # Max Class Length
-                    uc.mem_write(pVals[7],pack('<I',len(rKey.values))) # Value Count
-                    maxValName = 0
-                    for k, value in rKey.values.items():
-                        if len(value.name) > maxValName: 
-                            maxValName = len(value.name)
-                    uc.mem_write(pVals[8],pack('<I',maxValName)) # Max Value Name Length
-                    maxValData = 0
-                    for k, value in rKey.values.items():
-                        if not isinstance(value.data, int): # Can't Get Length of int
-                            if len(value.data) > maxValData:
-                                maxValData = len(value.data)
-                    uc.mem_write(pVals[9],pack('<I',maxValData)) # Max Value Length
-                    uc.mem_write(pVals[10],pack('<I',0)) # Security Descriptor
-                    fileTime.writeToMemory(uc,pVals[11]) # LastWriteTime
-                except:
-                    pass
-                retVal = 0
-                retValStr = 'ERROR_SUCCESS'
-            else: # Key Not Found
-                retVal = 2
-                retValStr = 'ERROR_FILE_NOT_FOUND'
-        else: # Handle Not Found
-            retVal = 6
-            retValStr = 'ERROR_INVALID_HANDLE'
-        
-        pVals[11] = makeStructVals(uc, fileTime, pVals[11])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[11])
-
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegQueryInfoKeyA", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            if pVals[3]:
+                raise HandleOperationError(0xC000000D, 'lpReserved must be NULL', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 1)
+            maxSubKey = 0
+            maxClass = 0
+            for childKey in rKey.childKeys.values():
+                maxSubKey = max(maxSubKey, len(childKey.name.encode('cp1252', errors='replace')))
+                maxClass = max(maxClass, len(childKey.className.encode('cp1252', errors='replace')))
+            maxValName = 0
+            maxValData = 0
+            for value in rKey.values.values():
+                valName = '' if value.name == '(Default)' else value.name
+                maxValName = max(maxValName, len(valName.encode('cp1252', errors='replace')))
+                maxValData = max(maxValData, value.dataLength(False))
+            outputs = {4: len(rKey.childKeys), 5: maxSubKey, 6: maxClass, 7: len(rKey.values), 8: maxValName, 9: maxValData, 10: len(processTokens.packObjectSecurity(registry.registryKeySecurity(rKey)))}
+            for index, value in outputs.items():
+                if pVals[index]:
+                    processTokens.tokenWrite(uc, em, pVals[index], pack('<I', value))
+                    pVals[index] = f'{hex(pVals[index])} -> {value}'
+            if pVals[11]:
+                processTokens.tokenWrite(uc, em, pVals[11], rKey.lastWriteTime.to_bytes(8, 'little'))
+                fileTime = get_FILETIME(uc, pVals[11], em)
+                pVals[11] = makeStructVals(uc, fileTime, pVals[11])
+            if pVals[1] or pVals[2]:
+                registry.writeRegistryName(uc, em, rKey.className, pVals[1], pVals[2], False)
+                if pVals[1]:
+                    pVals[1] = rKey.className
+            art.registry_misc.add(rKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 4, 5, 6, 7, 8, 9, 10, 11])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegQueryInfoKeyA', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegQueryInfoKeyW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['HKEY', 'LPWSTR', 'LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','LPDWORD','PFILETIME']
-        pNames = ['hKey', 'lpClass', 'lpcchClass', 'lpReserved','lpcSubKeys','lpcbMaxSubKeyLen','lpcbMaxClassLen','lpcValues','lpcbMaxValueNameLen','lpcbMaxValueLen','lpcbSecurityDescriptor','lpftLastWriteTime']
+        pTypes = ['HKEY', 'LPWSTR', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'PFILETIME']
+        pNames = ['hKey', 'lpClass', 'lpcchClass', 'lpReserved', 'lpcSubKeys', 'lpcbMaxSubKeyLen', 'lpcbMaxClassLen', 'lpcValues', 'lpcbMaxValueNameLen', 'lpcbMaxValueLen', 'lpcbSecurityDescriptor', 'lpftLastWriteTime']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        fileTime = get_FILETIME(uc, pVals[11], em)
-        fileTime.genTime()
-        
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                art.registry_add_keys.add(rKey.path)
-                try:
-                    uc.mem_write(pVals[1],pack('<I',0)) # Class Name Don't Do Reg Classes Currently
-                    uc.mem_write(pVals[2],pack('<I',0)) # Class Length
-                    uc.mem_write(pVals[4],pack('<I',len(rKey.childKeys))) # SubKey Count
-                    maxSubKey = 0
-                    for sKey in rKey.childKeys:
-                        if len(sKey) > maxSubKey: 
-                            maxSubKey = len(sKey)
-                    uc.mem_write(pVals[5],pack('<I',maxSubKey)) # Max SubKey Length
-                    uc.mem_write(pVals[6],pack('<I',0)) # Max Class Length
-                    uc.mem_write(pVals[7],pack('<I',len(rKey.values))) # Value Count
-                    maxValName = 0
-                    for k, value in rKey.values.items():
-                        if len(value.name) > maxValName: 
-                            maxValName = len(value.name)
-                    uc.mem_write(pVals[8],pack('<I',maxValName)) # Max Value Name Length
-                    maxValData = 0
-                    for k, value in rKey.values.items():
-                        if not isinstance(value.data, int): # Can't Get Length of int
-                            if len(value.data) > maxValData:
-                                maxValData = len(value.data)
-                    uc.mem_write(pVals[9],pack('<I',maxValData)) # Max Value Length
-                    uc.mem_write(pVals[10],pack('<I',0)) # Security Descriptor
-                    fileTime.writeToMemory(uc,pVals[11]) # LastWriteTime
-                except:
-                    pass
-                retVal = 0
-                retValStr = 'ERROR_SUCCESS'
-            else: # Key Not Found
-                retVal = 2
-                retValStr = 'ERROR_FILE_NOT_FOUND'
-        else: # Handle Not Found
-            retVal = 6
-            retValStr = 'ERROR_INVALID_HANDLE'
-        
-        pVals[11] = makeStructVals(uc, fileTime, pVals[11])
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[11])
-
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("RegQueryInfoKeyW", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        retVal = 0
+        try:
+            if pVals[3]:
+                raise HandleOperationError(0xC000000D, 'lpReserved must be NULL', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 1)
+            maxSubKey = 0
+            maxClass = 0
+            for childKey in rKey.childKeys.values():
+                maxSubKey = max(maxSubKey, len(childKey.name.encode('utf-16-le', errors='replace')) // 2)
+                maxClass = max(maxClass, len(childKey.className.encode('utf-16-le', errors='replace')) // 2)
+            maxValName = 0
+            maxValData = 0
+            for value in rKey.values.values():
+                valName = '' if value.name == '(Default)' else value.name
+                maxValName = max(maxValName, len(valName.encode('utf-16-le', errors='replace')) // 2)
+                maxValData = max(maxValData, value.dataLength(True))
+            outputs = {4: len(rKey.childKeys), 5: maxSubKey, 6: maxClass, 7: len(rKey.values), 8: maxValName, 9: maxValData, 10: len(processTokens.packObjectSecurity(registry.registryKeySecurity(rKey)))}
+            for index, value in outputs.items():
+                if pVals[index]:
+                    processTokens.tokenWrite(uc, em, pVals[index], pack('<I', value))
+                    pVals[index] = f'{hex(pVals[index])} -> {value}'
+            if pVals[11]:
+                processTokens.tokenWrite(uc, em, pVals[11], rKey.lastWriteTime.to_bytes(8, 'little'))
+                fileTime = get_FILETIME(uc, pVals[11], em)
+                pVals[11] = makeStructVals(uc, fileTime, pVals[11])
+            if pVals[1] or pVals[2]:
+                registry.writeRegistryName(uc, em, rKey.className, pVals[1], pVals[2], True)
+                if pVals[1]:
+                    pVals[1] = rKey.className
+            art.registry_misc.add(rKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 4, 5, 6, 7, 8, 9, 10, 11])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegQueryInfoKeyW', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegSetKeySecurity(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'SECURITY_INFORMATION', 'PSECURITY_DESCRIPTOR']
         pNames = ['hKey', 'SecurityInformation', 'pSecurityDescriptor']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                retVal = 0
-                retValStr = 'ERROR_SUCCESS'
-            else: # Key Not Found
-                retVal = 2
-                retValStr = 'ERROR_FILE_NOT_FOUND'
-        else: # Handle Not Found
-            retVal = 6
-            retValStr = 'ERROR_INVALID_HANDLE'
-        
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(hKey.name)
-
-        logged_calls = ("RegSetKeySecurity", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        securityInformationReverseLookUp = {1: 'OWNER_SECURITY_INFORMATION', 2: 'GROUP_SECURITY_INFORMATION', 4: 'DACL_SECURITY_INFORMATION', 8: 'SACL_SECURITY_INFORMATION', 0x10000000: 'UNPROTECTED_SACL_SECURITY_INFORMATION', 0x20000000: 'UNPROTECTED_DACL_SECURITY_INFORMATION', 0x40000000: 'PROTECTED_SACL_SECURITY_INFORMATION', 0x80000000: 'PROTECTED_DACL_SECURITY_INFORMATION'}
+        securityControlReverseLookUp = {1: 'SE_OWNER_DEFAULTED', 2: 'SE_GROUP_DEFAULTED', 4: 'SE_DACL_PRESENT', 8: 'SE_DACL_DEFAULTED', 16: 'SE_SACL_PRESENT', 32: 'SE_SACL_DEFAULTED', 0x100: 'SE_DACL_AUTO_INHERIT_REQ', 0x200: 'SE_SACL_AUTO_INHERIT_REQ', 0x400: 'SE_DACL_AUTO_INHERITED', 0x800: 'SE_SACL_AUTO_INHERITED', 0x1000: 'SE_DACL_PROTECTED', 0x2000: 'SE_SACL_PROTECTED', 0x4000: 'SE_RM_CONTROL_VALID', 0x8000: 'SE_SELF_RELATIVE'}
+        retVal = 0
+        try:
+            access = (0x80000 if pVals[1] & 3 else 0) | (0x40000 if pVals[1] & 0xA0000004 else 0) | (0x1000000 if pVals[1] & 0x50000008 else 0)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], access)
+            if pVals[1] & 8:
+                processTokens.requireTokenPrivilege(uc, em, 8)
+            security = processTokens.readObjectSecurity(uc, em, pVals[2])
+            descriptor = get_SECURITY_DESCRIPTOR(uc, pVals[2], em)
+            pVals[2] = makeStructVals(uc, descriptor, pVals[2])
+            pVals[2][2][2] = getLookUpVal(descriptor.Control, securityControlReverseLookUp, True)
+            for index, name in ((3, 'owner'), (4, 'group')):
+                if security[name]:
+                    pVals[2][2][index] = processTokens.sidText(security[name])
+            rKey.security = processTokens.mergeObjectSecurity(uc, em, registry.registryKeySecurity(rKey), security, pVals[1])
+            registry.registryChange(rKey, 8)
+            art.registry_misc.add(rKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[1] = getLookUpVal(pVals[1], securityInformationReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegSetKeySecurity', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def RegGetKeySecurity(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HKEY', 'SECURITY_INFORMATION', 'PSECURITY_DESCRIPTOR', 'LPDWORD']
-        pNames = ['hKey', 'SecurityInformation', 'pSecurityDescriptor','lpcbSecurityDescriptor']
+        pNames = ['hKey', 'SecurityInformation', 'pSecurityDescriptor', 'lpcbSecurityDescriptor']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                retVal = 0
-                retValStr = 'ERROR_SUCCESS'
-            else: # Key Not Found
-                retVal = 2
-                retValStr = 'ERROR_FILE_NOT_FOUND'
-        else: # Handle Not Found
-            retVal = 6
-            retValStr = 'ERROR_INVALID_HANDLE'
-        
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        regWriteEax(uc,em,retVal)
-
-        art.registry_add_keys.add(hKey.name)
-
-        logged_calls = ("RegGetKeySecurity", hex(callAddr), (retValStr), 'LSTATUS', pVals, pTypes, pNames, False)
+        securityInformationReverseLookUp = {1: 'OWNER_SECURITY_INFORMATION', 2: 'GROUP_SECURITY_INFORMATION', 4: 'DACL_SECURITY_INFORMATION', 8: 'SACL_SECURITY_INFORMATION'}
+        securityControlReverseLookUp = {1: 'SE_OWNER_DEFAULTED', 2: 'SE_GROUP_DEFAULTED', 4: 'SE_DACL_PRESENT', 8: 'SE_DACL_DEFAULTED', 16: 'SE_SACL_PRESENT', 32: 'SE_SACL_DEFAULTED', 0x100: 'SE_DACL_AUTO_INHERIT_REQ', 0x200: 'SE_SACL_AUTO_INHERIT_REQ', 0x400: 'SE_DACL_AUTO_INHERITED', 0x800: 'SE_SACL_AUTO_INHERITED', 0x1000: 'SE_DACL_PROTECTED', 0x2000: 'SE_SACL_PROTECTED', 0x4000: 'SE_RM_CONTROL_VALID', 0x8000: 'SE_SELF_RELATIVE'}
+        retVal = 0
+        try:
+            if not pVals[1] or pVals[1] & ~15:
+                raise HandleOperationError(0xC000000D, 'invalid security information', 87)
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], (0x20000 if pVals[1] & 7 else 0) | (0x1000000 if pVals[1] & 8 else 0))
+            if pVals[1] & 8:
+                processTokens.requireTokenPrivilege(uc, em, 8)
+            security = registry.registryKeySecurity(rKey)
+            data = processTokens.packObjectSecurity(security, pVals[1])
+            capacity = processTokens.tokenNumber(uc, em, pVals[3])
+            processTokens.tokenWrite(uc, em, pVals[3], pack('<I', len(data)))
+            pVals[3] = f'{hex(pVals[3])} -> {len(data)}'
+            if capacity < len(data):
+                raise HandleOperationError(0xC0000023, 'security descriptor buffer is too small', 122)
+            processTokens.tokenWrite(uc, em, pVals[2], data)
+            descriptor = get_SECURITY_DESCRIPTOR(uc, pVals[2], em)
+            pVals[2] = makeStructVals(uc, descriptor, pVals[2])
+            pVals[2][2][2] = getLookUpVal(descriptor.Control, securityControlReverseLookUp, True)
+            for index, name, mask in ((3, 'owner', 1), (4, 'group', 2)):
+                if pVals[1] & mask and security[name]:
+                    pVals[2][2][index] = processTokens.sidText(security[name])
+            art.registry_misc.add(rKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[1] = getLookUpVal(pVals[1], securityInformationReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegGetKeySecurity', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def SetWindowsHookExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -15766,53 +14868,1143 @@ class CustomWinAPIs():
 
         logged_calls = ("CryptAcquireContextW", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
     def OpenSCManagerA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPCSTR', 'LPCSTR', 'DWORD']
         pNames = ['lpMachineName', 'lpDatabaseName', 'dwDesiredAccess']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwDesiredAccessReverseLookUp = {983103: 'SC_MANAGER_ALL_ACCESS', 2: 'SC_MANAGER_CREATE_SERVICE',
-                                        1: 'SC_MANAGER_CONNECT', 4: 'SC_MANAGER_ENUMERATE_SERVICE',
-                                        8: 'SC_MANAGER_LOCK',
-                                        32: 'SC_MANAGER_MODIFY_BOOT_CONFIG', 16: 'SC_MANAGER_QUERY_LOCK_STATUS'}
-
-        handle = Handle(HandleType.SC_HANDLE)
-
-        pVals[2] = getLookUpVal(pVals[2], dwDesiredAccessReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-        
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("OpenSCManagerA", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
+        dwDesiredAccessReverseLookUp = processServices.managerAccessNames | {0xF003F: 'SC_MANAGER_ALL_ACCESS'}
+        retVal = 0
+        errorCode = 0
+        try:
+            machineName = processTokens.tokenString(uc, em, pVals[0], False) if pVals[0] else ''
+            databaseName = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            pVals[0], pVals[1] = machineName, databaseName
+            localNames = ('', '.', 'localhost', emuSimVals.netBiosName.casefold(), str(getattr(emuSimVals, 'computerName', '')).casefold())
+            if machineName.lstrip('\\').casefold() not in localNames:
+                processServices.serviceError(50, 'remote SCM transport is not configured')
+            if databaseName and databaseName.casefold() != 'servicesactive':
+                processServices.serviceError(1065, 'service database does not exist')
+            retVal = processServices.newServiceHandle(uc, em, None, pVals[2], True)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[2] = getLookUpVal(pVals[2], dwDesiredAccessReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('OpenSCManagerA', hex(callAddr), retValStr, 'SC_HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def OpenSCManagerW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPCWSTR', 'LPCWSTR', 'DWORD']
         pNames = ['lpMachineName', 'lpDatabaseName', 'dwDesiredAccess']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        dwDesiredAccessReverseLookUp = {983103: 'SC_MANAGER_ALL_ACCESS', 2: 'SC_MANAGER_CREATE_SERVICE',
-                                        1: 'SC_MANAGER_CONNECT', 4: 'SC_MANAGER_ENUMERATE_SERVICE',
-                                        8: 'SC_MANAGER_LOCK',
-                                        32: 'SC_MANAGER_MODIFY_BOOT_CONFIG', 16: 'SC_MANAGER_QUERY_LOCK_STATUS'}
-
-        handle = Handle(HandleType.SC_HANDLE)
-
-        pVals[2] = getLookUpVal(pVals[2], dwDesiredAccessReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2])
-        
-        retVal = handle.value
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("OpenSCManagerW", hex(callAddr), (retValStr), 'SC_HANDLE', pVals, pTypes, pNames, False)
+        dwDesiredAccessReverseLookUp = processServices.managerAccessNames | {0xF003F: 'SC_MANAGER_ALL_ACCESS'}
+        retVal = 0
+        errorCode = 0
+        try:
+            machineName = read_unicode(uc, pVals[0], raw=True) if pVals[0] else ''
+            databaseName = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            pVals[0], pVals[1] = machineName, databaseName
+            localNames = ('', '.', 'localhost', emuSimVals.netBiosName.casefold(), str(getattr(emuSimVals, 'computerName', '')).casefold())
+            if machineName.lstrip('\\').casefold() not in localNames:
+                processServices.serviceError(50, 'remote SCM transport is not configured')
+            if databaseName and databaseName.casefold() != 'servicesactive':
+                processServices.serviceError(1065, 'service database does not exist')
+            retVal = processServices.newServiceHandle(uc, em, None, pVals[2], True)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[2] = getLookUpVal(pVals[2], dwDesiredAccessReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('OpenSCManagerW', hex(callAddr), retValStr, 'SC_HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
+    def QueryServiceConfigA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'LPQUERY_SERVICE_CONFIGA', 'DWORD', 'LPDWORD']
+        pNames = ['hService', 'lpServiceConfig', 'cbBufSize', 'pcbBytesNeeded']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=1).data['service']
+            data = processServices.packServiceConfig(serviceInfo, em.arch // 8, pVals[1], False)
+            processTokens.tokenWrite(uc, em, pVals[3], pack('<I', len(data)))
+            if pVals[2] < len(data):
+                processServices.serviceError(122, 'service configuration buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[1], data)
+            info = get_SERVICE_CONFIGURATION(uc, pVals[1], em, False)
+            pVals[1] = makeStructVals(uc, info, pVals[1])
+            pVals[1][2][0] = getLookUpVal(info.dwServiceType, ReverseLookUps.Service.TYPE, True)
+            pVals[1][2][6] = processServices.serviceMultiString(uc, em, info.lpDependencies, False)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('QueryServiceConfigA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def QueryServiceConfig2A(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD']
+        pNames = ['hService', 'dwInfoLevel', 'lpBuffer', 'cbBufSize', 'pcbBytesNeeded']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=1).data['service']
+            data = processServices.packServiceConfig(serviceInfo, em.arch // 8, pVals[2], False, pVals[1])
+            processTokens.tokenWrite(uc, em, pVals[4], pack('<I', len(data)))
+            if pVals[3] < len(data):
+                processServices.serviceError(122, 'service configuration buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[2], data)
+            info = get_SERVICE_CONFIGURATION(uc, pVals[2], em, False, pVals[1])
+            pVals[2] = makeStructVals(uc, info, pVals[2])
+            if pVals[1] == 2:
+                actions = []
+                for index in range(info.cActions):
+                    address = info.lpsaActions + index * sizeof(SC_ACTION)
+                    action = SC_ACTION.from_buffer_copy(uc.mem_read(address, sizeof(SC_ACTION)))
+                    actions.append(makeStructVals(uc, action, address))
+                pVals[2][2][4] = actions
+            elif pVals[1] == 6:
+                pVals[2][2][0] = processServices.serviceMultiString(uc, em, info.pmszRequiredPrivileges, False)
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 124 if isinstance(error, ValueError) else 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[1] = getLookUpVal(pVals[1], processServices.serviceConfigNames)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('QueryServiceConfig2A', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ChangeServiceConfigA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'DWORD', 'DWORD', 'LPCSTR', 'LPCSTR', 'LPDWORD', 'LPCSTR', 'LPCSTR', 'LPCSTR', 'LPCSTR']
+        pNames = ['hService', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword', 'lpDisplayName']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        dwStartTypeReverseLookUp = {0: 'SERVICE_BOOT_START', 1: 'SERVICE_SYSTEM_START', 2: 'SERVICE_AUTO_START', 3: 'SERVICE_DEMAND_START', 4: 'SERVICE_DISABLED', 0xFFFFFFFF: 'SERVICE_NO_CHANGE'}
+        dwErrorControlReverseLookUp = {0: 'SERVICE_ERROR_IGNORE', 1: 'SERVICE_ERROR_NORMAL', 2: 'SERVICE_ERROR_SEVERE', 3: 'SERVICE_ERROR_CRITICAL', 0xFFFFFFFF: 'SERVICE_NO_CHANGE'}
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=2).data['service']
+            if serviceInfo.markedForDelete:
+                processServices.serviceError(1072, 'service is marked for deletion')
+            if pVals[6]:
+                processThreads.checkThreadBuffer(uc, em, pVals[6], 4)
+            changes = {}
+            for index, name in ((1, 'type'), (2, 'startType'), (3, 'errorControl')):
+                if pVals[index] != 0xFFFFFFFF:
+                    changes[name] = pVals[index]
+            for index, name in ((4, 'binaryPath'), (5, 'group'), (8, 'account'), (9, 'password'), (10, 'display')):
+                if pVals[index]:
+                    changes[name] = processTokens.tokenString(uc, em, pVals[index], False)
+                    pVals[index] = changes[name]
+            if pVals[7]:
+                dependencies = processServices.serviceMultiString(uc, em, pVals[7], False)
+                changes['groupDependencies'] = [name[1:] for name in dependencies if name.startswith('+')]
+                changes['serviceDependencies'] = [name for name in dependencies if not name.startswith('+')]
+                pVals[7] = dependencies
+            processServices.validateServiceConfiguration(serviceInfo, changes)
+            for name, value in changes.items():
+                setattr(serviceInfo, name, value)
+            if serviceInfo.startType != 2:
+                serviceInfo.delayedAutoStart = False
+            if 'group' in changes and serviceInfo.group and not serviceInfo.tagId:
+                serviceInfo.tagId = max((item.tagId for item in processServices.serviceDatabase()), default=0) + 1
+            emuSimVals.updateServiceRegistryKeys(serviceInfo)
+            if pVals[6]:
+                uc.mem_write(pVals[6], pack('<I', serviceInfo.tagId))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Service.TYPE | {0xFFFFFFFF: 'SERVICE_NO_CHANGE'}, True)
+        pVals[2] = getLookUpVal(pVals[2], dwStartTypeReverseLookUp)
+        pVals[3] = getLookUpVal(pVals[3], dwErrorControlReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 5, 7, 8, 9, 10])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('ChangeServiceConfigA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ChangeServiceConfig2A(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'LPVOID']
+        pNames = ['hService', 'dwInfoLevel', 'lpInfo']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=2).data['service']
+            if serviceInfo.markedForDelete:
+                processServices.serviceError(1072, 'service is marked for deletion')
+            changes = {}
+            if pVals[2]:
+                info = get_SERVICE_CONFIGURATION(uc, pVals[2], em, False, pVals[1])
+                pVals[2] = makeStructVals(uc, info, pVals[2])
+                if pVals[1] == 1 and info.lpDescription:
+                    changes['description'] = processTokens.tokenString(uc, em, info.lpDescription, False)
+                elif pVals[1] == 2:
+                    changes = processServices.readServiceFailureActions(uc, em, pVals[0], info, False)
+                    actions = []
+                    for index in range(info.cActions if info.lpsaActions else 0):
+                        address = info.lpsaActions + index * sizeof(SC_ACTION)
+                        action = SC_ACTION.from_buffer_copy(uc.mem_read(address, sizeof(SC_ACTION)))
+                        actions.append(makeStructVals(uc, action, address))
+                    pVals[2][2][4] = actions
+                elif pVals[1] == 3:
+                    if info.fDelayedAutostart and (serviceInfo.startType != 2 or serviceInfo.group or not serviceInfo.type & 0x30):
+                        processServices.serviceError(87, 'delayed auto-start requires an ungrouped automatic Win32 service')
+                    changes['delayedAutoStart'] = bool(info.fDelayedAutostart)
+                elif pVals[1] == 4:
+                    changes['failureNonCrash'] = bool(info.fFailureActionsOnNonCrashFailures)
+                elif pVals[1] == 5:
+                    if info.dwServiceSidType not in (0, 1, 3):
+                        processServices.serviceError(87, 'invalid service SID type')
+                    changes['sidType'] = info.dwServiceSidType
+                elif pVals[1] == 6 and info.pmszRequiredPrivileges:
+                    privileges = processServices.serviceMultiString(uc, em, info.pmszRequiredPrivileges, False)
+                    pVals[2][2][0] = privileges
+                    if any(name.casefold() not in {item.casefold() for item in processTokens.tokenPrivilegeNames.values()} for name in privileges):
+                        processServices.serviceError(1313, 'unknown service privilege')
+                    changes['requiredPrivileges'] = privileges
+                elif pVals[1] == 7:
+                    changes['preshutdownTimeout'] = info.dwPreshutdownTimeout
+                elif pVals[1] == 8:
+                    if info.cTriggers:
+                        processServices.serviceError(50, 'device, firewall and network service-trigger sources are not modeled')
+                elif pVals[1] == 9:
+                    if not info.fDelete and info.usPreferredNode != 0:
+                        processServices.serviceError(87, 'preferred NUMA node is not present')
+                    changes['preferredNode'], changes['preferredNodeDelete'] = info.usPreferredNode, bool(info.fDelete)
+                elif pVals[1] == 12:
+                    if info.dwLaunchProtected:
+                        processServices.serviceError(50, 'protected service launch requires a modeled code-integrity policy')
+                    changes['launchProtected'] = 0
+            for name, value in changes.items():
+                setattr(serviceInfo, name, value)
+            emuSimVals.updateServiceRegistryKeys(serviceInfo)
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 124 if isinstance(error, ValueError) else 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[1] = getLookUpVal(pVals[1], processServices.serviceConfigNames)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('ChangeServiceConfig2A', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    def StartServiceCtrlDispatcherA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SERVICE_TABLE_ENTRYA *']
+        pNames = ['lpServiceStartTable']
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        retVal, errorCode = (completion['result'], completion['error'] or 0) if completion is not None else (0, 0)
+        try:
+            entries = []
+            for index in range(256):
+                address = pVals[0] + index * (em.arch // 4)
+                info = get_SERVICE_TABLE_ENTRY(uc, address, em, False)
+                if not info.lpServiceName and not info.lpServiceProc:
+                    break
+                entries.append(makeStructVals(uc, info, address))
+            pVals[0] = (['SERVICE_TABLE_ENTRYA'] * len(entries), ['ServiceStartTable[' + str(index) + ']' for index in range(len(entries))], [entry[:3] for entry in entries], hex(arguments[0]))
+        except (UcError, UnicodeError):
+            pVals[0] = hex(arguments[0])
+        retValStr = 'PENDING' if completion is None else getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        logged_calls = ['StartServiceCtrlDispatcherA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False]
+        if completion is None:
+            operation = processServices.serviceDispatcherOperation(uc, em, arguments[0], False)
+            processServices.beginServiceOperation(uc, em, esp, len(pTypes), logged_calls, operation, arguments=arguments, completion=(self.StartServiceCtrlDispatcherA, (eip, esp, export_dict, callAddr)))
+            return logged_calls, 0
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0
+
+
+    def StartServiceCtrlDispatcherW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SERVICE_TABLE_ENTRYW *']
+        pNames = ['lpServiceStartTable']
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        retVal, errorCode = (completion['result'], completion['error'] or 0) if completion is not None else (0, 0)
+        try:
+            entries = []
+            for index in range(256):
+                address = pVals[0] + index * (em.arch // 4)
+                info = get_SERVICE_TABLE_ENTRY(uc, address, em, True)
+                if not info.lpServiceName and not info.lpServiceProc:
+                    break
+                entries.append(makeStructVals(uc, info, address))
+            pVals[0] = (['SERVICE_TABLE_ENTRYW'] * len(entries), ['ServiceStartTable[' + str(index) + ']' for index in range(len(entries))], [entry[:3] for entry in entries], hex(arguments[0]))
+        except (UcError, UnicodeError):
+            pVals[0] = hex(arguments[0])
+        retValStr = 'PENDING' if completion is None else getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        logged_calls = ['StartServiceCtrlDispatcherW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False]
+        if completion is None:
+            operation = processServices.serviceDispatcherOperation(uc, em, arguments[0], True)
+            processServices.beginServiceOperation(uc, em, esp, len(pTypes), logged_calls, operation, arguments=arguments, completion=(self.StartServiceCtrlDispatcherW, (eip, esp, export_dict, callAddr)))
+            return logged_calls, 0
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0
+
+    def RegisterServiceCtrlHandlerA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['LPCSTR', 'LPHANDLER_FUNCTION']
+        pNames = ['lpServiceName', 'lpHandlerProc']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 0, 0
+        try:
+            serviceName = processTokens.tokenString(uc, em, pVals[0], False) if pVals[0] else ''
+            host = getattr(em.process, 'serviceHost', None)
+            if host is None or host['dispatcher'] is None:
+                processServices.serviceError(1063, 'service process has no dispatcher')
+            serviceInfo = next((item for item in host['services'] if item.name.casefold() == serviceName.casefold()), None)
+            if serviceInfo is None:
+                processServices.serviceError(1083, 'service is not assigned to this process')
+            processThreads.checkThreadBuffer(uc, em, pVals[1], 1, 4)
+            serviceInfo.handler, serviceInfo.handlerContext, serviceInfo.handlerExtended = pVals[1], 0, False
+            if not serviceInfo.statusHandle:
+                handle = Handle(HandleType.SC_HANDLE, data={'kind': 'status', 'service': serviceInfo}, name=serviceInfo.name + ':status', path='')
+                handle.grantedAccess = 0
+                serviceInfo.statusHandle = handle.value
+            pVals[0] = serviceName
+            retVal = serviceInfo.statusHandle
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegisterServiceCtrlHandlerA', hex(callAddr), retValStr, 'SERVICE_STATUS_HANDLE', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RegisterServiceCtrlHandlerExA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['LPCSTR', 'LPHANDLER_FUNCTION_EX', 'LPVOID']
+        pNames = ['lpServiceName', 'lpHandlerProc', 'lpContext']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 0, 0
+        try:
+            serviceName = processTokens.tokenString(uc, em, pVals[0], False) if pVals[0] else ''
+            host = getattr(em.process, 'serviceHost', None)
+            if host is None or host['dispatcher'] is None:
+                processServices.serviceError(1063, 'service process has no dispatcher')
+            serviceInfo = next((item for item in host['services'] if item.name.casefold() == serviceName.casefold()), None)
+            if serviceInfo is None:
+                processServices.serviceError(1083, 'service is not assigned to this process')
+            processThreads.checkThreadBuffer(uc, em, pVals[1], 1, 4)
+            serviceInfo.handler, serviceInfo.handlerContext, serviceInfo.handlerExtended = pVals[1], pVals[2], True
+            if not serviceInfo.statusHandle:
+                handle = Handle(HandleType.SC_HANDLE, data={'kind': 'status', 'service': serviceInfo}, name=serviceInfo.name + ':status', path='')
+                handle.grantedAccess = 0
+                serviceInfo.statusHandle = handle.value
+            pVals[0] = serviceName
+            retVal = serviceInfo.statusHandle
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegisterServiceCtrlHandlerExA', hex(callAddr), retValStr, 'SERVICE_STATUS_HANDLE', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def EnumServicesStatusA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'DWORD', 'LPENUM_SERVICE_STATUSA', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD']
+        pNames = ['hSCManager', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 0, 0
+        try:
+            retVal = processServices.enumerateServices(uc, em, tuple(pVals), False, extended=False)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        if retVal or errorCode == 234:
+            try:
+                count = processTokens.tokenNumber(uc, em, pVals[6])
+                entries = []
+                recordSize = 48 if em.arch == 64 else 36
+                for index in range(count):
+                    address = pVals[3] + index * recordSize
+                    info = get_ENUM_SERVICE_STATUS(uc, address, em, False)
+                    entry = makeStructVals(uc, info, address)
+                    status = makeStructVals(uc, info.ServiceStatus, address + em.arch // 4)
+                    status[2][0] = getLookUpVal(info.ServiceStatus.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                    status[2][2] = getLookUpVal(info.ServiceStatus.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                    entry[2][2] = ', '.join(name + '=' + str(value) for name, value in zip(status[1], status[2]))
+                    entries.append(entry)
+                pVals[3] = (['ENUM_SERVICE_STATUSA'] * len(entries), ['Service[' + str(index) + ']' for index in range(len(entries))], [entry[:3] for entry in entries], hex(pVals[3]))
+            except (UcError, HandleOperationError):
+                pVals[3] = hex(pVals[3])
+        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Service.TYPE, True)
+        pVals[2] = getLookUpVal(pVals[2], {1: 'SERVICE_ACTIVE', 2: 'SERVICE_INACTIVE', 3: 'SERVICE_STATE_ALL'})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('EnumServicesStatusA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumServicesStatusW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'DWORD', 'LPENUM_SERVICE_STATUSW', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD']
+        pNames = ['hSCManager', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 0, 0
+        try:
+            retVal = processServices.enumerateServices(uc, em, tuple(pVals), True, extended=False)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        if retVal or errorCode == 234:
+            try:
+                count = processTokens.tokenNumber(uc, em, pVals[6])
+                entries = []
+                recordSize = 48 if em.arch == 64 else 36
+                for index in range(count):
+                    address = pVals[3] + index * recordSize
+                    info = get_ENUM_SERVICE_STATUS(uc, address, em, True)
+                    entry = makeStructVals(uc, info, address)
+                    status = makeStructVals(uc, info.ServiceStatus, address + em.arch // 4)
+                    status[2][0] = getLookUpVal(info.ServiceStatus.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                    status[2][2] = getLookUpVal(info.ServiceStatus.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                    entry[2][2] = ', '.join(name + '=' + str(value) for name, value in zip(status[1], status[2]))
+                    entries.append(entry)
+                pVals[3] = (['ENUM_SERVICE_STATUSW'] * len(entries), ['Service[' + str(index) + ']' for index in range(len(entries))], [entry[:3] for entry in entries], hex(pVals[3]))
+            except (UcError, HandleOperationError):
+                pVals[3] = hex(pVals[3])
+        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Service.TYPE, True)
+        pVals[2] = getLookUpVal(pVals[2], {1: 'SERVICE_ACTIVE', 2: 'SERVICE_INACTIVE', 3: 'SERVICE_STATE_ALL'})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('EnumServicesStatusW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def EnumDependentServicesA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'LPENUM_SERVICE_STATUSA', 'DWORD', 'LPDWORD', 'LPDWORD']
+        pNames = ['hService', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 0, 0
+        try:
+            retVal = processServices.enumerateServices(uc, em, tuple(pVals), False, extended=False, dependent=True)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        if retVal or errorCode == 234:
+            try:
+                count = processTokens.tokenNumber(uc, em, pVals[5])
+                entries = []
+                recordSize = 48 if em.arch == 64 else 36
+                for index in range(count):
+                    address = pVals[2] + index * recordSize
+                    info = get_ENUM_SERVICE_STATUS(uc, address, em, False)
+                    entry = makeStructVals(uc, info, address)
+                    status = makeStructVals(uc, info.ServiceStatus, address + em.arch // 4)
+                    status[2][0] = getLookUpVal(info.ServiceStatus.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                    status[2][2] = getLookUpVal(info.ServiceStatus.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                    entry[2][2] = ', '.join(name + '=' + str(value) for name, value in zip(status[1], status[2]))
+                    entries.append(entry)
+                pVals[2] = (['ENUM_SERVICE_STATUSA'] * len(entries), ['Service[' + str(index) + ']' for index in range(len(entries))], [entry[:3] for entry in entries], hex(pVals[2]))
+            except (UcError, HandleOperationError):
+                pVals[2] = hex(pVals[2])
+        pVals[1] = getLookUpVal(pVals[1], {1: 'SERVICE_ACTIVE', 2: 'SERVICE_INACTIVE', 3: 'SERVICE_STATE_ALL'})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('EnumDependentServicesA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumDependentServicesW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'LPENUM_SERVICE_STATUSW', 'DWORD', 'LPDWORD', 'LPDWORD']
+        pNames = ['hService', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 0, 0
+        try:
+            retVal = processServices.enumerateServices(uc, em, tuple(pVals), True, extended=False, dependent=True)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        if retVal or errorCode == 234:
+            try:
+                count = processTokens.tokenNumber(uc, em, pVals[5])
+                entries = []
+                recordSize = 48 if em.arch == 64 else 36
+                for index in range(count):
+                    address = pVals[2] + index * recordSize
+                    info = get_ENUM_SERVICE_STATUS(uc, address, em, True)
+                    entry = makeStructVals(uc, info, address)
+                    status = makeStructVals(uc, info.ServiceStatus, address + em.arch // 4)
+                    status[2][0] = getLookUpVal(info.ServiceStatus.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                    status[2][2] = getLookUpVal(info.ServiceStatus.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                    entry[2][2] = ', '.join(name + '=' + str(value) for name, value in zip(status[1], status[2]))
+                    entries.append(entry)
+                pVals[2] = (['ENUM_SERVICE_STATUSW'] * len(entries), ['Service[' + str(index) + ']' for index in range(len(entries))], [entry[:3] for entry in entries], hex(pVals[2]))
+            except (UcError, HandleOperationError):
+                pVals[2] = hex(pVals[2])
+        pVals[1] = getLookUpVal(pVals[1], {1: 'SERVICE_ACTIVE', 2: 'SERVICE_INACTIVE', 3: 'SERVICE_STATE_ALL'})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('EnumDependentServicesW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def GetServiceDisplayNameA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'LPCSTR', 'LPSTR', 'LPDWORD']
+        pNames = ['hSCManager', 'lpServiceName', 'lpDisplayName', 'lpcchBuffer']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            processServices.serviceHandle(pVals[0], 'manager', 1)
+            name = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            pVals[1] = name
+            serviceInfo = processServices.findService(name)
+            data = processServices.serviceEncoded(serviceInfo.display, False)
+            capacity = processTokens.tokenNumber(uc, em, pVals[3])
+            count = len(data)
+            enough = bool(pVals[2] and capacity >= count)
+            processTokens.tokenWrite(uc, em, pVals[3], pack('<I', count - 1 if enough else count))
+            if not enough:
+                processServices.serviceError(122, 'service display name buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[2], data)
+            pVals[2] = serviceInfo.display
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('GetServiceDisplayNameA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetServiceKeyNameA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'LPCSTR', 'LPSTR', 'LPDWORD']
+        pNames = ['hSCManager', 'lpDisplayName', 'lpServiceName', 'lpcchBuffer']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            processServices.serviceHandle(pVals[0], 'manager', 1)
+            name = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
+            pVals[1] = name
+            serviceInfo = next((item for item in processServices.serviceDatabase() if item.display.casefold() == name.casefold()), None)
+            if serviceInfo is None:
+                processServices.serviceError(1060, 'service display name does not exist')
+            data = processServices.serviceEncoded(serviceInfo.name, False)
+            capacity = processTokens.tokenNumber(uc, em, pVals[3])
+            count = len(data)
+            enough = bool(pVals[2] and capacity >= count)
+            processTokens.tokenWrite(uc, em, pVals[3], pack('<I', count - 1 if enough else count))
+            if not enough:
+                processServices.serviceError(122, 'service key name buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[2], data)
+            pVals[2] = serviceInfo.name
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('GetServiceKeyNameA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def QueryServiceConfigW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'LPQUERY_SERVICE_CONFIGW', 'DWORD', 'LPDWORD']
+        pNames = ['hService', 'lpServiceConfig', 'cbBufSize', 'pcbBytesNeeded']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=1).data['service']
+            data = processServices.packServiceConfig(serviceInfo, em.arch // 8, pVals[1], True)
+            processTokens.tokenWrite(uc, em, pVals[3], pack('<I', len(data)))
+            if pVals[2] < len(data):
+                processServices.serviceError(122, 'service configuration buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[1], data)
+            info = get_SERVICE_CONFIGURATION(uc, pVals[1], em, True)
+            pVals[1] = makeStructVals(uc, info, pVals[1])
+            pVals[1][2][0] = getLookUpVal(info.dwServiceType, ReverseLookUps.Service.TYPE, True)
+            pVals[1][2][6] = processServices.serviceMultiString(uc, em, info.lpDependencies, True)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('QueryServiceConfigW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def QueryServiceConfig2W(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD']
+        pNames = ['hService', 'dwInfoLevel', 'lpBuffer', 'cbBufSize', 'pcbBytesNeeded']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=1).data['service']
+            data = processServices.packServiceConfig(serviceInfo, em.arch // 8, pVals[2], True, pVals[1])
+            processTokens.tokenWrite(uc, em, pVals[4], pack('<I', len(data)))
+            if pVals[3] < len(data):
+                processServices.serviceError(122, 'service configuration buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[2], data)
+            info = get_SERVICE_CONFIGURATION(uc, pVals[2], em, True, pVals[1])
+            pVals[2] = makeStructVals(uc, info, pVals[2])
+            if pVals[1] == 2:
+                actions = []
+                for index in range(info.cActions):
+                    address = info.lpsaActions + index * sizeof(SC_ACTION)
+                    action = SC_ACTION.from_buffer_copy(uc.mem_read(address, sizeof(SC_ACTION)))
+                    actions.append(makeStructVals(uc, action, address))
+                pVals[2][2][4] = actions
+            elif pVals[1] == 6:
+                pVals[2][2][0] = processServices.serviceMultiString(uc, em, info.pmszRequiredPrivileges, True)
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 124 if isinstance(error, ValueError) else 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[1] = getLookUpVal(pVals[1], processServices.serviceConfigNames)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('QueryServiceConfig2W', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ChangeServiceConfigW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'DWORD', 'DWORD', 'LPCWSTR', 'LPCWSTR', 'LPDWORD', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR', 'LPCWSTR']
+        pNames = ['hService', 'dwServiceType', 'dwStartType', 'dwErrorControl', 'lpBinaryPathName', 'lpLoadOrderGroup', 'lpdwTagId', 'lpDependencies', 'lpServiceStartName', 'lpPassword', 'lpDisplayName']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        dwStartTypeReverseLookUp = {0: 'SERVICE_BOOT_START', 1: 'SERVICE_SYSTEM_START', 2: 'SERVICE_AUTO_START', 3: 'SERVICE_DEMAND_START', 4: 'SERVICE_DISABLED', 0xFFFFFFFF: 'SERVICE_NO_CHANGE'}
+        dwErrorControlReverseLookUp = {0: 'SERVICE_ERROR_IGNORE', 1: 'SERVICE_ERROR_NORMAL', 2: 'SERVICE_ERROR_SEVERE', 3: 'SERVICE_ERROR_CRITICAL', 0xFFFFFFFF: 'SERVICE_NO_CHANGE'}
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=2).data['service']
+            if serviceInfo.markedForDelete:
+                processServices.serviceError(1072, 'service is marked for deletion')
+            if pVals[6]:
+                processThreads.checkThreadBuffer(uc, em, pVals[6], 4)
+            changes = {}
+            for index, name in ((1, 'type'), (2, 'startType'), (3, 'errorControl')):
+                if pVals[index] != 0xFFFFFFFF:
+                    changes[name] = pVals[index]
+            for index, name in ((4, 'binaryPath'), (5, 'group'), (8, 'account'), (9, 'password'), (10, 'display')):
+                if pVals[index]:
+                    changes[name] = read_unicode(uc, pVals[index], raw=True)
+                    pVals[index] = changes[name]
+            if pVals[7]:
+                dependencies = processServices.serviceMultiString(uc, em, pVals[7], True)
+                changes['groupDependencies'] = [name[1:] for name in dependencies if name.startswith('+')]
+                changes['serviceDependencies'] = [name for name in dependencies if not name.startswith('+')]
+                pVals[7] = dependencies
+            processServices.validateServiceConfiguration(serviceInfo, changes)
+            for name, value in changes.items():
+                setattr(serviceInfo, name, value)
+            if serviceInfo.startType != 2:
+                serviceInfo.delayedAutoStart = False
+            if 'group' in changes and serviceInfo.group and not serviceInfo.tagId:
+                serviceInfo.tagId = max((item.tagId for item in processServices.serviceDatabase()), default=0) + 1
+            emuSimVals.updateServiceRegistryKeys(serviceInfo)
+            if pVals[6]:
+                uc.mem_write(pVals[6], pack('<I', serviceInfo.tagId))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.Service.TYPE | {0xFFFFFFFF: 'SERVICE_NO_CHANGE'}, True)
+        pVals[2] = getLookUpVal(pVals[2], dwStartTypeReverseLookUp)
+        pVals[3] = getLookUpVal(pVals[3], dwErrorControlReverseLookUp)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 5, 7, 8, 9, 10])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('ChangeServiceConfigW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ChangeServiceConfig2W(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'LPVOID']
+        pNames = ['hService', 'dwInfoLevel', 'lpInfo']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=2).data['service']
+            if serviceInfo.markedForDelete:
+                processServices.serviceError(1072, 'service is marked for deletion')
+            changes = {}
+            if pVals[2]:
+                info = get_SERVICE_CONFIGURATION(uc, pVals[2], em, True, pVals[1])
+                pVals[2] = makeStructVals(uc, info, pVals[2])
+                if pVals[1] == 1 and info.lpDescription:
+                    changes['description'] = read_unicode(uc, info.lpDescription, raw=True)
+                elif pVals[1] == 2:
+                    changes = processServices.readServiceFailureActions(uc, em, pVals[0], info, True)
+                    actions = []
+                    for index in range(info.cActions if info.lpsaActions else 0):
+                        address = info.lpsaActions + index * sizeof(SC_ACTION)
+                        action = SC_ACTION.from_buffer_copy(uc.mem_read(address, sizeof(SC_ACTION)))
+                        actions.append(makeStructVals(uc, action, address))
+                    pVals[2][2][4] = actions
+                elif pVals[1] == 3:
+                    if info.fDelayedAutostart and (serviceInfo.startType != 2 or serviceInfo.group or not serviceInfo.type & 0x30):
+                        processServices.serviceError(87, 'delayed auto-start requires an ungrouped automatic Win32 service')
+                    changes['delayedAutoStart'] = bool(info.fDelayedAutostart)
+                elif pVals[1] == 4:
+                    changes['failureNonCrash'] = bool(info.fFailureActionsOnNonCrashFailures)
+                elif pVals[1] == 5:
+                    if info.dwServiceSidType not in (0, 1, 3):
+                        processServices.serviceError(87, 'invalid service SID type')
+                    changes['sidType'] = info.dwServiceSidType
+                elif pVals[1] == 6 and info.pmszRequiredPrivileges:
+                    privileges = processServices.serviceMultiString(uc, em, info.pmszRequiredPrivileges, True)
+                    pVals[2][2][0] = privileges
+                    if any(name.casefold() not in {item.casefold() for item in processTokens.tokenPrivilegeNames.values()} for name in privileges):
+                        processServices.serviceError(1313, 'unknown service privilege')
+                    changes['requiredPrivileges'] = privileges
+                elif pVals[1] == 7:
+                    changes['preshutdownTimeout'] = info.dwPreshutdownTimeout
+                elif pVals[1] == 8:
+                    if info.cTriggers:
+                        processServices.serviceError(50, 'device, firewall and network service-trigger sources are not modeled')
+                elif pVals[1] == 9:
+                    if not info.fDelete and info.usPreferredNode != 0:
+                        processServices.serviceError(87, 'preferred NUMA node is not present')
+                    changes['preferredNode'], changes['preferredNodeDelete'] = info.usPreferredNode, bool(info.fDelete)
+                elif pVals[1] == 12:
+                    if info.dwLaunchProtected:
+                        processServices.serviceError(50, 'protected service launch requires a modeled code-integrity policy')
+                    changes['launchProtected'] = 0
+            for name, value in changes.items():
+                setattr(serviceInfo, name, value)
+            emuSimVals.updateServiceRegistryKeys(serviceInfo)
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 124 if isinstance(error, ValueError) else 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[1] = getLookUpVal(pVals[1], processServices.serviceConfigNames)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('ChangeServiceConfig2W', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def RegisterServiceCtrlHandlerW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['LPCWSTR', 'LPHANDLER_FUNCTION']
+        pNames = ['lpServiceName', 'lpHandlerProc']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 0, 0
+        try:
+            serviceName = read_unicode(uc, pVals[0], raw=True) if pVals[0] else ''
+            host = getattr(em.process, 'serviceHost', None)
+            if host is None or host['dispatcher'] is None:
+                processServices.serviceError(1063, 'service process has no dispatcher')
+            serviceInfo = next((item for item in host['services'] if item.name.casefold() == serviceName.casefold()), None)
+            if serviceInfo is None:
+                processServices.serviceError(1083, 'service is not assigned to this process')
+            processThreads.checkThreadBuffer(uc, em, pVals[1], 1, 4)
+            serviceInfo.handler, serviceInfo.handlerContext, serviceInfo.handlerExtended = pVals[1], 0, False
+            if not serviceInfo.statusHandle:
+                handle = Handle(HandleType.SC_HANDLE, data={'kind': 'status', 'service': serviceInfo}, name=serviceInfo.name + ':status', path='')
+                handle.grantedAccess = 0
+                serviceInfo.statusHandle = handle.value
+            pVals[0] = serviceName
+            retVal = serviceInfo.statusHandle
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegisterServiceCtrlHandlerW', hex(callAddr), retValStr, 'SERVICE_STATUS_HANDLE', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RegisterServiceCtrlHandlerExW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['LPCWSTR', 'LPHANDLER_FUNCTION_EX', 'LPVOID']
+        pNames = ['lpServiceName', 'lpHandlerProc', 'lpContext']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 0, 0
+        try:
+            serviceName = read_unicode(uc, pVals[0], raw=True) if pVals[0] else ''
+            host = getattr(em.process, 'serviceHost', None)
+            if host is None or host['dispatcher'] is None:
+                processServices.serviceError(1063, 'service process has no dispatcher')
+            serviceInfo = next((item for item in host['services'] if item.name.casefold() == serviceName.casefold()), None)
+            if serviceInfo is None:
+                processServices.serviceError(1083, 'service is not assigned to this process')
+            processThreads.checkThreadBuffer(uc, em, pVals[1], 1, 4)
+            serviceInfo.handler, serviceInfo.handlerContext, serviceInfo.handlerExtended = pVals[1], pVals[2], True
+            if not serviceInfo.statusHandle:
+                handle = Handle(HandleType.SC_HANDLE, data={'kind': 'status', 'service': serviceInfo}, name=serviceInfo.name + ':status', path='')
+                handle.grantedAccess = 0
+                serviceInfo.statusHandle = handle.value
+            pVals[0] = serviceName
+            retVal = serviceInfo.statusHandle
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            errorCode = getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2])
+        retValStr = hex(retVal) if retVal else f'0x0 ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RegisterServiceCtrlHandlerExW', hex(callAddr), retValStr, 'SERVICE_STATUS_HANDLE', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def NotifyServiceStatusChangeA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'PSERVICE_NOTIFY']
+        pNames = ['hService', 'dwNotifyMask', 'pNotifyBuffer']
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        retVal = 0
+        request = None
+        try:
+            if completion is None:
+                retVal = processServices.serviceNotification(uc, em, pVals[0], pVals[1], pVals[2], False)
+            handle = getHandle(pVals[0])
+            request = handle.data.get('notification')
+            delivered = completion is not None or request is None and handle.data.get('lastNotification') is not None
+            info = get_SERVICE_NOTIFY(uc, pVals[2], em, False)
+            pVals[2] = makeStructVals(uc, info, pVals[2])
+            if delivered:
+                status = makeStructVals(uc, info.ServiceStatus, arguments[2] + em.arch // 8 * 3 + 4)
+                status[2][0] = getLookUpVal(info.ServiceStatus.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                status[2][2] = getLookUpVal(info.ServiceStatus.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                status[2][4] = hex(info.ServiceStatus.dwServiceSpecificExitCode)
+                pVals[2][2][4] = status[:3]
+                pVals[2][2][5] = getLookUpVal(info.dwNotificationTriggered, processServices.serviceNotifyNames, True)
+                pVals[2][2][6] = processServices.serviceMultiString(uc, em, info.pszServiceNames, False)
+            else:
+                for index in (3, 4, 5, 6):
+                    pVals[2][2][index] = 'output pending'
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[1] = getLookUpVal(pVals[1], processServices.serviceNotifyNames, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        logged_calls = ['NotifyServiceStatusChangeA', hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False]
+        if request is not None and retVal == 0:
+            request['record'], request['arguments'], request['completion'] = logged_calls, arguments, (self.NotifyServiceStatusChangeA, (eip, esp, export_dict, callAddr))
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0 if completion is not None else stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def NotifyServiceStatusChangeW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'DWORD', 'PSERVICE_NOTIFY']
+        pNames = ['hService', 'dwNotifyMask', 'pNotifyBuffer']
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        retVal = 0
+        request = None
+        try:
+            if completion is None:
+                retVal = processServices.serviceNotification(uc, em, pVals[0], pVals[1], pVals[2], True)
+            handle = getHandle(pVals[0])
+            request = handle.data.get('notification')
+            delivered = completion is not None or request is None and handle.data.get('lastNotification') is not None
+            info = get_SERVICE_NOTIFY(uc, pVals[2], em, True)
+            pVals[2] = makeStructVals(uc, info, pVals[2])
+            if delivered:
+                status = makeStructVals(uc, info.ServiceStatus, arguments[2] + em.arch // 8 * 3 + 4)
+                status[2][0] = getLookUpVal(info.ServiceStatus.dwServiceType, ReverseLookUps.Service.TYPE, True)
+                status[2][2] = getLookUpVal(info.ServiceStatus.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+                status[2][4] = hex(info.ServiceStatus.dwServiceSpecificExitCode)
+                pVals[2][2][4] = status[:3]
+                pVals[2][2][5] = getLookUpVal(info.dwNotificationTriggered, processServices.serviceNotifyNames, True)
+                pVals[2][2][6] = processServices.serviceMultiString(uc, em, info.pszServiceNames, True)
+            else:
+                for index in (3, 4, 5, 6):
+                    pVals[2][2][index] = 'output pending'
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[1] = getLookUpVal(pVals[1], processServices.serviceNotifyNames, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        logged_calls = ['NotifyServiceStatusChangeW', hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False]
+        if request is not None and retVal == 0:
+            request['record'], request['arguments'], request['completion'] = logged_calls, arguments, (self.NotifyServiceStatusChangeW, (eip, esp, export_dict, callAddr))
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0 if completion is not None else stackCleanup(uc, em, esp, len(pTypes))
+
+
+
+    def GetServiceDisplayNameW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'LPCWSTR', 'LPWSTR', 'LPDWORD']
+        pNames = ['hSCManager', 'lpServiceName', 'lpDisplayName', 'lpcchBuffer']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            processServices.serviceHandle(pVals[0], 'manager', 1)
+            name = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            pVals[1] = name
+            serviceInfo = processServices.findService(name)
+            data = processServices.serviceEncoded(serviceInfo.display, True)
+            capacity = processTokens.tokenNumber(uc, em, pVals[3])
+            count = len(data) // 2
+            enough = bool(pVals[2] and capacity >= count)
+            processTokens.tokenWrite(uc, em, pVals[3], pack('<I', count - 1 if enough else count))
+            if not enough:
+                processServices.serviceError(122, 'service display name buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[2], data)
+            pVals[2] = serviceInfo.display
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('GetServiceDisplayNameW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetServiceKeyNameW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'LPCWSTR', 'LPWSTR', 'LPDWORD']
+        pNames = ['hSCManager', 'lpDisplayName', 'lpServiceName', 'lpcchBuffer']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            processServices.serviceHandle(pVals[0], 'manager', 1)
+            name = read_unicode(uc, pVals[1], raw=True) if pVals[1] else ''
+            pVals[1] = name
+            serviceInfo = next((item for item in processServices.serviceDatabase() if item.display.casefold() == name.casefold()), None)
+            if serviceInfo is None:
+                processServices.serviceError(1060, 'service display name does not exist')
+            data = processServices.serviceEncoded(serviceInfo.name, True)
+            capacity = processTokens.tokenNumber(uc, em, pVals[3])
+            count = len(data) // 2
+            enough = bool(pVals[2] and capacity >= count)
+            processTokens.tokenWrite(uc, em, pVals[3], pack('<I', count - 1 if enough else count))
+            if not enough:
+                processServices.serviceError(122, 'service key name buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[2], data)
+            pVals[2] = serviceInfo.name
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('GetServiceKeyNameW', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def QueryServiceStatus(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'LPSERVICE_STATUS']
+        pNames = ['hService', 'lpServiceStatus']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=4).data['service']
+            data = processServices.serviceStatusBytes(serviceInfo)
+            processTokens.tokenWrite(uc, em, pVals[1], data)
+            status = SERVICE_STATUS.from_buffer_copy(data)
+            pVals[1] = makeStructVals(uc, status, pVals[1])
+            pVals[1][2][0] = getLookUpVal(status.dwServiceType, ReverseLookUps.Service.TYPE, True)
+            pVals[1][2][2] = getLookUpVal(status.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+        except (HandleOperationError, UcError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('QueryServiceStatus', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def QueryServiceStatusEx(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'SC_STATUS_TYPE', 'LPBYTE', 'DWORD', 'LPDWORD']
+        pNames = ['hService', 'InfoLevel', 'lpBuffer', 'cbBufSize', 'pcbBytesNeeded']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            serviceInfo = processServices.serviceHandle(pVals[0], access=4).data['service']
+            if pVals[1]:
+                processServices.serviceError(124, 'unsupported service status information level')
+            data = processServices.serviceStatusBytes(serviceInfo, True)
+            processTokens.tokenWrite(uc, em, pVals[4], pack('<I', len(data)))
+            if pVals[3] < len(data):
+                processServices.serviceError(122, 'service status buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[2], data)
+            status = SERVICE_STATUS_PROCESS.from_buffer_copy(data)
+            pVals[2] = makeStructVals(uc, status, pVals[2])
+            pVals[2][2][0] = getLookUpVal(status.dwServiceType, ReverseLookUps.Service.TYPE, True)
+            pVals[2][2][2] = getLookUpVal(status.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+            pVals[2][2][4] = hex(status.dwServiceSpecificExitCode)
+        except (HandleOperationError, UcError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[1] = getLookUpVal(pVals[1], {0: 'SC_STATUS_PROCESS_INFO'})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('QueryServiceStatusEx', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def SetServiceStatus(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SERVICE_STATUS_HANDLE', 'LPSERVICE_STATUS']
+        pNames = ['hServiceStatus', 'lpServiceStatus']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal, errorCode = 1, 0
+        try:
+            status = SERVICE_STATUS.from_buffer_copy(uc.mem_read(pVals[1], sizeof(SERVICE_STATUS)))
+            pVals[1] = makeStructVals(uc, status, pVals[1])
+            pVals[1][2][0] = getLookUpVal(status.dwServiceType, ReverseLookUps.Service.TYPE, True)
+            pVals[1][2][2] = getLookUpVal(status.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
+            serviceInfo = processServices.serviceHandle(pVals[0], 'status').data['service']
+            if serviceInfo.host is None or serviceInfo.host['process'] is not em.process or serviceInfo.state == 1 or serviceInfo.statusHandle != pVals[0]:
+                processServices.serviceError(6, 'service status handle is no longer active')
+            if status.dwCurrentState not in ReverseLookUps.Service.STATE or status.dwServiceType != serviceInfo.type or status.dwControlsAccepted & ~0x6FFF:
+                processServices.serviceError(13, 'invalid SERVICE_STATUS fields')
+            processServices.serviceSetState(serviceInfo, status.dwCurrentState, em, status.dwWin32ExitCode, status.dwServiceSpecificExitCode, status.dwCheckPoint, status.dwWaitHint, status.dwControlsAccepted)
+        except (HandleOperationError, UcError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('SetServiceStatus', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def QueryServiceObjectSecurity(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'SECURITY_INFORMATION', 'PSECURITY_DESCRIPTOR', 'DWORD', 'LPDWORD']
+        pNames = ['hService', 'dwSecurityInformation', 'lpSecurityDescriptor', 'cbBufSize', 'pcbBytesNeeded']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        securityInformationReverseLookUp = {1: 'OWNER_SECURITY_INFORMATION', 2: 'GROUP_SECURITY_INFORMATION', 4: 'DACL_SECURITY_INFORMATION', 8: 'SACL_SECURITY_INFORMATION'}
+        securityControlReverseLookUp = {1: 'SE_OWNER_DEFAULTED', 2: 'SE_GROUP_DEFAULTED', 4: 'SE_DACL_PRESENT', 8: 'SE_DACL_DEFAULTED', 16: 'SE_SACL_PRESENT', 32: 'SE_SACL_DEFAULTED', 0x100: 'SE_DACL_AUTO_INHERIT_REQ', 0x200: 'SE_SACL_AUTO_INHERIT_REQ', 0x400: 'SE_DACL_AUTO_INHERITED', 0x800: 'SE_SACL_AUTO_INHERITED', 0x1000: 'SE_DACL_PROTECTED', 0x2000: 'SE_SACL_PROTECTED', 0x4000: 'SE_RM_CONTROL_VALID', 0x8000: 'SE_SELF_RELATIVE'}
+        retVal, errorCode = 1, 0
+        try:
+            candidate = getHandle(pVals[0])
+            kind = candidate.data.get('kind') if isinstance(candidate.data, dict) else None
+            if kind not in ('manager', 'service'):
+                processServices.serviceError(6, 'security requires an SCM or service handle')
+            handle = processServices.serviceHandle(pVals[0], kind, (0x20000 if pVals[1] & 7 else 0) | (0x1000000 if pVals[1] & 8 else 0))
+            if not pVals[1] or pVals[1] & ~15:
+                processServices.serviceError(87, 'unsupported service security information')
+            if pVals[1] & 8:
+                processTokens.requireTokenPrivilege(uc, em, 8)
+            security = processServices.serviceManagerSecurity() if kind == 'manager' else handle.data['service'].security
+            data = processTokens.packObjectSecurity(security, pVals[1])
+            processTokens.tokenWrite(uc, em, pVals[4], pack('<I', len(data)))
+            if pVals[3] < len(data):
+                processServices.serviceError(122, 'service security descriptor buffer is too small')
+            processTokens.tokenWrite(uc, em, pVals[2], data)
+            descriptor = get_SECURITY_DESCRIPTOR(uc, pVals[2], em)
+            pVals[2] = makeStructVals(uc, descriptor, pVals[2])
+            pVals[2][2][2] = getLookUpVal(descriptor.Control, securityControlReverseLookUp, True)
+            for index, name, mask in ((3, 'owner', 1), (4, 'group', 2)):
+                if pVals[1] & mask and security[name]:
+                    pVals[2][2][index] = processTokens.sidText(security[name])
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[1] = getLookUpVal(pVals[1], securityInformationReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('QueryServiceObjectSecurity', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def SetServiceObjectSecurity(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['SC_HANDLE', 'SECURITY_INFORMATION', 'PSECURITY_DESCRIPTOR']
+        pNames = ['hService', 'dwSecurityInformation', 'lpSecurityDescriptor']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        securityInformationReverseLookUp = {1: 'OWNER_SECURITY_INFORMATION', 2: 'GROUP_SECURITY_INFORMATION', 4: 'DACL_SECURITY_INFORMATION', 8: 'SACL_SECURITY_INFORMATION', 0x10000000: 'UNPROTECTED_SACL_SECURITY_INFORMATION', 0x20000000: 'UNPROTECTED_DACL_SECURITY_INFORMATION', 0x40000000: 'PROTECTED_SACL_SECURITY_INFORMATION', 0x80000000: 'PROTECTED_DACL_SECURITY_INFORMATION'}
+        securityControlReverseLookUp = {1: 'SE_OWNER_DEFAULTED', 2: 'SE_GROUP_DEFAULTED', 4: 'SE_DACL_PRESENT', 8: 'SE_DACL_DEFAULTED', 16: 'SE_SACL_PRESENT', 32: 'SE_SACL_DEFAULTED', 0x100: 'SE_DACL_AUTO_INHERIT_REQ', 0x200: 'SE_SACL_AUTO_INHERIT_REQ', 0x400: 'SE_DACL_AUTO_INHERITED', 0x800: 'SE_SACL_AUTO_INHERITED', 0x1000: 'SE_DACL_PROTECTED', 0x2000: 'SE_SACL_PROTECTED', 0x4000: 'SE_RM_CONTROL_VALID', 0x8000: 'SE_SELF_RELATIVE'}
+        retVal, errorCode = 1, 0
+        try:
+            candidate = getHandle(pVals[0])
+            kind = candidate.data.get('kind') if isinstance(candidate.data, dict) else None
+            if kind not in ('manager', 'service'):
+                processServices.serviceError(6, 'security requires an SCM or service handle')
+            access = (0x80000 if pVals[1] & 3 else 0) | (0x40000 if pVals[1] & 0xA0000004 else 0) | (0x1000000 if pVals[1] & 0x50000008 else 0)
+            serviceInfo = processServices.serviceHandle(pVals[0], kind, access).data['service']
+            if pVals[1] & 8:
+                processTokens.requireTokenPrivilege(uc, em, 8)
+            current = processServices.serviceManagerSecurity() if kind == 'manager' else serviceInfo.security
+            supplied = processTokens.readObjectSecurity(uc, em, pVals[2])
+            descriptor = get_SECURITY_DESCRIPTOR(uc, pVals[2], em)
+            pVals[2] = makeStructVals(uc, descriptor, pVals[2])
+            pVals[2][2][2] = getLookUpVal(descriptor.Control, securityControlReverseLookUp, True)
+            for index, name in ((3, 'owner'), (4, 'group')):
+                if supplied[name]:
+                    pVals[2][2][index] = processTokens.sidText(supplied[name])
+            security = processTokens.mergeObjectSecurity(uc, em, current, supplied, pVals[1])
+            if kind == 'manager':
+                emuSimVals.serviceManagerSecurity = security
+            else:
+                serviceInfo.security = security
+                key = emuSimVals.updateServiceRegistryKeys(serviceInfo)
+                securityKey = registry.findRegistryKey(key.path + '\\Security') or RegKey(key.path + '\\Security')
+                securityKey.setValue(RegValueTypes.REG_BINARY, processTokens.packObjectSecurity(security), 'Security')
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal, errorCode = 0, getattr(error, 'winError', 998)
+            emuSimVals.lastErrorCode = errorCode
+        pVals[1] = getLookUpVal(pVals[1], securityInformationReverseLookUp, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
+        retValStr = getLookUpVal(retVal, {0: 'FALSE', 1: 'TRUE'})
+        if errorCode:
+            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('SetServiceObjectSecurity', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def RegNotifyChangeKeyValue(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HKEY', 'BOOL', 'DWORD', 'HANDLE', 'BOOL']
+        pNames = ['hKey', 'bWatchSubtree', 'dwNotifyFilter', 'hEvent', 'fAsynchronous']
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        notifyFilterReverseLookUp = {1: 'REG_NOTIFY_CHANGE_NAME', 2: 'REG_NOTIFY_CHANGE_ATTRIBUTES', 4: 'REG_NOTIFY_CHANGE_LAST_SET', 8: 'REG_NOTIFY_CHANGE_SECURITY', 0x10000000: 'REG_NOTIFY_THREAD_AGNOSTIC'}
+        retVal = completion['result'] if completion is not None else 0
+        request = None
+        try:
+            if completion is None:
+                request = registry.notifyRegistryKey(uc, em, *arguments)
+                art.registry_misc.add(request['key'].path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'winError', 998)
+        pVals[1] = getLookUpVal(int(bool(pVals[1])), {0: 'FALSE', 1: 'TRUE'})
+        pVals[2] = getLookUpVal(pVals[2], notifyFilterReverseLookUp, True)
+        pVals[4] = getLookUpVal(int(bool(pVals[4])), {0: 'FALSE', 1: 'TRUE'})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 4])
+        retValStr = 'PENDING' if request is not None and not arguments[4] else getLookUpVal(retVal, ReverseLookUps.ErrorCodes)
+        logged_calls = ['RegNotifyChangeKeyValue', hex(callAddr), retValStr, 'LSTATUS', pVals, pTypes, pNames, False]
+        if request is not None and not arguments[4]:
+            processServices.beginServiceOperation(uc, em, esp, len(pTypes), logged_calls, processServices.registryWaitOperation(request), arguments=arguments, completion=(self.RegNotifyChangeKeyValue, (eip, esp, export_dict, callAddr)))
+            return logged_calls, 0
+        regWriteEax(uc, em, retVal)
+        return logged_calls, 0 if completion is not None else stackCleanup(uc, em, esp, len(pTypes))
 
     def InternetQueryOptionAOld(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['HINTERNET', 'DWORD', 'LPVOID', 'LPDWORD']
@@ -18589,6 +18781,14 @@ class CustomWinAPIs():
             print(e)
             print(traceback.format_exc())
             raise
+
+    def NtNotifyChangeKey(self, uc, eip, esp, export_dict, callAddr, em):
+        loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtNotifyChangeKey)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), stackCleanup(uc, em, esp, 10)
+
+    def NtRenameKey(self, uc, eip, esp, export_dict, callAddr, em):
+        loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtRenameKey)
+        return loggedCalls, stackCleanup(uc, em, esp, 2)
 
     def NtQuerySystemInformation(self, uc, eip, esp, export_dict, callAddr, em):
         loggedCalls = CustomWinSysCalls().winApiToSyscall(uc, eip, esp, callAddr, em, CustomWinSysCalls().NtQuerySystemInformation)
@@ -35549,719 +35749,429 @@ class CustomWinSysCalls():
         return logged_calls
 
     def NtCreateKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'ULONG', 'PUNICODE_STRING', 'ULONG', 'PUNLONG']
+        pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'ULONG', 'PUNICODE_STRING', 'ULONG', 'PULONG']
         pNames = ['KeyHandle', 'DesiredAccess', 'ObjectAttributes', 'TitleIndex', 'Class', 'CreateOptions', 'Disposition']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[2] != 0x0:
-            oa = get_OBJECT_ATTRIBUTES(uc,pVals[2],em) # need to ad root dir handling
-            us = get_UNICODE_STRING(uc, oa.ObjectName, em)
-            name = read_unicode(uc, us.Buffer)
+        createOptions = {0: 'REG_OPTION_NON_VOLATILE', 1: 'REG_OPTION_VOLATILE', 2: 'REG_OPTION_CREATE_LINK', 4: 'REG_OPTION_BACKUP_RESTORE'}
+        dispositionReverseLookUp = {1: 'REG_CREATED_NEW_KEY', 2: 'REG_OPENED_EXISTING_KEY'}
+        retVal = 0
+        try:
+            oa = get_OBJECT_ATTRIBUTES(uc, pVals[2], em)
+            if oa.Length != em.arch // 8 * 6 or pVals[5] & ~1:
+                raise HandleOperationError(0xC000000D, 'invalid registry OBJECT_ATTRIBUTES or options', 87)
+            name = registry.readRegistryUnicodeString(uc, em, oa.ObjectName)
+            root, name = registry.nativeRegistryRoot(em, oa.RootDirectory, name)
             pVals[2] = makeStructVals(uc, oa, pVals[2])
             pVals[2][2][2] = name
-            if "\\Registry\\Machine" in name: # Special ObjectName Handling
-                name = name.replace("\\Registry\\Machine","HKEY_LOCAL_MACHINE")
-            elif "\\Registry\\User" in name:
-                name = name.replace("\\Registry\\User","HKEY_USERS")
-            if name in RegistryKeys: # Check Reg for Key
-                rKey = RegistryKeys[name]
-                if pVals[6] != 0x0:
-                    uc.mem_write(pVals[6],pack('<I',2))
-                    pVals[6] = f'{hex(pVals[6])} -> REG_OPENED_EXISTING_KEY'
-                else:
-                    pVals[6] = hex(pVals[6])
-            else: # if Not Found Create New Key
-                rKey = RegKey(name)
-                if pVals[6] != 0x0:
-                    uc.mem_write(pVals[6],pack('<I',1))
-                    pVals[6] = f'{hex(pVals[6])} -> REG_CREATED_NEW_KEY'
-                else:
-                    pVals[6] = hex(pVals[6])
-            art.registry_add_keys.add(rKey.path)
-            uc.mem_write(pVals[0],pack('<I',rKey.handle.value))
-        else:
-            pVals[2] = hex(pVals[2])
-            pVals[6] = hex(pVals[6])
-
-        if pVals[4] != 0x0:
-            classUS = get_UNICODE_STRING(uc, pVals[4], em)
-            pVals[4] = makeStructVals(uc, classUS, pVals[4])
-        else:
-            pVals[4] = hex(pVals[4])
-
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ACCESS_MASK.RegKey)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,4,6])
-
-        retVal = 0
+            pVals[2][2][3] = getLookUpVal(oa.Attributes, {2: 'OBJ_INHERIT', 16: 'OBJ_PERMANENT', 32: 'OBJ_EXCLUSIVE', 64: 'OBJ_CASE_INSENSITIVE', 128: 'OBJ_OPENIF', 256: 'OBJ_OPENLINK', 512: 'OBJ_KERNEL_HANDLE', 1024: 'OBJ_FORCE_ACCESS_CHECK'}, True)
+            className = registry.readRegistryUnicodeString(uc, em, pVals[4]) if pVals[4] else ''
+            if pVals[4]:
+                classUS = get_UNICODE_STRING(uc, pVals[4], em)
+                pVals[4] = makeStructVals(uc, classUS, pVals[4])
+                pVals[4][2][2] = className
+            parentKey, parentHandle = registry.registryKeyFromHandle(root)
+            access = pVals[1] | (getattr(parentHandle, 'registryView', 0) if not pVals[1] & 0x300 else 0)
+            processThreads.checkThreadBuffer(uc, em, pVals[0], em.arch // 8)
+            if pVals[6]:
+                processThreads.checkThreadBuffer(uc, em, pVals[6], 4)
+            keyPath = registry.registryPathForOpen(parentKey, name, access, em)
+            rKey = registry.findRegistryKey(keyPath)
+            created = rKey is None
+            if created:
+                processTokens.checkObjectAccess(uc, em, registry.registryKeySecurity(parentKey), 4, {0x10000000: 0xF003F}, 0xF003F)
+                security = processTokens.readObjectSecurity(uc, em, oa.SecurityDescriptor) if oa.SecurityDescriptor else registry.copyRegistrySecurity(registry.registryKeySecurity(parentKey))
+                rKey = RegKey(keyPath)
+                rKey.className, rKey.volatile, rKey.security = className, bool(pVals[5] & 1), security
+                art.registry_add_keys.add(rKey.path)
+            hKey = registry.newRegistryHandle(uc, em, rKey, access, bool(oa.Attributes & 2))
+            uc.mem_write(pVals[0], hKey.value.to_bytes(em.arch // 8, 'little'))
+            pVals[0] = f'{hex(pVals[0])} -> {hex(hKey.value)} ({rKey.path})'
+            if pVals[6]:
+                disposition = 1 if created else 2
+                uc.mem_write(pVals[6], pack('<I', disposition))
+                pVals[6] = f'{hex(pVals[6])} -> {getLookUpVal(disposition, dispositionReverseLookUp)}'
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ACCESS_MASK.RegKey | RegKey.securityAccessRights, True)
+        pVals[5] = getLookUpVal(pVals[5], createOptions, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 4, 5, 6])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ["NtCreateKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtCreateKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtOpenKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES']
         pNames = ['pKeyHandle', 'DesiredAccess', 'ObjectAttributes']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[2] != 0x0:
-            oa = get_OBJECT_ATTRIBUTES(uc,pVals[2],em) # need to ad root dir handling
-            us = get_UNICODE_STRING(uc, oa.ObjectName, em)
-            name = read_unicode(uc, us.Buffer)
+        retVal = 0
+        try:
+            oa = get_OBJECT_ATTRIBUTES(uc, pVals[2], em)
+            if oa.Length != em.arch // 8 * 6:
+                raise HandleOperationError(0xC000000D, 'invalid OBJECT_ATTRIBUTES length', 87)
+            name = registry.readRegistryUnicodeString(uc, em, oa.ObjectName)
+            root, name = registry.nativeRegistryRoot(em, oa.RootDirectory, name)
             pVals[2] = makeStructVals(uc, oa, pVals[2])
             pVals[2][2][2] = name
-            if "\\Registry\\Machine" in name: # Special ObjectName Handling
-                name = name.replace("\\Registry\\Machine","HKEY_LOCAL_MACHINE")
-            elif "\\Registry\\User" in name:
-                name = name.replace("\\Registry\\User","HKEY_USERS")
-            if name in RegistryKeys: # Check Reg for Key
-                rKey = RegistryKeys[name]
-            else: # if Not Found Create New Key
-                rKey = RegKey(name)
-            art.registry_add_keys.add(rKey.path)
-            uc.mem_write(pVals[0],pack('<I',rKey.handle.value))
-        else:
-            pVals[2] = hex(pVals[2])
-
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ACCESS_MASK.RegKey)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2])
-
-        retVal = 0
+            pVals[2][2][3] = getLookUpVal(oa.Attributes, {2: 'OBJ_INHERIT', 16: 'OBJ_PERMANENT', 32: 'OBJ_EXCLUSIVE', 64: 'OBJ_CASE_INSENSITIVE', 128: 'OBJ_OPENIF', 256: 'OBJ_OPENLINK', 512: 'OBJ_KERNEL_HANDLE', 1024: 'OBJ_FORCE_ACCESS_CHECK'}, True)
+            parentKey, parentHandle = registry.registryKeyFromHandle(root)
+            access = pVals[1] | (getattr(parentHandle, 'registryView', 0) if not pVals[1] & 0x300 else 0)
+            keyPath = registry.registryPathForOpen(parentKey, name, access, em)
+            rKey = registry.findRegistryKey(keyPath)
+            if rKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            processThreads.checkThreadBuffer(uc, em, pVals[0], em.arch // 8)
+            hKey = registry.newRegistryHandle(uc, em, rKey, access, bool(oa.Attributes & 2))
+            uc.mem_write(pVals[0], hKey.value.to_bytes(em.arch // 8, 'little'))
+            pVals[0] = f'{hex(pVals[0])} -> {hex(hKey.value)} ({rKey.path})'
+            art.registry_misc.add(rKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ACCESS_MASK.RegKey | RegKey.securityAccessRights, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ["NtOpenKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtOpenKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtOpenKeyEx(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['PHANDLE', 'ACCESS_MASK', 'POBJECT_ATTRIBUTES', 'ULONG']
         pNames = ['KeyHandle', 'DesiredAccess', 'ObjectAttributes', 'OpenOptions']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        openOptions = {4: 'REG_OPTION_BACKUP_RESTORE', 8: 'REG_OPTION_OPEN_LINK', 12: 'REG_OPTION_OPEN_LINK | REG_OPTION_BACKUP_RESTORE'}
-
-        if pVals[2] != 0x0:
-            oa = get_OBJECT_ATTRIBUTES(uc,pVals[2],em) # need to ad root dir handling
-            us = get_UNICODE_STRING(uc, oa.ObjectName, em)
-            name = read_unicode(uc, us.Buffer)
+        openOptions = {0: 'REG_OPTION_NON_VOLATILE', 4: 'REG_OPTION_BACKUP_RESTORE', 8: 'REG_OPTION_OPEN_LINK', 12: 'REG_OPTION_OPEN_LINK | REG_OPTION_BACKUP_RESTORE'}
+        retVal = 0
+        try:
+            oa = get_OBJECT_ATTRIBUTES(uc, pVals[2], em)
+            if oa.Length != em.arch // 8 * 6:
+                raise HandleOperationError(0xC000000D, 'invalid OBJECT_ATTRIBUTES length', 87)
+            if pVals[3]:
+                raise HandleOperationError(0xC00000BB, 'registry backup and symbolic-link options are not modeled', 50)
+            name = registry.readRegistryUnicodeString(uc, em, oa.ObjectName)
+            root, name = registry.nativeRegistryRoot(em, oa.RootDirectory, name)
             pVals[2] = makeStructVals(uc, oa, pVals[2])
             pVals[2][2][2] = name
-            if "\\Registry\\Machine" in name: # Special ObjectName Handling
-                name = name.replace("\\Registry\\Machine","HKEY_LOCAL_MACHINE")
-            elif "\\Registry\\User" in name:
-                name = name.replace("\\Registry\\User","HKEY_USERS")
-            if name in RegistryKeys: # Check Reg for Key
-                rKey = RegistryKeys[name]
-            else: # if Not Found Create New Key
-                rKey = RegKey(name)
-            art.registry_add_keys.add(rKey.path)
-            uc.mem_write(pVals[0],pack('<I',rKey.handle.value))
-        else:
-            pVals[2] = hex(pVals[2])
-
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ACCESS_MASK.RegKey)
-        pVals[3] = getLookUpVal(pVals[3], openOptions)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,2,3])
-
-        retVal = 0
+            pVals[2][2][3] = getLookUpVal(oa.Attributes, {2: 'OBJ_INHERIT', 16: 'OBJ_PERMANENT', 32: 'OBJ_EXCLUSIVE', 64: 'OBJ_CASE_INSENSITIVE', 128: 'OBJ_OPENIF', 256: 'OBJ_OPENLINK', 512: 'OBJ_KERNEL_HANDLE', 1024: 'OBJ_FORCE_ACCESS_CHECK'}, True)
+            parentKey, parentHandle = registry.registryKeyFromHandle(root)
+            access = pVals[1] | (getattr(parentHandle, 'registryView', 0) if not pVals[1] & 0x300 else 0)
+            keyPath = registry.registryPathForOpen(parentKey, name, access, em)
+            rKey = registry.findRegistryKey(keyPath)
+            if rKey is None:
+                raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
+            processThreads.checkThreadBuffer(uc, em, pVals[0], em.arch // 8)
+            hKey = registry.newRegistryHandle(uc, em, rKey, access, bool(oa.Attributes & 2))
+            uc.mem_write(pVals[0], hKey.value.to_bytes(em.arch // 8, 'little'))
+            pVals[0] = f'{hex(pVals[0])} -> {hex(hKey.value)} ({rKey.path})'
+            art.registry_misc.add(rKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.ACCESS_MASK.RegKey | RegKey.securityAccessRights, True)
+        pVals[3] = getLookUpVal(pVals[3], openOptions, True)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1, 2, 3])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-        logged_calls = ["NtOpenKeyEx", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
-
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtOpenKeyEx', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtSetValueKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        pTypes =['HANDLE', 'PUNICODE_STRING', 'ULONG', 'ULONG', 'PVOID', 'ULONG']
+        pTypes = ['HANDLE', 'PUNICODE_STRING', 'ULONG', 'ULONG', 'PVOID', 'ULONG']
         pNames = ['KeyHandle', 'ValueName', 'TitleIndex', 'Type', 'Data', 'DataSize']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
         retVal = 0
-        if pVals[1] != 0x0:
-            uStr = get_UNICODE_STRING(uc, pVals[1], em)
-            valName = read_unicode(uc, uStr.Buffer)
-            uStr = makeStructVals(uc, uStr, pVals[1])
+        try:
+            valName = registry.readRegistryUnicodeString(uc, em, pVals[1])
+            if pVals[1]:
+                uStr = get_UNICODE_STRING(uc, pVals[1], em)
+                pVals[1] = makeStructVals(uc, uStr, pVals[1])
+                pVals[1][2][2] = valName
             valType = RegValueTypes(pVals[3])
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                else:
-                    rKey = RegKey(hKey.name) # Create Key if it doesn't Exist
-                    art.registry_add_keys.add(rKey.path)
-                
-                if valType == RegValueTypes.REG_BINARY:
-                    bin = uc.mem_read(pVals[4],pVals[5])
-                    rKey.setValue(valType,bin,valName)
-                    pVals[4] = bin.hex()
-                elif valType == RegValueTypes.REG_DWORD:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('<I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_DWORD_BIG_ENDIAN:
-                    if em.arch == 64:
-                        mem = uc.mem_read(esp+(8*1),4)
-                    else:
-                        mem = uc.mem_read(esp+(4*5),4)
-                    val = unpack('>I',mem)[0]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_QWORD:
-                    if em.arch == 32:
-                        mem = uc.mem_read(pVals[4],8)
-                        val = unpack('<Q',mem)[0]
-                    else:
-                        val = pVals[4]
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = hex(val)
-                elif valType == RegValueTypes.REG_SZ:
-                    val = read_unicode(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_EXPAND_SZ:
-                    val = read_unicode(uc, pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_LINK:
-                    val = read_unicode(uc,pVals[4])
-                    rKey.setValue(valType,val,valName)
-                    pVals[4] = val
-                elif valType == RegValueTypes.REG_MULTI_SZ:
-                    mem = uc.mem_read(pVals[4],pVals[5])
-                    hexStrings = mem.hex()
-                    string = bytes.fromhex(hexStrings).decode('utf-16')
-                    multiString = string.split('\x00')[:-1]
-                    rKey.setValue(valType,multiString,valName)
-                    kVal = rKey.getValue(valName)
-                    pVals[4] = kVal.dataAsStr
-                elif valType == RegValueTypes.REG_NONE:
-                    rKey.setValue(valType,pVals[4],valName)
-                registry_key_address = rKey                         
-                written_values = registry_key_address.getValue(valName)
-                art.registry_edit_keys.add((registry_key_address.path,written_values.name,written_values.dataAsStr))
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 2)
+            mem = processTokens.tokenBytes(uc, em, pVals[4], pVals[5]) if pVals[5] else b''
+            written_values = registry.setRegistryRawValue(rKey, valName, int(valType), mem, True)
+            if valType in (RegValueTypes.REG_DWORD, RegValueTypes.REG_DWORD_BIG_ENDIAN, RegValueTypes.REG_QWORD):
+                pVals[4] = hex(written_values.data)
+            elif valType in (RegValueTypes.REG_SZ, RegValueTypes.REG_EXPAND_SZ, RegValueTypes.REG_LINK, RegValueTypes.REG_MULTI_SZ):
+                pVals[4] = written_values.dataAsStr
             else:
-                retVal = 3221225480 # STATUS_INVALID_HANDLE
-        else:
-            pVals[1] = hex(pVals[1])
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-    
+                pVals[4] = mem.hex()
+            art.registry_edit_keys.add((rKey.path, written_values.name, written_values.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError, ValueError) as error:
+            retVal = getattr(error, 'status', 0xC000000D if isinstance(error, ValueError) else 0xC0000005)
+        pVals[3] = getLookUpVal(pVals[3], {item.value: item.name for item in RegValueTypes})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 3, 4])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls = ["NtSetValueKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtSetValueKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtDeleteValueKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'PUNICODE_STRING']
         pNames = ['KeyHandle', 'ValueName']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
         retVal = 0
-        if pVals[1] != 0x0:
-            valNameStruct = get_UNICODE_STRING(uc, pVals[1], em)
-            valName = read_unicode(uc, valNameStruct.Buffer)
-            pVals[1] = makeStructVals(uc, valNameStruct, pVals[1])
-            if pVals[0] in HandlesDict:
-                hKey = HandlesDict[pVals[0]]
-                if hKey.name in RegistryKeys:
-                    rKey = RegistryKeys[hKey.name]
-                    rKey.deleteValue(valName)
-                    art.registry_delete_keys.add((rKey.path,valName))
-                else: # Key Not Found
-                    retVal = 3221225480 # STATUS_INVALID_HANDLE
-            else: # Handle Not Found
-                retVal = 3221225480 # STATUS_INVALID_HANDLE
-        else:
-            pVals[1] = hex(pVals[1])
-        
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-    
+        try:
+            valName = registry.readRegistryUnicodeString(uc, em, pVals[1])
+            if pVals[1]:
+                valNameStruct = get_UNICODE_STRING(uc, pVals[1], em)
+                pVals[1] = makeStructVals(uc, valNameStruct, pVals[1])
+                pVals[1][2][2] = valName
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 2)
+            deletedValue = rKey.deleteValue(valName)
+            if deletedValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            art.registry_delete_keys.add((rKey.path, deletedValue.name))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls = ["NtDeleteValueKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtDeleteValueKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtDeleteKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['HANDLE']
         pNames = ['KeyHandle']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                art.registry_delete_keys.add(rKey.path)
-                rKey.deleteKey()
-            else:
-                art.registry_delete_keys.add(hKey.name)
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-    
         retVal = 0
+        try:
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 0x10000)
+            if rKey.parentKey is None:
+                raise HandleOperationError(0xC0000022, 'cannot delete a predefined registry root', 5)
+            rKey.deleteKey()
+            art.registry_delete_keys.add(rKey.path)
+        except HandleOperationError as error:
+            retVal = error.status
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls = ["NtDeleteKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtDeleteKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtQueryKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'KEY_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
         pNames = ['KeyHandle', 'KeyInformationClass', 'KeyInformation', 'Length', 'ResultLength']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-        
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.INFORMATION_CLASS.KEY)
-
         retVal = 0
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] == "KeyBasicInformation":
-                    requiredSize = sizeof(KEY_BASIC_INFORMATION) + len(rKey.name.encode('utf-16')[2:])
-                    if pVals[3] >= requiredSize and pVals[2] != 0x0:
-                        info = get_KEY_BASIC_INFORMATION(uc, pVals[3], em)
-                        info.LastWriteTime.QuadPart = time_ns() # Write Time
-                        info.TitleIndex = 0
-                        info.NameLength = len(rKey.name.encode('utf-16')[2:])
-                        info.Name = rKey.name[0]
-                        nameAddress = pVals[3] + KEY_BASIC_INFORMATION.Name.offset
-                        info.writeToMemory(uc, pVals[2])
-                        uc.mem_write(nameAddress, rKey.name.encode('utf-16')[2:])
-                        pVals[2] = makeStructVals(uc, info, pVals[2])
-                        pVals[2][2][3] = rKey.name
-                        uc.mem_write(pVals[4],pack('<I',requiredSize))
-                        art.registry_add_keys.add(rKey.path)
-                    else:
-                        pVals[2] = hex(pVals[2])
-                        uc.mem_write(pVals[4],pack('<I',requiredSize))
-                        retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                elif pVals[1] == "KeyNodeInformation":
-                    requiredSize = sizeof(KEY_NODE_INFORMATION) + len(rKey.name.encode('utf-16')[2:])
-                    if pVals[3] >= requiredSize and pVals[2] != 0x0:
-                        info = get_KEY_NODE_INFORMATION(uc, pVals[3], em)
-                        info.LastWriteTime.QuadPart = time_ns() # Write Time
-                        info.TitleIndex = 0
-                        info.ClassOffset = 0
-                        info.ClassLength = 0
-                        info.NameLength = len(rKey.name.encode('utf-16')[2:])
-                        info.Name = rKey.name[0]
-                        nameAddress = pVals[2] + KEY_NODE_INFORMATION.Name.offset
-                        info.writeToMemory(uc, pVals[2])
-                        uc.mem_write(nameAddress, rKey.name.encode('utf-16')[2:])
-                        pVals[2] = makeStructVals(uc, info, pVals[2])
-                        pVals[2][2][5] = rKey.name
-                        uc.mem_write(pVals[4],pack('<I',requiredSize))
-                        art.registry_add_keys.add(rKey.path)
-                    else:
-                        pVals[2] = hex(pVals[2])
-                        uc.mem_write(pVals[4],pack('<I',requiredSize))
-                        retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                elif pVals[1] == "KeyFullInformation":
-                    requiredSize = sizeof(KEY_FULL_INFORMATION)
-                    if pVals[3] >= requiredSize and pVals[2] != 0x0:
-                        info = get_KEY_FULL_INFORMATION(uc, pVals[2], em)
-                        info.LastWriteTime.QuadPart = time_ns() # Write Time
-                        info.TitleIndex = 0
-                        info.ClassOffset = 0
-                        info.ClassLength = 0
-                        info.SubKeys = len(rKey.childKeys)
-                        maxSubKey = 0
-                        for sKey in rKey.childKeys:
-                            if (len(sKey)*2) > maxSubKey: 
-                                maxSubKey = (len(sKey)*2)
-                        info.MaxNameLen = maxSubKey
-                        info.MaxClassLen = 0
-                        info.Values = len(rKey.values)
-                        maxValName = 0
-                        for k, value in rKey.values.items():
-                            if (len(value.name)*2) > maxValName: 
-                                maxValName = (len(value.name)*2)
-                        info.MaxValueNameLen = maxValName
-                        maxValData = 0
-                        for k, value in rKey.values.items():
-                            if value.dataLength(True) > maxValData:
-                                maxValData = value.dataLength(True)
-                        info.MaxValueDataLen = maxValData
-                        info.writeToMemory(uc, pVals[2])
-                        pVals[2] = makeStructVals(uc, info, pVals[2])
-                        uc.mem_write(pVals[4],pack('<I',requiredSize))
-                        art.registry_add_keys.add(rKey.path)
-                    else:
-                        pVals[2] = hex(pVals[2])
-                        uc.mem_write(pVals[4],pack('<I',requiredSize))
-                        retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                else:
-                    pVals[2] = hex(pVals[2])
-                    uc.mem_write(pVals[4],pack('<I',0))
-                    retVal = 3221225485 # STATUS_INVALID_PARAMETER
-            else: # Key Not Found
-                pVals[2] = hex(pVals[2])
-                uc.mem_write(pVals[4],pack('<I',0))
-                retVal = 3221225480 # STATUS_INVALID_HANDLE
-        else: # Handle Not Found
-            pVals[2] = hex(pVals[2])
-            uc.mem_write(pVals[4],pack('<I',0))
-            retVal = 3221225480 # STATUS_INVALID_HANDLE
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1,2])
-    
+        try:
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            data, headerSize = registry.registryKeyInformation(rKey, pVals[1], em)
+            retVal = registry.writeRegistryInformation(uc, em, data, headerSize, pVals[2], pVals[3], pVals[4])
+            infoType = {0: KEY_BASIC_INFORMATION, 1: KEY_NODE_INFORMATION, 2: KEY_FULL_INFORMATION, 3: KEY_NAME_INFORMATION, 4: KEY_CACHED_INFORMATION, 5: KEY_FLAGS_INFORMATION, 6: KEY_VIRTUALIZATION_INFORMATION, 7: KEY_HANDLE_TAGS_INFORMATION}[pVals[1]]
+            info = infoType.from_buffer_copy(data[:pVals[3]].ljust(sizeof(infoType), b'\x00'))
+            info.types = list(info.types)
+            pVals[2] = makeStructVals(uc, info, pVals[2])
+            if pVals[1] in (0, 1, 3):
+                offset = 16 if pVals[1] == 0 else 24 if pVals[1] == 1 else 4
+                nameLength = info.NameLength
+                pVals[2][2][pVals[2][1].index('Name')] = data[offset:min(offset + nameLength, pVals[3])].decode('utf-16-le', errors='replace')
+            if pVals[1] == 2:
+                pVals[2][2][pVals[2][1].index('Class')] = data[info.ClassOffset:min(info.ClassOffset + info.ClassLength, pVals[3])].decode('utf-16-le', errors='replace')
+            if pVals[1] == 1:
+                pVals[2][0].append('WCHAR[]')
+                pVals[2][1].append('Class')
+                pVals[2][2].append(data[info.ClassOffset:min(info.ClassOffset + info.ClassLength, pVals[3])].decode('utf-16-le', errors='replace'))
+            art.registry_misc.add(rKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.INFORMATION_CLASS.KEY)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls = ["NtQueryKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtQueryKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtEnumerateKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="NtEnumerateKey", type="API")
+        AntiDebugLogger.log(name='NtEnumerateKey', type='API')
         pTypes = ['HANDLE', 'ULONG', 'KEY_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
         pNames = ['KeyHandle', 'Index', 'KeyInformationClass', 'KeyInformation', 'Length', 'ResultLength']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.INFORMATION_CLASS.KEY)
-
         retVal = 0
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            keyPath = hKey.name
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] < len(rKey.childKeys):
-                    ChildKeysList = list(rKey.childKeys)
-                    childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
-                    if pVals[2] == "KeyBasicInformation":
-                        requiredSize = sizeof(KEY_BASIC_INFORMATION) + len(childKey.name.encode('utf-16')[2:])
-                        if pVals[4] >= requiredSize and pVals[3] != 0x0:
-                            info = get_KEY_BASIC_INFORMATION(uc, pVals[3], em)
-                            info.LastWriteTime.QuadPart = time_ns() # Write Time
-                            info.TitleIndex = 0
-                            info.NameLength = len(childKey.name.encode('utf-16')[2:])
-                            info.Name = childKey.name[0]
-                            nameAddress = pVals[3] + KEY_BASIC_INFORMATION.Name.offset
-                            info.writeToMemory(uc, pVals[3])
-                            uc.mem_write(nameAddress, childKey.name.encode('utf-16')[2:])
-                            pVals[3] = makeStructVals(uc, info, pVals[3])
-                            pVals[3][2][3] = childKey.name
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            art.registry_add_keys.add(childKey.path)
-                        else:
-                            pVals[3] = hex(pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                    elif pVals[2] == "KeyNodeInformation":
-                        requiredSize = sizeof(KEY_NODE_INFORMATION) + len(childKey.name.encode('utf-16')[2:])
-                        if pVals[4] >= requiredSize and pVals[3] != 0x0:
-                            info = get_KEY_NODE_INFORMATION(uc, pVals[3], em)
-                            info.LastWriteTime.QuadPart = time_ns() # Write Time
-                            info.TitleIndex = 0
-                            info.ClassOffset = 0
-                            info.ClassLength = 0
-                            info.NameLength = len(childKey.name.encode('utf-16')[2:])
-                            info.Name = childKey.name[0]
-                            nameAddress = pVals[3] + KEY_NODE_INFORMATION.Name.offset
-                            info.writeToMemory(uc, pVals[3])
-                            uc.mem_write(nameAddress, childKey.name.encode('utf-16')[2:])
-                            pVals[3] = makeStructVals(uc, info, pVals[3])
-                            pVals[3][2][5] = childKey.name
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            art.registry_add_keys.add(childKey.path)
-                        else:
-                            pVals[3] = hex(pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                    elif pVals[2] == "KeyFullInformation":
-                        requiredSize = sizeof(KEY_FULL_INFORMATION)
-                        if pVals[4] >= requiredSize and pVals[3] != 0x0:
-                            info = get_KEY_FULL_INFORMATION(uc, pVals[3], em)
-                            info.LastWriteTime.QuadPart = time_ns() # Write Time
-                            info.TitleIndex = 0
-                            info.ClassOffset = 0
-                            info.ClassLength = 0
-                            info.SubKeys = len(childKey.childKeys)
-                            maxSubKey = 0
-                            for sKey in childKey.childKeys:
-                                if (len(sKey)*2) > maxSubKey: 
-                                    maxSubKey = (len(sKey)*2)
-                            info.MaxNameLen = maxSubKey
-                            info.MaxClassLen = 0
-                            info.Values = len(childKey.values)
-                            maxValName = 0
-                            for k, value in rKey.values.items():
-                                if (len(value.name)*2) > maxValName: 
-                                    maxValName = (len(value.name)*2)
-                            info.MaxValueNameLen = maxValName
-                            maxValData = 0
-                            for k, value in rKey.values.items():
-                                if value.dataLength(True) > maxValData:
-                                    maxValData = value.dataLength(True)
-                            info.MaxValueDataLen = maxValData
-                            info.writeToMemory(uc, pVals[3])
-                            pVals[3] = makeStructVals(uc, info, pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            art.registry_add_keys.add(childKey.path)
-                        else:
-                            pVals[3] = hex(pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                    else:
-                        pVals[3] = hex(pVals[3])
-                        uc.mem_write(pVals[5],pack('<I',0))
-                        retVal = 3221225485 # STATUS_INVALID_PARAMETER
-                else:
-                    pVals[3] = hex(pVals[3])
-                    uc.mem_write(pVals[5],pack('<I',0))
-                    retVal = 2147483674 # STATUS_NO_MORE_ENTRIES
-            else: # Key Not Found
-                pVals[3] = hex(pVals[3])
-                uc.mem_write(pVals[5],pack('<I',0))
-                retVal = 3221225480 # STATUS_INVALID_HANDLE
-        else: # Handle Not Found
-            pVals[3] = hex(pVals[3])
-            uc.mem_write(pVals[5],pack('<I',0))
-            retVal = 3221225480 # STATUS_INVALID_HANDLE
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[2,3])
-    
+        try:
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 8)
+            ChildKeysList = list(rKey.childKeys)
+            if pVals[1] >= len(ChildKeysList):
+                raise HandleOperationError(0x8000001A, 'no more registry subkeys', 259)
+            childKey = rKey.childKeys[ChildKeysList[pVals[1]]]
+            data, headerSize = registry.registryKeyInformation(childKey, pVals[2], em)
+            retVal = registry.writeRegistryInformation(uc, em, data, headerSize, pVals[3], pVals[4], pVals[5])
+            infoType = {0: KEY_BASIC_INFORMATION, 1: KEY_NODE_INFORMATION, 2: KEY_FULL_INFORMATION, 3: KEY_NAME_INFORMATION, 4: KEY_CACHED_INFORMATION, 5: KEY_FLAGS_INFORMATION, 6: KEY_VIRTUALIZATION_INFORMATION, 7: KEY_HANDLE_TAGS_INFORMATION}[pVals[2]]
+            info = infoType.from_buffer_copy(data[:pVals[4]].ljust(sizeof(infoType), b'\x00'))
+            info.types = list(info.types)
+            pVals[3] = makeStructVals(uc, info, pVals[3])
+            if pVals[2] in (0, 1, 3):
+                offset = 16 if pVals[2] == 0 else 24 if pVals[2] == 1 else 4
+                pVals[3][2][pVals[3][1].index('Name')] = data[offset:min(offset + info.NameLength, pVals[4])].decode('utf-16-le', errors='replace')
+            if pVals[2] == 2:
+                pVals[3][2][pVals[3][1].index('Class')] = data[info.ClassOffset:min(info.ClassOffset + info.ClassLength, pVals[4])].decode('utf-16-le', errors='replace')
+            if pVals[2] == 1:
+                pVals[3][0].append('WCHAR[]')
+                pVals[3][1].append('Class')
+                pVals[3][2].append(data[info.ClassOffset:min(info.ClassOffset + info.ClassLength, pVals[4])].decode('utf-16-le', errors='replace'))
+            art.registry_misc.add(childKey.path)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.INFORMATION_CLASS.KEY)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 3])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls = ["NtEnumerateKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtEnumerateKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtQueryValueKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="NtQueryValueKey", type="API")
+        AntiDebugLogger.log(name='NtQueryValueKey', type='API')
         pTypes = ['HANDLE', 'PUNICODE_STRING', 'KEY_VALUE_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
         pNames = ['KeyHandle', 'ValueName', 'KeyValueInformationClass', 'KeyValueInformation', 'Length', 'ResultLength']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-        
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.INFORMATION_CLASS.KEY_VALUE)
-
         retVal = 0
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            keyPath = hKey.name
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] != 0x0:
-                    uniStr = get_UNICODE_STRING(uc, pVals[1], em)
-                    valName = read_unicode(uc, uniStr.Buffer)
-                    pVals[1] = makeStructVals(uc, uniStr, pVals[1])
-                    if valName == "[NULL]":
-                        keyValue = rKey.getValue()
-                    else:
-                        keyValue = rKey.getValue(valName)
-                    if pVals[2] == "KeyValueBasicInformation":
-                        requiredSize = sizeof(KEY_VALUE_BASIC_INFORMATION) + len(keyValue.name.encode('utf-16')[2:])
-                        if pVals[4] >= requiredSize and pVals[3] != 0x0:
-                            info = get_KEY_VALUE_BASIC_INFORMATION(uc, pVals[3], em)
-                            info.TitleIndex = 0
-                            info.Type = keyValue.type.value
-                            info.NameLength = len(keyValue.name.encode('utf-16')[2:]) 
-                            info.Name = keyValue.name[0]
-                            info.writeToMemory(uc, pVals[3])
-                            nameAddress = pVals[3] + KEY_VALUE_BASIC_INFORMATION.Name.offset
-                            uc.mem_write(nameAddress, keyValue.name.encode('utf-16')[2:])
-                            pVals[3] = makeStructVals(uc, info, pVals[3])
-                            pVals[3][2][3] = keyValue.name
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            art.registry_add_keys.add(keyPath)
-                        else:
-                            pVals[3] = hex(pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                    elif pVals[2] == "KeyValuePartialInformation":
-                        requiredSize = sizeof(KEY_VALUE_PARTIAL_INFORMATION) + keyValue.dataLength(True)
-                        if pVals[4] >= requiredSize and pVals[3] != 0x0:
-                            info = get_KEY_VALUE_PARTIAL_INFORMATION(uc, pVals[3], em)
-                            info.TitleIndex = 0
-                            info.Type = keyValue.type.value
-                            info.DataLength = keyValue.dataLength(True)
-                            info.writeToMemory(uc, pVals[3])
-                            dataAddress = pVals[3] + KEY_VALUE_PARTIAL_INFORMATION.Data.offset
-                            keyValue.writeToMemory(uc, dataAddress, True)
-                            pVals[3] = makeStructVals(uc, info, pVals[3])
-                            pVals[3][2][1] = keyValue.type.name
-                            pVals[3][2][3] = keyValue.dataAsStr
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            art.registry_add_keys.add(keyPath)
-                        else:
-                            pVals[3] = hex(pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                    elif pVals[2] == "KeyValueFullInformation":
-                        requiredSize = sizeof(KEY_VALUE_FULL_INFORMATION) + len(keyValue.name.encode('utf-16')[2:]) + keyValue.dataLength(True) 
-                        if pVals[4] >= requiredSize and pVals[3] != 0x0:
-                            info = get_KEY_VALUE_FULL_INFORMATION(uc, pVals[3], em)
-                            info.TitleIndex = 0
-                            info.Type = keyValue.type.value
-                            info.DataOffset = KEY_VALUE_FULL_INFORMATION.Name.offset + len(keyValue.name.encode('utf-16')[2:])
-                            info.DataLength = keyValue.dataLength(True)
-                            info.NameLength = len(keyValue.name.encode('utf-16')[2:])
-                            info.Name = keyValue.name[0]
-                            info.writeToMemory(uc, pVals[3])
-                            nameAddress = pVals[3] + KEY_VALUE_FULL_INFORMATION.Name.offset
-                            writeUnicodeStrToMemory(uc, nameAddress, keyValue.name)
-                            dataAddress = pVals[3] + KEY_VALUE_FULL_INFORMATION.Name.offset + len(keyValue.name.encode('utf-16')[2:])
-                            keyValue.writeToMemory(uc, dataAddress, True)
-                            pVals[3] = makeStructVals(uc, info, pVals[3])
-                            pVals[3][2][1] = keyValue.type.name
-                            pVals[3][2][5] = f'{keyValue.name} : {keyValue.dataAsStr}'
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            art.registry_add_keys.add(keyPath)
-                        else:
-                            pVals[3] = hex(pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                    else:
-                        pVals[3] = hex(pVals[3])
-                        uc.mem_write(pVals[5],pack('<I',0))
-                        retVal = 3221225485 # STATUS_INVALID_PARAMETER
-                else:
-                    pVals[1] = hex(pVals[1])
-                    pVals[3] = hex(pVals[3])
-                    uc.mem_write(pVals[5],pack('<I',0))
-                    retVal = 3221225485 # STATUS_INVALID_PARAMETER
-            else: # Key Not Found
-                pVals[1] = hex(pVals[1])
-                pVals[3] = hex(pVals[3])
-                uc.mem_write(pVals[5],pack('<I',0))
-                retVal = 3221225480 # STATUS_INVALID_HANDLE
-        else: # Handle Not Found
-            pVals[1] = hex(pVals[1])
-            pVals[3] = hex(pVals[3])
-            uc.mem_write(pVals[5],pack('<I',0))
-            retVal = 3221225480 # STATUS_INVALID_HANDLE
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1,2,3])
-
+        try:
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 1)
+            valName = registry.readRegistryUnicodeString(uc, em, pVals[1])
+            if pVals[1]:
+                uniStr = get_UNICODE_STRING(uc, pVals[1], em)
+                pVals[1] = makeStructVals(uc, uniStr, pVals[1])
+                pVals[1][2][2] = valName
+            keyValue = registry.findRegistryValue(rKey, valName)
+            if keyValue is None:
+                raise HandleOperationError(0xC0000034, 'registry value does not exist', 2)
+            if pVals[2] in (3, 4) and pVals[3] % 8:
+                raise HandleOperationError(0x80000002, 'value information requires eight-byte alignment', 998)
+            data, headerSize = registry.registryValueInformation(keyValue, pVals[2])
+            retVal = registry.writeRegistryInformation(uc, em, data, headerSize, pVals[3], pVals[4], pVals[5])
+            infoType = {0: KEY_VALUE_BASIC_INFORMATION, 1: KEY_VALUE_FULL_INFORMATION, 2: KEY_VALUE_PARTIAL_INFORMATION, 3: KEY_VALUE_FULL_INFORMATION, 4: KEY_VALUE_PARTIAL_INFORMATION_ALIGN64}[pVals[2]]
+            info = infoType.from_buffer_copy(data[:pVals[4]].ljust(sizeof(infoType), b'\x00'))
+            info.types = list(info.types)
+            pVals[3] = makeStructVals(uc, info, pVals[3])
+            pVals[3][2][pVals[3][1].index('Type')] = getLookUpVal(int(keyValue.type), {item.value: item.name for item in RegValueTypes})
+            if pVals[2] in (0, 1, 3):
+                offset = 12 if pVals[2] == 0 else 20
+                pVals[3][2][pVals[3][1].index('Name')] = data[offset:min(offset + info.NameLength, pVals[4])].decode('utf-16-le', errors='replace')
+            if pVals[2] in (2, 4):
+                pVals[3][2][pVals[3][1].index('Data')] = keyValue.dataAsStr if retVal == 0 else data[headerSize:pVals[4]].hex()
+            elif pVals[2] in (1, 3):
+                pVals[3][0].append('BYTE[]')
+                pVals[3][1].append('Data')
+                pVals[3][2].append(keyValue.dataAsStr if retVal == 0 else data[info.DataOffset:pVals[4]].hex())
+            art.registry_misc.add((rKey.path, keyValue.name, keyValue.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.INFORMATION_CLASS.KEY_VALUE)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls = ["NtQueryValueKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtQueryValueKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtEnumerateValueKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['HANDLE', 'ULONG', 'KEY_VALUE_INFORMATION_CLASS', 'PVOID', 'ULONG', 'PULONG']
-        pNames = ['KeyHandle', 'Index', 'KeyValueInformation', 'KeyValueInformation', 'Length', 'ResultLength']
+        pNames = ['KeyHandle', 'Index', 'KeyValueInformationClass', 'KeyValueInformation', 'Length', 'ResultLength']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-        
-        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.INFORMATION_CLASS.KEY_VALUE)
+        AntiDebugLogger.log(name="NtEnumerateKey", type="API")
 
         retVal = 0
-        if pVals[0] in HandlesDict:
-            hKey = HandlesDict[pVals[0]]
-            keyPath = hKey.name
-            if hKey.name in RegistryKeys:
-                rKey = RegistryKeys[hKey.name]
-                if pVals[1] < len(rKey.values):
-                    ValuesList = list(rKey.values)
-                    keyValue = rKey.values[ValuesList[pVals[1]]]
-                    if pVals[2] == "KeyValueBasicInformation":
-                        requiredSize = sizeof(KEY_VALUE_BASIC_INFORMATION) + len(keyValue.name.encode('utf-16')[2:])
-                        if pVals[4] >= requiredSize and pVals[3] != 0x0:
-                            info = get_KEY_VALUE_BASIC_INFORMATION(uc, pVals[3], em)
-                            info.TitleIndex = 0
-                            info.Type = keyValue.type.value
-                            info.NameLength = len(keyValue.name.encode('utf-16')[2:]) 
-                            info.Name = keyValue.name[0]
-                            info.writeToMemory(uc, pVals[3])
-                            nameAddress = pVals[3] + KEY_VALUE_BASIC_INFORMATION.Name.offset
-                            uc.mem_write(nameAddress, keyValue.name.encode('utf-16')[2:])
-                            pVals[3] = makeStructVals(uc, info, pVals[3])
-                            pVals[3][2][3] = keyValue.name
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            art.registry_add_keys.add(keyPath)
-                        else:
-                            pVals[3] = hex(pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                    elif pVals[2] == "KeyValuePartialInformation":
-                        requiredSize = sizeof(KEY_VALUE_PARTIAL_INFORMATION) + keyValue.dataLength(True)
-                        if pVals[4] >= requiredSize and pVals[3] != 0x0:
-                            info = get_KEY_VALUE_PARTIAL_INFORMATION(uc, pVals[3], em)
-                            info.TitleIndex = 0
-                            info.Type = keyValue.type.value
-                            info.DataLength = keyValue.dataLength(True)
-                            info.writeToMemory(uc, pVals[3])
-                            dataAddress = pVals[3] + KEY_VALUE_PARTIAL_INFORMATION.Data.offset
-                            keyValue.writeToMemory(uc, dataAddress, True)
-                            pVals[3] = makeStructVals(uc, info, pVals[3])
-                            pVals[3][2][1] = keyValue.type.name
-                            pVals[3][2][3] = keyValue.dataAsStr
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            art.registry_add_keys.add(keyPath)
-                        else:
-                            pVals[3] = hex(pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                    elif pVals[2] == "KeyValueFullInformation":
-                        requiredSize = sizeof(KEY_VALUE_FULL_INFORMATION) + len(keyValue.name.encode('utf-16')[2:]) + keyValue.dataLength(True) 
-                        if pVals[4] >= requiredSize and pVals[3] != 0x0:
-                            info = get_KEY_VALUE_FULL_INFORMATION(uc, pVals[3], em)
-                            info.TitleIndex = 0
-                            info.Type = keyValue.type.value
-                            info.DataOffset = KEY_VALUE_FULL_INFORMATION.Name.offset + len(keyValue.name.encode('utf-16')[2:])
-                            info.DataLength = keyValue.dataLength(True)
-                            info.NameLength = len(keyValue.name.encode('utf-16')[2:])
-                            info.Name = keyValue.name[0]
-                            info.writeToMemory(uc, pVals[3])
-                            nameAddress = pVals[3] + KEY_VALUE_FULL_INFORMATION.Name.offset
-                            writeUnicodeStrToMemory(uc, nameAddress, keyValue.name)
-                            dataAddress = pVals[3] + KEY_VALUE_FULL_INFORMATION.Name.offset + len(keyValue.name.encode('utf-16')[2:])
-                            keyValue.writeToMemory(uc, dataAddress, True)
-                            pVals[3] = makeStructVals(uc, info, pVals[3])
-                            pVals[3][2][1] = keyValue.type.name
-                            pVals[3][2][5] = f'{keyValue.name} : {keyValue.dataAsStr}'
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            art.registry_add_keys.add(keyPath)
-                        else:
-                            pVals[3] = hex(pVals[3])
-                            uc.mem_write(pVals[5],pack('<I',requiredSize))
-                            retVal = 3221225507 # STATUS_BUFFER_TOO_SMALL
-                    else:
-                        pVals[3] = hex(pVals[3])
-                        uc.mem_write(pVals[5],pack('<I',0))
-                        retVal = 3221225485 # STATUS_INVALID_PARAMETER
-                else:
-                    pVals[3] = hex(pVals[3])
-                    uc.mem_write(pVals[5],pack('<I',0))
-                    retVal = 2147483674 # STATUS_NO_MORE_ENTRIES
-            else: # Key Not Found
-                pVals[3] = hex(pVals[3])
-                uc.mem_write(pVals[5],pack('<I',0))
-                retVal = 3221225480 # STATUS_INVALID_HANDLE
-        else: # Handle Not Found
-            pVals[3] = hex(pVals[3])
-            uc.mem_write(pVals[5],pack('<I',0))
-            retVal = 3221225480 # STATUS_INVALID_HANDLE
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[2,3])
-
+        try:
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0], 1)
+            ValuesList = list(rKey.values)
+            if pVals[1] >= len(ValuesList):
+                raise HandleOperationError(0x8000001A, 'no more registry values', 259)
+            keyValue = rKey.values[ValuesList[pVals[1]]]
+            if pVals[2] in (3, 4) and pVals[3] % 8:
+                raise HandleOperationError(0x80000002, 'value information requires eight-byte alignment', 998)
+            data, headerSize = registry.registryValueInformation(keyValue, pVals[2])
+            retVal = registry.writeRegistryInformation(uc, em, data, headerSize, pVals[3], pVals[4], pVals[5])
+            infoType = {0: KEY_VALUE_BASIC_INFORMATION, 1: KEY_VALUE_FULL_INFORMATION, 2: KEY_VALUE_PARTIAL_INFORMATION, 3: KEY_VALUE_FULL_INFORMATION, 4: KEY_VALUE_PARTIAL_INFORMATION_ALIGN64}[pVals[2]]
+            info = infoType.from_buffer_copy(data[:pVals[4]].ljust(sizeof(infoType), b'\x00'))
+            info.types = list(info.types)
+            pVals[3] = makeStructVals(uc, info, pVals[3])
+            pVals[3][2][pVals[3][1].index('Type')] = getLookUpVal(int(keyValue.type), {item.value: item.name for item in RegValueTypes})
+            if pVals[2] in (0, 1, 3):
+                offset = 12 if pVals[2] == 0 else 20
+                pVals[3][2][pVals[3][1].index('Name')] = data[offset:min(offset + info.NameLength, pVals[4])].decode('utf-16-le', errors='replace')
+            if pVals[2] in (2, 4):
+                pVals[3][2][pVals[3][1].index('Data')] = keyValue.dataAsStr if retVal == 0 else data[headerSize:pVals[4]].hex()
+            elif pVals[2] in (1, 3):
+                pVals[3][0].append('BYTE[]')
+                pVals[3][1].append('Data')
+                pVals[3][2].append(keyValue.dataAsStr if retVal == 0 else data[info.DataOffset:pVals[4]].hex())
+            art.registry_misc.add((rKey.path, keyValue.name, keyValue.dataAsStr))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pVals[2] = getLookUpVal(pVals[2], ReverseLookUps.INFORMATION_CLASS.KEY_VALUE)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 3])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls = ["NtEnumerateValueKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtEnumerateValueKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtFlushKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ['HANDLE']
         pNames = ['KeyHandle']
         pVals = self.makeArgVals(uc, em, esp, len(pTypes))
-        
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-    
         retVal = 0
+        try:
+            rKey, hKey = registry.registryKeyFromHandle(pVals[0])
+            art.registry_misc.add(rKey.path)
+        except HandleOperationError as error:
+            retVal = error.status
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
         retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
-        regWriteEax(uc,em,retVal)
-    
-        logged_calls = ["NtFlushKey", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtFlushKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        return logged_calls
+
+    def NtNotifyChangeKey(self, uc, eip, esp, callAddr, em):
+        pTypes = ['HANDLE', 'HANDLE', 'PIO_APC_ROUTINE', 'PVOID', 'PIO_STATUS_BLOCK', 'ULONG', 'BOOLEAN', 'PVOID', 'ULONG', 'BOOLEAN']
+        pNames = ['KeyHandle', 'Event', 'ApcRoutine', 'ApcContext', 'IoStatusBlock', 'CompletionFilter', 'WatchTree', 'Buffer', 'BufferSize', 'Asynchronous']
+        completion = getattr(em, 'serviceApiCompletion', None)
+        pVals = list(completion['arguments']) if completion is not None else self.makeArgVals(uc, em, esp, len(pTypes))
+        arguments = tuple(pVals)
+        notifyFilterReverseLookUp = {1: 'REG_NOTIFY_CHANGE_NAME', 2: 'REG_NOTIFY_CHANGE_ATTRIBUTES', 4: 'REG_NOTIFY_CHANGE_LAST_SET', 8: 'REG_NOTIFY_CHANGE_SECURITY'}
+        retVal = completion['result'] if completion is not None else 0
+        request = None
+        try:
+            if completion is None:
+                request = registry.notifyRegistryKey(uc, em, pVals[0], bool(pVals[6] & 255), pVals[5], pVals[1], bool(pVals[9] & 255), True, pVals[2], pVals[3], pVals[4], pVals[7], pVals[8])
+                art.registry_misc.add(request['key'].path)
+                retVal = 0x103 if pVals[9] & 255 else 0
+            info = get_IO_STATUS_BLOCK(uc, pVals[4], em)
+            pVals[4] = makeStructVals(uc, info, pVals[4])
+            pVals[4][2][0] = getLookUpVal(info.DUMMYUNIONNAME.Status & 0xFFFFFFFF, ReverseLookUps.NTSTATUS)
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pVals[5] = getLookUpVal(pVals[5], notifyFilterReverseLookUp, True)
+        pVals[6] = getLookUpVal(int(bool(pVals[6] & 255)), {0: 'FALSE', 1: 'TRUE'})
+        pVals[9] = getLookUpVal(int(bool(pVals[9] & 255)), {0: 'FALSE', 1: 'TRUE'})
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[2, 3, 4, 5, 6, 7, 9])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+        logged_calls = ['NtNotifyChangeKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
+        if request is not None and not arguments[9] & 255:
+            thread = processServices.serviceThread(uc, em)
+            thread.waitRequest = {'registry': request, 'objects': [], 'all': False, 'deadline': None, 'native': True, 'record': logged_calls, 'arguments': arguments, 'completion': (self.NtNotifyChangeKey, (eip, esp, callAddr))}
+            thread.pendingWait = True
+            processServices.processExecution.getSchedulerProcess(em).em.processExecutionPending = True
+            regWriteEax(uc, em, 0)
+            return processThreads.attachThreadWaitLog(em, logged_calls)
+        regWriteEax(uc, em, retVal)
+        return logged_calls
+
+    def NtRenameKey(self, uc, eip, esp, callAddr, em):
+        pTypes = ['HANDLE', 'PUNICODE_STRING']
+        pNames = ['KeyHandle', 'NewName']
+        pVals = self.makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        try:
+            name = registry.readRegistryUnicodeString(uc, em, pVals[1])
+            nameStruct = get_UNICODE_STRING(uc, pVals[1], em)
+            pVals[1] = makeStructVals(uc, nameStruct, pVals[1])
+            pVals[1][2][2] = name
+            key, handle = registry.registryKeyFromHandle(pVals[0], 0x10000)
+            oldPath = key.path
+            retVal = registry.renameRegistryKey(uc, em, pVals[0], '', name, True)
+            art.registry_edit_keys.add((oldPath, key.path))
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+        retValStr = getLookUpVal(retVal, ReverseLookUps.NTSTATUS)
+        regWriteEax(uc, em, retVal)
+        logged_calls = ['NtRenameKey', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
 
     def NtCompressKey(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
@@ -38172,11 +38082,22 @@ def getPointerVal(uc: Uc, pointer):
     val = uc.mem_read(pointer, 4)
     return unpack('<I', val)[0]
 
-def getLookUpVal(search: int, dictionary: 'dict[int,str]'):
+def getLookUpVal(search: int, dictionary: 'dict[int,str]', flags=False):
     if search in dictionary:
         return dictionary[search]
-    else:
+    if not flags:
         return hex(search)
+    remaining = search
+    values = []
+    entries = sorted(((bin(value).count('1'), -index, value, name) for index, (value, name) in enumerate(dictionary.items()) if isinstance(value, int) and value > 0), reverse=True)
+    for bitCount, order, value, name in entries:
+        if isinstance(value, int) and value > 0 and remaining & value == value:
+            values.append(name)
+            remaining &= ~value
+    if remaining or not values:
+        values.append(hex(remaining))
+    return ' | '.join(values)
+
 
 def bin_to_ipv4(ip):
     return "%d.%d.%d.%d" % (
@@ -38318,114 +38239,72 @@ def build_SMBIOS_tables(tables: list) -> bytearray:
 
     return data
 
-def enum_services_ex(uc: Uc, enum_struct: C.Structure, encoding: str, groupName: str, hSCManager: int, InfoLevel: int, dwServiceType: int, dwServiceState: int,
-                     lpServices: int, cbBufSize: int, pcbBytesNeeded: int, lpServicesReturned: int, lpResumeHandle: int, pszGroupName: int) -> tuple[bool, int]:
-
+def enum_services_ex(uc: Uc, enum_struct: C.Structure, encoding: str, groupName: str, hSCManager: int, InfoLevel: int, dwServiceType: int, dwServiceState: int, lpServices: int, cbBufSize: int, pcbBytesNeeded: int, lpServicesReturned: int, lpResumeHandle: int, pszGroupName: int) -> tuple[bool, int]:
     from beast.beast.DLLs.emu_helpers.sim_values import ServiceState
-
-    if InfoLevel != 0: # SC_ENUM_PROCESS_INFO
-        return False, 124 # ERROR_INVALID_LEVEL
-
-    if pcbBytesNeeded == 0 or lpServicesReturned == 0:
-        return False, 87 # ERROR_INVALID_PARAMETER
-
+    processServices.serviceHandle(hSCManager, 'manager', 4)
+    if InfoLevel != 0:
+        return False, 124
+    if pcbBytesNeeded == 0 or lpServicesReturned == 0 or not dwServiceType or dwServiceType & ~0x3FF or dwServiceState not in (1, 2, 3):
+        return False, 87
     resuming = lpResumeHandle != 0 and uc.mem_read(lpResumeHandle, 4) != b'\x00\x00\x00\x00'
-
     ACTIVE_SERVICE_STATES = [ServiceState.SERVICE_START_PENDING, ServiceState.SERVICE_STOP_PENDING, ServiceState.SERVICE_RUNNING, ServiceState.SERVICE_CONTINUE_PENDING, ServiceState.SERVICE_PAUSE_PENDING, ServiceState.SERVICE_PAUSED]
     INACTIVE_SERVICE_STATES = [ServiceState.SERVICE_STOPPED]
     ALL_SERVICE_STATES = ACTIVE_SERVICE_STATES + INACTIVE_SERVICE_STATES
-
     filteredServices = {}
-
-    resumeHandle = unpack("<I", uc.mem_read(lpResumeHandle, 4))[0] if resuming else 0
-
-    outputSize = 0 # Total size of the data that will be written to the buffer
-
-    overflow = False # Set to true if there is more data than the buffer can hold
-
-    overflowSize = 0 # Amount of extra data required to complete the enumeration if the buffer is too small
-
+    resumeHandle = unpack('<I', uc.mem_read(lpResumeHandle, 4))[0] if resuming else 0
+    if resuming and not any(handle.value == resumeHandle for handle in emuSimVals.services):
+        return False, 87
+    outputSize = 0
+    overflow = False
+    overflowSize = 0
     for serviceHandle, serviceInfo in emuSimVals.services.items():
+        processServices.prepareService(serviceInfo)
+        if serviceInfo.deleted:
+            continue
         if resuming and serviceHandle.value != resumeHandle:
             continue
-
         resuming = False
-
-        if not (serviceInfo.type & dwServiceType):
+        if not serviceInfo.type & dwServiceType:
             continue
-
-        if dwServiceState == 0x00000001: # SERVICE_ACTIVE
+        if dwServiceState == 1:
             if serviceInfo.state not in ACTIVE_SERVICE_STATES:
                 continue
-        elif dwServiceState == 0x00000002: # SERVICE_INACTIVE
+        elif dwServiceState == 2:
             if serviceInfo.state not in INACTIVE_SERVICE_STATES:
                 continue
-        elif dwServiceState == 0x00000003: # SERVICE_STATE_ALL
-            if serviceInfo.state not in ALL_SERVICE_STATES:
-                continue
-
-        if (groupName is not None) and (serviceInfo.group is not None) and groupName.lower() != serviceInfo.group.lower():
+        elif serviceInfo.state not in ALL_SERVICE_STATES:
             continue
-
-        serviceSize = C.sizeof(enum_struct) + len(bytes(serviceInfo.name + '\0', encoding, errors='ignore')) + len(bytes(serviceInfo.display + '\0', encoding, errors='ignore'))
-
-        if (not overflow) and outputSize + serviceSize > cbBufSize:
+        if groupName is not None and groupName.casefold() != (serviceInfo.group or '').casefold():
+            continue
+        serviceSize = C.sizeof(enum_struct) + len((serviceInfo.name + '\x00').encode(encoding, errors='replace')) + len((serviceInfo.display + '\x00').encode(encoding, errors='replace'))
+        if not overflow and outputSize + serviceSize > cbBufSize:
             overflow = True
-            resumeHandle = serviceHandle.value # The handle that they will need to resume from to get the rest of the data
-
+            resumeHandle = serviceHandle.value
         if overflow:
             overflowSize += serviceSize
             continue
-        else:
-            outputSize += serviceSize
-            filteredServices[serviceHandle] = serviceInfo
-
+        outputSize += serviceSize
+        filteredServices[serviceHandle] = serviceInfo
     strings_offset = C.sizeof(enum_struct) * len(filteredServices)
-
     struct_region = bytes()
     string_region = bytes()
-
     for handle, service in filteredServices.items():
-        newStruct = enum_struct(
-            ServiceStatusProcess = SERVICE_STATUS_PROCESS(
-                dwServiceType = service.type,
-                dwCurrentState = service.state,
-                dwControlsAccepted = service.controlsAccepted,
-                dwWin32ExitCode = service.win32ExitCode,
-                dwServiceSpecificExitCode = service.specificExitCode,
-                dwCheckPoint = service.checkpoint,
-                dwWaitHint = service.waitHint,
-                dwProcessId = service.process.getProcessID() or 0,
-                dwServiceFlags = service.flags
-            )
-        )
+        newStruct = enum_struct(ServiceStatusProcess=SERVICE_STATUS_PROCESS(dwServiceType=service.type, dwCurrentState=service.state, dwControlsAccepted=service.controlsAccepted if service.state not in (1, 2) else 0, dwWin32ExitCode=service.win32ExitCode, dwServiceSpecificExitCode=service.specificExitCode, dwCheckPoint=service.checkpoint, dwWaitHint=service.waitHint, dwProcessId=(service.process.getProcessID() or 0) if service.state not in (1, 2, 3) else 0, dwServiceFlags=service.flags))
         newStruct.lpServiceName = lpServices + strings_offset + len(string_region)
-        string_region += bytes(service.name + '\0', encoding, errors='ignore')
-
+        string_region += (service.name + '\x00').encode(encoding, errors='replace')
         newStruct.lpDisplayName = lpServices + strings_offset + len(string_region)
-        string_region += bytes(service.display + '\0', encoding, errors='ignore')
-
+        string_region += (service.display + '\x00').encode(encoding, errors='replace')
         struct_region += bytes(newStruct)
-
     output_data = struct_region + string_region
-
-    assert(len(output_data) == outputSize)
-
-    if lpServices != 0 and outputSize != 0:
+    if outputSize:
+        if not lpServices:
+            return False, 87
         uc.mem_write(lpServices, output_data)
-
-    if lpServicesReturned != 0: # Check for nullptr
-        uc.mem_write(lpServicesReturned, bytes(DWORD(len(filteredServices))))
-
-    if lpResumeHandle != 0:
-        uc.mem_write(lpResumeHandle, bytes(DWORD(resumeHandle if overflow else 0)))
-
-    if overflow:
-        uc.mem_write(pcbBytesNeeded, bytes(DWORD(overflowSize)))
-        return False, 234 # ERROR_MORE_DATA
-        #emuSimVals.setLastErrorCode(234) # ERROR_MORE_DATA
-
-    return True, None
+    uc.mem_write(lpServicesReturned, pack('<I', len(filteredServices)))
+    if lpResumeHandle:
+        uc.mem_write(lpResumeHandle, pack('<I', resumeHandle if overflow else 0))
+    uc.mem_write(pcbBytesNeeded, pack('<I', overflowSize))
+    return (False, 234) if overflow else (True, None)
 
 
 def get_device_id_list(filterStr: str, ulFlags: int):
@@ -40426,7 +40305,6 @@ def mergeInternetHeaders(existing, additions, modifiers):
     return result
 
 
-
 def openInternetTransport(session, url, headers, flags, method, total, options, deadline):
     mode = wininetTransportMode(session)
     parsed = normalizeInternetUrl(url)
@@ -40479,7 +40357,10 @@ def openInternetTransport(session, url, headers, flags, method, total, options, 
     security = flags | options.get(31, 0)
     try:
         timeout = internetTimeout(options, 2, deadline)
-        if mode == "simulated":
+        proxyRequest, proxyRoute = session.get("proxyRequest"), None
+        if proxyRequest is not None and mode == "live":
+            connection, proxyRoute = networkProxy.proxyLiveConnection(session["proxyEm"], proxyRequest, url, timeout, security)
+        elif mode == "simulated":
             connection = WininetSimulatedHttp(session, url, method)
         elif origin[0] == "https":
             context = ssl.create_default_context()
@@ -40488,10 +40369,18 @@ def openInternetTransport(session, url, headers, flags, method, total, options, 
             connection = http.client.HTTPSConnection(parsedUrl.hostname, parsedUrl.port or 443, timeout=timeout, context=context)
         else:
             connection = http.client.HTTPConnection(parsedUrl.hostname, parsedUrl.port or 80, timeout=timeout)
-        connection.connect()
+        if proxyRequest is None or mode != "live":
+            connection.connect()
         transportSocket = connection.sock
         cipher = transportSocket.cipher() if origin[0] == "https" else None
         target = urllib.parse.urlunsplit(("", "", parsedUrl.path or "/", parsedUrl.query, ""))
+        if proxyRequest is not None:
+            headers = [(name, value) for name, value in headers if name.lower() != "proxy-authorization"]
+            if proxyRoute and origin[0] == "http":
+                target = url
+                authorization = networkProxy.proxyAuthorization(proxyRequest)
+                if authorization:
+                    headers.append(("Proxy-Authorization", authorization))
         transportSocket.settimeout(internetTimeout(options, 5, deadline))
         connection.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
         for name, value in headers:
@@ -40509,7 +40398,6 @@ def openInternetTransport(session, url, headers, flags, method, total, options, 
         raise
 
 
-
 def writeInternetTransport(transport, data):
     if transport["sent"] + len(data) > transport["total"]:
         raise InternetOperationError(87, "write exceeds declared upload length")
@@ -40525,6 +40413,7 @@ def writeInternetTransport(transport, data):
 
 def receiveInternetResponse(transport):
     response = None
+    downloadLimit = min(internetMaxDownload, transport["session"].get("downloadLimit", internetMaxDownload))
     try:
         transport["socket"].settimeout(internetTimeout(transport["options"], 6, transport["deadline"]))
         response = transport["connection"].getresponse()
@@ -40535,15 +40424,15 @@ def receiveInternetResponse(transport):
         follow = response.status in (301, 302, 303, 307, 308) and location and not transport["flags"] & 0x200000
         body = bytearray()
         if not follow:
-            if expected is not None and expected > internetMaxDownload:
+            if expected is not None and expected > downloadLimit:
                 raise InternetOperationError(223, "response exceeds BEAST's download limit")
             while not response.isclosed():
                 transport["socket"].settimeout(internetTimeout(transport["options"], 6, transport["deadline"]))
-                chunk = response.read1(min(65536, internetMaxDownload - len(body) + 1))
+                chunk = response.read1(min(65536, downloadLimit - len(body) + 1))
                 if not chunk:
                     break
                 body.extend(chunk)
-                if len(body) > internetMaxDownload:
+                if len(body) > downloadLimit:
                     raise InternetOperationError(223, "response exceeds BEAST's download limit")
             if expected is not None and len(body) != expected:
                 raise InternetOperationError(12030, "response ended before its declared Content-Length")
@@ -41877,6 +41766,8 @@ def runWinsockOperation(operation, *args):
     except OSError as error:
         code = 10060 if isinstance(error, TimeoutError) else winsockErrorCode(getattr(error, "winerror", None) or error.errno or 0)
         return winsockFailure(code or 10022, str(error))
+    except (UcError, HandleOperationError) as error:
+        return winsockFailure(10014, str(error))
 
 def winsockInt(value):
     value &= 0xFFFFFFFF
@@ -42061,17 +41952,30 @@ def refreshWinsockConnection(state):
     if state["socket"] is None:
         state["connecting"] = False
         state["connected"] = state["failed"] == 0
-        return
-    native = state["socket"]
-    readable, writable, exceptional = hostSelect.select([], [native], [native], 0)
-    if not writable and not exceptional:
-        return
-    code = winsockErrorCode(native.getsockopt(hostSocket.SOL_SOCKET, hostSocket.SO_ERROR))
-    state.update({"connecting": False, "connected": code == 0, "failed": code, "error": code, "local": native.getsockname()})
-
+    else:
+        native = state["socket"]
+        readable, writable, exceptional = hostSelect.select([], [native], [native], 0)
+        if not writable and not exceptional:
+            return
+        code = winsockErrorCode(native.getsockopt(hostSocket.SOL_SOCKET, hostSocket.SO_ERROR))
+        state.update({"connecting": False, "connected": code == 0, "failed": code, "error": code, "local": native.getsockname()})
+    output = state.pop('connectOutput', None)
+    if output is not None and state['connected']:
+        try:
+            output[0].mem_write(output[1], bytes(4))
+        except UcError:
+            state.update({'connected': False, 'failed': 10014, 'error': 10014})
 
 def addressWinsock(uc, value, address, length, bindOperation, display):
     state = getWinsockState(value)
+    if not bindOperation and state['listening']:
+        raise WinsockOperationError(10022, 'a listening socket cannot connect')
+    if not bindOperation and state['type'] == 2 and address and winsockInt(length) >= 16:
+        raw = bytes(uc.mem_read(address, min(winsockInt(length), 28)))
+        if not any(raw):
+            winsockTrafficAllowed(state)
+            display[0] = processTokens.tokenStructLog(address, [('ADDRESS_FAMILY', 'sa_family', 'AF_UNSPEC'), ('BYTE[14]', 'sa_data', 'zero (UDP disconnect)')])
+            return disconnectWinsock(state)
     family, endpoint, addressStruct = readSockaddr(uc, address, length)
     display[0] = describeSockaddr(uc, address, addressStruct)
     logUrl(winsockEndpoint({"family": family, "type": state["type"]}, endpoint), "bind" if bindOperation else "connect")
@@ -42090,6 +41994,22 @@ def addressWinsock(uc, value, address, length, bindOperation, display):
         raise WinsockOperationError(10037, "connection is already in progress")
     if state["type"] == 1 and state["connected"]:
         raise WinsockOperationError(10056, "socket is already connected")
+    if ipaddress.ip_address(endpoint[0]).is_unspecified:
+        raise WinsockOperationError(10049, 'unspecified destination address')
+    if state['type'] == 2 and family == 2 and endpoint[0] == '255.255.255.255' and not state['options'][(0xFFFF, 0x20)]:
+        raise WinsockOperationError(10013, 'SO_BROADCAST is disabled')
+    if state['type'] == 2 and state['peer'] != endpoint:
+        state['datagrams'].clear()
+        state['queuedBytes'] = 0
+        if native is not None:
+            for ignored in range(4096):
+                try:
+                    native.recvfrom(65536)
+                except BlockingIOError:
+                    break
+    state['connectOutput'] = None
+    state['fixture'] = None
+    state.pop('simulatedService', None)
     state["peer"], state["failed"], state["error"] = endpoint, 0, 0
     if native is None:
         winsockSimAutobind(state, endpoint)
@@ -42105,8 +42025,9 @@ def addressWinsock(uc, value, address, length, bindOperation, display):
                 state["other"] = childValue
                 listener["pending"].append(childValue)
             elif fixture is not None:
-                state["fixture"] = fixture
-            elif targets:
+                code = int(fixture.get("error", 0))
+                state["fixture"] = fixture if not code else None
+            elif targets or ipaddress.ip_address(endpoint[0]).is_loopback or endpoint[0] in state["network"]["localAddresses"]:
                 code = 10061
             else:
                 code = simulatedConnectFallback(state, endpoint)
@@ -42131,8 +42052,6 @@ def addressWinsock(uc, value, address, length, bindOperation, display):
     if code:
         raise WinsockOperationError(code, "connection failed")
     return 0
-
-
 
 def listenWinsock(value, backlog):
     state = getWinsockState(value)
@@ -43903,7 +43822,6 @@ def winHttpLogHandle(value, apiName):
         if address:
             logUrl(address, apiName)
 
-
 def runWinHttpOperation(operation, uc, em, args, display, apiName):
     try:
         if args and apiName not in ("WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest"):
@@ -43916,40 +43834,50 @@ def runWinHttpOperation(operation, uc, em, args, display, apiName):
         emuSimVals.setLastErrorCode(code)
         print("[WINHTTP]", apiName, winHttpErrorNames.get(code, str(code)), str(error))
         return 0
-
+    except (UcError, HandleOperationError, UnicodeError, MemoryError) as error:
+        code = 8 if isinstance(error, MemoryError) else error.winError if isinstance(error, HandleOperationError) else 87
+        emuSimVals.setLastErrorCode(code)
+        print('[WINHTTP]', apiName, winHttpErrorNames.get(code, str(code)), str(error))
+        return 0
 
 def finishWinHttpHook(uc, em, esp, callAddr, apiName, pTypes, pNames, pVals, retVal, display, returnType="BOOL"):
     for index, value in display.items():
         pVals[index] = value
-    pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=list(display))
+    try:
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=list(display))
+    except (UcError, UnicodeError, ValueError):
+        pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
     regWriteEax(uc, em, retVal)
     retText = hex(retVal) if returnType == "HINTERNET" else ("TRUE" if retVal else "FALSE")
     logged_calls = (apiName, hex(callAddr), retText, returnType, pVals, pTypes, pNames, False)
     return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-
 def winHttpMutable(state):
     if state["kind"] == "request" and (state["phase"] == "upload" or (state["phase"] == "response" and state["position"] < len(state["response"]["body"]))):
         raise WinHttpError(12019, "request is active or its response has unread data")
-
 
 def winHttpOpenSession(uc, em, args, display):
     agentVa, access, proxyVa, bypassVa, flags = args
     access, flags = access & 0xFFFFFFFF, flags & 0xFFFFFFFF
     display.update({1: winHttpAccessNames.get(access, hex(access)), 4: winHttpFlags(flags, winHttpOpenFlagNames)})
     if access not in winHttpAccessNames or flags & ~0x30000000:
-        raise WinHttpError(87, "invalid access type or session flags")
-    if flags or access in (3, 4):
-        raise WinHttpError(50, "asynchronous sessions and named/automatic proxies are not implemented")
-    if proxyVa or bypassVa:
-        raise WinHttpError(87, "proxy arguments require named-proxy access")
-    agent = readInternetText(uc, agentVa, True)
+        raise WinHttpError(87, 'invalid access type or session flags')
+    if flags:
+        raise WinHttpError(50, 'asynchronous sessions are not implemented')
+    if access != 3 and (proxyVa or bypassVa):
+        raise WinHttpError(87, 'proxy arguments require named-proxy access')
+    agent = processTokens.tokenString(uc, em, agentVa, True)
+    proxy = processTokens.tokenString(uc, em, proxyVa, True) if proxyVa else None
+    bypass = processTokens.tokenString(uc, em, bypassVa, True) if bypassVa else None
+    display.update({0: repr(agent), 2: repr(proxy), 3: repr(bypass)})
+    environment = networkProxy.proxyEnvironment(em)
+    config = copy.deepcopy(environment['default']) if access == 0 else {'access': 4, 'proxy': None, 'bypass': None} if access == 4 else networkProxy.proxyConfiguration(access, proxy, bypass)
     network = getNetworkState(em)
-    if "winHttpResponses" not in network:
-        network["winHttpResponses"] = copy.deepcopy(winHttpSimulatedResponses)
-    state = {"family": "winhttp", "kind": "session", "network": network, "parent": 0, "children": set(), "invalidated": False, "options": dict(winHttpDefaultOptions), "agent": agent, "context": 0, "cookies": http.cookiejar.CookieJar(), "offline": False}
-    return Handle(HandleType.HINTERNET, data=state, name=agent or "WinHTTP session", path="").value
-
+    if 'winHttpResponses' not in network:
+        network['winHttpResponses'] = copy.deepcopy(winHttpSimulatedResponses)
+        network['winHttpResponses'].update(copy.deepcopy(environment['config'].get('responses', {})))
+    state = {'family': 'winhttp', 'kind': 'session', 'network': network, 'parent': 0, 'children': set(), 'invalidated': False, 'options': dict(winHttpDefaultOptions), 'agent': agent, 'context': 0, 'cookies': http.cookiejar.CookieJar(), 'offline': False, 'proxy': config, 'proxyUser': networkProxy.proxyUser(uc, em) if access == 4 else None, 'proxyEm': em}
+    return Handle(HandleType.HINTERNET, data=state, name=agent or 'WinHTTP session', path='').value
 
 def winHttpConnectServer(uc, em, args, display):
     sessionValue, serverVa, port, reserved = args
@@ -43972,10 +43900,10 @@ def winHttpConnectServer(uc, em, args, display):
         except UnicodeError as error:
             raise WinHttpError(87, "invalid server name") from error
     data = {"family": "winhttp", "kind": "connection", "network": state["network"], "parent": sessionValue, "children": set(), "invalidated": False, "options": dict(state["options"]), "agent": state["agent"], "context": state["context"], "session": state, "host": server, "port": port & 0xFFFF}
+    data.update({'proxy': copy.deepcopy(state['proxy']), 'proxyEm': em, 'proxyUsername': state.get('proxyUsername'), 'proxyPassword': state.get('proxyPassword', '')})
     handle = Handle(HandleType.HINTERNET, data=data, name=server, path="")
     state["children"].add(handle.value)
     return handle.value
-
 
 def winHttpOpenResource(uc, em, args, display):
     connectionValue, methodVa, objectVa, versionVa, refererVa, acceptVa, flags = args
@@ -44023,6 +43951,7 @@ def winHttpOpenResource(uc, em, args, display):
     if flags & 0x100:
         headers.extend([("Pragma", "no-cache"), ("Cache-Control", "no-cache")])
     data = {"family": "winhttp", "kind": "request", "network": connection["network"], "parent": connectionValue, "children": set(), "invalidated": False, "options": dict(connection["options"]), "agent": connection["agent"], "context": connection["context"], "session": connection["session"], "url": url, "originalUrl": url, "method": method, "headers": headers, "flags": flags, "phase": "created", "transport": None, "upload": bytearray(), "response": None, "position": 0, "declaredTotal": None}
+    data.update({'proxy': copy.deepcopy(connection['proxy']), 'proxyEm': em, 'proxyUsername': connection.get('proxyUsername'), 'proxyPassword': connection.get('proxyPassword', '')})
     handle = Handle(HandleType.HINTERNET, data=data, name=method + " " + url, path=url)
     connection["children"].add(handle.value)
     return handle.value
@@ -44086,7 +44015,6 @@ def winHttpHeaders(state, url, headers, total):
             raise WinHttpError(87, "invalid HTTP header")
     return headers
 
-
 def winHttpFixture(state, method, url):
     try:
         if state["network"]["mode"] != "simulated":
@@ -44103,9 +44031,6 @@ def winHttpFixture(state, method, url):
     except SimulatedFileError as e:
         print("[SIMULATED FILE ERROR]", e.code, str(e))
         raise WinHttpError(e.code, str(e)) from e
-    except Exception as e:
-        print(e, traceback.format_exc())
-
 
 def winHttpAbort(state):
     transport = state["transport"]
@@ -44135,13 +44060,13 @@ def winHttpSend(uc, em, args, display):
     if mode == "offline":
         raise WinHttpError(12029, "WinHTTP connections are disabled in offline mode")
     if mode == "simulated":
-        winHttpFixture(state, state["method"], state["originalUrl"])
+        networkProxy.proxyChoose(em, state, state["originalUrl"])
     upload = bytes(uc.mem_read(dataVa, dataLength)) if dataLength else b""
     state.update({"phase": "failed", "response": None, "position": 0, "upload": bytearray(), "url": state["originalUrl"]})
     options = {2: state["options"][3], 5: state["options"][5], 6: state["options"][6], 31: state["options"][31]}
     try:
         if mode == "live":
-            session = {"agent": state["agent"], "offline": False, "cookies": state["session"]["cookies"]}
+            session = {"agent": state["agent"], "offline": False, "cookies": state["session"]["cookies"], "network": state["network"], "proxyRequest": state, "proxyEm": em}
             state["transport"] = openInternetTransport(session, state["url"], headers, winHttpTransportFlags(state), state["method"], total, options, time.monotonic() + internetDownloadTimeout)
             writeInternetTransport(state["transport"], upload)
             headers = list(state["transport"]["headers"])
@@ -44185,7 +44110,7 @@ def winHttpSimulatedTransfer(state):
     headers = list(state["sentHeaders"])
     flags = winHttpTransportFlags(state)
     for redirectIndex in range(11):
-        fixture = winHttpFixture(state, method, url)
+        fixture = networkProxy.proxyFixture(state["proxyEm"], state, method, url)
         headers = winHttpHeaders(state, url, headers, len(upload))
         cookieRequest = urllib.request.Request(url, headers=dict(headers), method=method)
         if not flags & 0x80000:
@@ -44395,11 +44320,10 @@ def winHttpQueryHeaders(uc, em, args, display):
 def winHttpOptionScope(state, option):
     if state["kind"] == "connection" and option not in (9, 21, 45):
         raise WinHttpError(12018, "option does not apply to a connection handle")
-    if option in (31, 34, 36, 47, 63) and state["kind"] != "request":
+    if option in (31, 34, 36, 43, 44, 47, 63) and state["kind"] != "request":
         raise WinHttpError(12018, "option requires a request handle")
     if option in (41, 84) and state["kind"] != "session":
         raise WinHttpError(12018, "option requires a session handle")
-
 
 def winHttpTimeoutValue(value):
     value &= 0xFFFFFFFF
@@ -44426,6 +44350,12 @@ def winHttpSetOption(uc, em, args, display):
     value, option, bufferVa, size = args
     option, size = option & 0xFFFFFFFF, size & 0xFFFFFFFF
     display.update({1: winHttpOptionNames.get(option, hex(option)), 2: hex(bufferVa)})
+    if option == 38 and not value:
+        if size != ctypes.sizeof(networkProxy.proxyStructure(em, "proxy")):
+            raise WinHttpError(87, "invalid proxy structure size")
+        display[2] = networkProxy.proxyStructureLog(uc, em, bufferVa, "proxy")
+        networkProxy.proxyEnvironment(em)["default"] = networkProxy.proxyRead(uc, em, bufferVa)
+        return 1
     state = winHttpState(em, value)
     if option not in winHttpOptionNames:
         raise WinHttpError(12009, "unsupported option")
@@ -44441,6 +44371,15 @@ def winHttpSetOption(uc, em, args, display):
         return 1
     winHttpMutable(state)
     if option == 47 and not bufferVa and not size:
+        return 1
+    if option in (43, 44):
+        if not bufferVa or size % 2 or size > 65536:
+            raise WinHttpError(87, "proxy credentials require a WCHAR buffer")
+        text = bytes(processTokens.tokenBytes(uc, em, bufferVa, size)).decode("utf-16le").rstrip("\0")
+        if "\0" in text:
+            raise WinHttpError(87, "embedded terminator in proxy credentials")
+        state["proxyUsername" if option == 43 else "proxyPassword"] = text
+        display[2] = repr(text) if option == 43 else "<password>"
         return 1
     if option == 41:
         if not bufferVa or not 1 <= size <= 32768:
@@ -44460,8 +44399,8 @@ def winHttpSetOption(uc, em, args, display):
         structure = structType.from_buffer_copy(uc.mem_read(bufferVa, size))
         display[2] = makeStructVals(uc, structure, bufferVa)
         if option == 38:
-            if structure.dwAccessType != 1 or structure.lpszProxy or structure.lpszProxyBypass:
-                raise WinHttpError(50, "only direct connections are implemented")
+            display[2] = networkProxy.proxyStructureLog(uc, em, bufferVa, "proxy")
+            state["proxy"] = networkProxy.proxyRead(uc, em, bufferVa)
         elif (structure.dwMajorVersion, structure.dwMinorVersion) != (1, 1):
             raise WinHttpError(50, "only HTTP/1.1 requests are implemented")
         return 1
@@ -44500,6 +44439,20 @@ def winHttpQueryOption(uc, em, args, display):
     value, option, bufferVa, lengthVa = args
     option &= 0xFFFFFFFF
     display.update({1: winHttpOptionNames.get(option, hex(option)), 2: hex(bufferVa), 3: hex(lengthVa)})
+    if option == 38:
+        selected = winHttpState(em, value) if value else None
+        if selected is not None:
+            winHttpOptionScope(selected, option)
+        config = selected['proxy'] if selected else networkProxy.proxyEnvironment(em)['default']
+        needed = ctypes.sizeof(networkProxy.proxyStructure(em, 'proxy'))
+        capacity = processTokens.tokenNumber(uc, em, lengthVa)
+        processTokens.tokenWrite(uc, em, lengthVa, needed.to_bytes(4, 'little'))
+        display[3] = winHttpDwordDisplay(uc, lengthVa)
+        if not bufferVa or capacity < needed:
+            raise WinHttpError(122, 'proxy output buffer is too small')
+        networkProxy.proxyPublish(uc, em, bufferVa, config)
+        display[2] = networkProxy.proxyStructureLog(uc, em, bufferVa, 'proxy')
+        return 1
     state = winHttpState(em, value)
     winHttpOptionScope(state, option)
     structure = None
@@ -44516,6 +44469,9 @@ def winHttpQueryOption(uc, em, args, display):
     elif option in (21, 45):
         number = state["parent"] if option == 21 else state["context"]
         payload, shown = number.to_bytes(width, "little"), hex(number)
+    elif option in (43, 44):
+        textValue = state.get("proxyUsername" if option == 43 else "proxyPassword") or ""
+        payload, shown = textValue.encode("utf-16le") + b"\0\0", repr(textValue) if option == 43 else "<password>"
     elif option in (34, 41):
         textValue = state["url"] if option == 34 else state["agent"]
         payload, shown = textValue.encode("utf-16le") + b"\0\0", repr(textValue[:winHttpLogLimit])
@@ -44524,10 +44480,6 @@ def winHttpQueryOption(uc, em, args, display):
             raise WinHttpError(12019, "TLS information is unavailable before receiving a response")
         number = state["response"]["tlsBits"]
         payload, shown = number.to_bytes(4, "little"), str(number)
-    elif option == 38:
-        structure = (WinHttpProxyInfo64 if em.arch == 64 else WinHttpProxyInfo32)()
-        structure.dwAccessType = 1
-        payload, shown = bytes(structure), None
     elif option == 59:
         structure = WinHttpVersionInfo()
         version = state["response"]["version"] if state.get("phase") == "response" else "HTTP/1.1"
@@ -44539,6 +44491,194 @@ def winHttpQueryOption(uc, em, args, display):
     display[2] = makeStructVals(uc, structure, bufferVa) if structure is not None else hex(bufferVa) + ": " + shown
     return 1
 
+
+def winHttpCurrentUserProxy(uc, em, args, display):
+    address = args[0]
+    display[0] = hex(address)
+    profile = networkProxy.proxyUser(uc, em)
+    networkProxy.proxyPublish(uc, em, address, profile, 'user')
+    display[0] = networkProxy.proxyStructureLog(uc, em, address, 'user')
+    return 1
+
+def winHttpResolveProxy(uc, em, args, display):
+    value, urlVa, optionsVa, outputVa = args
+    display.update({1: hex(urlVa), 2: hex(optionsVa), 3: hex(outputVa)})
+    session = winHttpState(em, value, 'session')
+    url = processTokens.tokenString(uc, em, urlVa, True)
+    display[1] = repr(url)
+    logUrl(url, 'WinHttpGetProxyForUrl')
+    layout = networkProxy.proxyStructure(em, 'auto')
+    options = layout.from_buffer_copy(processTokens.tokenBytes(uc, em, optionsVa, ctypes.sizeof(layout)))
+    display[2] = networkProxy.proxyStructureLog(uc, em, optionsVa, 'auto')
+    processThreads.checkThreadBuffer(uc, em, outputVa, ctypes.sizeof(networkProxy.proxyStructure(em, 'proxy')))
+    if options.lpvReserved or options.dwReserved:
+        raise WinHttpError(87, 'reserved automatic-proxy fields must be zero')
+    pacUrl = processTokens.tokenString(uc, em, options.lpszAutoConfigUrl, True) if options.lpszAutoConfigUrl else None
+    identity = processTokens.sidText(processTokens.effectiveToken(uc, em)['userSid'])
+    result = networkProxy.proxyForUrl(em, session, url, {'flags': options.dwFlags, 'detect': options.dwAutoDetectFlags, 'url': pacUrl, 'logon': bool(options.fAutoLogonIfChallenged)}, identity)
+    networkProxy.proxyPublish(uc, em, outputVa, result)
+    display[3] = networkProxy.proxyStructureLog(uc, em, outputVa, 'proxy')
+    return 1
+
+def winHttpDetectProxy(uc, em, args, display):
+    flags, outputVa = args
+    flags &= 0xFFFFFFFF
+    display.update({0: winHttpFlags(flags, {1: 'WINHTTP_AUTO_DETECT_TYPE_DHCP', 2: 'WINHTTP_AUTO_DETECT_TYPE_DNS_A'}), 1: hex(outputVa)})
+    processTokens.tokenWrite(uc, em, outputVa, bytes(em.arch // 8))
+    url = networkProxy.proxyDiscover(em, flags, processTokens.sidText(processTokens.effectiveToken(uc, em)['userSid']))
+    payload = url.encode('utf-16le') + b'\0\0'
+    pointer = em.crt.globalAllocate(uc, em, 0, len(payload), 'WinHTTP PAC URL')
+    try:
+        uc.mem_write(pointer, payload)
+        processTokens.tokenWrite(uc, em, outputVa, pointer.to_bytes(em.arch // 8, 'little'))
+    except BaseException:
+        em.crt.globalRelease(pointer)
+        raise
+    display[1] = hex(outputVa) + ': ' + hex(pointer) + ': ' + repr(url)
+    return 1
+
+def winHttpDefaultProxy(uc, em, args, display):
+    address = args[0]
+    display[0] = hex(address)
+    networkProxy.proxyPublish(uc, em, address, networkProxy.proxyEnvironment(em)['default'])
+    display[0] = networkProxy.proxyStructureLog(uc, em, address, 'proxy')
+    return 1
+
+def winHttpChangeDefaultProxy(uc, em, args, display):
+    address = args[0]
+    display[0] = hex(address)
+    display[0] = networkProxy.proxyStructureLog(uc, em, address, 'proxy')
+    layout = networkProxy.proxyStructure(em, 'proxy')
+    value = layout.from_buffer_copy(processTokens.tokenBytes(uc, em, address, ctypes.sizeof(layout)))
+    if value.dwAccessType == 0 and not value.lpszProxy and not value.lpszProxyBypass:
+        networkProxy.proxyEnvironment(em)['default'] = networkProxy.proxyConfiguration(1)
+    else:
+        networkProxy.proxyEnvironment(em)['default'] = networkProxy.proxyRead(uc, em, address)
+    return 1
+
+def winHttpCredentials(uc, em, args, display):
+    value, target, scheme, userVa, passwordVa, reserved = args
+    target, scheme = target & 0xFFFFFFFF, scheme & 0xFFFFFFFF
+    display.update({1: {0: 'WINHTTP_AUTH_TARGET_SERVER', 1: 'WINHTTP_AUTH_TARGET_PROXY'}.get(target, hex(target)), 2: winHttpFlags(scheme, {1: 'WINHTTP_AUTH_SCHEME_BASIC', 2: 'WINHTTP_AUTH_SCHEME_DIGEST', 4: 'WINHTTP_AUTH_SCHEME_PASSPORT', 8: 'WINHTTP_AUTH_SCHEME_NTLM', 16: 'WINHTTP_AUTH_SCHEME_NEGOTIATE'}), 3: hex(userVa), 4: '<password>'})
+    state = winHttpState(em, value, 'request')
+    winHttpMutable(state)
+    if target not in (0, 1) or reserved:
+        raise WinHttpError(87, 'invalid authentication target or reserved argument')
+    if scheme != 1:
+        raise WinHttpError(50, 'this transport supports explicitly supplied Basic credentials')
+    if not userVa or not passwordVa:
+        raise WinHttpError(87, 'Basic authentication requires explicit credentials')
+    user, password = processTokens.tokenString(uc, em, userVa, True), processTokens.tokenString(uc, em, passwordVa, True)
+    display[3] = repr(user)
+    if target == 1:
+        state.update({'proxyUsername': user, 'proxyPassword': password})
+    else:
+        import base64
+        authorization = 'Basic ' + base64.b64encode((user + ':' + password).encode('utf-8')).decode('ascii')
+        state['headers'] = [(name, content) for name, content in state['headers'] if name.lower() != 'authorization'] + [('Authorization', authorization)]
+    return 1
+
+def winHttpAuthenticationSchemes(uc, em, args, display):
+    value, supportedVa, firstVa, targetVa = args
+    display.update({1: hex(supportedVa), 2: hex(firstVa), 3: hex(targetVa)})
+    state = winHttpState(em, value, 'request')
+    if state['phase'] != 'response' or state['response']['status'] not in (401, 407):
+        raise WinHttpError(12019, 'authentication schemes require a 401 or 407 response')
+    for address in (supportedVa, firstVa, targetVa):
+        processThreads.checkThreadBuffer(uc, em, address, 4)
+    target = int(state['response']['status'] == 407)
+    headerName = 'proxy-authenticate' if target else 'www-authenticate'
+    schemes = 0
+    for name, content in state['response']['headers']:
+        if name.lower() == headerName:
+            for match in re.finditer(r'(?:^|,)\s*(Negotiate|NTLM|Digest|Basic|Passport)(?:\s|$)', content, re.I):
+                schemes |= {'basic': 1, 'digest': 2, 'passport': 4, 'ntlm': 8, 'negotiate': 16}[match.group(1).lower()]
+    if not schemes:
+        raise WinHttpError(12150, 'no supported authentication challenge header')
+    first = next(scheme for scheme in (16, 8, 2, 1, 4) if schemes & scheme)
+    for index, address, number in ((1, supportedVa, schemes), (2, firstVa, first), (3, targetVa, target)):
+        uc.mem_write(address, number.to_bytes(4, 'little'))
+        display[index] = hex(address) + ': ' + (winHttpFlags(number, {1: 'WINHTTP_AUTH_SCHEME_BASIC', 2: 'WINHTTP_AUTH_SCHEME_DIGEST', 4: 'WINHTTP_AUTH_SCHEME_PASSPORT', 8: 'WINHTTP_AUTH_SCHEME_NTLM', 16: 'WINHTTP_AUTH_SCHEME_NEGOTIATE'}) if index < 3 else 'WINHTTP_AUTH_TARGET_PROXY' if target else 'WINHTTP_AUTH_TARGET_SERVER')
+    return 1
+
+def winsockQosLog(uc, em, address):
+    if not address:
+        return 'NULL'
+    processThreads.checkThreadBuffer(uc, em, address, 64 + (16 if em.arch == 64 else 8), 1)
+    fields = []
+    for index, flowName in enumerate(('SendingFlowspec', 'ReceivingFlowspec')):
+        values = struct.unpack('<8I', uc.mem_read(address + index * 32, 32))
+        flow = processTokens.tokenStructLog(address + index * 32, [('SERVICETYPE' if name == 'ServiceType' else 'ULONG', name, {0: 'SERVICETYPE_NOTRAFFIC', 1: 'SERVICETYPE_BESTEFFORT', 2: 'SERVICETYPE_CONTROLLEDLOAD', 3: 'SERVICETYPE_GUARANTEED', 0xFFFFFFFF: 'SERVICETYPE_NOCHANGE'}.get(number, hex(number)) if name == 'ServiceType' else str(number)) for name, number in zip(('TokenRate', 'TokenBucketSize', 'PeakBandwidth', 'Latency', 'DelayVariation', 'ServiceType', 'MaxSduSize', 'MinimumPolicedSize'), values)])
+        fields.append(('FLOWSPEC', flowName, flow))
+    bufferType = WinsockBuffer64 if em.arch == 64 else WinsockBuffer32
+    buffer = bufferType.from_buffer_copy(uc.mem_read(address + 64, ctypes.sizeof(bufferType)))
+    fields.append(('WSABUF', 'ProviderSpecific', makeStructVals(uc, buffer, address + 64)))
+    return processTokens.tokenStructLog(address, fields)
+
+
+def winsockConnectExtended(uc, em, args, display):
+    value, address, length, callerVa, calleeVa, qosVa, groupVa = args
+    state = getWinsockState(value)
+    for index in range(1, 7):
+        display[index] = hex(args[index])
+    caller = None
+    if state['type'] == 1:
+        bufferType = WinsockBuffer64 if em.arch == 64 else WinsockBuffer32
+        caller, callee = None, None
+        for index, pointer in ((3, callerVa), (4, calleeVa)):
+            if not pointer:
+                display[index] = 'NULL'
+                continue
+            processThreads.checkThreadBuffer(uc, em, pointer, ctypes.sizeof(bufferType), 1 if index == 3 else 3)
+            valueBuffer = bufferType.from_buffer_copy(uc.mem_read(pointer, ctypes.sizeof(bufferType)))
+            if valueBuffer.len:
+                processThreads.checkThreadBuffer(uc, em, valueBuffer.buf, valueBuffer.len, 1 if index == 3 else 2)
+            display[index] = makeStructVals(uc, valueBuffer, pointer)
+            if index == 3:
+                caller = valueBuffer
+            else:
+                callee = valueBuffer
+    else:
+        callee = None
+    display[5] = winsockQosLog(uc, em, qosVa)
+    display[6] = winsockQosLog(uc, em, groupVa)
+    if groupVa:
+        raise WinsockOperationError(10022, 'socket group QOS is reserved')
+    if qosVa:
+        raise WinsockOperationError(10045, 'TCP/IP transport cannot provide the requested QOS')
+    if caller is not None and caller.len:
+        raise WinsockOperationError(10043, 'TCP/IP does not support connect-time caller data')
+    shown = [hex(address)]
+    try:
+        result = addressWinsock(uc, args[0], address, length, False, shown)
+    except WinsockOperationError as error:
+        if error.code == 10035 and callee is not None:
+            state['connectOutput'] = (uc, calleeVa)
+        raise
+    finally:
+        display[1] = shown[0]
+    if callee is not None:
+        uc.mem_write(calleeVa, bytes(4))
+        callee.len = 0
+        display[4] = makeStructVals(uc, callee, calleeVa)
+    logWinsockEndpoint(args[0], 'WSAConnect')
+    return result
+
+def disconnectWinsock(state):
+    native = state['socket']
+    if native is not None:
+        library = ctypes.WinDLL('ws2_32', use_last_error=True) if os.name == 'nt' else ctypes.CDLL(None, use_errno=True)
+        operation = library.connect
+        operation.argtypes = [ctypes.c_size_t if os.name == 'nt' else ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        operation.restype = ctypes.c_int
+        address = ctypes.create_string_buffer(28 if state['family'] == 23 else 16)
+        if operation(native.fileno(), address, ctypes.sizeof(address)):
+            code = library.WSAGetLastError() if os.name == 'nt' else winsockErrorCode(ctypes.get_errno())
+            raise WinsockOperationError(code, 'UDP disconnect failed')
+        state['local'] = native.getsockname()
+    state.update({'peer': None, 'connected': False, 'connecting': False, 'failed': 0, 'error': 0, 'fixture': None, 'queuedBytes': 0})
+    state['datagrams'].clear()
+    return 0
 
 def simulatedNetworkEnvironment(network):
     try:
@@ -45189,6 +45329,35 @@ def readSimFilePath(uc, address, wide):
         data.extend(part)
     raise FileOperationError(206, "filename is too long or unterminated")
 
+def finishSimFileDeletion(node, name, path, closingHandle=None):
+    pending = getattr(node, "deleteOnCloseFiles", set())
+    if name.casefold() not in pending:
+        return
+    if any(other is not closingHandle and other.data is node and other.name.casefold() == name.casefold() and other.owners for other in HandlesDict.values()):
+        return
+    if any(obj.get("fileNode") is node and obj.get("fileName", "").casefold() == name.casefold() for obj in Handle.sectionObjects.values()):
+        return
+    pending.discard(name.casefold())
+    if name in node.files:
+        data = node.files.pop(name)
+        getattr(node, "fileAttributes", {}).pop(name, None)
+        getattr(node, "fileMetadata", {}).pop(name, None)
+        SimFileSystem.deletedFiles.append({name: data})
+        art.files_delete.append(name)
+        art.path_artifacts.append(path)
+
+
+def closeSimFileHandle(handle):
+    node, name = handle.data, handle.name
+    if not hasattr(node, "files"):
+        return
+    if getattr(handle, "fileFlags", 0) & 0x04000000:
+        pending = getattr(node, "deleteOnCloseFiles", None)
+        if pending is None:
+            pending = node.deleteOnCloseFiles = set()
+        pending.add(name.casefold())
+    finishSimFileDeletion(node, name, handle.path, handle)
+
 
 def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=None):
     pathVa, access, share, securityVa, disposition, flags, template = pVals
@@ -45196,8 +45365,10 @@ def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=Non
         raise FileOperationError(87, "NULL filename pointer")
     if disposition not in (1, 2, 3, 4, 5) or share & ~7:
         raise FileOperationError(87, "invalid creation disposition or sharing mode")
-    if flags & (0x20000000 | 0x04000000):
-        raise FileOperationError(50, "NO_BUFFERING and DELETE_ON_CLOSE are not implemented")
+    if flags & 0x20000000:
+        raise FileOperationError(50, "NO_BUFFERING is not implemented")
+    if transaction is not None and flags & 0x04000000:
+        raise FileOperationError(50, "transacted DELETE_ON_CLOSE is not implemented")
     if template or (security is not None and security.lpSecurityDescriptor):
         raise FileOperationError(50, "template files and security-descriptor enforcement are not implemented")
     path = inputPath if inputPath is not None else readSimFilePath(uc, pathVa, wide)
@@ -45286,6 +45457,8 @@ def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=Non
         node, fileName = sharem_filesystem.transactionFileNode(node, fileName, transaction, transaction is None and (fileAccessBits(access)[1] or disposition in (1, 2, 4, 5)))
         version = getattr(node, "transactionVersion", None)
         exists = fileName in node.files and not (version and version["deleted"])
+        if exists and fileName.casefold() in getattr(node, "deleteOnCloseFiles", set()) and not share & 4:
+            raise FileOperationError(5, "file is pending deletion: " + fullPath)
         if disposition == 1 and exists:
             raise FileOperationError(80, "CREATE_NEW target already exists: " + fullPath)
         if disposition in (3, 5) and not exists:
@@ -45295,11 +45468,17 @@ def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=Non
         attributes = getattr(node, "fileAttributes", {})
         if exists and attributes.get(fileName, 0) & 1 and (fileAccessBits(access)[1] or disposition in (2, 5)):
             raise FileOperationError(5, "file is read-only: " + fullPath)
+        if exists and attributes.get(fileName, 0) & 1 and flags & 0x04000000:
+            raise FileOperationError(5, "read-only file cannot be deleted on close: " + fullPath)
         requested = fileAccessBits(access)
+        if flags & 0x04000000:
+            requested = (requested[0], requested[1], True)
         for other in HandlesDict.values():
             if getattr(other.data, "transactionVersion", {}).get("node", other.data) is not (version["node"] if version else node) or other.name.casefold() != fileName.casefold():
                 continue
             existing = fileAccessBits(getattr(other, "fileAccess", 0xC0000000))
+            if getattr(other, "fileFlags", 0) & 0x04000000:
+                existing = (existing[0], existing[1], True)
             otherVersion = getattr(other.data, "transactionVersion", None)
             if otherVersion is not None and otherVersion['transaction']['state'] != 'active':
                 continue
@@ -45339,6 +45518,8 @@ def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=Non
     handle.fileAccess = access
     handle.fileShare = share
     handle.fileFlags = flags
+    if not getattr(handle, "fileDevice", ""):
+        handle.onClose = closeSimFileHandle
     handle.fileIoState = {'signaled': True}
     handle.filePos = 0
     handle.inherit = bool(security.bInheritHandle) if security is not None else False

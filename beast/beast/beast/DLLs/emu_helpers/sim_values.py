@@ -150,14 +150,8 @@ class ServiceAcceptedControls(IntFlag):
 class ServiceFlags(IntEnum):
     SERVICE_RUNS_IN_SYSTEM_PROCESS = 0x00000001
 
-
 class Service_Info:
-    def __init__(self, *, name: str, display: str = None, type: ServiceType = ServiceType.SERVICE_WIN32_OWN_PROCESS, state: ServiceState = ServiceState.SERVICE_RUNNING, description: str = '',
-                 startType: ServiceStartType = ServiceStartType.SERVICE_AUTO_START, errorControl: ServiceErrorControl = ServiceErrorControl.SERVICE_ERROR_NORMAL, groupDependencies: list[str] = [], serviceDependencies: list[str] = [],
-                 controlsAccepted: ServiceAcceptedControls = 0x6FFF, win32ExitCode: int = 0, specificExitCode: int = 0, checkpoint: int = 0, waitHint: int = 0, flags: ServiceFlags = 0, group: str = "",
-                 processName: str = 'svchost.exe', pid: int = None, tid: int = None, parentPID: int = None, path='C:\\Windows\\System32\\svchost.exe', permissions = None,
-                 debugged = False, debugger = -1):
-
+    def __init__(self, *, name: str, display: str = None, type: ServiceType = ServiceType.SERVICE_WIN32_OWN_PROCESS, state: ServiceState = ServiceState.SERVICE_RUNNING, description: str = '', startType: ServiceStartType = ServiceStartType.SERVICE_AUTO_START, errorControl: ServiceErrorControl = ServiceErrorControl.SERVICE_ERROR_NORMAL, groupDependencies: list[str] = None, serviceDependencies: list[str] = None, controlsAccepted: ServiceAcceptedControls = 0x6FFF, win32ExitCode: int = 0, specificExitCode: int = 0, checkpoint: int = 0, waitHint: int = 0, flags: ServiceFlags = 0, group: str = '', processName: str = 'svchost.exe', pid: int = None, tid: int = None, parentPID: int = None, path='C:\\Windows\\System32\\svchost.exe', permissions=None, debugged=False, debugger=-1, simulated=True, account='LocalSystem', password=''):
         self.type = type
         self.state = state
         self.controlsAccepted = controlsAccepted
@@ -166,21 +160,20 @@ class Service_Info:
         self.flags = flags
         self.checkpoint = checkpoint
         self.waitHint = waitHint
-
         self.startType = startType
         self.errorControl = errorControl
-
-        self.groupDependencies = groupDependencies
-        self.serviceDependencies = serviceDependencies
-
+        self.groupDependencies = list(groupDependencies or [])
+        self.serviceDependencies = list(serviceDependencies or [])
         self.description = description
-
         self.group = group
-
         self.name = name
         self.display = display if display is not None else name
-
         self.process = Process_Info(processName, pid, tid, parentPID, path, permissions, debugged, debugger)
+        self.simulated = bool(simulated)
+        self.account = account
+        self.password = password
+        self.binaryPath = path
+        self.simulatedControls = int(controlsAccepted)
 
 class ProcessAncestry:
     def __init__(self, name: str, processID = None, threadID: int = None, parentProcessID: int = None, path = 'c:/temp/',
@@ -375,18 +368,36 @@ class emulationSimulationValues:
         # return self.
 
     def updateServiceRegistryKeys(self, service: Service_Info, logging=True):
-        from .registry import RegKey, RegValueTypes, RegistryKeys
+        from .registry import RegKey, RegValueTypes, RegistryKeys, findRegistryKey
         from ...helper.variable import Variables
-        arts = Variables().art # singleton class so it is okay to initialize Variables again
-        regpath = f"HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\{service.name}"
-        if regpath in RegistryKeys:
-            regkey = RegistryKeys.get(regpath)
+        from struct import pack
+        arts = Variables().art
+        regpath = f'HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\{service.name}'
+        regkey = findRegistryKey(regpath)
+        if regkey is not None:
             if logging:
-                arts.registry_edit_keys.add(regpath)
+                arts.registry_edit_keys.add(regkey.path)
         else:
             regkey = RegKey(regpath)
             if logging:
                 arts.registry_add_keys.add(regpath)
+        values = [(RegValueTypes.REG_MULTI_SZ, 'DependOnGroup', service.groupDependencies, []), (RegValueTypes.REG_MULTI_SZ, 'DependOnService', service.serviceDependencies, []), (RegValueTypes.REG_SZ, 'Description', service.description, ''), (RegValueTypes.REG_SZ, 'DisplayName', service.display, None), (RegValueTypes.REG_DWORD, 'ErrorControl', int(service.errorControl), None), (RegValueTypes.REG_SZ, 'Group', service.group, ''), (RegValueTypes.REG_EXPAND_SZ, 'ImagePath', getattr(service, 'binaryPath', service.process.path), ''), (RegValueTypes.REG_SZ, 'ObjectName', getattr(service, 'account', 'LocalSystem'), None), (RegValueTypes.REG_DWORD, 'Start', int(service.startType), None), (RegValueTypes.REG_DWORD, 'Tag', getattr(service, 'tagId', 0), 0), (RegValueTypes.REG_DWORD, 'Type', int(service.type), None)]
+        values.extend([(RegValueTypes.REG_DWORD, 'DelayedAutoStart', int(getattr(service, 'delayedAutoStart', False)), 0), (RegValueTypes.REG_DWORD, 'ServiceSidType', getattr(service, 'sidType', 0), 0), (RegValueTypes.REG_DWORD, 'FailureActionsOnNonCrashFailures', int(getattr(service, 'failureNonCrash', False)), 0), (RegValueTypes.REG_DWORD, 'PreshutdownTimeout', getattr(service, 'preshutdownTimeout', 180000), None), (RegValueTypes.REG_MULTI_SZ, 'RequiredPrivileges', getattr(service, 'requiredPrivileges', None), None)])
+        for valueType, name, value, isNot in values:
+            if value != isNot:
+                regkey.setValue(valueType, value, name)
+            else:
+                regkey.deleteValue(name)
+        if getattr(service, 'failureActions', []):
+            actions = b''.join(pack('<II', kind, delay) for kind, delay in service.failureActions)
+            reboot = (service.failureRebootMessage + '\x00').encode('utf-16-le')
+            command = (service.failureCommand + '\x00').encode('utf-16-le')
+            data = pack('<IIIII', service.failureResetPeriod, 20 + len(actions), 20 + len(actions) + len(reboot), len(service.failureActions), 20) + actions + reboot + command
+            regkey.setValue(RegValueTypes.REG_BINARY, data, 'FailureActions')
+        else:
+            regkey.deleteValue('FailureActions')
+        return regkey
+
 
         def setValueIfNot(type: RegValueTypes, name, value, is_not=None):
             if value != is_not:

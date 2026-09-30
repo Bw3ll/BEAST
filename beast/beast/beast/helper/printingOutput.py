@@ -201,7 +201,7 @@ class PrintingOutput:
 			
 			emu_exe_dll_list = self.multiLine(art.exe_dll_artifacts)
 			
-			emu_registry_list = self.multiLine(art.registry_misc)
+			emu_registry_list = self.multiLineTupleRegistry(art.registry_misc)
 			emu_registry_add_list = self.multiLine(art.registry_add_keys)
 			emu_registry_edit_list = self.multiLineTuple(art.registry_edit_keys,'\t\n')
 			emu_registry_delete_list = self.multiLineTuple(art.registry_delete_keys,'\t\n')
@@ -223,7 +223,7 @@ class PrintingOutput:
 			# emu_fileArtifacts_list = ", ".join(art.file_artifacts)
 			emu_commandline_list = ", ".join(art.commandLine_artifacts)
 			emu_webArtifacts_list = ', '.join(art.web_artifacts)
-			emu_registry_list = ", ".join(art.registry_misc)
+			emu_registry_list = ', '.join(' : '.join(str(value) for value in entry) if isinstance(entry, tuple) else str(entry) for entry in art.registry_misc)
 			emu_exe_dll_list = ", ".join(art.exe_dll_artifacts)
 			emu_registry_add_list = ', '.join(art.registry_add_keys)
 			emu_registry_edit_list = ', '.join(art.registry_edit_keys)
@@ -270,7 +270,6 @@ class PrintingOutput:
 		text_output += self.Pregistry(art,emu_registry_add_list,emu_registry_edit_list,emu_registry_delete_list,emu_registry_persistence_list,emu_registry_credentials_list,emu_registry_discovery_list,emu_registry_hkcr_list,emu_registry_hkcu_list,emu_registry_hklm_list,emu_registry_hku_list,emu_registry_hkcc_list,emu_registry_list)
 
 		return text_output
-
 
 #####################
 ####  Artifacts  ####
@@ -460,6 +459,7 @@ class PrintingOutput:
 		emu_artifact_list += "\n"
 		return emu_artifact_list  
 
+
 	def multiLineTupleRegistry(self,artifact):
 		emu_artifact_list = ''
 		if(len(artifact) > 0):
@@ -468,14 +468,16 @@ class PrintingOutput:
 						p = 0
 						for o in each:
 							if p == 0:
-								emu_artifact_list += "\n"+o
+								emu_artifact_list += "\n"+str(o)
 							else:
-								emu_artifact_list += "\n\t"+o
+								emu_artifact_list += "\n\t"+str(o)
 							p+=1
 					else:
-						emu_artifact_list += "\n"+each
+						emu_artifact_list += "\n"+str(each)
 					emu_artifact_list += "\n"
 		return emu_artifact_list
+
+
 
 
 ############################################################################################

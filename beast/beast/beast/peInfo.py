@@ -2441,6 +2441,9 @@ class MemoryMap:
                 Handle.sectionObjects.pop(obj['sectionId'], None)
                 if Handle.sectionNames.get(obj['objectName']) is obj:
                     Handle.sectionNames.pop(obj['objectName'], None)
+                if obj['fileNode'] is not None:
+                    from beast.beast.DLLs.hookAPIs import finishSimFileDeletion
+                    finishSimFileDeletion(obj['fileNode'], obj['fileName'], obj['filePath'])
         return entry['base'], entry['size']
 
     def flushSectionView(self, uc, em, baseAddress, size):

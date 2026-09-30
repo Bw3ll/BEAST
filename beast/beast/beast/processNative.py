@@ -1213,7 +1213,6 @@ def queryProcessValue(uc, em, handle, kind, output=0):
         uc.mem_write(output, value.to_bytes(4, 'little'))
         return 1
     return value
-
 def processListInformation(uc, em, output, extended=False):
     width = em.arch // 8
     headerSize = 256 if width == 8 else 184
@@ -1261,9 +1260,9 @@ def processListInformation(uc, em, output, extended=False):
             if extended:
                 extra = pos + (80 if width == 8 else 64)
                 struct.pack_into('<' + ('Q' if width == 8 else 'I') * 4, raw, extra, int(getattr(thread, 'stackBase', 0)), int(getattr(thread, 'stackLimit', 0)), start, int(getattr(thread, 'tebAddress', 0)))
-            threadLogs.append(creationNamedLog(output + cursor + pos, [('HANDLE', 'UniqueProcess', str(processId)), ('HANDLE', 'UniqueThread', str(tid)), ('PVOID', 'StartAddress', hex(start)), ('KPRIORITY', 'BasePriority', str(priority)), ('ULONG', 'ThreadState', {1: 'Ready', 2: 'Running', 5: 'Waiting'}[threadState])]))
+            threadLogs.append(hex(output + cursor + pos) + ' {UniqueProcess=' + str(processId) + ', UniqueThread=' + str(tid) + ', StartAddress=' + hex(start) + ', BasePriority=' + str(priority) + ', ThreadState=' + {1: 'Ready', 2: 'Running', 5: 'Waiting'}[threadState] + '}')
         raw[headerSize + len(threads) * threadSize:headerSize + len(threads) * threadSize + len(text)] = text
-        logs.append(('SYSTEM_PROCESS_INFORMATION', str(processId), creationNamedLog(output + cursor, [('ULONG', 'NextEntryOffset', hex(size)), ('ULONG', 'NumberOfThreads', str(len(threads))), ('UNICODE_STRING', 'ImageName', text.decode('utf-16-le')), ('HANDLE', 'UniqueProcessId', str(processId)), ('HANDLE', 'InheritedFromUniqueProcessId', str(metadata.getPPID() or 0)), ('ULONG', 'HandleCount', str(len(processHandleInventory(processId)))), ('KPRIORITY', 'BasePriority', str(values['basePriority'])), ('SIZE_T', 'VirtualSize', hex(counters['virtualSize'])), ('SIZE_T', 'WorkingSetSize', hex(counters['workingSetSize'])), ('SYSTEM_THREAD_INFORMATION[]', 'Threads', creationNamedLog(output + cursor + headerSize, [('SYSTEM_THREAD_INFORMATION', str(index), row) for index, row in enumerate(threadLogs)]))])))
+        logs.append(('SYSTEM_PROCESS_INFORMATION', str(processId), creationNamedLog(output + cursor, [('ULONG', 'NextEntryOffset', hex(size)), ('ULONG', 'NumberOfThreads', str(len(threads))), ('UNICODE_STRING', 'ImageName', text.decode('utf-16-le')), ('HANDLE', 'UniqueProcessId', str(processId)), ('HANDLE', 'InheritedFromUniqueProcessId', str(metadata.getPPID() or 0)), ('ULONG', 'HandleCount', str(len(processHandleInventory(processId)))), ('KPRIORITY', 'BasePriority', str(values['basePriority'])), ('SIZE_T', 'VirtualSize', hex(counters['virtualSize'])), ('SIZE_T', 'WorkingSetSize', hex(counters['workingSetSize'])), ('SYSTEM_THREAD_INFORMATION[]', 'Threads', '; '.join(threadLogs))])[:3]))
         rows.append(raw)
         cursor += size
     if rows:
@@ -1292,7 +1291,7 @@ def systemHandleInformation(em, output, extended):
         access = int(getattr(handle, 'grantedAccess', getattr(handle, 'processAccess', getattr(handle, 'fileAccess', 0)))) & 0xFFFFFFFF
         kind = int(handle.type.value)
         raw = struct.pack('<QQQIHHII' if width == 8 else '<IIIIHHII', token, owner, handle.value, access, 0, kind, attributes, 0) if extended else struct.pack('<HHBBH' + ('Q' if width == 8 else 'I') + 'I' + ('4x' if width == 8 else ''), owner, 0, kind, attributes, handle.value, token, access)
-        fields.append(('SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX' if extended else 'SYSTEM_HANDLE_TABLE_ENTRY_INFO', str(len(rows)), creationNamedLog(output + len(header) + sum(map(len, rows)), [('PVOID', 'Object', hex(token)), ('ULONG_PTR', 'UniqueProcessId', str(owner)), ('ULONG_PTR', 'HandleValue', hex(handle.value)), ('ACCESS_MASK', 'GrantedAccess', hex(access)), ('USHORT', 'ObjectTypeIndex', str(kind) + ' (' + handle.type.name + ')'), ('ULONG', 'HandleAttributes', creationFlagLog(attributes, {1: 'PROTECT_FROM_CLOSE', 2: 'INHERIT'}))])))
+        fields.append(('SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX' if extended else 'SYSTEM_HANDLE_TABLE_ENTRY_INFO', str(len(rows)), creationNamedLog(output + len(header) + sum(map(len, rows)), [('PVOID', 'Object', hex(token)), ('ULONG_PTR', 'UniqueProcessId', str(owner)), ('ULONG_PTR', 'HandleValue', hex(handle.value)), ('ACCESS_MASK', 'GrantedAccess', hex(access)), ('USHORT', 'ObjectTypeIndex', str(kind) + ' (' + handle.type.name + ')'), ('ULONG', 'HandleAttributes', creationFlagLog(attributes, {1: 'PROTECT_FROM_CLOSE', 2: 'INHERIT'}))])[:3]))
         rows.append(raw)
     return header + b''.join(rows), fields
 
@@ -1364,11 +1363,12 @@ def queryWorkingSetPages(uc, em, handle, output, size, logged=None):
         shared = bool(entry and entry.get('kind') == 'mapped' and page not in entry.get('imagePrivatePages', ()))
         value = 1 | ((protect & 0x7FF) << 4) | (int(locked) << 22) | (int(shared) << 15) | (2 if shared else 0) if region else 0
         raw[offset + width:offset + width * 2] = value.to_bytes(width, 'little')
-        fields.append(('PSAPI_WORKING_SET_EX_INFORMATION', str(offset // (width * 2)), creationNamedLog(output + offset, [('PVOID', 'VirtualAddress', hex(address)), ('ULONG_PTR', 'VirtualAttributes', hex(value)), ('BOOLEAN', 'Valid', str(bool(region))), ('ULONG', 'Win32Protection', creationFlagLog(protect, {1: 'PAGE_NOACCESS', 2: 'PAGE_READONLY', 4: 'PAGE_READWRITE', 8: 'PAGE_WRITECOPY', 16: 'PAGE_EXECUTE', 32: 'PAGE_EXECUTE_READ', 64: 'PAGE_EXECUTE_READWRITE', 128: 'PAGE_EXECUTE_WRITECOPY', 256: 'PAGE_GUARD'})), ('BOOLEAN', 'Locked', str(locked))])))
+        fields.append(('PSAPI_WORKING_SET_EX_INFORMATION', str(offset // (width * 2)), creationNamedLog(output + offset, [('PVOID', 'VirtualAddress', hex(address)), ('ULONG_PTR', 'VirtualAttributes', hex(value)), ('BOOLEAN', 'Valid', str(bool(region))), ('ULONG', 'Win32Protection', creationFlagLog(protect, {1: 'PAGE_NOACCESS', 2: 'PAGE_READONLY', 4: 'PAGE_READWRITE', 8: 'PAGE_WRITECOPY', 16: 'PAGE_EXECUTE', 32: 'PAGE_EXECUTE_READ', 64: 'PAGE_EXECUTE_READWRITE', 128: 'PAGE_EXECUTE_WRITECOPY', 256: 'PAGE_GUARD'})), ('BOOLEAN', 'Locked', str(locked))])[:3]))
     uc.mem_write(output, bytes(raw))
     if logged is not None:
         logged[1] = creationNamedLog(output, fields)
     return 1
+
 
 def queryNativeMemoryInformation(uc, em, arguments, logged):
     from . import processLoader
