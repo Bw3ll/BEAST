@@ -173,6 +173,40 @@ class STRING:
 # BITMAPs
 # ============================================================
 
+class COLORREF(DWORD):
+    
+    @property
+    def red(self) -> int:
+        return self.value & 0xFF
+
+    @red.setter
+    def red(self, value: int):
+        self.value = (self.value & 0xFFFFFF00) | (value & 0xFF)
+
+    @property
+    def green(self) -> int:
+        return (self.value >> 8) & 0xFF
+
+    @green.setter
+    def green(self, value: int):
+        self.value = (self.value & 0xFFFF00FF) | ((value & 0xFF) << 8)
+
+    @property
+    def blue(self) -> int:
+        return (self.value >> 16) & 0xFF
+
+    @blue.setter
+    def blue(self, value: int):
+        self.value = (self.value & 0xFF00FFFF) | ((value & 0xFF) << 16)
+
+    @classmethod
+    def rgb(cls, red: int, green: int, blue: int) -> Self:
+        color = cls()
+        color.red   = red
+        color.green = green
+        color.blue  = blue
+        return color
+
 class RGBQUAD(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     types = ['BYTE', 'BYTE', 'BYTE', 'BYTE']
     lookUps = {}
@@ -872,10 +906,12 @@ def snapshotContext(uc, arch: int):
         ctx.Dr3          = uc.reg_read(UC_X86_REG_DR3)
         ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
         ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
+        for name, register in (('SegCs', UC_X86_REG_CS), ('SegSs', UC_X86_REG_SS), ('SegDs', UC_X86_REG_DS), ('SegEs', UC_X86_REG_ES), ('SegFs', UC_X86_REG_FS), ('SegGs', UC_X86_REG_GS)):
+            setattr(ctx, name, uc.reg_read(register))
         return ctx
     else:
         ctx              = CONTEXT.CONTEXT64()
-        ctx.ContextFlags = 0x10007
+        ctx.ContextFlags = 0x100007
         ctx.Rax          = uc.reg_read(UC_X86_REG_RAX)
         ctx.Rbx          = uc.reg_read(UC_X86_REG_RBX)
         ctx.Rcx          = uc.reg_read(UC_X86_REG_RCX)
@@ -901,6 +937,8 @@ def snapshotContext(uc, arch: int):
         ctx.Dr6          = uc.reg_read(UC_X86_REG_DR6)
         ctx.Dr7          = uc.reg_read(UC_X86_REG_DR7)
         ctx.MxCsr        = uc.reg_read(UC_X86_REG_MXCSR)
+        for name, register in (('SegCs', UC_X86_REG_CS), ('SegSs', UC_X86_REG_SS), ('SegDs', UC_X86_REG_DS), ('SegEs', UC_X86_REG_ES), ('SegFs', UC_X86_REG_FS), ('SegGs', UC_X86_REG_GS)):
+            setattr(ctx, name, uc.reg_read(register))
         return ctx
 
 
@@ -3861,20 +3899,21 @@ class PROCESSENTRY32W:
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
-class THREADENTRY32: # Needs Redone
-    types = ['DWORD','DWORD','DWORD','DWORD','DWORD','DWORD','LONG','LONG','DWORD']
+class THREADENTRY32:
+    types = ['DWORD','DWORD','DWORD','DWORD','LONG','LONG','DWORD']
+    lookUps = {}
     names = ['dwSize','cntUsage','th32ThreadID','th32OwnerProcessID','tpBasePri','tpDeltaPri','dwFlags']
     
     def __init__(self, ThreadID, OwnerProcessID, tpBasePri):
         self.dwSize = 28
-        self.cntUsage = 0 # No Longer Used
+        self.cntUsage = 0
         self.th32ThreadID = ThreadID
         self.th32OwnerProcessID = OwnerProcessID
-        if tpBasePri < 0 or tpBasePri > 31: # Value 0 to 31
-            tpBasePri = 16 # Set to Middle Priority
+        if tpBasePri < 0 or tpBasePri > 31:
+            tpBasePri = 16
         self.tpBasePri = tpBasePri
-        self.tpDeltaPri = 0 # No Longer Used
-        self.dwFlags = 0 # No Longer Used
+        self.tpDeltaPri = 0
+        self.dwFlags = 0
 
     def writeToMemory(self, uc: Uc, address):
         packedStruct = pack('<IIIIllI', self.dwSize, self.cntUsage, self.th32ThreadID, self.th32OwnerProcessID, self.tpBasePri, self.tpDeltaPri, self.dwFlags)
@@ -3948,8 +3987,13 @@ class MODULEENTRY32: # Needs Redone
 # Struct SECURITY_DESCRIPTOR
 # Alias Names: _SECURITY_DESCRIPTOR
 # Alias Pointer Names: PSECURITY_DESCRIPTOR
-
 def get_SECURITY_DESCRIPTOR(uc: Uc, address: int, em: EMU):
+    control = int.from_bytes(uc.mem_read(address + 2, 2), 'little')
+    if control & 0x8000:
+        descriptor = SECURITY_DESCRIPTOR_RELATIVE.from_buffer_copy(uc.mem_read(address, sizeof(SECURITY_DESCRIPTOR_RELATIVE)))
+        descriptor.types = ['BYTE', 'BYTE', 'SECURITY_DESCRIPTOR_CONTROL', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+        descriptor.lookUps = {}
+        return descriptor
     if em.arch == 32:
         return SECURITY_DESCRIPTOR.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(SECURITY_DESCRIPTOR.ARCH32)))
     else:
@@ -3999,6 +4043,101 @@ class SECURITY_DESCRIPTOR:
 # Struct SHARE_INFO_0
 # Alias Names: _SHARE_INFO_0
 # Alias Pointer Names: PSHARE_INFO_0, LPSHARE_INFO_0
+
+
+def get_ENUM_SERVICE_STATUS(uc: Uc, address: int, em: EMU, wide=True):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    structureType = type('ENUM_SERVICE_STATUS', (LittleEndianStructure,), {'_fields_': [('lpServiceName', pointer), ('lpDisplayName', pointer), ('ServiceStatus', SERVICE_STATUS)], 'types': ['LPWSTR' if wide else 'LPSTR', 'LPWSTR' if wide else 'LPSTR', 'SERVICE_STATUS'], 'lookUps': {}})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+def get_SERVICE_CONFIGURATION(uc: Uc, address: int, em: EMU, wide=True, level=None):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    stringType = 'LPWSTR' if wide else 'LPSTR'
+    lookUps = {}
+    flagFields = []
+    if level is None:
+        fields = [('dwServiceType', DWORD), ('dwStartType', DWORD), ('dwErrorControl', DWORD), ('lpBinaryPathName', pointer), ('lpLoadOrderGroup', pointer), ('dwTagId', DWORD), ('lpDependencies', pointer), ('lpServiceStartName', pointer), ('lpDisplayName', pointer)]
+        types = ['DWORD', 'DWORD', 'DWORD', stringType, stringType, 'DWORD', 'MULTI_SZ', stringType, stringType]
+        lookUps = {0: ReverseLookUps.Service.TYPE, 1: {0: 'SERVICE_BOOT_START', 1: 'SERVICE_SYSTEM_START', 2: 'SERVICE_AUTO_START', 3: 'SERVICE_DEMAND_START', 4: 'SERVICE_DISABLED'}, 2: {0: 'SERVICE_ERROR_IGNORE', 1: 'SERVICE_ERROR_NORMAL', 2: 'SERVICE_ERROR_SEVERE', 3: 'SERVICE_ERROR_CRITICAL'}}
+        flagFields = [0]
+    elif level == 1:
+        fields, types = [('lpDescription', pointer)], [stringType]
+    elif level == 2:
+        fields = [('dwResetPeriod', DWORD), ('lpRebootMsg', pointer), ('lpCommand', pointer), ('cActions', DWORD), ('lpsaActions', pointer)]
+        types = ['DWORD', stringType, stringType, 'DWORD', 'SC_ACTION *']
+    elif level == 3:
+        fields, types = [('fDelayedAutostart', DWORD)], ['BOOL']
+        lookUps = {0: {0: 'FALSE', 1: 'TRUE'}}
+    elif level == 4:
+        fields, types = [('fFailureActionsOnNonCrashFailures', DWORD)], ['BOOL']
+        lookUps = {0: {0: 'FALSE', 1: 'TRUE'}}
+    elif level == 5:
+        fields, types = [('dwServiceSidType', DWORD)], ['DWORD']
+        lookUps = {0: {0: 'SERVICE_SID_TYPE_NONE', 1: 'SERVICE_SID_TYPE_UNRESTRICTED', 3: 'SERVICE_SID_TYPE_RESTRICTED'}}
+    elif level == 6:
+        fields, types = [('pmszRequiredPrivileges', pointer)], ['MULTI_SZ']
+    elif level == 7:
+        fields, types = [('dwPreshutdownTimeout', DWORD)], ['DWORD']
+    elif level == 8:
+        fields, types = [('cTriggers', DWORD), ('pTriggers', pointer), ('pReserved', pointer)], ['DWORD', 'SERVICE_TRIGGER *', 'BYTE *']
+    elif level == 9:
+        fields, types = [('usPreferredNode', WORD), ('fDelete', BYTE)], ['USHORT', 'BOOLEAN']
+        lookUps = {1: {0: 'FALSE', 1: 'TRUE'}}
+    elif level == 12:
+        fields, types = [('dwLaunchProtected', DWORD)], ['DWORD']
+        lookUps = {0: {0: 'SERVICE_LAUNCH_PROTECTED_NONE', 1: 'SERVICE_LAUNCH_PROTECTED_WINDOWS', 2: 'SERVICE_LAUNCH_PROTECTED_WINDOWS_LIGHT', 3: 'SERVICE_LAUNCH_PROTECTED_ANTIMALWARE_LIGHT'}}
+    else:
+        raise ValueError('unsupported service configuration layout')
+    structureType = type('SERVICE_CONFIGURATION', (LittleEndianStructure,), {'_fields_': fields, 'types': types, 'lookUps': lookUps, 'flagFields': flagFields})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+def get_SERVICE_CONTROL_STATUS_REASON_PARAMS(uc: Uc, address: int, em: EMU, wide=True):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    fields = [('dwReason', DWORD), ('pszComment', pointer), ('ServiceStatus', SERVICE_STATUS_PROCESS)]
+    structureType = type('SERVICE_CONTROL_STATUS_REASON_PARAMS', (LittleEndianStructure,), {'_fields_': fields, 'types': ['DWORD', 'LPWSTR' if wide else 'LPSTR', 'SERVICE_STATUS_PROCESS'], 'lookUps': {}})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+def get_SERVICE_NOTIFY(uc: Uc, address: int, em: EMU, wide=True):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    fields = [('dwVersion', DWORD), ('pfnNotifyCallback', pointer), ('pContext', pointer), ('dwNotificationStatus', DWORD), ('ServiceStatus', SERVICE_STATUS_PROCESS), ('dwNotificationTriggered', DWORD), ('pszServiceNames', pointer)]
+    structureType = type('SERVICE_NOTIFY', (LittleEndianStructure,), {'_fields_': fields, 'types': ['DWORD', 'SC_NOTIFY_CALLBACK', 'LPVOID', 'DWORD', 'SERVICE_STATUS_PROCESS', 'DWORD', 'MULTI_SZ'], 'lookUps': {0: {2: 'SERVICE_NOTIFY_STATUS_CHANGE'}, 3: ReverseLookUps.ErrorCodes}})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+def get_SERVICE_TABLE_ENTRY(uc: Uc, address: int, em: EMU, wide=True):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    structureType = type('SERVICE_TABLE_ENTRY', (LittleEndianStructure,), {'_fields_': [('lpServiceName', pointer), ('lpServiceProc', pointer)], 'types': ['LPWSTR' if wide else 'LPSTR', 'SERVICE_MAIN_FUNCTION'], 'lookUps': {}})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+
+class KEY_FLAGS_INFORMATION(LittleEndianStructure):
+    types = ['ULONG']
+    lookUps = {}
+    _fields_ = [('UserFlags', ULONG)]
+
+
+class KEY_HANDLE_TAGS_INFORMATION(LittleEndianStructure):
+    types = ['ULONG']
+    lookUps = {}
+    _fields_ = [('HandleTags', ULONG)]
+
+
+class KEY_VALUE_PARTIAL_INFORMATION_ALIGN64(LittleEndianStructure):
+    types = ['ULONG', 'ULONG', 'UCHAR']
+    lookUps = {}
+    _fields_ = [('Type', ULONG), ('DataLength', ULONG), ('Data', UCHAR * 1)]
+
+
+class SC_ACTION(LittleEndianStructure):
+    types = ['SC_ACTION_TYPE', 'DWORD']
+    lookUps = {0: {0: 'SC_ACTION_NONE', 1: 'SC_ACTION_RESTART', 2: 'SC_ACTION_REBOOT', 3: 'SC_ACTION_RUN_COMMAND'}}
+    _fields_ = [('Type', DWORD), ('Delay', DWORD)]
+
+
+class SERVICE_STATUS(LittleEndianStructure):
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {0: ReverseLookUps.Service.TYPE, 1: ReverseLookUps.Service.STATE, 2: ReverseLookUps.Service.ACCEPTED_CONTROLS, 3: ReverseLookUps.ErrorCodes}
+    _fields_ = [('dwServiceType', DWORD), ('dwCurrentState', DWORD), ('dwControlsAccepted', DWORD), ('dwWin32ExitCode', DWORD), ('dwServiceSpecificExitCode', DWORD), ('dwCheckPoint', DWORD), ('dwWaitHint', DWORD)]
+
 
 def get_SHARE_INFO_0(uc: Uc, address: int, em: EMU):
     return SHARE_INFO_0.from_buffer_copy(uc.mem_read(address, sizeof(SHARE_INFO_0)))
@@ -7801,6 +7940,129 @@ class SystemBigPoolEntry:
 
 
 def get_QUERYSYSTEMINFORMATION(systemClass, systemInfoLength, em):
+    status = 0x00000000
+    requiredLength = 0
+    payload = b''
+
+
+
+
+    if systemClass == 0:
+        if em.arch == 32:
+            info = SystemBasicInformation.ARCH32()
+
+
+            info.reserved = 0
+            info.timerResolution = 156250
+            info.pageSize = 0x1000
+            info.numberOfPhysicalPages = min(0xFFFFFFFF, int(emuSimVals.RAM) // 4096)
+            info.lowestPhysicalPageNumber = 0x10
+            info.highestPhysicalPageNumber = info.numberOfPhysicalPages - 1
+            info.allocationGranularity = 0x10000
+            info.minimumUserModeAddress = 0x10000
+            info.maximumUserModeAddress = 0x7FFEFFFF
+            info.activeProcessorsAffinityMask = (1 << min(em.arch, max(1, int(emuSimVals.logicalProcessorCount)))) - 1
+            info.numberOfProcessors = min(em.arch, max(1, int(emuSimVals.logicalProcessorCount)))
+
+        elif em.arch == 64:
+            info = SystemBasicInformation.ARCH64()
+
+
+            info.reserved = 0
+            info.timerResolution = 156250
+            info.pageSize = 0x1000
+            info.numberOfPhysicalPages = min(0xFFFFFFFF, int(emuSimVals.RAM) // 4096)
+            info.lowestPhysicalPageNumber = 0x10
+            info.highestPhysicalPageNumber = info.numberOfPhysicalPages - 1
+            info.allocationGranularity = 0x10000
+            info.minimumUserModeAddress = 0x10000
+            info.maximumUserModeAddress = 0x7FFFFFEFFFFF
+            info.activeProcessorsAffinityMask = (1 << min(em.arch, max(1, int(emuSimVals.logicalProcessorCount)))) - 1
+            info.numberOfProcessors = min(em.arch, max(1, int(emuSimVals.logicalProcessorCount)))
+
+        requiredLength = sizeof(info)
+        payload = bytes(info)
+
+
+
+
+    elif systemClass == 0x23:
+        if em.arch == 32:
+            info = SystemKernelDebuggerInformation.ARCH32()
+        elif em.arch == 64:
+            info = SystemKernelDebuggerInformation.ARCH64()
+
+
+        info.KernelDebuggerEnabled = int(bool(emuSimVals.kernelDebuggerPresent))
+        info.KernelDebuggerNotPresent = int(not emuSimVals.kernelDebuggerPresent)
+
+        requiredLength = sizeof(info)
+        payload = bytes(info)
+
+
+
+
+
+
+
+    elif systemClass == 0x03:
+        if em.arch == 32:
+            info = SystemTimeOfDayInformation.ARCH32()
+        elif em.arch == 64:
+            info = SystemTimeOfDayInformation.ARCH64()
+
+
+        current_filetime = em.currentFileTime()
+
+
+        uptime_intervals = em.currentTimeSinceBootNs() // 100
+        boot_filetime = current_filetime - uptime_intervals
+
+        info.bootTime = boot_filetime
+        info.currentTime = current_filetime
+
+
+        info.timeZoneBias = 300 * 60 * 10_000_000
+        info.timeZoneId = 2
+
+        info.reserved = 0
+        info.bootTimeBias = 0
+        info.sleepTimeBias = 12 * 60 * 10_000_000
+
+        requiredLength = sizeof(info)
+        payload = bytes(info)
+
+
+
+
+    elif systemClass == 0x67:
+        info = SystemCodeIntegrityInformation()
+
+        info.Length = sizeof(info)
+
+
+        info.CodeIntegrityOptions = 0x01
+
+        requiredLength = sizeof(info)
+        payload = bytes(info)
+
+
+
+
+    else:
+        status = 0xC0000003
+
+
+
+
+    if systemInfoLength < requiredLength:
+        status = 0xC0000004
+        payload = b''
+
+    return status, requiredLength, payload
+
+
+def get_QUERYSYSTEMINFORMATIONOld(systemClass, systemInfoLength, em):
     status = 0x00000000  # STATUS_SUCCESS
     requiredLength = 0
     payload = b''
@@ -9728,6 +9990,71 @@ class TOKEN_PRIVILEGES(LittleEndianStructure, metaclass=StructFieldsFromTypeHint
         uc.mem_write(address, bytes(self))
 
 
+class SID_IDENTIFIER_AUTHORITY(UcStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['BYTE']
+    lookUps = {}
+
+    Value: UBYTE * 6
+
+
+def SID(subAuthCount: int):
+    class SID(UcStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['BYTE', 'BYTE', 'SID_IDENTIFIER_AUTHORITY', 'DWORD']
+        lookUps = {}
+
+        Revision: UBYTE
+        SubAuthorityCount: UBYTE
+        IdentifierAuthority: SID_IDENTIFIER_AUTHORITY
+        SubAuthority: DWORD * subAuthCount
+
+        def __str__(self):
+            idAuth = int.from_bytes(bytes(self.IdentifierAuthority), 'little')
+            subAuths = '-'.join(map(str, self.SubAuthority[:]))
+            return f"S-{self.Revision}-{idAuth}-{subAuths}"
+
+    return SID
+
+def _sid_from_string(string: str):
+    if not string.startswith("S-"):
+        raise ValueError("SIDs must start with \"S-\"")
+
+    string = string.removeprefix("S-")
+
+    revision, identifier, *subauthorities = map(int, string.split("-"))
+
+    subAuthCount = len(subauthorities)
+
+    sid = SID(subAuthCount)(
+        Revision=revision,
+        SubAuthorityCount=subAuthCount,
+        IdentifierAuthority=SID_IDENTIFIER_AUTHORITY.from_buffer_copy(identifier.to_bytes(6, 'little')),
+        SubAuthority=(DWORD * subAuthCount)(*subauthorities)
+    )
+
+    return sid
+
+SID.from_string = _sid_from_string
+del _sid_from_string
+
+PSID = POINTER
+
+class SID_AND_ATTRIBUTES(VersionedStructure):
+    Sid:        PSID
+    Attributes: DWORD
+
+
+class TOKEN_USER(VersionedStructure):
+    User: SID_AND_ATTRIBUTES
+
+def TOKEN_GROUPS(groupCount: int):
+    class TOKEN_GROUPS(VersionedStructure):
+        GroupCount: DWORD
+        Groups:     SID_AND_ATTRIBUTES * groupCount = FieldProperties(typename="SID_AND_ATTRIBUTES")
+
+    return TOKEN_GROUPS
+
+
+
 # Struct INTERNET_CACHE_ENTRY_INFOA
 # Alias Names: _INTERNET_CACHE_ENTRY_INFOA
 # Alias Pointer Names: LPINTERNET_CACHE_ENTRY_INFOA
@@ -10524,3 +10851,177 @@ class KEY_WRITE_TIME_INFORMATION(LittleEndianStructure, metaclass=StructFieldsFr
 
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
+
+class WindowClass32(ctypes.LittleEndianStructure):
+    _fields_ = [('style', ctypes.c_uint32), ('lpfnWndProc', ctypes.c_uint32), ('cbClsExtra', ctypes.c_int32), ('cbWndExtra', ctypes.c_int32), ('hInstance', ctypes.c_uint32), ('hIcon', ctypes.c_uint32), ('hCursor', ctypes.c_uint32), ('hbrBackground', ctypes.c_uint32), ('lpszMenuName', ctypes.c_uint32), ('lpszClassName', ctypes.c_uint32)]
+    types = ['UINT', 'WNDPROC', 'int', 'int', 'HINSTANCE', 'HICON', 'HCURSOR', 'HBRUSH', 'LPCSTR', 'LPCSTR']
+    lookUps = {}
+
+
+class WindowClassEx32(ctypes.LittleEndianStructure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('style', ctypes.c_uint32), ('lpfnWndProc', ctypes.c_uint32), ('cbClsExtra', ctypes.c_int32), ('cbWndExtra', ctypes.c_int32), ('hInstance', ctypes.c_uint32), ('hIcon', ctypes.c_uint32), ('hCursor', ctypes.c_uint32), ('hbrBackground', ctypes.c_uint32), ('lpszMenuName', ctypes.c_uint32), ('lpszClassName', ctypes.c_uint32), ('hIconSm', ctypes.c_uint32)]
+    types = ['UINT', 'UINT', 'WNDPROC', 'int', 'int', 'HINSTANCE', 'HICON', 'HCURSOR', 'HBRUSH', 'LPCSTR', 'LPCSTR', 'HICON']
+    lookUps = {}
+
+
+class WindowCreate32(ctypes.LittleEndianStructure):
+    _fields_ = [('lpCreateParams', ctypes.c_uint32), ('hInstance', ctypes.c_uint32), ('hMenu', ctypes.c_uint32), ('hwndParent', ctypes.c_uint32), ('cy', ctypes.c_int32), ('cx', ctypes.c_int32), ('y', ctypes.c_int32), ('x', ctypes.c_int32), ('style', ctypes.c_int32), ('lpszName', ctypes.c_uint32), ('lpszClass', ctypes.c_uint32), ('dwExStyle', ctypes.c_uint32)]
+    types = ['LPVOID', 'HINSTANCE', 'HMENU', 'HWND', 'int', 'int', 'int', 'int', 'LONG', 'LPCSTR', 'LPCSTR', 'DWORD']
+    lookUps = {}
+
+
+class WindowCwp32(ctypes.LittleEndianStructure):
+    _fields_ = [('lParam', ctypes.c_uint32), ('wParam', ctypes.c_uint32), ('message', ctypes.c_uint32), ('hwnd', ctypes.c_uint32)]
+    types = ['LPARAM', 'WPARAM', 'UINT', 'HWND']
+    lookUps = {}
+
+
+class WindowCwpRet32(ctypes.LittleEndianStructure):
+    _fields_ = [('lResult', ctypes.c_uint32), ('lParam', ctypes.c_uint32), ('wParam', ctypes.c_uint32), ('message', ctypes.c_uint32), ('hwnd', ctypes.c_uint32)]
+    types = ['LRESULT', 'LPARAM', 'WPARAM', 'UINT', 'HWND']
+    lookUps = {}
+
+
+class WindowItem32(ctypes.LittleEndianStructure):
+    _fields_ = [('mask', ctypes.c_uint32), ('iItem', ctypes.c_int32), ('iSubItem', ctypes.c_int32), ('state', ctypes.c_uint32), ('stateMask', ctypes.c_uint32), ('pszText', ctypes.c_uint32), ('cchTextMax', ctypes.c_int32), ('iImage', ctypes.c_int32), ('lParam', ctypes.c_uint32), ('iIndent', ctypes.c_int32), ('iGroupId', ctypes.c_int32), ('cColumns', ctypes.c_uint32), ('puColumns', ctypes.c_uint32), ('piColFmt', ctypes.c_uint32), ('iGroup', ctypes.c_int32)]
+    types = ['UINT', 'int', 'int', 'UINT', 'UINT', 'LPSTR', 'int', 'int', 'LPARAM', 'int', 'int', 'UINT', 'PUINT', 'int *', 'int']
+    lookUps = {}
+
+
+class WindowGroup32(ctypes.LittleEndianStructure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('mask', ctypes.c_uint32), ('pszHeader', ctypes.c_uint32), ('cchHeader', ctypes.c_int32), ('pszFooter', ctypes.c_uint32), ('cchFooter', ctypes.c_int32), ('iGroupId', ctypes.c_int32), ('stateMask', ctypes.c_uint32), ('state', ctypes.c_uint32), ('uAlign', ctypes.c_uint32), ('pszSubtitle', ctypes.c_uint32), ('cchSubtitle', ctypes.c_uint32), ('pszTask', ctypes.c_uint32), ('cchTask', ctypes.c_uint32), ('pszDescriptionTop', ctypes.c_uint32), ('cchDescriptionTop', ctypes.c_uint32), ('pszDescriptionBottom', ctypes.c_uint32), ('cchDescriptionBottom', ctypes.c_uint32), ('iTitleImage', ctypes.c_int32), ('iExtendedImage', ctypes.c_int32), ('iFirstItem', ctypes.c_int32), ('cItems', ctypes.c_uint32), ('pszSubsetTitle', ctypes.c_uint32), ('cchSubsetTitle', ctypes.c_uint32)]
+    types = ['UINT', 'UINT', 'LPWSTR', 'int', 'LPWSTR', 'int', 'int', 'UINT', 'UINT', 'UINT', 'LPWSTR', 'UINT', 'LPWSTR', 'UINT', 'LPWSTR', 'UINT', 'LPWSTR', 'UINT', 'int', 'int', 'int', 'UINT', 'LPWSTR', 'UINT']
+    lookUps = {}
+
+
+class WindowInsertGroup32(ctypes.LittleEndianStructure):
+    _fields_ = [('pfnGroupCompare', ctypes.c_uint32), ('pvData', ctypes.c_uint32), ('lvGroup', WindowGroup32)]
+    types = ['PFNLVGROUPCOMPARE', 'void *', 'LVGROUP']
+    lookUps = {}
+
+
+class WindowCbtCreate32(ctypes.LittleEndianStructure):
+    _fields_ = [('lpcs', ctypes.c_uint32), ('hwndInsertAfter', ctypes.c_uint32)]
+    types = ['CREATESTRUCT *', 'HWND']
+    lookUps = {}
+
+
+class WindowClass64(ctypes.LittleEndianStructure):
+    _fields_ = [('style', ctypes.c_uint32), ('lpfnWndProc', ctypes.c_uint64), ('cbClsExtra', ctypes.c_int32), ('cbWndExtra', ctypes.c_int32), ('hInstance', ctypes.c_uint64), ('hIcon', ctypes.c_uint64), ('hCursor', ctypes.c_uint64), ('hbrBackground', ctypes.c_uint64), ('lpszMenuName', ctypes.c_uint64), ('lpszClassName', ctypes.c_uint64)]
+    types = ['UINT', 'WNDPROC', 'int', 'int', 'HINSTANCE', 'HICON', 'HCURSOR', 'HBRUSH', 'LPCSTR', 'LPCSTR']
+    lookUps = {}
+
+
+class WindowClassEx64(ctypes.LittleEndianStructure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('style', ctypes.c_uint32), ('lpfnWndProc', ctypes.c_uint64), ('cbClsExtra', ctypes.c_int32), ('cbWndExtra', ctypes.c_int32), ('hInstance', ctypes.c_uint64), ('hIcon', ctypes.c_uint64), ('hCursor', ctypes.c_uint64), ('hbrBackground', ctypes.c_uint64), ('lpszMenuName', ctypes.c_uint64), ('lpszClassName', ctypes.c_uint64), ('hIconSm', ctypes.c_uint64)]
+    types = ['UINT', 'UINT', 'WNDPROC', 'int', 'int', 'HINSTANCE', 'HICON', 'HCURSOR', 'HBRUSH', 'LPCSTR', 'LPCSTR', 'HICON']
+    lookUps = {}
+
+
+class WindowCreate64(ctypes.LittleEndianStructure):
+    _fields_ = [('lpCreateParams', ctypes.c_uint64), ('hInstance', ctypes.c_uint64), ('hMenu', ctypes.c_uint64), ('hwndParent', ctypes.c_uint64), ('cy', ctypes.c_int32), ('cx', ctypes.c_int32), ('y', ctypes.c_int32), ('x', ctypes.c_int32), ('style', ctypes.c_int32), ('lpszName', ctypes.c_uint64), ('lpszClass', ctypes.c_uint64), ('dwExStyle', ctypes.c_uint32)]
+    types = ['LPVOID', 'HINSTANCE', 'HMENU', 'HWND', 'int', 'int', 'int', 'int', 'LONG', 'LPCSTR', 'LPCSTR', 'DWORD']
+    lookUps = {}
+
+
+class WindowCwp64(ctypes.LittleEndianStructure):
+    _fields_ = [('lParam', ctypes.c_uint64), ('wParam', ctypes.c_uint64), ('message', ctypes.c_uint32), ('hwnd', ctypes.c_uint64)]
+    types = ['LPARAM', 'WPARAM', 'UINT', 'HWND']
+    lookUps = {}
+
+
+class WindowCwpRet64(ctypes.LittleEndianStructure):
+    _fields_ = [('lResult', ctypes.c_uint64), ('lParam', ctypes.c_uint64), ('wParam', ctypes.c_uint64), ('message', ctypes.c_uint32), ('hwnd', ctypes.c_uint64)]
+    types = ['LRESULT', 'LPARAM', 'WPARAM', 'UINT', 'HWND']
+    lookUps = {}
+
+
+class WindowItem64(ctypes.LittleEndianStructure):
+    _fields_ = [('mask', ctypes.c_uint32), ('iItem', ctypes.c_int32), ('iSubItem', ctypes.c_int32), ('state', ctypes.c_uint32), ('stateMask', ctypes.c_uint32), ('pszText', ctypes.c_uint64), ('cchTextMax', ctypes.c_int32), ('iImage', ctypes.c_int32), ('lParam', ctypes.c_uint64), ('iIndent', ctypes.c_int32), ('iGroupId', ctypes.c_int32), ('cColumns', ctypes.c_uint32), ('puColumns', ctypes.c_uint64), ('piColFmt', ctypes.c_uint64), ('iGroup', ctypes.c_int32)]
+    types = ['UINT', 'int', 'int', 'UINT', 'UINT', 'LPSTR', 'int', 'int', 'LPARAM', 'int', 'int', 'UINT', 'PUINT', 'int *', 'int']
+    lookUps = {}
+
+
+class WindowGroup64(ctypes.LittleEndianStructure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('mask', ctypes.c_uint32), ('pszHeader', ctypes.c_uint64), ('cchHeader', ctypes.c_int32), ('pszFooter', ctypes.c_uint64), ('cchFooter', ctypes.c_int32), ('iGroupId', ctypes.c_int32), ('stateMask', ctypes.c_uint32), ('state', ctypes.c_uint32), ('uAlign', ctypes.c_uint32), ('pszSubtitle', ctypes.c_uint64), ('cchSubtitle', ctypes.c_uint32), ('pszTask', ctypes.c_uint64), ('cchTask', ctypes.c_uint32), ('pszDescriptionTop', ctypes.c_uint64), ('cchDescriptionTop', ctypes.c_uint32), ('pszDescriptionBottom', ctypes.c_uint64), ('cchDescriptionBottom', ctypes.c_uint32), ('iTitleImage', ctypes.c_int32), ('iExtendedImage', ctypes.c_int32), ('iFirstItem', ctypes.c_int32), ('cItems', ctypes.c_uint32), ('pszSubsetTitle', ctypes.c_uint64), ('cchSubsetTitle', ctypes.c_uint32)]
+    types = ['UINT', 'UINT', 'LPWSTR', 'int', 'LPWSTR', 'int', 'int', 'UINT', 'UINT', 'UINT', 'LPWSTR', 'UINT', 'LPWSTR', 'UINT', 'LPWSTR', 'UINT', 'LPWSTR', 'UINT', 'int', 'int', 'int', 'UINT', 'LPWSTR', 'UINT']
+    lookUps = {}
+
+
+class WindowInsertGroup64(ctypes.LittleEndianStructure):
+    _fields_ = [('pfnGroupCompare', ctypes.c_uint64), ('pvData', ctypes.c_uint64), ('lvGroup', WindowGroup64)]
+    types = ['PFNLVGROUPCOMPARE', 'void *', 'LVGROUP']
+    lookUps = {}
+
+
+class WindowCbtCreate64(ctypes.LittleEndianStructure):
+    _fields_ = [('lpcs', ctypes.c_uint64), ('hwndInsertAfter', ctypes.c_uint64)]
+    types = ['CREATESTRUCT *', 'HWND']
+    lookUps = {}
+
+
+class WindowCommonControls(ctypes.LittleEndianStructure):
+    _fields_ = [('dwSize', ctypes.c_uint32), ('dwICC', ctypes.c_uint32)]
+    types = ['DWORD', 'DWORD']
+    lookUps = {}
+
+
+class WindowKeyboard32(ctypes.LittleEndianStructure):
+    _fields_ = [('wVk', ctypes.c_uint16), ('wScan', ctypes.c_uint16), ('dwFlags', ctypes.c_uint32), ('time', ctypes.c_uint32), ('dwExtraInfo', ctypes.c_uint32)]
+    types = ['WORD', 'WORD', 'DWORD', 'DWORD', 'ULONG_PTR']
+    lookUps = {}
+
+
+class WindowMouse32(ctypes.LittleEndianStructure):
+    _fields_ = [('dx', ctypes.c_int32), ('dy', ctypes.c_int32), ('mouseData', ctypes.c_uint32), ('dwFlags', ctypes.c_uint32), ('time', ctypes.c_uint32), ('dwExtraInfo', ctypes.c_uint32)]
+    types = ['LONG', 'LONG', 'DWORD', 'DWORD', 'DWORD', 'ULONG_PTR']
+    lookUps = {}
+
+
+class WindowKeyboard64(ctypes.LittleEndianStructure):
+    _fields_ = [('wVk', ctypes.c_uint16), ('wScan', ctypes.c_uint16), ('dwFlags', ctypes.c_uint32), ('time', ctypes.c_uint32), ('dwExtraInfo', ctypes.c_uint64)]
+    types = ['WORD', 'WORD', 'DWORD', 'DWORD', 'ULONG_PTR']
+    lookUps = {}
+
+
+class WindowMouse64(ctypes.LittleEndianStructure):
+    _fields_ = [('dx', ctypes.c_int32), ('dy', ctypes.c_int32), ('mouseData', ctypes.c_uint32), ('dwFlags', ctypes.c_uint32), ('time', ctypes.c_uint32), ('dwExtraInfo', ctypes.c_uint64)]
+    types = ['LONG', 'LONG', 'DWORD', 'DWORD', 'DWORD', 'ULONG_PTR']
+    lookUps = {}
+
+
+class WindowPosition32(ctypes.LittleEndianStructure):
+    _fields_ = [('hwnd', ctypes.c_uint32), ('hwndInsertAfter', ctypes.c_uint32), ('x', ctypes.c_int32), ('y', ctypes.c_int32), ('cx', ctypes.c_int32), ('cy', ctypes.c_int32), ('flags', ctypes.c_uint32)]
+    types = ['HWND', 'HWND', 'int', 'int', 'int', 'int', 'UINT']
+    lookUps = {}
+
+
+class WindowNotify32(ctypes.LittleEndianStructure):
+    _fields_ = [('hwndFrom', ctypes.c_uint32), ('idFrom', ctypes.c_uint32), ('code', ctypes.c_uint32)]
+    types = ['HWND', 'UINT_PTR', 'UINT']
+    lookUps = {}
+
+
+class WindowCopyData32(ctypes.LittleEndianStructure):
+    _fields_ = [('dwData', ctypes.c_uint32), ('cbData', ctypes.c_uint32), ('lpData', ctypes.c_uint32)]
+    types = ['ULONG_PTR', 'DWORD', 'LPVOID']
+    lookUps = {}
+
+
+class WindowPosition64(ctypes.LittleEndianStructure):
+    _fields_ = [('hwnd', ctypes.c_uint64), ('hwndInsertAfter', ctypes.c_uint64), ('x', ctypes.c_int32), ('y', ctypes.c_int32), ('cx', ctypes.c_int32), ('cy', ctypes.c_int32), ('flags', ctypes.c_uint32)]
+    types = ['HWND', 'HWND', 'int', 'int', 'int', 'int', 'UINT']
+    lookUps = {}
+
+
+class WindowNotify64(ctypes.LittleEndianStructure):
+    _fields_ = [('hwndFrom', ctypes.c_uint64), ('idFrom', ctypes.c_uint64), ('code', ctypes.c_uint32)]
+    types = ['HWND', 'UINT_PTR', 'UINT']
+    lookUps = {}
+
+
+class WindowCopyData64(ctypes.LittleEndianStructure):
+    _fields_ = [('dwData', ctypes.c_uint64), ('cbData', ctypes.c_uint32), ('lpData', ctypes.c_uint64)]
+    types = ['ULONG_PTR', 'DWORD', 'LPVOID']
+    lookUps = {}
+        

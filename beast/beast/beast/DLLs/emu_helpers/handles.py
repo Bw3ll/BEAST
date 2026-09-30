@@ -7,6 +7,7 @@ import beast.beast.state as st
 from ...helper.emu import EMU
 from unicorn import Uc
 from typing import Literal, Union
+from .reverseLookUps import ReverseLookUpEnum
 
 # from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals  # already used by Heap
 
@@ -115,7 +116,11 @@ class HandleType(Enum):
     VectoredExceptionHandler = auto()
     VectoredContinueHandler = auto()
     HDEVINFO = auto()
+    HBRUSH = auto()
 
+    Semaphore = auto()
+    MemoryReserve = auto()
+    FindFile = auto()
 
 # Process-wide standard handle table (created on first use)
 _StdHandles: dict[Literal['stdin', 'stdout', 'stderr'], Handle] = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
@@ -320,11 +325,12 @@ def duplicateHandleCore(hSourceHandle: int, dwDesiredAccess: int, bInheritHandle
 
     Returns (retValBOOL, newHandleValue)."""
 
+
     import beast.beast.DLLs.emu_helpers.sim_values as sv
     duplicate = None
     try:
         source = getHandle(hSourceHandle)
-        if source.type in (HandleType.HINTERNET, HandleType.Socket):
+        if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
             raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
         try:
             if dwOptions & ~3:
@@ -437,7 +443,7 @@ def mapHandleAccess(handle, access):
 
 
 def copyHandle(source, desiredAccess, inherit, options, targetProcessID, attributes=0):
-    if source.type in (HandleType.HINTERNET, HandleType.Socket):
+    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
         raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
     oldAccess = getattr(source, "grantedAccess", getattr(source, "fileAccess", getattr(source, "processAccess", 0x1FFFFF)))
     access = oldAccess if options & 2 else mapHandleAccess(source, desiredAccess)
@@ -466,7 +472,7 @@ def duplicateHandle(uc, em, args, display, native=False):
     import beast.beast.DLLs.emu_helpers.sim_values as sv
     sourceProcess, sourceValue, targetProcess, output, access, attributes, options = args
     sourceProcessID = getProcessIdFromHandle(sourceProcess, em, requireDuplicateAccess=True)
-    
+
     width, mask = em.arch // 8, (1 << em.arch) - 1
     access, attributes, options = access & 0xFFFFFFFF, attributes & 0xFFFFFFFF, options & 0xFFFFFFFF
     display[4], display[5], display[6] = describeHandleAccess(HandlesDict.get(sourceValue), access), describeHandleFlags(attributes, {1: "OBJ_PROTECT_CLOSE", 2: "OBJ_INHERIT"}) if native else "TRUE" if attributes else "FALSE", describeHandleFlags(options, duplicateHandleFlags)
@@ -487,7 +493,7 @@ def duplicateHandle(uc, em, args, display, native=False):
         sourceValue = temporary.value
     source = getHandle(sourceValue, sourceProcessID)
     source = getHandle(sourceValue, sourceProcessID)
-    if source.type in (HandleType.HINTERNET, HandleType.Socket):
+    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
         raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
     try:
         try:
@@ -517,10 +523,9 @@ def duplicateHandle(uc, em, args, display, native=False):
             duplicate.forceHandleRelease()
         raise
 
-
 def closeHandle(value, native=False):
     handle = getHandle(value)
-    if handle.type in (HandleType.HINTERNET, HandleType.Socket) or handle.type == HandleType.HKEY and not native:
+    if handle.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE) or handle.type == HandleType.HKEY and not native:
         raise HandleOperationError(0xC0000008, "handle requires its own close API")
     if getattr(handle, "protectFromClose", False):
         raise HandleOperationError(0xC0000235, "handle is protected from closing")
@@ -555,6 +560,7 @@ def resetHandleState():
         raise RuntimeError("clear HandlesDict before resetHandleState; export binary artifacts first")
     Handle.sectionObjects.clear()
     Handle.sectionNames.clear()
+    Handle.syncNames.clear()
     Handle.binaryArtifacts.clear()
     Handle.nextSectionId, Handle.nextBinaryArtifactId = 1, 1
 
@@ -613,8 +619,7 @@ def get_std_handle_value(n: int) -> int:
     h = lookupHandle(n)
     if h is None:
         return INVALID_HANDLE_VALUE
-    return h.value
-
+    return h if isinstance(h, int) else h.value
 
 def get_std_handle_object(n: int):
     """
@@ -813,29 +818,12 @@ def createWaitableTimerCore(name: str, manual_reset: bool) -> 'Handle':
 
 def isHandleSignaled(h, em):
     if h.type == HandleType.Timer:
-        if h.data is None:
-            h.data = {}
-        data = h.data
-        if data.get("signaled"):
-            print(f"[isHandleSignaled] already signaled=True, returning True")
-            return True
-        due_ms = data.get("due_time_ms")
-        now_ms = em.currentTimeMs()
-        print(f"[isHandleSignaled] due_ms={due_ms} now_ms={now_ms} manual_reset={data.get('manual_reset')} period_ms={data.get('period_ms')}")
-        if due_ms is None:
-            return False
-        if now_ms >= due_ms:
-            if data.get("manual_reset"):
-                data["signaled"] = True
-                print(f"[isHandleSignaled] DUE — manual_reset, setting signaled=True")
-            else:
-                period = data.get("period_ms", 0)
-                new_due = (due_ms + period) if period else None
-                data["due_time_ms"] = new_due
-                print(f"[isHandleSignaled] DUE — auto_reset, rescheduling due_time_ms {due_ms} -> {new_due}")
-            return True
-        print(f"[isHandleSignaled] not yet due")
-        return False
+        from ...processApc import pollWaitableTimer
+        pollWaitableTimer(h.data, em)
+        signaled = bool(h.data.get('signaled'))
+        if signaled and not h.data.get('manual_reset'):
+            h.data['signaled'] = False
+        return signaled
     return None
 
 def setWaitableTimerCore(hValue: int, due_time_100ns: int, period_ms: int, em) -> bool:
@@ -855,13 +843,18 @@ def setWaitableTimerCore(hValue: int, due_time_100ns: int, period_ms: int, em) -
     return True
 
 
-def cancelWaitableTimerCore(hValue: int) -> bool:
-    h = HandlesDict.get(hValue)
-    if h is None or h.type != HandleType.Timer:
-        return False
-    h.data["due_time_ms"] = None
-    h.data["signaled"]    = False
+
+def cancelWaitableTimerCore(hValue):
+    from ...processApc import removeTimerApcs
+    h = getHandle(hValue)
+    if h.type != HandleType.Timer:
+        raise HandleOperationError(0xC0000024, 'handle is not a waitable timer')
+    if 2 & ~getattr(h, 'grantedAccess', 0x1F0003):
+        raise HandleOperationError(0xC0000022, 'timer handle lacks TIMER_MODIFY_STATE')
+    removeTimerApcs(h.data)
+    h.data['due_time_ms'] = None
     return True
+
 
 
 
@@ -920,6 +913,7 @@ class Handle:
     nextValue = 0x24
     sectionObjects = {}
     sectionNames = {}
+    syncNames = {}
     binaryArtifacts = {}
     nextSectionId = 1
     nextBinaryArtifactId = 1
@@ -1006,6 +1000,31 @@ class Handle:
         self.target = processID
         return 0
 
+
+class BrushStyle(ReverseLookUpEnum):
+    BS_SOLID            = 0
+    BS_HOLLOW           = 1
+    BS_HATCHED          = 2
+    BS_PATTERN          = 3
+    BS_INDEXED          = 4
+    BS_DIBPATTERN       = 5
+    BS_DIBPATTERNPT     = 6
+    BS_PATTERN8X8       = 7
+    BS_DIBPATTERN8X8    = 8
+    BS_MONOPATTERN      = 9
+
+class HBRUSH(Handle):
+
+    style: BrushStyle
+    color: int # 0x00BBGGRR
+    hatch: int # address
+
+    def __init__(self, style: Union[BrushStyle, int] = 0, color: int = 0, hatch: int = 0, name="Brush"):
+        Handle.__init__(self, type=HandleType.HBRUSH, data=self, name=name)
+        self.style = BrushStyle(style)
+        self.color = color & 0xFFFF_FFFF
+        self.hatch = hatch
+        ...
 
 # Cached process‑wide state
 _CMDLINE_TEXT   = None

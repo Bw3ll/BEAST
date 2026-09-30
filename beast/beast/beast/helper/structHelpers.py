@@ -190,7 +190,7 @@ class UcStructure(AnnotateInit, LittleEndianStructure):
         return self
     
     @classmethod
-    def read(cls, uc: Uc, address: int):
+    def read(cls, uc: Uc, address: int) -> Self:
         data = uc.mem_read(address, sizeof(cls))
         return cls.from_buffer_copy(data)
 
@@ -496,6 +496,10 @@ class _VersionedMeta(type(LittleEndianStructure)):
 
         for index, field in enumerate(_field for _field in self._versioned_fields if matchesVersion(_field)):
             f_type = field.field_type
+            if issubclass(f_type, ctypes.Array):
+                if isinstance(f_type._type_, _VersionedMeta):
+                    f_type = f_type._type_._buildstruct(arch, osMajor, osMinor, osBuild) * f_type._length_
+
             if isinstance(f_type, _VersionedMeta):
                 f_type = f_type._buildstruct(arch, osMajor, osMinor, osBuild)
 
@@ -580,12 +584,24 @@ def buildPtrString(pointer, val):
 def getPointerVal(uc: Uc, pointer: int):
     val = uc.mem_read(pointer, 4)
     return unpack('<I', val)[0]
-
-def getLookUpVal(search: int, dictionary: 'dict[int,str]'):
+    
+def getLookUpVal(search: int, dictionary: 'dict[int,str]', flags=False):
     if search in dictionary:
         return dictionary[search]
-    else:
+    if not flags:
         return hex(search)
+    remaining = search
+    values = []
+    entries = sorted(((bin(value).count('1'), -index, value, name) for index, (value, name) in enumerate(dictionary.items()) if isinstance(value, int) and value > 0), reverse=True)
+    for bitCount, order, value, name in entries:
+        if isinstance(value, int) and value > 0 and remaining & value == value:
+            values.append(name)
+            remaining &= ~value
+    if remaining or not values:
+        values.append(hex(remaining))
+    return ' | '.join(values)
+
+
 
 def makeStructVals(uc: Uc, struct, address: int):
     pTypes = struct.types

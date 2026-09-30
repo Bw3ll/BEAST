@@ -22,42 +22,6 @@ res = '\u001b[0m'
 res2 = '\u001b[0m'
 
 
-
-def bannerOld():
-	text = '''
-
-  ____  _   _    _    ____  _____ __  __ 
- / ___|| | | |  / \  |  _ \| ____|  \/  |
- \___ \| |_| | / _ \ | |_) |  _| | |\/| |
-  ___) |  _  |/ ___ \|  _ <| |___| |  | |
- |____/|_| |_/_/   \_\_| \_\_____|_|  |_|
- 
-
-'''
-	return text
-
-
-def banner():
-	text = '''
-
-  ____  _   _    _    ____  _____ __  __       ("`-''-/").___..--''"`-._          
- / ___|| | | |  / \  |  _ \| ____|  \/  |       `6_ 6  )   `-.  (     ).`-.__.`)  
- \___ \| |_| | / _ \ | |_) |  _| | |\/| |       (_Y_.)'  ._   )  `._ `. ``-..-'   
-  ___) |  _  |/ ___ \|  _ <| |___| |  | |     _..`--'_..-_/  /--'_.' ,'           
- |____/|_| |_/_/   \_\_| \_\_____|_|  |_|    (il),-''  (li),'  ((!.-'             
- 
-
-'''
-	return text
-
-  
-   #   ("`-''-/").___..--''"`-._          
-   #    `6_ 6  )   `-.  (     ).`-.__.`)  
-   #    (_Y_.)'  ._   )  `._ `. ``-..-'   
-   #  _..`--'_..-_/  /--'_.' ,'           
-   # (il),-''  (li),'  ((!.-'             
-
-   # Felix Lee <flee@cse.psu.edu>
 def banner():
 	text = '''
 
@@ -140,7 +104,7 @@ def showOptions(shellBit, rawHex, name,hMd5):
 	if not rawHex:
 		options = cya+"""
    h		{}
-   s		{}
+   l		{}
    z		{}
    p		{}
    k		{}
@@ -152,7 +116,7 @@ def showOptions(shellBit, rawHex, name,hMd5):
    q		{}
    x		{}
 	""".format( res +"Display options."+cya, 
-				res+"Find Assembly instructions associated with shellcode."+cya,
+				res+"Emulation submenu."+cya,
 				res+"Do everything with current selections."+cya,
 				res+"Print Menu - print outputs to file"+cya,	
 				res+"Find strings."+cya,
@@ -911,8 +875,8 @@ def emulatorUI(emuObj, em1,emulation_multiline, emulation_verbose):
  #   ....................\n\n
  #  """
 	text=""
-	text+=gre+"""
-	 _____       SHAREM   _       _             
+	text+=blu+"""
+	 _____       BEAST    _       _             
 	|  ___|              | |     | |            
 	| |__ _ __ ___  _   _| | __ _| |_ ___  _ __ 
 	|  __| '_ ` _ \| | | | |/ _` | __/ _ \| '__|
@@ -1125,7 +1089,7 @@ def emuSimValuesMenu():
 		print(f"\n{cya}  h {whi}- {yel}Show this menu")
 
 	emuSimValHelpList()
-	print("\n" + yel + " Sharem>" + cya + "Emulator>" + gre + "SimValues> " + res, end="")
+	print("\n" + yel + " Beast>" + cya + "Emulator>" + gre + "SimValues> " + res, end="")
 	simValueIn = input().lower()[0]
 	while simValueIn != 'x':
 		if simValueIn == "c":
@@ -1164,7 +1128,7 @@ def emuSimValuesMenu():
 		elif simValueIn == "h":
 			emuSimValHelpList()
 		
-		print("\n" + cya + " Sharem>" + gre + "Print>" + yel + "SimValues> " + res, end="")
+		print("\n" + cya + " Beast>" + gre + "Print>" + yel + "SimValues> " + res, end="")
 		simValueIn = input().lower()[0]
 
 

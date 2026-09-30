@@ -1,18 +1,24 @@
 import io
+import copy
 import ntpath
 import re
 import sys
 import threading
 import traceback
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from pathlib import Path
-
+from . import processProvenance
 from unicorn import UcError, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_HOOK_MEM_INVALID, UC_HOOK_INTR, UC_HOOK_INSN
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP, UC_X86_REG_ESP, UC_X86_REG_RSP, UC_X86_REG_EBP, UC_X86_REG_RBP, UC_X86_REG_EAX, UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_EFLAGS, UC_X86_INS_CPUID, UC_X86_INS_RDTSC, UC_X86_INS_RDTSCP
+from . import processThreadState, processCreation, exceptions
+from unicorn import (
+    UC_ERR_EXCEPTION, UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED,
+    UC_ERR_READ_PROT, UC_ERR_WRITE_PROT, UC_ERR_FETCH_PROT,
+)
+
 from . import state as st
 from .DLLs.emu_helpers.handles import HandleOperationError
 from .DLLs.emu_helpers.sim_values import emuSimVals
-from . import processThreadState
 
 executionLock = threading.RLock()
 activeExecution = None
@@ -25,6 +31,9 @@ class ProcessThread:
 		self.allocatedThreadId = bool(process.threads)
 		self.threadId = processThreadState.allocateThreadId(process)
 		self.startAddress = startAddress
+		self.creationTime = process.em.currentFileTime()
+		self.userTime100ns = 0
+		self.contextSwitches = 0
 		self.argument = argument
 		self.suspendCount = 1 if suspended else 0
 		self.state = 'suspended' if suspended else 'ready'
@@ -44,6 +53,12 @@ class ProcessThread:
 		self.waitRequest = None
 		self.wakeResult = None
 		self.sliceInstructions = 0
+		self.apcQueue = deque()
+		self.apcFrames = []
+		self.apcFramePending = []
+		self.specialApcQueue = deque()
+		self.apcPending = False
+		self.ownedMutexes = []
 
 
 class ProcessExecution:
@@ -67,9 +82,18 @@ class ProcessExecution:
 		self.moduleHandles = {}
 		self.lastErrorCode = 0
 		self.availMem = process.maps.allocationCursor or (0x25000000 if process.em.arch == 32 else 0x444444444000)
-		self.environment = structures.EmuEnvManager()
-		self.environment.envVars = dict(structures.envManager.envVars)
-		self.environment.envVars['PROCESSOR_ARCHITECTURE'] = 'x86' if process.em.arch == 32 else 'AMD64'
+		self.environment = getattr(process.em, 'envManager', None) or structures.EmuEnvManager()
+		startup = getattr(process, 'startup', {})
+		self.environment.envVars = dict(getattr(process.em, 'envManager', self.environment).envVars if hasattr(process.em, 'envManager') else startup.get('environment', structures.envManager.envVars))
+		if 'environment' not in startup and not hasattr(process.em, 'envManager'):
+			self.environment.envVars['PROCESSOR_ARCHITECTURE'] = 'x86' if process.em.arch == 32 else 'AMD64'
+		self.fileSystem = copy.copy(sharemu.SimFileSystem)
+		if 'currentDirectory' in startup:
+			from .processCreation import processDirectoryNode
+			self.fileSystem.currentDirPath = startup['currentDirectory']
+			self.fileSystem.currentDir = processDirectoryNode(self.fileSystem, startup['currentDirectory'])
+			if self.fileSystem.currentDir is None:
+				self.fileSystem.currentDir = self.fileSystem.findAndCreateFolder(startup['currentDirectory'])
 		self.values = {
 			'programCounter': 0, 'cleanBytes': 0, 'cleanStackFlag': False,
 			'extraAddrDoCleanup': False, 'stopProcess': False, 'stopProcessCC': False,
@@ -81,7 +105,7 @@ class ProcessExecution:
 			'eh4cookieaddr': None, 'unhandledExceptionFilter': 0,
 			'wsaRefCount': 0, '_CMDLINE_A_ADDR': 0, '_CMDLINE_W_ADDR': 0,
 			'_CMDLINE_TEXT': None, 'forwardHelperNextIndex': 0, 'forwardHelperCapacity': 0,
-			'fRaw': type(sharemu.fRaw)(), 'envManager': self.environment,
+			'fRaw': type(sharemu.fRaw)(), 'envManager': self.environment, 'SimFileSystem': self.fileSystem,
 			'art': type(sharemu.vars.art)(), 'logged_defaults': Counter()
 		}
 		for name in ('traversedAdds', 'coverageAdds', 'coverageLiveAdds', 'deletedCoverageAdds', 'skipForCoverage', 'bAddRead', 'bAddReadTwice', 'bAddReadTwiceTuple', 'bAddReadThrice', 'bAddReadThriceTuple', 'bAddWrite', 'bAddReadTuple', 'bAddWriteTuple', 'bAddWriteTwiceTuple', 'bAddWriteTwice', 'bAddWriteThriceTuple', 'bAddWriteThrice'):
@@ -92,6 +116,16 @@ class ProcessExecution:
 			self.values[name] = {}
 		self.values['forwardResolutionPendingByTargetDll'] = defaultdict(set)
 		self.values['TLSSlots'] = set(range(64))
+		if 'commandLine' in startup:
+			text = startup['commandLine']
+			ansi = text.encode('cp1252', errors='replace') + b'\0'
+			wide = text.encode('utf-16-le') + b'\0\0'
+			address = process.loader.mapRange('process:commandLine', len(ansi) + len(wide))
+			process.uc.mem_write(address, ansi + wide)
+			self.values.update(_CMDLINE_TEXT=text, _CMDLINE_A_ADDR=address, _CMDLINE_W_ADDR=address + len(ansi))
+			if startup.get('standardHandles') is not None:
+				from .DLLs.emu_helpers.handles import HandlesDict
+				self.values['_StdHandles'] = {role: HandlesDict.get(value, value) for role, value in zip(('stdin', 'stdout', 'stderr'), startup['standardHandles'])}
 
 	def openLogs(self):
 		if self.logPath is not None:
@@ -246,90 +280,92 @@ class ProcessRuntimeScope:
 		return False
 
 
-def createProcessThread(process, startAddress, argument=0, suspended=False, instructionLimit=None, logDirectory=None):
-	from . import sharemu
+def createProcessThread(process, startAddress, argument=0, suspended=False, instructionLimit=None, logDirectory=None, initialContext=None, initialStack=None, stackReserve=0, stackCommit=0):
+    from . import sharemu
 
-	primary = getSchedulerProcess(sharemu.em)
-	if process is primary:
-		preparePrimaryThreadExecution(process)
-	if st.processes.get(process.processInfo.getProcessID()) is not process:
-		raise HandleOperationError(0xC0000008, 'expected a registered secondary process')
-	if process.uc is None or getattr(process.uc, 'beastProcess', None) is not process:
-		raise RuntimeError('target engine ownership is inconsistent')
-	if process.loader is None or process.loader.status != 'prepared':
-		raise RuntimeError('prepare the target environment before creating its thread')
-	if process.em.arch != sharemu.em.arch:
-		raise HandleOperationError(0xC00000BB, 'cross-architecture execution is not supported')
-	if sum(not getattr(item, 'resourcesReleased', False) for item in process.threads.values()) >= 256:
-		raise HandleOperationError(0xC0000017, 'target managed-thread limit reached')
-	if not isinstance(startAddress, int) or not 0 < startAddress < (1 << process.em.arch):
-		raise HandleOperationError(0xC000000D, 'invalid thread start address')
-	if not isinstance(argument, int) or not 0 <= argument < (1 << process.em.arch):
-		raise HandleOperationError(0xC000000D, 'invalid pointer-sized thread argument')
-	limit = process.em.maxCounter if instructionLimit is None else instructionLimit
-	if limit == 0 and instructionLimit is None:
-		limit = 100000
-	if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-		raise ValueError('target instructionLimit must be positive')
-	if process.em.maxCounter > 0:
-		limit = min(limit, process.em.maxCounter)
-	if logDirectory is None and process.execution is not None:
-		logDirectory = process.execution.logDirectory
-	if logDirectory is None:
-		primaryName = ntpath.splitext(ntpath.basename(sharemu.peDict['main'].peName))[0]
-		primaryName = re.sub(r'[^A-Za-z0-9_. -]', '_', primaryName).strip(' .') or 'primary'
-		logDirectory = Path(__file__).parent / 'logs' / primaryName / 'other processes'
-	createdExecution = process.execution is None
-	execution = ProcessExecution(process, logDirectory) if createdExecution else process.execution
-	if execution.closed or getattr(process, 'exited', False):
-		raise HandleOperationError(0xC000004B, 'process execution is unavailable for thread creation', 5)
-	thread = ProcessThread(process, startAddress, argument, suspended, limit)
-	if thread.threadId is None:
-		raise RuntimeError('prepared target has no initial thread ID')
-	previousOutFile = process.outFile
-	previousStackFile = process.stackFile
-	previousRanges = len(process.loader.mappedRanges)
-	previousThread = execution.thread
-	try:
-		if createdExecution:
-			execution.openLogs()
-			page = process.loader.mapRange('process:execution', 0x1000, protect=0x20)
-			execution.cleanupAddress = page
-			execution.returnAddress = page + 0x100
-			process.uc.mem_write(page, b'\xC3')
-			process.uc.mem_write(page + 0x100, b'\xCC')
-		execution.thread = thread
-		process.execution = execution
-		processThreadState.initializeThreadState(thread)
-		thread.createdExecution = createdExecution
-		thread.runtimeValues = {key: execution.values[key] for key in threadRuntimeKeys}
-		thread.mappedRanges = list(process.loader.mappedRanges[previousRanges:])
-		process.threads[thread.threadId] = thread
-		execution.writeEvent('CREATED tid=' + str(thread.threadId) + ' start=' + hex(startAddress) + ' argument=' + hex(argument) + ' state=' + thread.state + ' limit=' + str(limit))
-		if execution.running:
-			execution.thread = previousThread
-		return thread
-	except BaseException:
-		process.threads.pop(thread.threadId, None)
-		processThreadState.releaseThreadId(thread)
-		process.execution = None if createdExecution else execution
-		execution.thread = previousThread
-		for name, base, size in reversed(process.loader.mappedRanges[previousRanges:]):
-			process.uc.mem_unmap(base, size)
-			process.maps.removeByName(name)
-			process.maps.perms.removeRange(base, size)
-			process.maps.perms.clearOwner(name)
-		del process.loader.mappedRanges[previousRanges:]
-		if createdExecution and process.outFile is not None and process.outFile is not previousOutFile:
-			process.outFile.close()
-		if createdExecution and process.stackFile is not None and process.stackFile is not previousStackFile:
-			process.stackFile.close()
-		process.outFile = previousOutFile
-		process.stackFile = previousStackFile
-		raise
-
-
-
+    primary = getSchedulerProcess(sharemu.em)
+    if process is primary:
+        preparePrimaryThreadExecution(process)
+    if st.processes.get(process.processInfo.getProcessID()) is not process:
+        raise HandleOperationError(0xC0000008, 'expected a registered secondary process')
+    if process.uc is None or getattr(process.uc, 'beastProcess', None) is not process:
+        raise RuntimeError('target engine ownership is inconsistent')
+    if process.loader is None or process.loader.status != 'prepared':
+        raise RuntimeError('prepare the target environment before creating its thread')
+    if process.em.arch != sharemu.em.arch:
+        raise HandleOperationError(0xC00000BB, 'cross-architecture execution is not supported')
+    if sum(not getattr(item, 'resourcesReleased', False) for item in process.threads.values()) >= 256:
+        raise HandleOperationError(0xC0000017, 'target managed-thread limit reached')
+    if not isinstance(startAddress, int) or not 0 < startAddress < (1 << process.em.arch):
+        raise HandleOperationError(0xC000000D, 'invalid thread start address')
+    if not isinstance(argument, int) or not 0 <= argument < (1 << process.em.arch):
+        raise HandleOperationError(0xC000000D, 'invalid pointer-sized thread argument')
+    limit = process.em.maxCounter if instructionLimit is None else instructionLimit
+    if limit == 0 and instructionLimit is None:
+        limit = 100000
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+        raise ValueError('target instructionLimit must be positive')
+    if process.em.maxCounter > 0:
+        limit = min(limit, process.em.maxCounter)
+    
+    if logDirectory is None and process.execution is not None:
+        logDirectory = process.execution.logDirectory
+    if logDirectory is None:
+        primaryName = ntpath.splitext(ntpath.basename(primary.peDict['main'].peName))[0]
+        primaryName = re.sub(r'[^A-Za-z0-9_. -]', '_', primaryName).strip(' .') or 'primary'
+        logDirectory = Path(__file__).parent / 'logs' / primaryName / 'other processes'
+    createdExecution = process.execution is None    
+    execution = ProcessExecution(process, logDirectory) if createdExecution else process.execution
+    if execution.closed or getattr(process, 'exited', False):
+        raise HandleOperationError(0xC000004B, 'process execution is unavailable for thread creation', 5)
+    thread = ProcessThread(process, startAddress, argument, suspended, limit)
+    thread.initialContext = initialContext
+    thread.initialStack = initialStack
+    thread.stackReserve = stackReserve
+    thread.stackCommit = stackCommit
+    if thread.threadId is None:
+        raise RuntimeError('prepared target has no initial thread ID')
+    previousOutFile = process.outFile
+    previousStackFile = process.stackFile
+    previousRanges = len(process.loader.mappedRanges)
+    previousThread = execution.thread
+    try:
+        if createdExecution:
+            execution.openLogs()
+            page = process.loader.mapRange('process:execution', 0x1000, protect=0x20)
+            execution.cleanupAddress = page
+            execution.returnAddress = page + 0x100
+            process.uc.mem_write(page, b'\xC3')
+            process.uc.mem_write(page + 0x100, b'\xCC')
+        execution.thread = thread
+        process.execution = execution
+        processThreadState.initializeThreadState(thread)
+        thread.createdExecution = createdExecution
+        thread.runtimeValues = {key: execution.values[key] for key in threadRuntimeKeys}
+        thread.mappedRanges = list(process.loader.mappedRanges[previousRanges:])
+        process.threads[thread.threadId] = thread
+        execution.writeEvent('CREATED tid=' + str(thread.threadId) + ' start=' + hex(startAddress) + ' argument=' + hex(argument) + ' state=' + thread.state + ' limit=' + str(limit))
+        if execution.running:
+            execution.thread = previousThread
+        return thread
+    except BaseException:
+        process.threads.pop(thread.threadId, None)
+        processThreadState.releaseThreadId(thread)
+        process.execution = None if createdExecution else execution
+        execution.thread = previousThread
+        for name, base, size in reversed(process.loader.mappedRanges[previousRanges:]):
+            process.uc.mem_unmap(base, size)
+            process.maps.removeByName(name)
+            process.maps.perms.removeRange(base, size)
+            process.maps.perms.clearOwner(name)
+        del process.loader.mappedRanges[previousRanges:]
+        if createdExecution and process.outFile is not None and process.outFile is not previousOutFile:
+            process.outFile.close()
+        if createdExecution and process.stackFile is not None and process.stackFile is not previousStackFile:
+            process.stackFile.close()
+        process.outFile = previousOutFile
+        process.stackFile = previousStackFile
+        raise
 
 def resumeProcessThread(thread):
 	previous = thread.suspendCount
@@ -341,7 +377,10 @@ def resumeProcessThread(thread):
 		thread.state = 'waiting' if thread.waitRequest is not None else 'ready'
 		if thread.owner is not None:
 			thread.owner.em.processExecutionPending = True
+	processProvenance.recordThread(thread, 'threadResumed', 'resumeProcessThread', thread.startAddress, previousSuspendCount=previous, suspendCount=thread.suspendCount)
 	return previous
+
+
 
 
 
@@ -357,11 +396,10 @@ def queueProcessThread(primary, thread):
 		primary.em.pendingProcessThreads = []
 	if thread not in primary.em.pendingProcessThreads:
 		primary.em.pendingProcessThreads.append(thread)
+		processProvenance.recordThread(thread, 'threadQueued', 'queueProcessThread', thread.startAddress, arm=True, suspended=bool(thread.suspendCount))
 	thread.owner = primary
 	if thread.state == 'ready':
 		primary.em.processExecutionPending = True
-
-
 def processExecutionBoundary(uc, em):
     from . import sharemu
 
@@ -385,6 +423,19 @@ def processExecutionBoundary(uc, em):
             em.processExecutionYielded = True
             uc.emu_stop()
             return True
+
+        if getattr(thread, 'serviceFrames', None) and address == getattr(em.process, 'serviceReturnAddress', None):
+            from .processServices import continueServiceOperation
+            continueServiceOperation(uc, em, thread)
+            return True
+        if getattr(thread, 'windowFrames', None) and address == getattr(em.process, 'windowReturnAddress', None):
+            from .windowMessages import continueWindowOperation
+            continueWindowOperation(uc, em, thread)
+            return True
+        if thread.apcPending or thread.apcFrames or thread.specialApcQueue:
+            from .processApc import dispatchThreadApc
+            if dispatchThreadApc(uc, em, thread, address):
+                return True
         if not thread.isInitial and thread.process.execution.primary and thread.instructions >= thread.instructionLimit:
             thread.state = 'limited'
             uc.emu_stop()
@@ -410,10 +461,14 @@ def processExecutionBoundary(uc, em):
     return False
 
 
+
 def hookProcessInstruction(uc, address, size, execution):
     from . import sharemu
 
     thread = execution.thread
+    if address == getattr(execution, 'startupFailureAddress', None):
+        terminateCurrentProcess(uc, thread.process.em, 0xC0000142)
+        return
     if address == thread.process.execution.returnAddress:
         completeProcessThread(thread, uc.reg_read(UC_X86_REG_EAX))
         uc.emu_stop()
@@ -446,133 +501,157 @@ def installProcessHooks(execution):
 			process.uc.hook_del(hook)
 		execution.hooks.clear()
 		raise
-
-
 def runProcessThread(thread):
-    from .exceptions import WindowsException
+	from .exceptions import WindowsException
 
-    process = thread.process
-    execution = process.execution
-    if execution.closed or st.processes.get(process.processInfo.getProcessID()) is not process:
-        raise RuntimeError('target process execution has been released')
-    if thread.suspendCount or thread.state == 'suspended':
-        return thread
-    if thread.state != 'ready' or execution.running:
-        raise RuntimeError('target thread is not ready')
-    execution.thread = thread
-    scope = PrimaryThreadRuntimeScope(execution) if execution.primary else ProcessRuntimeScope(execution)
-    with scope:
-        execution.running = True
-        try:
-            if not execution.primary:
-                process.maps.hookPages.clear()
-                for name, info in process.peDict.items():
-                    if name != 'main' and info.systemWin:
-                        process.maps._indexhookPages(name, info.emBase, info.sizeOfImage)
-                installProcessHooks(execution)
-            width = process.em.arch // 8
-            process.uc.context_restore(thread.context)
-            processThreadState.bindThreadSegments(thread)
-            if thread.wakeResult is not None:
-                process.uc.reg_write(UC_X86_REG_EAX, thread.wakeResult)
-                thread.wakeResult = None
-            if not execution.primary:
-                process.em.codeCoverage = False
-            process.em.loopStates = thread.loopStates
-            process.em.stack_top = thread.stackBase - 0x100
-            process.em.stack_bottom = thread.stackLimit
-            process.maps.flushInstructionCache(process.uc, process.em)
-            thread.state = 'running'
-            thread.started = True
-            thread.sliceInstructions = 0
-            execution.schedulerProcess.em.processExecutionPending = False
-            execution.writeEvent('START tid=' + str(thread.threadId))
-            begin = process.uc.reg_read(UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP)
-            process.uc.emu_start(begin, 0)
-            if thread.state == 'running':
-                thread.state = 'stopped'
-                thread.error = 'existing hook stopped execution before the thread returned'
-        except UcError as error:
-            thread.state = 'faulted'
-            thread.faultCode = error.errno
-            thread.faultKind = 'windows' if isinstance(error, WindowsException) else 'unicorn'
-            thread.error = str(error)
-        except BaseException as error:
-            thread.state = 'error'
-            thread.error = str(error)
-            execution.writeEvent(traceback.format_exc())
-            raise
-        finally:
-            execution.running = False
-            thread.context = process.uc.context_save()
-            execution.writeEvent('STOP tid=' + str(thread.threadId) + ' state=' + thread.state + ' instructions=' + str(thread.instructions) + ' exit=' + str(thread.exitCode) + ' faultKind=' + str(thread.faultKind) + ' fault=' + str(thread.faultCode) + (' error=' + thread.error if thread.error else ''))
-            process.outFile.flush()
-    return thread
-
+	process = thread.process
+	execution = process.execution
+	if execution.closed or st.processes.get(process.processInfo.getProcessID()) is not process:
+		raise RuntimeError('target process execution has been released')
+	if thread.suspendCount or thread.state == 'suspended':
+		return thread
+	if thread.state != 'ready' or execution.running:
+		raise RuntimeError('target thread is not ready')
+	execution.thread = thread
+	scope = PrimaryThreadRuntimeScope(execution) if execution.primary else ProcessRuntimeScope(execution)
+	with scope:
+		execution.running = True
+		try:
+			if not execution.primary:
+				installProcessHooks(execution)
+			width = process.em.arch // 8
+			process.uc.context_restore(thread.context)
+			processThreadState.bindThreadSegments(thread)
+			if thread.wakeResult is not None:
+				process.uc.reg_write(UC_X86_REG_EAX, thread.wakeResult)
+				thread.wakeResult = None
+			if not execution.primary:
+				process.em.codeCoverage = False
+			process.em.loopStates = thread.loopStates
+			process.em.stack_top = thread.stackBase - 0x100
+			process.em.stack_bottom = thread.stackLimit
+			process.maps.flushInstructionCache(process.uc, process.em)
+			thread.state = 'running'
+			if not thread.started and thread.apcQueue:
+				thread.apcPending = True
+			thread.started = True
+			thread.sliceInstructions = 0
+			execution.schedulerProcess.em.processExecutionPending = False
+			execution.writeEvent('START tid=' + str(thread.threadId))
+			begin = process.uc.reg_read(UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP)
+			thread.contextSwitches = int(getattr(thread, 'contextSwitches', 0)) + 1
+			thread.sliceStartInstructions = process.em.timer.clockState.executedInstructions
+			process.uc.emu_start(begin, 0)
+			if thread.state == 'running':
+				thread.state = 'stopped'
+				thread.error = 'existing hook stopped execution before the thread returned'
+		except UcError as error:
+			thread.state = 'faulted'
+			thread.faultCode = error.errno
+			thread.faultKind = 'windows' if isinstance(error, WindowsException) else 'unicorn'
+			thread.error = str(error)
+			if thread is getattr(process, 'initialThread', None) and process.loader is not None:
+				process.loader.failInitialization(error)
+		except BaseException as error:
+			thread.state = 'error'
+			thread.error = str(error)
+			execution.writeEvent(traceback.format_exc())
+			raise
+		finally:
+			thread.userTime100ns = int(getattr(thread, 'userTime100ns', 0)) + max(0, process.em.timer.clockState.executedInstructions - getattr(thread, 'sliceStartInstructions', process.em.timer.clockState.executedInstructions)) * 10000000 // process.em.clock_speed
+			execution.running = False
+			thread.context = process.uc.context_save()
+			execution.writeEvent('STOP tid=' + str(thread.threadId) + ' state=' + thread.state + ' instructions=' + str(thread.instructions) + ' exit=' + str(thread.exitCode) + ' faultKind=' + str(thread.faultKind) + ' fault=' + str(thread.faultCode) + (' error=' + thread.error if thread.error else ''))
+			process.outFile.flush()
+	return thread
 
 def runProcessEmulation(uc, em, begin, until=0):
-    from . import sharemu
-    from .processThreads import releaseCompletedThread
+	from . import sharemu
+	from .processThreads import releaseCompletedThread
 
-    if activeExecution is not None:
-        raise RuntimeError('the primary scheduler cannot be entered from a target')
-    primary = em.process
-    initial = ensureInitialThread(uc, em)
-    initial.context = uc.context_save()
-    initial.context.reg_write(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP, begin)
-    em.threadSchedulerBlocked = False
-    while True:
-        pending = getattr(em, 'pendingProcessThreads', [])
-        em.processExecutionPending = False
-        settleThreadWaits(primary)
-        for thread in tuple(pending):
-            if thread.state == 'ready' and thread.suspendCount == 0:
-                runProcessThread(thread)
-                settleThreadWaits(primary)
-                if thread.state not in ('ready', 'suspended', 'waiting'):
-                    print('[ProcessExecution] pid=' + str(thread.process.processInfo.getProcessID()) + ' tid=' + str(thread.threadId) + ' state=' + thread.state + ' exit=' + str(thread.exitCode) + ' instructions=' + str(thread.instructions) + ' log=' + str(thread.process.execution.logPath))
-            if thread.state not in ('ready', 'suspended', 'waiting') and thread in pending:
-                pending.remove(thread)
-        waiting = settleThreadWaits(primary)
-        for process in st.processes.values():
-            for thread in process.threads.values():
-                releaseCompletedThread(thread)
-        if initial.state in ('running', 'ready') and not initial.suspendCount and initial.waitRequest is None:
-            uc.context_restore(initial.context)
-            if initial.wakeResult is not None:
-                uc.reg_write(UC_X86_REG_EAX, initial.wakeResult)
-                initial.wakeResult = None
-            emuSimVals.currentThread = initial.threadId
-            emuSimVals.lastErrorCode = initial.lastErrorCode
-            initial.state = 'running'
-            initial.sliceInstructions = 0
-            em.processExecutionPending = False
-            em.processExecutionYielded = False
-            begin = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
-            uc.emu_start(begin, until)
-            initial.context = uc.context_save()
-            initial.lastErrorCode = emuSimVals.lastErrorCode
-            if not em.processExecutionYielded:
-                return
-            continue
-        if getattr(primary, 'exited', False):
-            sharemu.stopProcess = True
-            return
-        if any(thread.state == 'ready' and not thread.suspendCount for thread in pending):
-            continue
-        if waiting and advanceThreadWaits(primary, waiting):
-            continue
-        if any(thread.state != 'completed' for thread in primary.threads.values()):
-            em.threadSchedulerBlocked = True
-            if not waiting:
-                print('[ThreadScheduler] stopped: every remaining thread is suspended')
-        return
+	if activeExecution is not None:
+		raise RuntimeError('the primary scheduler cannot be entered from a target')
+	primary = em.process
+	initial = ensureInitialThread(uc, em)
+	initial.context = uc.context_save()
+	initial.context.reg_write(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP, begin)
+	if not getattr(primary, 'loaderStartupPrepared', False) and primary.winStructs is not None and getattr(primary.peDict.get('main'), 'pe', None) is not None:
+		preparePrimaryThreadExecution(primary)
+		primary.loader.entryPoint = begin
+		processCreation.prepareCreatedProcessEntry(primary)
+		primary.loaderStartupPrepared = True
+	primary.maps.apiWriteTracking = True
+	em.threadSchedulerBlocked = False
+	while True:
+		pending = getattr(em, 'pendingProcessThreads', [])
+		em.processExecutionPending = False
+		settleThreadWaits(primary)
+		for thread in tuple(pending):
+			if thread.state == 'ready' and thread.suspendCount == 0:
+				runProcessThread(thread)
+				settleThreadWaits(primary)
+				if thread.state not in ('ready', 'suspended', 'waiting'):
+					print('[ProcessExecution] pid=' + str(thread.process.processInfo.getProcessID()) + ' tid=' + str(thread.threadId) + ' state=' + thread.state + ' exit=' + str(thread.exitCode) + ' instructions=' + str(thread.instructions) + ' log=' + str(thread.process.execution.logPath))
+			if thread.state not in ('ready', 'suspended', 'waiting') and thread in pending:
+				pending.remove(thread)
+		waiting = settleThreadWaits(primary)
+		for process in st.processes.values():
+			for thread in process.threads.values():
+				releaseCompletedThread(thread)
+		if initial.state in ('running', 'ready') and not initial.suspendCount and (initial.waitRequest is None or getattr(initial, 'apcInterruptedWait', False)):
+			uc.context_restore(initial.context)
+			if initial.wakeResult is not None:
+				uc.reg_write(UC_X86_REG_EAX, initial.wakeResult)
+				initial.wakeResult = None
+			emuSimVals.currentThread = initial.threadId
+			emuSimVals.lastErrorCode = initial.lastErrorCode
+			initial.state = 'running'
+			initial.sliceInstructions = 0
+			em.processExecutionPending = False
+			em.processExecutionYielded = False
+			begin = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
+			initial.contextSwitches = int(getattr(initial, 'contextSwitches', 0)) + 1
+			initial.sliceStartInstructions = em.timer.clockState.executedInstructions
+			try:
+				uc.emu_start(begin, until)
+			except UcError as error:
+				dispatchable = isinstance(error, exceptions.WindowsException) or error.errno in (UC_ERR_EXCEPTION, UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED, UC_ERR_READ_PROT, UC_ERR_WRITE_PROT, UC_ERR_FETCH_PROT)
+				if not dispatchable and primary.loader is not None:
+					primary.loader.failInitialization(error)
+				raise
+			except Exception as error:
+				if primary.loader is not None:
+					primary.loader.failInitialization(error)
+				raise
+			initial.userTime100ns = int(getattr(initial, 'userTime100ns', 0)) + max(0, em.timer.clockState.executedInstructions - initial.sliceStartInstructions) * 10000000 // em.clock_speed
+			initial.context = uc.context_save()
+			initial.lastErrorCode = emuSimVals.lastErrorCode
+			if not em.processExecutionYielded:
+				return
+			continue
+		if any(thread.state == 'ready' and not thread.suspendCount for thread in pending):
+			continue
+		if waiting and advanceThreadWaits(primary, waiting):
+			continue
+		if getattr(primary, 'exited', False):
+			sharemu.stopProcess = True
+			return
+		if any(thread.state != 'completed' for thread in primary.threads.values()):
+			em.threadSchedulerBlocked = True
+			if not waiting:
+				print('[ThreadScheduler] stopped: every remaining thread is suspended')
+		return
+
+        
 def closeProcessExecution(process):
 	execution = getattr(process, 'execution', None)
 	if execution is None or execution.closed:
 		return
 	if execution.running or activeExecution is execution:
 		raise RuntimeError('cannot release a running target')
+	if process.loader is not None and getattr(process.loader, 'startupHook', None) is not None:
+		process.uc.hook_del(process.loader.startupHook)
+		process.loader.startupHook = None
 	for thread in process.threads.values():
 		if thread.owner is not None:
 			pending = getattr(thread.owner.em, 'pendingProcessThreads', [])
@@ -580,6 +659,7 @@ def closeProcessExecution(process):
 				pending.remove(thread)
 			thread.owner.em.processExecutionPending = any(item.state == 'ready' for item in pending)
 			thread.owner = None
+	processProvenance.captureProcessMemory(process, 'ProcessExecutionClosed')
 	for hook in reversed(execution.hooks):
 		process.uc.hook_del(hook)
 	execution.hooks.clear()
@@ -641,9 +721,11 @@ def preparePrimaryThreadExecution(process):
         loader.status = 'prepared'
         main = process.peDict.get('main')
         loader.imageBase = getattr(main, 'emBase', 0)
-        loader.processPath = getattr(main, 'path', '') or getattr(main, 'peName', 'primary')
+        loader.processPath = getattr(main, 'path', '') or process.processInfo.getPath() or getattr(main, 'peName', 'primary')        
         loader.modules = list(process.peDict.values())
         process.loader = loader
+        if getattr(main, 'pe', None) is not None:
+            loader.adoptPrimaryImage()
     loader.tebAddress = process.winStructs.tib_addr
     width = process.em.arch // 8
     loader.stackBase = int.from_bytes(process.uc.mem_read(loader.tebAddress + width, width), 'little')
@@ -661,7 +743,7 @@ def preparePrimaryThreadExecution(process):
     process.uc.mem_write(execution.returnAddress, b'\xCC')
     execution.thread = process.initialThread
     process.execution = execution
-    return execution    
+    return execution
 
 class PrimaryThreadRuntimeScope:
     def __init__(self, execution):
@@ -746,21 +828,47 @@ class PrimaryThreadRuntimeScope:
         return False    
 
 def completeProcessThread(thread, exitCode):
+    from .processSync import abandonThreadMutexes
+
     if thread.state == 'completed':
         return
+    abandonThreadMutexes(thread)
+    from .windowMessages import releaseThreadWindows
+    releaseThreadWindows(thread)
     thread.exitCode = exitCode & 0xFFFFFFFF
     thread.state = 'completed'
+    from .processServices import serviceThreadExited
+    serviceThreadExited(thread)
+    thread.exitTime = thread.process.em.currentFileTime()
     thread.pendingSuspend = False
     thread.pendingWait = False
     thread.waitRequest = None
     thread.suspendCount = 0
+    for metadata in getattr(thread, 'apcMetadataQueues', {}).values():
+        for options in metadata:
+            if options.get('reserve') is not None:
+                options['reserve'].data['inUse'] = False
+        metadata.clear()
+    thread.apcQueue.clear()
+    thread.apcFrames.clear()
+    if hasattr(thread, 'apcFrameContexts'):
+        thread.apcFrameContexts.clear()
+    thread.apcFramePending.clear()
+    thread.specialApcQueue.clear()
+    thread.apcPending = False
+    processProvenance.finishThread(thread)
     process = thread.process
     initial = getattr(process, 'initialThread', None)
     if initial is not None and not any(item.state != 'completed' for item in process.threads.values()):
         process.exitCode = thread.exitCode
         process.exited = True
+        process.exitTime = thread.exitTime
+        getattr(process.maps.perms, 'lockedPages', {}).clear()
+        if hasattr(process, 'startup'):
+            from .processCreation import closeCreatedProcessHandles
+            closeCreatedProcessHandles(process.processInfo.getProcessID())
     if thread.owner is not None:
-        thread.owner.em.processExecutionPending = True        
+        thread.owner.em.processExecutionPending = True
 
 def terminateCurrentThread(uc, em, exitCode):
     thread = ensureInitialThread(uc, em)
@@ -788,16 +896,52 @@ def finishThreadWait(thread, result):
         if request['native']:
             from .DLLs.hookAPIs import getLookUpVal, ReverseLookUps
             record[2] = getLookUpVal(result, ReverseLookUps.NTSTATUS)
+        elif request.get('sleep') and result == 0:
+            record[2] = 'None' if record[3] == 'void' else '0'
         else:
-            record[2] = {0: 'WAIT_OBJECT_0', 0x102: 'WAIT_TIMEOUT'}.get(result, hex(result))    
-
+            record[2] = {0: 'WAIT_OBJECT_0', 0xC0: 'WAIT_IO_COMPLETION', 0x102: 'WAIT_TIMEOUT'}.get(result, hex(result))
 
 def settleThreadWaits(primary):
     from .processThreads import evaluateThreadWait
+    from . import processApc
 
+    from . import processServices
+    processServices.pollServiceState(primary)
+    processApc.timerWaitDeadlines(primary)
     waiting = [thread for process in st.processes.values() for thread in process.threads.values() if thread.owner is primary and thread.waitRequest is not None and not thread.pendingWait]
     for thread in waiting:
         request = thread.waitRequest
+        if request.get('registry'):
+            if request['registry']['done']:
+                processServices.completeServiceApi(thread.process.uc, thread.process.em, request['record'], request['arguments'], request['completion'], request['registry']['result'])
+                finishThreadWait(thread, request['registry']['result'])
+            continue
+        if request.get('service'):
+            processServices.settleServiceWait(thread)
+            continue
+        if request.get('window'):
+            from .windowMessages import settleWindowWait
+            settleWindowWait(thread)
+            continue
+        if getattr(thread, 'apcInterruptedWait', False):
+            continue
+        if thread.specialApcQueue and not request.get('alertable') and not thread.suspendCount:
+            thread.apcInterruptedWait = True
+            thread.state = 'ready'
+            continue
+        if request.get('addressAlert') and getattr(thread, 'addressAlerted', False):
+            thread.addressAlerted = False
+            finishThreadWait(thread, 0x101)
+            continue
+        if request.get('alertable') and (thread.apcQueue or thread.specialApcQueue):
+            thread.apcPending = True
+            finishThreadWait(thread, 0xC0)
+            continue
+        if request.get('alertable') and getattr(thread, 'userAlerted', False):
+            thread.userAlerted = False
+            if request['native']:
+                finishThreadWait(thread, 0x101)
+                continue
         try:
             result = evaluateThreadWait(request, thread.process.em)
         except HandleOperationError as e:
@@ -805,16 +949,27 @@ def settleThreadWaits(primary):
             if not request['native']:
                 thread.lastErrorCode = e.winError
         if result is None and request['deadline'] is not None and thread.process.em.currentTimeMs() >= request['deadline']:
-            result = 0x102
+            result = request.get('timeoutResult', 0x102)
         if result is not None:
             finishThreadWait(thread, result)
-    return [thread for thread in waiting if thread.waitRequest is not None]            
+    return [thread for thread in waiting if thread.waitRequest is not None]
 
 def advanceThreadWaits(primary, waiting):
-    deadlines = []
+    from .processApc import timerWaitDeadlines
+    from .processServices import pollServiceState
+    deadlines = timerWaitDeadlines(primary) + pollServiceState(primary)
     for thread in waiting:
         request = thread.waitRequest
         now = thread.process.em.currentTimeMs()
+        if request.get('window') and not thread.suspendCount:
+            from .windowMessages import windowDescendants
+            wait = thread.windowFrames[-1]['waiting']
+            if wait['kind'] == 'get' and (wait['minimum'] == wait['maximum'] == 0 or wait['minimum'] <= 275 <= wait['maximum']):
+                hwnd = wait['hwnd']
+                allowed = None if not hwnd else {0} if hwnd & ((1 << thread.process.em.arch) - 1) == (1 << thread.process.em.arch) - 1 else {hwnd, *windowDescendants(wait['desktop'], hwnd)}
+                for timer in thread.windowTimer.pending_timers.values():
+                    if timer.active and (allowed is None or timer.hwnd in allowed):
+                        deadlines.append(max(0, timer.target_time_ms - now))
         if request['deadline'] is not None:
             deadlines.append(max(0, request['deadline'] - now))
         for item in request['objects']:
@@ -826,14 +981,35 @@ def advanceThreadWaits(primary, waiting):
         primary.em.threadSchedulerBlocked = True
         print('[ThreadScheduler] stopped: no runnable thread or scheduled timeout can satisfy the pending waits')
         return False
+
     elapsed = min(deadlines)
-    for process in st.processes.values():
-        if process is primary or any(thread.owner is primary for thread in process.threads.values()):
-            process.em.emuSleep(elapsed * 1000000)
-    return True    
+    primary.em.emuSleep(elapsed * 1000000)
+    return True
+
+def setManagedThreadArguments(thread, arguments):
+    width = thread.process.em.arch // 8
+    mask = (1 << thread.process.em.arch) - 1
+    if any(not isinstance(value, int) or not 0 <= value <= mask for value in arguments):
+        raise HandleOperationError(0xC000000D, 'invalid managed thread arguments')
+    stack = thread.context.reg_read(UC_X86_REG_RSP if width == 8 else UC_X86_REG_ESP)
+    required = width * (len(arguments) + 1) if width == 4 else 40 + 8 * max(0, len(arguments) - 4)
+    if stack < thread.stackLimit or stack + required > thread.stackBase:
+        raise HandleOperationError(0xC0000005, 'managed thread arguments exceed its stack')
+    if width == 4:
+        thread.process.uc.mem_write(stack + width, b''.join(value.to_bytes(width, 'little') for value in arguments))
+    else:
+        from unicorn.x86_const import UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9
+        for register, value in zip((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9), arguments):
+            thread.context.reg_write(register, value)
+        if len(arguments) > 4:
+            thread.process.uc.mem_write(stack + 40, b''.join(value.to_bytes(width, 'little') for value in arguments[4:]))
 
 def bindThreadEmulationState(thread, previous):
+    from .windowMessages import prepareWindowThread
     em = thread.process.em
+    prepareWindowThread(thread)
+    previous['msgQueue'], previous['timer'] = em.msgQueue, em.timer
+    em.msgQueue, em.timer = thread.windowQueue, thread.windowTimer
     for key in ('loopStates', 'stack_top', 'stack_bottom', 'handling_exception', 'stack_overflow', 'unhandled_terminate', 'esp_override', 'api_control_transferred'):
         if hasattr(em, key):
             previous[key] = getattr(em, key)
@@ -842,6 +1018,7 @@ def bindThreadEmulationState(thread, previous):
     em.loopStates = thread.loopStates
     em.stack_top = thread.stackBase - 0x100
     em.stack_bottom = thread.stackLimit
+
 
 def restoreThreadEmulationState(thread, previous, capture):
     for key, value in previous.items():

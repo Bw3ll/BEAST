@@ -9,7 +9,7 @@ KERNEL_STACK_ADDR = 0x89000000
 
 
 class EmulationState:
-    def __init__(self):
+    def __init__(self, clockState=None):
         self.process = None
         self.maxCounter = 500000
         self.arch = 32
@@ -31,7 +31,7 @@ class EmulationState:
         self.ranSigsLoad = False
         self.runSigsBefore = True
         self.ranSigsBefore = False
-        self.verbose = True
+        self.verbose = False
         self.comRuntime = None
         self.runSigsAfter = False
         self.ranSigsAfter = False
@@ -46,7 +46,7 @@ class EmulationState:
         self.excludeJmpCallCoverage = False
         self.showCCDebugInfo = False
 
-        self.timer = SystemTimer()
+        self.timer = SystemTimer(clockState=clockState)
         self.msgQueue = MessageQueue()
         self.scroll = ScrollManager()
         self.dialogStack = []
@@ -175,9 +175,11 @@ class EMU(EmulationState, metaclass=Singleton):
 
 
 class ProcessEMU(EmulationState):
-    def __init__(self, settings=None):
-        super().__init__()
 
+    def __init__(self, settings=None):
+        clockState = getattr(getattr(settings, 'timer', None), 'clockState', None)
+        super().__init__(clockState)
+    
         if settings is not None:
             for name in (
                 'arch', 'maxCounter', 'debug', 'breakOutOfLoops', 'maxLoop',

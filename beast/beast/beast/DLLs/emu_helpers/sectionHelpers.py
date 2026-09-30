@@ -4,7 +4,7 @@ from beast.beast.DLLs.emu_helpers.binaryArtifacts import isWindowsPath, recordBi
 import ctypes
 import hashlib
 import ntpath
-
+from .sharem_filesystem import checkTransactionFile
 sectionMaxBackingBytes = 800 * 1024 * 1024 *2
 
 sectionMaxFileBytes = 800 * 1024 * 1024
@@ -36,7 +36,6 @@ def createSectionHandle(obj, handleType, access, inherit=False):
 def addSectionHandle(handle):
     handle.data["handles"].add(handle.value)
 
-
 def releaseSectionHandle(handle):
     obj = handle.data
     obj["handles"].discard(handle.value)
@@ -45,6 +44,40 @@ def releaseSectionHandle(handle):
         Handle.sectionObjects.pop(obj["sectionId"], None)
         if Handle.sectionNames.get(obj["objectName"]) is obj:
             Handle.sectionNames.pop(obj["objectName"], None)
+        if obj["fileNode"] is not None:
+            from beast.beast.DLLs.hookAPIs import finishSimFileDeletion
+            finishSimFileDeletion(obj["fileNode"], obj["fileName"], obj["filePath"])
+
+def getImageApiExports(obj, process):
+    import pefile
+
+    path = ntpath.normcase(ntpath.normpath(obj.get('filePath') or ''))
+    name = ntpath.basename(path)
+    info = obj.get('imageInfo') or {}
+    if not info.get('characteristics', 0) & 0x2000 or info.get('machine') != (0x14C if process.em.arch == 32 else 0x8664):
+        return name, []
+    known = process.peDict.get(name)
+    system = isWindowsPath(path) or known is not None and getattr(known, 'systemWin', False) and path == ntpath.normcase(ntpath.normpath(getattr(known, 'path', '') or ''))
+    if not system:
+        return name, []
+    if 'apiImageExports' in obj:
+        return name, obj['apiImageExports']
+    try:
+        image = pefile.PE(data=obj['fileBytes'], fast_load=True)
+        image.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
+        byRva = {}
+        for symbol in getattr(getattr(image, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', ()):
+            rva = int(symbol.address)
+            if not rva or symbol.forwarder or not any(section['rva'] <= rva < section['rva'] + max(section['virtualSize'], section['rawSize']) and section['characteristics'] & 0x20000000 for section in info['sections']):
+                continue
+            apiName = symbol.name.decode('ascii', errors='replace') if symbol.name else 'ord_' + str(symbol.ordinal)
+            if rva not in byRva or byRva[rva]['apiName'].startswith('ord_'):
+                byRva[rva] = {'apiName': apiName, 'rva': rva, 'ordinal': int(symbol.ordinal)}
+        obj['apiImageExports'] = list(byRva.values())
+    except pefile.PEFormatError as error:
+        obj['apiExportError'] = str(error)
+        obj['apiImageExports'] = []
+    return name, obj['apiImageExports']
 
 
 def getFileViewProtection(access):
@@ -56,7 +89,7 @@ def getFileViewProtection(access):
     if access & ~0x27 or not access:
         raise SectionOperationError(0xC000000D, 'invalid FILE_MAP access')
     if access & 1:
-        raise SectionOperationError(0xC00000BB, 'copy-on-write views are not implemented')
+        return 0x80 if access & 0x20 else 8
     if access & 2:
         return 0x40 if access & 0x20 else 4
     if access & 4:
@@ -153,7 +186,7 @@ def captureSectionContents(obj, reason):
     captureId = recordBinaryArtifact(data, obj['fileName'] or 'section_' + str(obj['sectionId']) + '.bin', api=reason, sectionId=obj['sectionId'], sectionName=obj['objectName'], sourcePath=obj['filePath'], sectionSize=obj['maxSize'], sectionOffset=0, views=views)
     obj['viewCaptureId'] = captureId
     return captureId
-    
+
 def describeSectionAttributes(value):
     value &= 0xFFFFFFFF
     if value & 0x11000000 == 0x11000000:
@@ -272,7 +305,7 @@ def checkSectionName(name, insensitive=False):
     if name is None:
         return
     for handle in HandlesDict.values():
-        if handle.type not in (HandleType.Event, HandleType.Mutex, HandleType.Timer):
+        if handle.type not in (HandleType.Event, HandleType.Mutex, HandleType.Semaphore, HandleType.Timer):
             continue
         rawName = handle.data.get("name", handle.name) if isinstance(handle.data, dict) else handle.name
         if not rawName:
@@ -300,6 +333,7 @@ def readSectionFile(handle):
         raise SectionOperationError(0xC0000024, "handle is not a disk file")
     if not hasattr(handle.data, "files") or handle.name not in handle.data.files:
         raise SectionOperationError(0xC0000008, "file handle has no simulated backing file")
+    checkTransactionFile(handle.data, handle.name)
     data = handle.data.files[handle.name]
     if isinstance(data, str):
         if data == "EMPTY":
@@ -311,7 +345,6 @@ def readSectionFile(handle):
 
 
 def readSectionImage(data):
-    # Parse only the PE metadata needed for section creation. Do not map or load it.
     try:
         if len(data) < 64 or data[:2] != b"MZ":
             raise ValueError("missing DOS header")
@@ -319,27 +352,144 @@ def readSectionImage(data):
         if offset < 64 or data[offset:offset + 4] != b"PE\0\0":
             raise ValueError("missing PE header")
         machine, count = struct.unpack_from("<HH", data, offset + 4)
-        optionalSize = struct.unpack_from("<H", data, offset + 20)[0]
+        optionalSize, characteristics = struct.unpack_from("<HH", data, offset + 20)
         optional = offset + 24
         magic = struct.unpack_from("<H", data, optional)[0]
-        if magic not in (0x10B, 0x20B) or optionalSize < (96 if magic == 0x10B else 112):
-            raise ValueError("invalid optional header")
+        minimumSize = 96 if magic == 0x10B else 112
+        if (machine, magic) not in ((0x14C, 0x10B), (0x8664, 0x20B)) or optionalSize < minimumSize:
+            raise ValueError("unsupported image architecture or optional header")
         imageSize, headerSize = struct.unpack_from("<II", data, optional + 56)
-        alignment = struct.unpack_from("<I", data, optional + 32)[0]
-        if not count or not imageSize or not alignment or alignment & (alignment - 1) or headerSize > len(data) or headerSize > imageSize:
+        alignment, fileAlignment = struct.unpack_from("<II", data, optional + 32)
+        if not 1 <= count <= 96 or not imageSize or not alignment or alignment & (alignment - 1):
             raise ValueError("invalid image dimensions")
+        if not fileAlignment or fileAlignment & (fileAlignment - 1) or alignment < fileAlignment:
+            raise ValueError("invalid image file alignment")
+        if alignment < 0x1000 and fileAlignment != alignment:
+            raise ValueError("low-alignment image requires equal file and section alignment")
+        if alignment >= 0x1000 and not 0x200 <= fileAlignment <= 0x10000:
+            raise ValueError("invalid image file alignment")
+        if imageSize % alignment or not headerSize or headerSize > len(data) or headerSize > imageSize:
+            raise ValueError("invalid image or header size")
         table = optional + optionalSize
-        if table + count * 40 > len(data):
+        if table + count * 40 > headerSize:
             raise ValueError("truncated section table")
+        directoryCount = struct.unpack_from("<I", data, optional + minimumSize - 4)[0]
+        if directoryCount > (optionalSize - minimumSize) // 8:
+            raise ValueError("PE data directories exceed the optional header")
+        imageBase = struct.unpack_from("<I" if magic == 0x10B else "<Q", data, optional + (28 if magic == 0x10B else 24))[0]
+        entryPoint = struct.unpack_from("<I", data, optional + 16)[0]
+        if entryPoint >= imageSize:
+            raise ValueError("entry point is outside the image")
+        sections = []
+        previousEnd = headerSize
         for index in range(count):
-            virtualSize, rva, rawSize, rawOffset = struct.unpack_from("<IIII", data, table + index * 40 + 8)
-            if rva + max(virtualSize, rawSize) > imageSize or rawSize and rawOffset + rawSize > len(data):
+            section = table + index * 40
+            virtualSize, rva, rawSize, rawOffset = struct.unpack_from("<IIII", data, section + 8)
+            flags = struct.unpack_from("<I", data, section + 36)[0]
+            size = max(virtualSize, rawSize)
+            if rva % alignment or rva + size > imageSize or rawSize and rawOffset + rawSize > len(data):
                 raise ValueError("invalid PE section bounds")
-        return {"machine": machine, "magic": magic, "sizeOfImage": imageSize, "sizeOfHeaders": headerSize}
+            if size and rva < previousEnd:
+                raise ValueError("overlapping PE section ranges")
+            if rawSize and (rawOffset < headerSize or rawOffset % fileAlignment):
+                raise ValueError("invalid PE section file offset")
+            if alignment < 0x1000 and rawSize and rawOffset != rva:
+                raise ValueError("low-alignment image requires matching raw offsets and RVAs")
+            if size:
+                previousEnd = rva + size
+            sections.append({"name": data[section:section + 8].rstrip(b"\0").decode("ascii", errors="replace"), "rva": rva, "virtualSize": virtualSize, "rawSize": rawSize, "rawOffset": rawOffset, "characteristics": flags})
+        return {"machine": machine, "magic": magic, "sizeOfImage": imageSize, "sizeOfHeaders": headerSize, "imageBase": imageBase, "entryPoint": entryPoint, "sectionAlignment": alignment, "fileAlignment": fileAlignment, "characteristics": characteristics, "sections": sections}
     except (ValueError, struct.error) as error:
         raise SectionOperationError(0xC000007B, str(error)) from error
+def imageSectionPageLayout(obj):
+    info = obj['imageInfo']
+    count = (info['sizeOfImage'] + 0xFFF) // 0x1000
+    pageBits = [0] * count
+    sharedPages = set()
+    for page in range((info['sizeOfHeaders'] + 0xFFF) // 0x1000):
+        pageBits[page] = 1
+    for section in info['sections']:
+        flags = section['characteristics']
+        size = max(section['virtualSize'], section['rawSize'])
+        if not size:
+            continue
+        bits = (1 if flags & 0x40000000 else 0) | (2 if flags & 0x80000000 else 0) | (4 if flags & 0x20000000 else 0)
+        if bits & 2:
+            bits |= 1
+        for page in range(section['rva'] // 0x1000, (section['rva'] + size + 0xFFF) // 0x1000):
+            pageBits[page] |= bits
+            if flags & 0x10000000:
+                sharedPages.add(page)
+    protections = []
+    for page, bits in enumerate(pageBits):
+        if obj['allocationAttributes'] == 0x11000000:
+            bits &= ~4
+        if bits & 2:
+            protection = (0x40 if bits & 4 else 4) if page in sharedPages else (0x80 if bits & 4 else 8)
+        else:
+            protection = {0: 1, 1: 2, 4: 0x10, 5: 0x20}[bits]
+        protections.append(protection)
+    return protections, sharedPages
 
+def prepareImageSectionBacking(obj):
+    if obj.get('imageBacking') is not None:
+        return
+    if obj['maxSize'] > sectionMaxBackingBytes:
+        raise SectionOperationError(0xC0000017, 'image backing exceeds sectionMaxBackingBytes')
+    info = obj['imageInfo']
+    if not info or 'sections' not in info:
+        info = readSectionImage(obj['fileBytes'])
+        obj['imageInfo'] = info
+    peers = [other for other in Handle.sectionObjects.values() if other is not obj and other.get('fileNode') is obj.get('fileNode') and other.get('fileName') == obj.get('fileName') and other.get('fileBytes') == obj.get('fileBytes') and other.get('imageBacking') is not None]
+    if peers:
+        peer = peers[0]
+        obj['imageBacking'] = peer['imageBacking']
+        obj['imageBackingAddress'] = peer['imageBackingAddress']
+        obj['viewBacking'] = peer['imageBacking']
+        obj['viewBackingAddress'] = peer['imageBackingAddress']
+        obj['imagePageProtections'], obj['imageSharedPages'] = imageSectionPageLayout(obj)
+        obj.setdefault('views', {})
+        return
+    size = (info['sizeOfImage'] + 0xFFF) & ~0xFFF
+    try:
+        buffer = ctypes.create_string_buffer(size + 0xFFF)
+        address = (ctypes.addressof(buffer) + 0xFFF) & ~0xFFF
+        data = obj['fileBytes']
+        ctypes.memmove(address, data, info['sizeOfHeaders'])
+        for section in info['sections']:
+            if section['rawSize']:
+                ctypes.memmove(address + section['rva'], data[section['rawOffset']:section['rawOffset'] + section['rawSize']], section['rawSize'])
+        protections, sharedPages = imageSectionPageLayout(obj)
+    except MemoryError as error:
+        raise SectionOperationError(0xC0000017, 'cannot allocate image section backing') from error
+    obj['imageBacking'] = buffer
+    obj['imageBackingAddress'] = address
+    obj['imagePageProtections'] = protections
+    obj['imageSharedPages'] = sharedPages
+    obj['viewBacking'] = buffer
+    obj['viewBackingAddress'] = address
+    obj.setdefault('views', {})
 
+def allocateImageViewBacking(obj, sectionOffset, mappedSize):
+    try:
+        buffer = ctypes.create_string_buffer(mappedSize + 0xFFF)
+        address = (ctypes.addressof(buffer) + 0xFFF) & ~0xFFF
+        ctypes.memmove(address, obj['imageBackingAddress'] + sectionOffset, mappedSize)
+        return buffer, address
+    except MemoryError as error:
+        raise SectionOperationError(0xC0000017, 'cannot allocate private image view backing') from error
+
+def captureImageView(uc, obj, entry, reason):
+    if isWindowsPath(obj.get('filePath') or '') or not entry.get('imagePrivatePages'):
+        return None
+    data = bytes(uc.mem_read(entry['base'], entry['size']))
+    digest = hashlib.sha256(data).hexdigest()
+    if entry.get('imageCaptureHash') == digest:
+        return entry.get('imageCaptureId')
+    captureId = recordBinaryArtifact(data, obj['fileName'] or 'image_' + str(obj['sectionId']) + '.bin', api=reason, artifactType='imageView', sectionId=obj['sectionId'], sourcePath=obj['filePath'], processId=entry.get('processId'), baseAddress=entry['base'], sectionOffset=entry['sectionOffset'], privatePageOffsets=sorted(page - entry['base'] for page in entry['imagePrivatePages']), sha256=digest)
+    entry['imageCaptureHash'], entry['imageCaptureId'] = digest, captureId
+    return captureId
+    
 def createSectionObject(name, maximum, protect, attributes, fileValue, access, inherit, handleType, openExisting, insensitive=False, apiName=""):
     name = normalizeSectionName(name)
     existing = findSection(name, insensitive)
@@ -375,6 +525,8 @@ def createSectionObject(name, maximum, protect, attributes, fileValue, access, i
             raise SectionOperationError(0xC0000022, "writable mapping requires file write access")
         if not image and protect in (16, 32, 64, 128) and not fileAccess & 0x30000020:
             raise SectionOperationError(0xC0000022, "executable mapping requires file execute access")
+        if not image and protect in (4, 64):
+            checkTransactionFile(fileHandle.data, fileHandle.name, True)
         if image:
             imageInfo = readSectionImage(fileData)
             maximum = imageInfo["sizeOfImage"]
@@ -415,7 +567,6 @@ def createSectionObject(name, maximum, protect, attributes, fileValue, access, i
         handle.forceHandleRelease()
         raise
     return handle, False
-
 
 def openSectionObject(name, access, inherit=False, insensitive=False):
     name = normalizeSectionName(name)
@@ -545,6 +696,7 @@ def captureSectionFile(obj, data, apiName):
 def readMappedFileBytes(obj):
     if obj['fileName'] not in obj['fileNode'].files:
         raise SectionOperationError(0xC0000098, 'mapped file no longer has simulated storage')
+    checkTransactionFile(obj['fileNode'], obj['fileName'])
     data = obj['fileNode'].files[obj['fileName']]
     if isinstance(data, str):
         if data == 'EMPTY':
@@ -553,7 +705,6 @@ def readMappedFileBytes(obj):
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise SectionOperationError(0xC0000098, 'unsupported mapped-file storage')
     return bytes(data)
-
 
 def prepareFileSectionBacking(uc, obj):
     from unicorn import UcError, UC_ERR_NOMEM
@@ -624,6 +775,9 @@ def flushFileSection(obj, offset, size):
     backing = obj.get('fileBacking')
     if backing is None or not size:
         return 0
+    version = getattr(obj.get('fileNode'), 'transactionVersion', None)
+    if version is not None and version['transaction']['state'] != 'active':
+        return 0
     data = readMappedFileBytes(obj)
     start = offset & ~0xFFF
     end = min((offset + size + 0xFFF) & ~0xFFF, backing['capacity'])
@@ -644,12 +798,17 @@ def flushFileSection(obj, offset, size):
                 written += count
             changes.append((position // 0x1000, digest))
         if updated is not None:
+            checkTransactionFile(obj['fileNode'], obj['fileName'], True)
             obj['fileNode'].files[obj['fileName']] = bytes(updated)
+            from .sharem_filesystem import touchFileMetadata
+            touchFileMetadata(obj['fileNode'], obj['fileName'], True)
     except MemoryError as error:
         raise SectionOperationError(0xC0000017, 'cannot flush simulated mapped file') from error
     for index, digest in changes:
         backing['pageHashes'][index] = digest
     return written
+
+
 
 
 def flushMappedFileHandle(fileValue):
