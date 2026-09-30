@@ -27702,26 +27702,30 @@ class CustomWinAPIs():
     
     def GetStringTypeA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # BOOL GetStringTypeA(
-            #   DWORD  dwInfoType,
-            #   LPCSTR lpSrcStr,
-            #   int    cchSrc,
-            #   LPWORD lpCharType
-            # );
-            pTypes = ['DWORD', 'LPSTR', 'INT', 'LPWORD']
-            pNames = ['dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
+            pTypes = ['LCID', 'DWORD', 'LPSTR', 'INT', 'LPWORD']
+            pNames = ['Locale', 'dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
             pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
-            dwInfoType = int(pVals[0]) & 0xFFFFFFFF
-            lpSrcStr   = int(pVals[1])
-            cchSrc     = int(pVals[2]) & 0xFFFFFFFF
-            lpCharType = int(pVals[3])
+            Locale     = pVals[0] & 0xFFFF_FFFF
+            dwInfoType = int(pVals[1]) & 0xFFFFFFFF
+            lpSrcStr   = int(pVals[2])
+            cchSrc     = int(pVals[3]) & 0xFFFFFFFF
+            lpCharType = int(pVals[4])
+
+            from .emu_helpers.reverseLookUps import Bitfield
+
+            class InfoTypes(Bitfield):
+                CT_CTYPE1 = 0x00000001
+                CT_CTYPE2 = 0x00000002
+                CT_CTYPE3 = 0x00000004
+
+            pVals[1] = getLookUpVal(dwInfoType, InfoTypes)
 
             if lpSrcStr == 0 or lpCharType == 0:
                 retVal = 0
                 regWriteEax(uc, em, retVal)
                 retValStr = hex(retVal)
-                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
                 logged_calls = ("GetStringTypeA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -27731,13 +27735,15 @@ class CustomWinAPIs():
 
             # Get ANSI text
             if cchSrc < 0:
-                text = read_string(uc, lpSrcStr)
+                text = read_locale_string(uc, lpSrcStr, Locale)
             elif cchSrc == 0:
                 text = ""
             else:
                 try:
                     raw = uc.mem_read(lpSrcStr, cchSrc)
-                    text = raw.split(b'\x00', 1)[0].decode('latin-1', errors='ignore')
+
+                    cp = lcid_to_ansi_codepage(Locale)
+                    text = raw.decode("ansi" if cp == 0 else f"cp{str(cp)}", errors="replace")
                 except Exception:
                     text = ""
 
@@ -27753,7 +27759,7 @@ class CustomWinAPIs():
                 retVal = 1
                 regWriteEax(uc, em, retVal)
                 retValStr = hex(retVal)
-                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
                 logged_calls = ("GetStringTypeA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -27791,13 +27797,221 @@ class CustomWinAPIs():
             regWriteEax(uc, em, retVal)
             retValStr = hex(retVal)
 
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,3])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
             logged_calls = ("GetStringTypeA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
         except Exception as e:
-            print("GetStringTypeA error:", e)
             print(traceback.format_exc())
+            breakpoint()
+
+    def GetStringTypeExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LCID', 'DWORD', 'LPSTR', 'INT', 'LPWORD']
+            pNames = ['Locale', 'dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            Locale     = pVals[0] & 0xFFFF_FFFF
+            dwInfoType = int(pVals[1]) & 0xFFFFFFFF
+            lpSrcStr   = int(pVals[2])
+            cchSrc     = int(pVals[3]) & 0xFFFFFFFF
+            lpCharType = int(pVals[4])
+
+            from .emu_helpers.reverseLookUps import Bitfield
+
+            class InfoTypes(Bitfield):
+                CT_CTYPE1 = 0x00000001
+                CT_CTYPE2 = 0x00000002
+                CT_CTYPE3 = 0x00000004
+
+            pVals[1] = getLookUpVal(dwInfoType, InfoTypes)
+
+            if lpSrcStr == 0 or lpCharType == 0:
+                retVal = 0
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+                logged_calls = ("GetStringTypeExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            # signed 32-bit cchSrc
+            if cchSrc & 0x80000000:
+                cchSrc = cchSrc - 0x100000000
+
+            # Get ANSI text
+            if cchSrc < 0:
+                text = read_locale_string(uc, lpSrcStr, Locale)
+            elif cchSrc == 0:
+                text = ""
+            else:
+                try:
+                    raw = uc.mem_read(lpSrcStr, cchSrc)
+
+                    cp = lcid_to_ansi_codepage(Locale)
+                    text = raw.decode("ansi" if cp == 0 else f"cp{str(cp)}", errors="replace")
+                except Exception:
+                    text = ""
+
+            if cchSrc >= 0 and len(text) > cchSrc:
+                text = text[:cchSrc]
+
+            n = len(text)
+
+            # Only implement CTYPE1; other info types: zero output but still success
+            if dwInfoType != 1 or n == 0:
+                if n > 0:
+                    uc.mem_write(lpCharType, b'\x00\x00' * n)
+                retVal = 1
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+                logged_calls = ("GetStringTypeExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            buf = bytearray()
+            for ch in text:
+                code = ord(ch)
+                flags = 0
+
+                if 'A' <= ch <= 'Z':
+                    flags |= 0x0001 | 0x0100  # upper + alpha
+                elif 'a' <= ch <= 'z':
+                    flags |= 0x0002 | 0x0100  # lower + alpha
+
+                if '0' <= ch <= '9':
+                    flags |= 0x0004
+                    if ch in "0123456789ABCDEFabcdef":
+                        flags |= 0x0080
+
+                if ch in (' ', '\t'):
+                    flags |= 0x0008 | 0x0040
+                elif ch in '\r\n\v\f':
+                    flags |= 0x0008
+
+                if ch in '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~':
+                    flags |= 0x0010
+
+                if code < 0x20 or code == 0x7F:
+                    flags |= 0x0020
+
+                buf += struct.pack('<H', flags)
+
+            uc.mem_write(lpCharType, bytes(buf))
+
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            logged_calls = ("GetStringTypeExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(traceback.format_exc())
+            breakpoint()
+
+    def GetStringTypeExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LCID', 'DWORD', 'LPCWCH', 'INT', 'LPWORD']
+            pNames = ['Locale', 'dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            Locale     = pVals[0] & 0xFFFF_FFFF
+            dwInfoType = int(pVals[1]) & 0xFFFFFFFF
+            lpSrcStr   = int(pVals[2])
+            cchSrc     = int(pVals[3]) & 0xFFFFFFFF
+            lpCharType = int(pVals[4])
+
+            from .emu_helpers.reverseLookUps import Bitfield
+
+            class InfoTypes(Bitfield):
+                CT_CTYPE1 = 0x00000001
+                CT_CTYPE2 = 0x00000002
+                CT_CTYPE3 = 0x00000004
+
+            pVals[1] = getLookUpVal(dwInfoType, InfoTypes)
+
+            if lpSrcStr == 0 or lpCharType == 0:
+                retVal = 0
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+                logged_calls = ("GetStringTypeExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            # signed 32-bit cchSrc
+            if cchSrc & 0x80000000:
+                cchSrc = cchSrc - 0x100000000
+
+            # Get ANSI text
+            if cchSrc < 0:
+                text = read_unicode(uc, lpSrcStr, raw=True)
+            elif cchSrc == 0:
+                text = ""
+            else:
+                try:
+                    raw = uc.mem_read(lpSrcStr, cchSrc*2)
+
+                    text = raw.decode("utf-16-le", errors="replace")
+                except Exception:
+                    text = ""
+
+            if cchSrc >= 0 and len(text) > cchSrc:
+                text = text[:cchSrc]
+
+            n = len(text)
+
+            # Only implement CTYPE1; other info types: zero output but still success
+            if dwInfoType != 1 or n == 0:
+                if n > 0:
+                    uc.mem_write(lpCharType, b'\x00\x00' * n)
+                retVal = 1
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+                logged_calls = ("GetStringTypeExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            buf = bytearray()
+            for ch in text:
+                code = ord(ch)
+                flags = 0
+
+                if 'A' <= ch <= 'Z':
+                    flags |= 0x0001 | 0x0100  # upper + alpha
+                elif 'a' <= ch <= 'z':
+                    flags |= 0x0002 | 0x0100  # lower + alpha
+
+                if '0' <= ch <= '9':
+                    flags |= 0x0004
+                    if ch in "0123456789ABCDEFabcdef":
+                        flags |= 0x0080
+
+                if ch in (' ', '\t'):
+                    flags |= 0x0008 | 0x0040
+                elif ch in '\r\n\v\f':
+                    flags |= 0x0008
+
+                if ch in '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~':
+                    flags |= 0x0010
+
+                if code < 0x20 or code == 0x7F:
+                    flags |= 0x0020
+
+                buf += struct.pack('<H', flags)
+
+            uc.mem_write(lpCharType, bytes(buf))
+
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            logged_calls = ("GetStringTypeExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(traceback.format_exc())
+            breakpoint()
 
     def LCMapStringEx(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['LPCWSTR', 'DWORD', 'LPCWSTR', 'int', 'LPWSTR', 'int', 'LPNLSVERSIONINFO', 'LPVOID', 'LPARAM']
@@ -37510,6 +37724,16 @@ def read_encoded_string(uc: Uc, address: int, encoding: str, maxlength: int = -1
 
     return "".join(generator())
 
+def read_locale_string(uc: Uc, address: int, lcid: int, maxlength: int = -1, include_null = False, errors="replace"):
+    cp = lcid_to_ansi_codepage(lcid)
+
+    if cp == 0:
+        encoding = "ansi"
+    else:
+        encoding = f"cp{str(cp)}"
+
+    return read_encoded_string(uc, address, encoding, maxlength, include_null, errors)
+
 def read_null_separated_string_array(uc: Uc, address: int) -> list[str]:
     '''Read a null separated string array that is terminated by a double null'''
     ret = ""
@@ -37537,6 +37761,177 @@ def read_null_separated_unicode_array(uc: Uc, address: int) -> list[str]:
         offset += 2
 
     return ret.split('\0')
+
+
+# Exact-LCID overrides where the code page differs within a primary language.
+_LCID_OVERRIDES = {
+    # Chinese: Traditional -> 950 (zh-TW, zh-HK, zh-MO, zh-Hant)
+    0x0404: 950, 0x0C04: 950, 0x1404: 950, 0x7C04: 950,
+    # Chinese: Simplified -> 936 (zh-CN, zh-SG, zh-Hans, zh)
+    0x0004: 936, 0x0804: 936, 0x1004: 936, 0x7804: 936,
+    # Serbian / Bosnian / Croatian written in Cyrillic -> 1251
+    0x0C1A: 1251, 0x1C1A: 1251, 0x201A: 1251, 0x281A: 1251,
+    0x301A: 1251, 0x6C1A: 1251, 0x7C1A: 1251,
+    # Azeri / Uzbek Cyrillic -> 1251 (Latin variants default to 1254)
+    0x082C: 1251, 0x742C: 1251, 0x0843: 1251, 0x7843: 1251,
+    # Mongolian traditional script -> Unicode only
+    0x0850: 0, 0x7C50: 0,
+    # Inuktitut syllabics -> Unicode only
+    0x045D: 0, 0x785D: 0,
+}
+ 
+# Default ANSI code page by primary language ID (LCID & 0x3FF).
+# 0 means the language has no ANSI code page (Unicode only).
+_PRIMARY_LANG_CP = {
+    0x00: 1252, 0x7F: 1252,  # Neutral, Invariant
+    0x01: 1256,  # Arabic
+    0x02: 1251,  # Bulgarian
+    0x03: 1252,  # Catalan
+    0x04: 936,   # Chinese (Traditional handled in overrides)
+    0x05: 1250,  # Czech
+    0x06: 1252,  # Danish
+    0x07: 1252,  # German
+    0x08: 1253,  # Greek
+    0x09: 1252,  # English
+    0x0A: 1252,  # Spanish
+    0x0B: 1252,  # Finnish
+    0x0C: 1252,  # French
+    0x0D: 1255,  # Hebrew
+    0x0E: 1250,  # Hungarian
+    0x0F: 1252,  # Icelandic
+    0x10: 1252,  # Italian
+    0x11: 932,   # Japanese
+    0x12: 949,   # Korean
+    0x13: 1252,  # Dutch
+    0x14: 1252,  # Norwegian
+    0x15: 1250,  # Polish
+    0x16: 1252,  # Portuguese
+    0x17: 1252,  # Romansh
+    0x18: 1250,  # Romanian
+    0x19: 1251,  # Russian
+    0x1A: 1250,  # Croatian / Serbian / Bosnian (Latin default)
+    0x1B: 1250,  # Slovak
+    0x1C: 1250,  # Albanian
+    0x1D: 1252,  # Swedish
+    0x1E: 874,   # Thai
+    0x1F: 1254,  # Turkish
+    0x20: 1256,  # Urdu
+    0x21: 1252,  # Indonesian
+    0x22: 1251,  # Ukrainian
+    0x23: 1251,  # Belarusian
+    0x24: 1250,  # Slovenian
+    0x25: 1257,  # Estonian
+    0x26: 1257,  # Latvian
+    0x27: 1257,  # Lithuanian
+    0x28: 1251,  # Tajik
+    0x29: 1256,  # Persian
+    0x2A: 1258,  # Vietnamese
+    0x2B: 0,     # Armenian
+    0x2C: 1254,  # Azeri (Latin default)
+    0x2D: 1252,  # Basque
+    0x2E: 1252,  # Sorbian
+    0x2F: 1251,  # Macedonian
+    0x30: 1252,  # Sesotho
+    0x32: 1252,  # Setswana
+    0x34: 1252,  # isiXhosa
+    0x35: 1252,  # isiZulu
+    0x36: 1252,  # Afrikaans
+    0x37: 0,     # Georgian
+    0x38: 1252,  # Faroese
+    0x39: 0,     # Hindi
+    0x3A: 1252,  # Maltese
+    0x3B: 1252,  # Sami
+    0x3C: 1252,  # Irish
+    0x3E: 1252,  # Malay
+    0x3F: 1251,  # Kazakh
+    0x40: 1251,  # Kyrgyz
+    0x41: 1252,  # Swahili
+    0x42: 1250,  # Turkmen
+    0x43: 1254,  # Uzbek (Latin default)
+    0x44: 1251,  # Tatar
+    0x45: 0, 0x46: 0, 0x47: 0, 0x48: 0, 0x49: 0, 0x4A: 0,  # Bengali..Telugu
+    0x4B: 0, 0x4C: 0, 0x4D: 0, 0x4E: 0, 0x4F: 0,           # Kannada..Sanskrit
+    0x50: 1251,  # Mongolian (Cyrillic default)
+    0x51: 0,     # Tibetan
+    0x52: 1252,  # Welsh
+    0x53: 0, 0x54: 0, 0x55: 0,  # Khmer, Lao, Burmese
+    0x56: 1252,  # Galician
+    0x57: 0, 0x58: 0, 0x59: 0, 0x5A: 0, 0x5B: 0,  # Konkani..Sinhala
+    0x5D: 1252,  # Inuktitut (Latin default)
+    0x5E: 0,     # Amharic
+    0x5F: 1252,  # Tamazight
+    0x60: 0,     # Kashmiri
+    0x61: 0,     # Nepali
+    0x62: 1252,  # Frisian
+    0x63: 1256,  # Pashto
+    0x64: 1252,  # Filipino
+    0x65: 0,     # Divehi
+    0x68: 1252,  # Hausa
+    0x6A: 1252,  # Yoruba
+    0x6B: 1252,  # Quechua
+    0x6C: 1252,  # Sesotho sa Leboa
+    0x6D: 1251,  # Bashkir
+    0x6E: 1252,  # Luxembourgish
+    0x6F: 1252,  # Greenlandic
+    0x70: 1252,  # Igbo
+    0x78: 936,   # Yi
+    0x7A: 1252,  # Mapudungun
+    0x7C: 1252,  # Mohawk
+    0x7E: 1252,  # Breton
+    0x80: 1256,  # Uyghur
+    0x81: 1252,  # Maori
+    0x82: 1252,  # Occitan
+    0x83: 1252,  # Corsican
+    0x84: 1252,  # Alsatian
+    0x85: 1251,  # Sakha
+    0x86: 1252,  # K'iche
+    0x87: 1252,  # Kinyarwanda
+    0x88: 1252,  # Wolof
+    0x8C: 1256,  # Dari
+    0x91: 1252,  # Scottish Gaelic
+    0x92: 1256,  # Central Kurdish
+}
+ 
+# Meta-LCIDs that mean "user/system default" and can't be resolved statically.
+_META_LCIDS = {0x0400, 0x0800, 0x0C00}
+ 
+ 
+def lcid_to_ansi_codepage(lcid: int) -> int:
+    """Return the default ANSI Windows code page for an LCID.
+ 
+    Args:
+        lcid: A Windows locale identifier, e.g. 0x0409 (1033) for en-US.
+ 
+    Returns:
+        The ANSI code page number (e.g. 1252, 932, 1251). Returns 0 for
+        languages that are Unicode-only on Windows (e.g. Hindi, Georgian),
+        matching what GetLocaleInfo(LOCALE_IDEFAULTANSICODEPAGE) reports.
+ 
+    Raises:
+        TypeError: if lcid is not an int.
+        ValueError: if lcid is out of range, is a meta-LCID (user/system
+            default), or belongs to an unknown language.
+    """
+    if not isinstance(lcid, int) or isinstance(lcid, bool):
+        raise TypeError(f"lcid must be int, got {type(lcid).__name__}")
+    if not 0 <= lcid <= 0xFFFFF:
+        raise ValueError(f"LCID out of range: {lcid}")
+ 
+    lang_id = lcid & 0xFFFF  # strip the sort ID (bits 16-19)
+    if lang_id in _META_LCIDS:
+        raise ValueError(
+            f"LCID {lcid:#06x} is a user/system default placeholder and "
+            "can't be resolved without querying the OS"
+        )
+ 
+    if lang_id in _LCID_OVERRIDES:
+        return _LCID_OVERRIDES[lang_id]
+ 
+    primary = lang_id & 0x3FF
+    try:
+        return _PRIMARY_LANG_CP[primary]
+    except KeyError:
+        raise ValueError(f"Unknown LCID: {lcid:#06x}") from None
 
 def resolveModuleHandle(uc, em, allDllsDict, name):
     nameL = name.lower()
