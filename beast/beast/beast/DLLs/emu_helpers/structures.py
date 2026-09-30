@@ -3987,8 +3987,13 @@ class MODULEENTRY32: # Needs Redone
 # Struct SECURITY_DESCRIPTOR
 # Alias Names: _SECURITY_DESCRIPTOR
 # Alias Pointer Names: PSECURITY_DESCRIPTOR
-
 def get_SECURITY_DESCRIPTOR(uc: Uc, address: int, em: EMU):
+    control = int.from_bytes(uc.mem_read(address + 2, 2), 'little')
+    if control & 0x8000:
+        descriptor = SECURITY_DESCRIPTOR_RELATIVE.from_buffer_copy(uc.mem_read(address, sizeof(SECURITY_DESCRIPTOR_RELATIVE)))
+        descriptor.types = ['BYTE', 'BYTE', 'SECURITY_DESCRIPTOR_CONTROL', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+        descriptor.lookUps = {}
+        return descriptor
     if em.arch == 32:
         return SECURITY_DESCRIPTOR.ARCH32.from_buffer_copy(uc.mem_read(address, sizeof(SECURITY_DESCRIPTOR.ARCH32)))
     else:
@@ -4038,6 +4043,101 @@ class SECURITY_DESCRIPTOR:
 # Struct SHARE_INFO_0
 # Alias Names: _SHARE_INFO_0
 # Alias Pointer Names: PSHARE_INFO_0, LPSHARE_INFO_0
+
+
+def get_ENUM_SERVICE_STATUS(uc: Uc, address: int, em: EMU, wide=True):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    structureType = type('ENUM_SERVICE_STATUS', (LittleEndianStructure,), {'_fields_': [('lpServiceName', pointer), ('lpDisplayName', pointer), ('ServiceStatus', SERVICE_STATUS)], 'types': ['LPWSTR' if wide else 'LPSTR', 'LPWSTR' if wide else 'LPSTR', 'SERVICE_STATUS'], 'lookUps': {}})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+def get_SERVICE_CONFIGURATION(uc: Uc, address: int, em: EMU, wide=True, level=None):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    stringType = 'LPWSTR' if wide else 'LPSTR'
+    lookUps = {}
+    flagFields = []
+    if level is None:
+        fields = [('dwServiceType', DWORD), ('dwStartType', DWORD), ('dwErrorControl', DWORD), ('lpBinaryPathName', pointer), ('lpLoadOrderGroup', pointer), ('dwTagId', DWORD), ('lpDependencies', pointer), ('lpServiceStartName', pointer), ('lpDisplayName', pointer)]
+        types = ['DWORD', 'DWORD', 'DWORD', stringType, stringType, 'DWORD', 'MULTI_SZ', stringType, stringType]
+        lookUps = {0: ReverseLookUps.Service.TYPE, 1: {0: 'SERVICE_BOOT_START', 1: 'SERVICE_SYSTEM_START', 2: 'SERVICE_AUTO_START', 3: 'SERVICE_DEMAND_START', 4: 'SERVICE_DISABLED'}, 2: {0: 'SERVICE_ERROR_IGNORE', 1: 'SERVICE_ERROR_NORMAL', 2: 'SERVICE_ERROR_SEVERE', 3: 'SERVICE_ERROR_CRITICAL'}}
+        flagFields = [0]
+    elif level == 1:
+        fields, types = [('lpDescription', pointer)], [stringType]
+    elif level == 2:
+        fields = [('dwResetPeriod', DWORD), ('lpRebootMsg', pointer), ('lpCommand', pointer), ('cActions', DWORD), ('lpsaActions', pointer)]
+        types = ['DWORD', stringType, stringType, 'DWORD', 'SC_ACTION *']
+    elif level == 3:
+        fields, types = [('fDelayedAutostart', DWORD)], ['BOOL']
+        lookUps = {0: {0: 'FALSE', 1: 'TRUE'}}
+    elif level == 4:
+        fields, types = [('fFailureActionsOnNonCrashFailures', DWORD)], ['BOOL']
+        lookUps = {0: {0: 'FALSE', 1: 'TRUE'}}
+    elif level == 5:
+        fields, types = [('dwServiceSidType', DWORD)], ['DWORD']
+        lookUps = {0: {0: 'SERVICE_SID_TYPE_NONE', 1: 'SERVICE_SID_TYPE_UNRESTRICTED', 3: 'SERVICE_SID_TYPE_RESTRICTED'}}
+    elif level == 6:
+        fields, types = [('pmszRequiredPrivileges', pointer)], ['MULTI_SZ']
+    elif level == 7:
+        fields, types = [('dwPreshutdownTimeout', DWORD)], ['DWORD']
+    elif level == 8:
+        fields, types = [('cTriggers', DWORD), ('pTriggers', pointer), ('pReserved', pointer)], ['DWORD', 'SERVICE_TRIGGER *', 'BYTE *']
+    elif level == 9:
+        fields, types = [('usPreferredNode', WORD), ('fDelete', BYTE)], ['USHORT', 'BOOLEAN']
+        lookUps = {1: {0: 'FALSE', 1: 'TRUE'}}
+    elif level == 12:
+        fields, types = [('dwLaunchProtected', DWORD)], ['DWORD']
+        lookUps = {0: {0: 'SERVICE_LAUNCH_PROTECTED_NONE', 1: 'SERVICE_LAUNCH_PROTECTED_WINDOWS', 2: 'SERVICE_LAUNCH_PROTECTED_WINDOWS_LIGHT', 3: 'SERVICE_LAUNCH_PROTECTED_ANTIMALWARE_LIGHT'}}
+    else:
+        raise ValueError('unsupported service configuration layout')
+    structureType = type('SERVICE_CONFIGURATION', (LittleEndianStructure,), {'_fields_': fields, 'types': types, 'lookUps': lookUps, 'flagFields': flagFields})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+def get_SERVICE_CONTROL_STATUS_REASON_PARAMS(uc: Uc, address: int, em: EMU, wide=True):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    fields = [('dwReason', DWORD), ('pszComment', pointer), ('ServiceStatus', SERVICE_STATUS_PROCESS)]
+    structureType = type('SERVICE_CONTROL_STATUS_REASON_PARAMS', (LittleEndianStructure,), {'_fields_': fields, 'types': ['DWORD', 'LPWSTR' if wide else 'LPSTR', 'SERVICE_STATUS_PROCESS'], 'lookUps': {}})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+def get_SERVICE_NOTIFY(uc: Uc, address: int, em: EMU, wide=True):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    fields = [('dwVersion', DWORD), ('pfnNotifyCallback', pointer), ('pContext', pointer), ('dwNotificationStatus', DWORD), ('ServiceStatus', SERVICE_STATUS_PROCESS), ('dwNotificationTriggered', DWORD), ('pszServiceNames', pointer)]
+    structureType = type('SERVICE_NOTIFY', (LittleEndianStructure,), {'_fields_': fields, 'types': ['DWORD', 'SC_NOTIFY_CALLBACK', 'LPVOID', 'DWORD', 'SERVICE_STATUS_PROCESS', 'DWORD', 'MULTI_SZ'], 'lookUps': {0: {2: 'SERVICE_NOTIFY_STATUS_CHANGE'}, 3: ReverseLookUps.ErrorCodes}})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+def get_SERVICE_TABLE_ENTRY(uc: Uc, address: int, em: EMU, wide=True):
+    pointer = POINTER_64BIT if em.arch == 64 else POINTER_32BIT
+    structureType = type('SERVICE_TABLE_ENTRY', (LittleEndianStructure,), {'_fields_': [('lpServiceName', pointer), ('lpServiceProc', pointer)], 'types': ['LPWSTR' if wide else 'LPSTR', 'SERVICE_MAIN_FUNCTION'], 'lookUps': {}})
+    return structureType.from_buffer_copy(uc.mem_read(address, sizeof(structureType)))
+
+
+class KEY_FLAGS_INFORMATION(LittleEndianStructure):
+    types = ['ULONG']
+    lookUps = {}
+    _fields_ = [('UserFlags', ULONG)]
+
+
+class KEY_HANDLE_TAGS_INFORMATION(LittleEndianStructure):
+    types = ['ULONG']
+    lookUps = {}
+    _fields_ = [('HandleTags', ULONG)]
+
+
+class KEY_VALUE_PARTIAL_INFORMATION_ALIGN64(LittleEndianStructure):
+    types = ['ULONG', 'ULONG', 'UCHAR']
+    lookUps = {}
+    _fields_ = [('Type', ULONG), ('DataLength', ULONG), ('Data', UCHAR * 1)]
+
+
+class SC_ACTION(LittleEndianStructure):
+    types = ['SC_ACTION_TYPE', 'DWORD']
+    lookUps = {0: {0: 'SC_ACTION_NONE', 1: 'SC_ACTION_RESTART', 2: 'SC_ACTION_REBOOT', 3: 'SC_ACTION_RUN_COMMAND'}}
+    _fields_ = [('Type', DWORD), ('Delay', DWORD)]
+
+
+class SERVICE_STATUS(LittleEndianStructure):
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {0: ReverseLookUps.Service.TYPE, 1: ReverseLookUps.Service.STATE, 2: ReverseLookUps.Service.ACCEPTED_CONTROLS, 3: ReverseLookUps.ErrorCodes}
+    _fields_ = [('dwServiceType', DWORD), ('dwCurrentState', DWORD), ('dwControlsAccepted', DWORD), ('dwWin32ExitCode', DWORD), ('dwServiceSpecificExitCode', DWORD), ('dwCheckPoint', DWORD), ('dwWaitHint', DWORD)]
+
 
 def get_SHARE_INFO_0(uc: Uc, address: int, em: EMU):
     return SHARE_INFO_0.from_buffer_copy(uc.mem_read(address, sizeof(SHARE_INFO_0)))

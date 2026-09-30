@@ -584,12 +584,24 @@ def buildPtrString(pointer, val):
 def getPointerVal(uc: Uc, pointer: int):
     val = uc.mem_read(pointer, 4)
     return unpack('<I', val)[0]
-
-def getLookUpVal(search: int, dictionary: 'dict[int,str]'):
+    
+def getLookUpVal(search: int, dictionary: 'dict[int,str]', flags=False):
     if search in dictionary:
         return dictionary[search]
-    else:
+    if not flags:
         return hex(search)
+    remaining = search
+    values = []
+    entries = sorted(((bin(value).count('1'), -index, value, name) for index, (value, name) in enumerate(dictionary.items()) if isinstance(value, int) and value > 0), reverse=True)
+    for bitCount, order, value, name in entries:
+        if isinstance(value, int) and value > 0 and remaining & value == value:
+            values.append(name)
+            remaining &= ~value
+    if remaining or not values:
+        values.append(hex(remaining))
+    return ' | '.join(values)
+
+
 
 def makeStructVals(uc: Uc, struct, address: int):
     pTypes = struct.types

@@ -1103,3 +1103,120 @@ def tokenHandleLog(em, value, name):
         data = handle.data
         return hex(value) + ' (' + tokenTypeNames.get(data.get('tokenType'), 'AccessToken') + ', ' + data.get('domain', '') + '\\' + data.get('user', '') + ')'
     return hex(value) + ' (' + handle.name + ')'
+
+
+def defaultObjectSecurity(owner, entries):
+    owner = sidBytes(owner)
+    aces = [struct.pack('<BBHI', 0, 0, 8 + len(sidBytes(sid)), access) + sidBytes(sid) for sid, access in entries]
+    return {'owner': owner, 'group': sidBytes('S-1-5-18'), 'dacl': struct.pack('<BBHHH', 2, 0, 8 + sum(map(len, aces)), len(aces), 0) + b''.join(aces), 'sacl': None, 'control': 0x8004}
+
+def readObjectSecurity(uc, em, address):
+    header = tokenBytes(uc, em, address, 4)
+    if header[0] != 1 or header[1]:
+        raise HandleOperationError(0xC0000079, 'invalid security descriptor header', 1338)
+    control = int.from_bytes(header[2:4], 'little')
+    width = 4 if control & 0x8000 else em.arch // 8
+    offset = 4 if width == 4 else 8
+    pointers = [tokenNumber(uc, em, address + offset + index * width, width) for index in range(4)]
+    if control & 0x8000:
+        if any(value and value < 20 for value in pointers):
+            raise HandleOperationError(0xC0000079, 'invalid relative security descriptor offset', 1338)
+        pointers = [address + value if value else 0 for value in pointers]
+    result = {'control': control | 0x8000, 'owner': None, 'group': None, 'sacl': None, 'dacl': None}
+    for name, pointer in zip(('owner', 'group', 'sacl', 'dacl'), pointers):
+        if pointer and (name not in ('sacl', 'dacl') or control & (16 if name == 'sacl' else 4)):
+            result[name] = readTokenSid(uc, em, pointer) if name in ('owner', 'group') else readTokenAcl(uc, em, pointer)
+    return result
+
+def packObjectSecurity(security, information=15):
+    result = bytearray(20)
+    control = security.get('control', 0x8004) | 0x8000
+    if not information & 4:
+        control &= ~4
+    if not information & 8:
+        control &= ~16
+    struct.pack_into('<BBH', result, 0, 1, 0, control)
+    for index, (name, flag) in enumerate((('owner', 1), ('group', 2), ('sacl', 8), ('dacl', 4))):
+        value = security.get(name) if information & flag else None
+        if value is not None:
+            result.extend(bytes((-len(result)) % 4))
+            struct.pack_into('<I', result, 4 + index * 4, len(result))
+            result.extend(value)
+    return bytes(result)
+
+def mapObjectAccess(access, mapping, valid):
+    access &= 0xFFFFFFFF
+    for generic, specific in mapping.items():
+        if access & generic:
+            access = access & ~generic | specific
+    if access & ~(valid | 0x03000000):
+        raise HandleOperationError(0xC0000022, 'unsupported object access rights', 5)
+    return access
+
+def evaluateObjectAcl(data, acl, requested, mapping, valid, restricted=False):
+    if acl is None:
+        return requested
+    groups = data['restrictedSids'] if restricted else [(data['userSid'], 7)] + data['groups']
+    allowedSids = {sid for sid, flags in groups if flags & 4 and not flags & 16}
+    deniedSids = {sid for sid, flags in groups if flags & 20}
+    granted, denied, position = 0, 0, 8
+    for index in range(int.from_bytes(acl[4:6], 'little')):
+        kind, flags, length = struct.unpack_from('<BBH', acl, position)
+        if not flags & 8:
+            if kind not in (0, 1, 2, 3, 17):
+                raise HandleOperationError(0xC00000BB, 'conditional and object-specific ACE evaluation is unavailable', 50)
+            if kind in (0, 1):
+                if length < 16:
+                    raise HandleOperationError(0xC0000077, 'truncated access control entry', 1336)
+                mask = mapObjectAccess(int.from_bytes(acl[position + 4:position + 8], 'little'), mapping, valid) & valid
+                sid = sidBytes(acl[position + 8:position + length])
+                if kind == 1 and sid in deniedSids:
+                    denied |= mask & ~granted
+                elif kind == 0 and sid in allowedSids:
+                    granted |= mask & ~denied
+        position += length
+    return granted & requested
+
+def checkObjectAccess(uc, em, security, requested, mapping, valid):
+    requested = mapObjectAccess(requested, mapping, valid)
+    data = effectiveToken(uc, em)
+    maximum = bool(requested & 0x02000000)
+    explicit = requested & ~0x02000000
+    desired = valid if maximum else explicit & valid
+    granted = evaluateObjectAcl(data, security.get('dacl') if security.get('control', 4) & 4 else None, desired, mapping, valid)
+    if data['restrictedSids']:
+        restrictedAccess = desired & ((mapping.get(0x40000000, 0) & ~0x20000) | 0xD0000) if data.get('writeRestricted') else desired
+        restrictedGranted = evaluateObjectAcl(data, security.get('dacl') if security.get('control', 4) & 4 else None, restrictedAccess, mapping, valid, True)
+        granted &= ~restrictedAccess | restrictedGranted
+    if data['userSid'] == security.get('owner'):
+        granted |= desired & 0x60000
+    if tokenPrivilegeEnabled(data, 9):
+        granted |= desired & 0x80000
+    if explicit & 0x01000000:
+        requireTokenPrivilege(uc, em, 8)
+        granted |= 0x01000000
+    if explicit & ~granted:
+        raise HandleOperationError(0xC0000022, 'object security descriptor denies the requested access', 5)
+    return granted
+
+def mergeObjectSecurity(uc, em, original, supplied, information):
+    if not information or information & ~0xF000000F:
+        raise HandleOperationError(0xC000000D, 'unsupported security information flags', 87)
+    result = dict(original)
+    for name, flag in (('owner', 1), ('group', 2), ('dacl', 4), ('sacl', 8)):
+        if information & flag:
+            result[name] = supplied[name]
+            if name in ('owner', 'group') and supplied[name] is None:
+                raise HandleOperationError(0xC0000079, 'owner and group cannot be NULL', 1338)
+    if information & 1:
+        data = effectiveToken(uc, em)
+        eligible = {data['userSid']} | {sid for sid, flags in data['groups'] if flags & 8 and flags & 4}
+        if result['owner'] not in eligible and not tokenPrivilegeEnabled(data, 18):
+            raise HandleOperationError(0xC000005A, 'owner SID is not eligible for assignment', 1307)
+    for flag, present in ((4, 4), (8, 16)):
+        if information & flag:
+            result['control'] = result['control'] & ~present | supplied['control'] & present
+    for flag, protected, enabled in ((0x80000000, 0x1000, True), (0x20000000, 0x1000, False), (0x40000000, 0x2000, True), (0x10000000, 0x2000, False)):
+        if information & flag:
+            result['control'] = result['control'] | protected if enabled else result['control'] & ~protected
+    return result
