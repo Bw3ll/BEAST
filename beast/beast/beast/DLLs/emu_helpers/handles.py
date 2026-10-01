@@ -122,6 +122,9 @@ class HandleType(Enum):
     MemoryReserve = auto()
     FindFile = auto()
 
+    HCURSOR = auto()
+    HBITMAP = auto()
+
 # Process-wide standard handle table (created on first use)
 _StdHandles: dict[Literal['stdin', 'stdout', 'stderr'], Handle] = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
 

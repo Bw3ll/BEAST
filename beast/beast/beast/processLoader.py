@@ -198,13 +198,13 @@ class ProcessLoader:
     def readFile(self, path):
         try:
             path = Path(path)
-            if path.stat().st_size > 0x10000000:
-                raise HandleOperationError(0xC0000017, 'target PE file exceeds the loader size limit')
+            fileLimit = int(getattr(self.process.em, 'processLoaderMaxFileSize', 0x40000000))
+            if fileLimit and path.stat().st_size > fileLimit:
+                raise HandleOperationError(0xC0000017, 'increase processLoaderMaxFileSize to read this image')
             return path.read_bytes()
         except OSError as error:
             raise HandleOperationError(0xC0000135, 'target image or DLL is unavailable: ' + str(path)) from error
 
-    
     def moduleSource(self, name, importer=None):
         name = processModuleName(name)
         directories = getattr(self, 'libraryDirectories', None)
@@ -216,8 +216,9 @@ class ProcessLoader:
         if guestDirectory and SimFileSystem.rootDir is not None:
             try:
                 path, data = SimFileSystem.readFileBytes(ntpath.join(guestDirectory, name))
-                if len(data) > 0x10000000:
-                    raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
+                fileLimit = int(getattr(self.process.em, 'processLoaderMaxFileSize', 0x40000000))
+                if fileLimit and len(data) > fileLimit:
+                    raise HandleOperationError(0xC0000017, 'increase processLoaderMaxFileSize to read this DLL')
                 return data, path, False, 0
             except FileNotFoundError:
                 pass
@@ -250,7 +251,7 @@ class ProcessLoader:
             path = Path(winDir) / directory / name
             if path.is_file():
                 return self.readFile(path), str(path), True, 0
-        raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name, 126)
+        raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name)
 
     def resolveModuleName(self, name):
         name = processModuleName(name)
@@ -279,56 +280,38 @@ class ProcessLoader:
         data, path, system, preferred = self.runStep(name + ' source bytes', self.moduleSource, name, importer)
         return self.loadImage(name, data, path, system, preferred)    
 
-    
     def loadImage(self, name, data, path, system=False, preferred=0, main=False):
-        if len(self.modules) >= 128:
-            raise HandleOperationError(0xC0000017, 'target module count exceeds the loader limit')
+        moduleLimit = int(getattr(self.process.em, 'processLoaderMaxModules', 4096))
+        if moduleLimit and len(self.modules) >= moduleLimit:
+            raise HandleOperationError(0xC0000017, 'increase processLoaderMaxModules to load additional images')
         try:
             pe = self.runStep(name + ' PE headers', ProcessPE, data=data, fast_load=True)
             directoryIndices = (0,) if system else (0, 1, 3, 5, 9, 10, 13)
-            self.runStep(name + ' PE directories', pe.parse_data_directories, directories=directoryIndices)
+            layout = self.imageLayout(pe, data, name)
+            self.runStep(name + ' PE directories', self.parseDirectories, pe, layout['size'], directoryIndices)
         except pefile.PEFormatError as error:
             raise HandleOperationError(0xC000007B, 'invalid target PE: ' + name) from error
         arch = self.process.em.arch
         if pe.FILE_HEADER.Machine != (0x14C if arch == 32 else 0x8664) or pe.OPTIONAL_HEADER.Magic != (0x10B if arch == 32 else 0x20B):
             raise HandleOperationError(0xC000007B, 'target PE architecture does not match: ' + name)
-        size = int(pe.OPTIONAL_HEADER.SizeOfImage)
-        if size <= 0 or size > 0x20000000 or self.totalImageSize + size > 0x20000000:
-            raise HandleOperationError(0xC0000017, 'target mapped images exceed the loader size limit')
-        if pe.OPTIONAL_HEADER.SizeOfHeaders > len(data):
-            raise HandleOperationError(0xC000007B, 'truncated target PE headers')
-        self.checkRange(0, int(pe.OPTIONAL_HEADER.SizeOfHeaders), size)
-        self.validateDirectories(pe, size, directoryIndices)
-        self.checkRange(int(pe.OPTIONAL_HEADER.AddressOfEntryPoint), 1, size)
-        for section in pe.sections:
-            self.checkRange(int(section.VirtualAddress), max(int(section.Misc_VirtualSize), int(section.SizeOfRawData)), size)
-            if section.SizeOfRawData and section.PointerToRawData + section.SizeOfRawData > len(data):
-                raise HandleOperationError(0xC000007B, 'truncated target PE section')
+        size = layout['size']
+        totalLimit = int(getattr(self.process.em, 'processLoaderMaxTotalImageSize', 0))
+        if totalLimit and self.totalImageSize + size > totalLimit:
+            raise HandleOperationError(0xC0000017, 'increase processLoaderMaxTotalImageSize to map additional images')
+        if int(pe.OPTIONAL_HEADER.AddressOfEntryPoint) >= size:
+            self.loaderWarning(name + ': entry point lies outside mapped sections; retaining it for execution diagnostics')
         originalBase = int(pe.OPTIONAL_HEADER.ImageBase)
         requests = []
         for directory in ('DIRECTORY_ENTRY_IMPORT', 'DIRECTORY_ENTRY_DELAY_IMPORT'):
             for entry in getattr(pe, directory, []):
-                dll = entry.dll.decode('ascii')
+                dll = entry.dll.decode('latin-1')
                 for symbol in entry.imports:
                     offset = int(symbol.address) - originalBase
-                    self.checkRange(offset, arch // 8, size)
-                    requests.append((dll, symbol.name.decode('ascii') if symbol.name else int(symbol.ordinal), offset))
-        base = self.chooseAddress(size, preferred or originalBase)
-        if base != originalBase:
-            if system:
-                self.runStep(name + ' relocation directory', pe.parse_data_directories, directories=(5,))
-                self.validateDirectories(pe, size, (5,))
-            relocations = getattr(pe, 'DIRECTORY_ENTRY_BASERELOC', [])
-            if not relocations or pe.FILE_HEADER.Characteristics & 1:
-                raise HandleOperationError(0xC0000018, 'target image needs relocation but has no relocation data: ' + name)
-            for block in relocations:
-                for relocation in block.entries:
-                    if relocation.type == 0:
+                    if offset < 0 or offset + arch // 8 > size:
+                        self.loaderWarning(name + ': skipped unreadable import slot ' + hex(offset) + ' for ' + dll)
                         continue
-                    if relocation.type != (3 if arch == 32 else 10):
-                        raise HandleOperationError(0xC00000BB, 'unsupported target PE relocation type')
-                    self.checkRange(relocation.rva, arch // 8, size)
-            self.runStep(name + ' relocation', pe.relocate_image, base)
+                    requests.append((dll, symbol.name.decode('latin-1') if symbol.name else int(symbol.ordinal), offset))
+        base = self.chooseAddress(size, preferred or originalBase)
         info = PEInfo()
         info.pe = pe
         info.peName = name
@@ -340,6 +323,7 @@ class ProcessLoader:
         info.emBase = base
         info.entryPoint = int(pe.OPTIONAL_HEADER.AddressOfEntryPoint)
         info.sizeOfImage = size
+        info.declaredSizeOfImage = int(pe.OPTIONAL_HEADER.SizeOfImage)
         info.magic = int(pe.OPTIONAL_HEADER.Magic)
         info.machine = arch == 64
         info.systemWin = system
@@ -350,15 +334,13 @@ class ProcessLoader:
         info.data = bytes(data)
         info.sourceKind = 'generated' if main and self.imageSource == 'generated' else 'file'
         base = self.runStep(name + ' map memory', self.mapRange, name, size, base, 0x40, image=True)
-        image = bytes(self.runStep(name + ' build mapped image', pe.get_memory_mapped_image, max_virtual_address=size))
-        if len(image) > size:
-            raise HandleOperationError(0xC000007B, 'target mapped PE exceeds SizeOfImage')
-        self.runStep(name + ' write mapped image', self.process.uc.mem_write, base, image)
-        for section in pe.sections:
-            info.addSection({'name': section.Name.decode('ascii', errors='replace').rstrip('\0'), 'rva': int(section.VirtualAddress),
-                             'va': base + int(section.VirtualAddress), 'vsize': int(section.Misc_VirtualSize),
-                             'raw_size': int(section.SizeOfRawData), 'raw_ptr': int(section.PointerToRawData),
-                             'data': bytes(section.get_data()), 'characteristics': int(section.Characteristics)})
+        self.runStep(name + ' write headers', self.process.uc.mem_write, base, bytes(data[:layout['headers']]))
+        for section, address, rawOffset, available, extent in layout['sections']:
+            raw = bytes(data[rawOffset:rawOffset + available])
+            if raw:
+                self.process.uc.mem_write(base + address, raw)
+            info.addSection({'name': section.Name.decode('latin-1').rstrip('\0'), 'rva': address, 'va': base + address, 'vsize': extent, 'raw_size': available, 'raw_ptr': rawOffset, 'data': raw, 'characteristics': int(section.Characteristics)})
+        self.runStep(name + ' relocation', self.relocateMappedImage, pe, base, size, name)
         self.modules.append(info)
         self.totalImageSize += size
         self.process.peDict[name] = info
@@ -374,24 +356,28 @@ class ProcessLoader:
         if not system:
             self.imports.extend((info, dll, symbol, offset) for dll, symbol, offset in requests)
         return info
-
-        
+ 
     def indexExports(self, info, preserveExisting=False):
         table = self.exports.setdefault(info.modName, {})
         public = self.process.reverseExportsByName.setdefault(info.modName, {})
         for symbol in getattr(getattr(info.pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', []):
-            name = symbol.name.decode('ascii') if symbol.name else 'ord_' + str(symbol.ordinal)
+            name = symbol.name.decode('latin-1') if symbol.name else 'ord_' + str(symbol.ordinal)
             ordinal = int(symbol.ordinal)
             offset = int(symbol.address)
             if not offset:
                 continue
-            self.checkRange(offset, 1, info.sizeOfImage)
+            if offset < 0 or info.emBase + offset >= (1 << self.process.em.arch):
+                self.loaderWarning(info.modName + ': skipped overflowing export ' + name)
+                continue
+            if offset >= info.sizeOfImage:
+                self.loaderWarning(info.modName + ': export ' + name + ' points outside its own image; retaining its address')
             record = {'dllName': info.modName, 'apiName': name, 'rva': offset, 'ordinal': ordinal, 'va': info.emBase + offset}
             if symbol.forwarder:
-                forwarder = symbol.forwarder.decode('ascii')
+                forwarder = symbol.forwarder.decode('latin-1')
                 dll, separator, target = forwarder.rpartition('.')
-                if not separator or not dll or not target:
-                    raise HandleOperationError(0xC000007B, 'malformed target export forwarder')
+                if not separator or not dll or not target or target.startswith('#') and not target[1:].isdigit():
+                    self.loaderWarning(info.modName + ': skipped malformed forwarder for ' + name)
+                    continue
                 record['forwarder'] = (processModuleName(dll), int(target[1:]) if target.startswith('#') else target)
                 record['va'] = 0
                 key = (info.modName, name.lower())
@@ -427,13 +413,10 @@ class ProcessLoader:
             if hintedName and processModuleName(hintedName) != dll:
                 self.process.modsAlias[requestedName] = processModuleName(hintedName)
                 return self.resolveExport(hintedName, symbol, seen)
-            raise HandleOperationError(
-                0xC000007B,
-                f'target export forwarder cycle at {dll}!{symbol} via {requestedName}'
-            )
+            raise HandleOperationError(0xC000007B, f'target export forwarder cycle at {dll}!{symbol} via {requestedName}')
 
-        if len(seen) >= 32:
-            raise HandleOperationError(0xC000007B, f'target export forwarder chain exceeds limit at {dll}!{symbol}')
+        if len(seen) >= int(getattr(self.process.em, 'processLoaderMaxForwarders', 256)):
+            raise HandleOperationError(0xC0000017, f'increase processLoaderMaxForwarders to resolve {dll}!{symbol}')
 
         seen.add(key)
         self.loadModule(dll)
@@ -458,6 +441,7 @@ class ProcessLoader:
             return address
 
         return record['va']
+
     def linkPrimaryImports(self):
         width = self.process.em.arch // 8
         queued = 0
@@ -467,26 +451,28 @@ class ProcessLoader:
                 continue
             pe = info.pe
             directories = pe.OPTIONAL_HEADER.DATA_DIRECTORY
-            missingDirectories = [index for index, name in ((1, 'DIRECTORY_ENTRY_IMPORT'), (13, 'DIRECTORY_ENTRY_DELAY_IMPORT'))
-                                  if len(directories) > index and directories[index].VirtualAddress and not hasattr(pe, name)]
+            missingDirectories = [index for index, name in ((1, 'DIRECTORY_ENTRY_IMPORT'), (13, 'DIRECTORY_ENTRY_DELAY_IMPORT')) if len(directories) > index and directories[index].VirtualAddress and not hasattr(pe, name)]
             if missingDirectories:
-                pe.parse_data_directories(directories=missingDirectories)
+                self.parseDirectories(pe, info.sizeOfImage, missingDirectories)
             self.validateDirectories(pe, info.sizeOfImage, (1, 13))
             imageBase = int(pe.OPTIONAL_HEADER.ImageBase)
             for directory in ('DIRECTORY_ENTRY_IMPORT', 'DIRECTORY_ENTRY_DELAY_IMPORT'):
                 for descriptor in getattr(pe, directory, ()):
-                    dll = processModuleName(descriptor.dll.decode('ascii'))
-                    imported = self.loadModule(dll, info)
+                    dll = processModuleName(descriptor.dll.decode('latin-1'))
+                    imported = self.process.peDict.get(self.resolveModuleName(dll))
                     self.recordDependency(info, dll)
                     for entry in descriptor.imports:
-                        symbol = entry.name.decode('ascii') if entry.name else int(entry.ordinal)
+                        symbol = entry.name.decode('latin-1') if entry.name else int(entry.ordinal)
                         offset = int(entry.address) - imageBase
-                        self.checkRange(offset, width, info.sizeOfImage)
                         address = info.emBase + offset
-                        current = int.from_bytes(self.process.uc.mem_read(address, width), 'little')
+                        try:
+                            current = int.from_bytes(self.process.uc.mem_read(address, width), 'little')
+                        except UcError:
+                            self.loaderWarning(info.modName + ': skipped unreadable import slot ' + hex(address))
+                            continue
                         token = int(entry.hint_name_table_rva) if not entry.import_by_ordinal else (1 << (width * 8 - 1)) | int(entry.ordinal)
                         unresolved = current == 0 or current == token
-                        record = self.exports.get(imported.modName, {}).get(symbol)
+                        record = self.exports.get(imported.modName, {}).get(symbol) if imported is not None else None
                         if record is not None and 'forwarder' in record:
                             unresolved = unresolved or current == imported.emBase + record['rva']
                         if directory == 'DIRECTORY_ENTRY_DELAY_IMPORT' and not unresolved:
@@ -502,6 +488,7 @@ class ProcessLoader:
         self.linkImports()
         return queued
 
+
     def linkImports(self):
         while self.importCursor < len(self.imports):
             info, dll, symbol, offset = self.imports[self.importCursor]
@@ -515,7 +502,7 @@ class ProcessLoader:
         for info in self.modules if modules is None else modules:
             size = self.process.maps.alignUp(info.sizeOfImage, 0x1000)
             permissions = [0] * (size // 0x1000)
-            for page in range(self.process.maps.alignUp(info.pe.OPTIONAL_HEADER.SizeOfHeaders, 0x1000) // 0x1000):
+            for page in range(min(len(permissions), self.process.maps.alignUp(info.pe.OPTIONAL_HEADER.SizeOfHeaders, 0x1000) // 0x1000)):
                 permissions[page] = 1
             for section in info.sections:
                 flags = section['characteristics']
@@ -524,7 +511,7 @@ class ProcessLoader:
                     bits |= 1
                 start = section['rva'] // 0x1000
                 end = self.process.maps.alignUp(section['rva'] + max(section['vsize'], section['raw_size']), 0x1000) // 0x1000
-                for page in range(start, end):
+                for page in range(max(0, start), min(len(permissions), end)):
                     permissions[page] |= bits
             start = 0
             while start < len(permissions):
@@ -755,20 +742,6 @@ class ProcessLoader:
             self.error = str(error)
             raise
             
-    def validateDirectories(self, pe, imageSize, directoryIndices=(0, 1, 3, 5, 9, 10, 13)):
-        for index in directoryIndices:
-            if index >= len(pe.OPTIONAL_HEADER.DATA_DIRECTORY):
-                continue
-            directory = pe.OPTIONAL_HEADER.DATA_DIRECTORY[index]
-            address, size = int(directory.VirtualAddress), int(directory.Size)
-            if not address and not size:
-                continue
-            if not address or not size:
-                raise HandleOperationError(0xC000007B, 'incomplete target PE directory ' + str(index), 193)
-            self.checkRange(address, size, imageSize)
-            if index == 9 and size < (24 if self.process.em.arch == 32 else 40):
-                raise HandleOperationError(0xC000007B, 'truncated target TLS directory', 193)            
-
     def recordDependency(self, info, name):
         owner = processModuleName(info.modName)
         target = self.resolveModuleName(name)
@@ -907,14 +880,14 @@ class ProcessLoader:
             if path.is_file():
                 return self.readFile(path), str(path), True, 0
         raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name)
-
+        
     def librarySearchDirectories(self, name, flags=0):
         flags = int(flags) & 0xFFFFFFFF
         if flags & ~0x3FFB:
             raise HandleOperationError(0xC000000D, 'unknown LoadLibraryEx flags', 87)
         if flags & 8 and flags & 0x1F00:
             raise HandleOperationError(0xC000000D, 'altered DLL search cannot be combined with LOAD_LIBRARY_SEARCH flags', 87)
-        if flags & ~0x1F08:
+        if flags & ~0x1F6A:
             raise HandleOperationError(0xC00000BB, 'the requested DLL mapping or policy mode is not modeled', 50)
         if flags & 0x108 and not (ntpath.isabs(name) and ntpath.splitdrive(name)[0] or os.path.isabs(name)):
             raise HandleOperationError(0xC000000D, 'DLL load-directory search requires a fully qualified path', 87)
@@ -943,85 +916,192 @@ class ProcessLoader:
             directories.append((SimFileSystem.currentDirPath, False))
         return tuple(dict.fromkeys((directory, system) for directory, system in directories if directory))
 
-    def readLibrarySource(self, name, directories):
-        from .DLLs.hookAPIs import SimFileSystem
-        for directory, system in directories:
-            candidate = ntpath.join(directory, name)
-            if SimFileSystem.rootDir is not None:
-                try:
-                    path, data = SimFileSystem.readFileBytes(candidate)
-                    if len(data) > 0x10000000:
-                        raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
-                    return data, path, system, 0
-                except FileNotFoundError:
-                    pass
-                except ValueError as error:
-                    raise HandleOperationError(0xC000007B, str(error), 193) from error
-            path = Path(directory) / name
-            if path.is_file():
-                return self.readFile(path), str(path.resolve()), system, 0
-        raise HandleOperationError(0xC0000135, 'DLL was not found in the selected search directories: ' + name, 126)
+
+    def loaderWarning(self, message):
+        if not hasattr(self, 'compatibilityWarnings'):
+            self.compatibilityWarnings = []
+        if message not in self.compatibilityWarnings:
+            self.compatibilityWarnings.append(message)
+            if getattr(self.process.em, 'processLoaderDiagnostics', True):
+                print('[ProcessLoader compatibility] ' + message)
+
+    def imageLayout(self, pe, data, name):
+        declaredSize = int(pe.OPTIONAL_HEADER.SizeOfImage)
+        headerEnd = int(pe.OPTIONAL_HEADER.get_file_offset()) + int(pe.FILE_HEADER.SizeOfOptionalHeader) + len(pe.sections) * 40
+        headerSize = min(len(data), max(headerEnd, int(pe.OPTIONAL_HEADER.SizeOfHeaders)))
+        size = max(0x1000, headerSize, declaredSize)
+        sections = []
+        for section in sorted(pe.sections, key=lambda item: item.get_file_offset()):
+            address = int(section.get_VirtualAddress_adj())
+            rawOffset = int(section.get_PointerToRawData_adj())
+            rawSize = int(section.SizeOfRawData)
+            virtualSize = int(section.Misc_VirtualSize)
+            available = min(rawSize, max(0, len(data) - rawOffset)) if rawSize and rawOffset else 0
+            extent = max(virtualSize, available)
+            if not extent:
+                continue
+            if address < 0 or address + extent > 0x100000000:
+                self.loaderWarning(name + ': ignored section with an overflowing RVA range')
+                continue
+            if available < rawSize:
+                self.loaderWarning(name + ': section at ' + hex(address) + ' has a partial raw-data tail; mapping its available bytes and zero fill')
+            size = max(size, address + extent)
+            sections.append((section, address, rawOffset, available, extent))
+        size = self.process.maps.alignUp(size, 0x1000)
+        limit = int(getattr(self.process.em, 'processLoaderMaxImageSize', 0x40000000))
+        if limit and size > limit:
+            raise HandleOperationError(0xC0000017, 'image ' + name + ' needs ' + hex(size) + ' bytes; increase processLoaderMaxImageSize to analyze it')
+        if declaredSize != size:
+            self.loaderWarning(name + ': declared SizeOfImage ' + hex(declaredSize) + '; mapped extent ' + hex(size))
+        if int(pe.OPTIONAL_HEADER.SizeOfHeaders) > len(data):
+            self.loaderWarning(name + ': SizeOfHeaders exceeds the file; preserving available header bytes')
+        return {'size': size, 'headers': headerSize, 'sections': sections}
+
+    def parseDirectories(self, pe, imageSize, directoryIndices):
+        self.validateDirectories(pe, imageSize, directoryIndices)
+        for index in directoryIndices:
+            if index >= len(pe.OPTIONAL_HEADER.DATA_DIRECTORY):
+                continue
+            directory = pe.OPTIONAL_HEADER.DATA_DIRECTORY[index]
+            if not directory.VirtualAddress or directory.VirtualAddress >= imageSize:
+                continue
+            declaredSize = pe.OPTIONAL_HEADER.SizeOfImage
+            try:
+                pe.OPTIONAL_HEADER.SizeOfImage = imageSize
+                pe.parse_data_directories(directories=(index,))
+            except (pefile.PEFormatError, ValueError, IndexError, OverflowError, struct.error) as error:
+                self.loaderWarning('directory ' + str(index) + ': parser could not recover metadata: ' + str(error))
+            finally:
+                pe.OPTIONAL_HEADER.SizeOfImage = declaredSize
+
+    def validateDirectories(self, pe, imageSize, directoryIndices=(0, 1, 3, 5, 9, 10, 13)):
+        for index in directoryIndices:
+            if index >= len(pe.OPTIONAL_HEADER.DATA_DIRECTORY):
+                continue
+            directory = pe.OPTIONAL_HEADER.DATA_DIRECTORY[index]
+            address, size = int(directory.VirtualAddress), int(directory.Size)
+            if not address:
+                if size:
+                    self.loaderWarning('directory ' + str(index) + ': nonzero size with a zero RVA; treating it as absent')
+                continue
+            if index == 4:
+                continue
+            if address >= imageSize:
+                self.loaderWarning('directory ' + str(index) + ': RVA ' + hex(address) + ' lies outside the mapped image; metadata is unavailable')
+            elif not size or address + size > imageSize:
+                self.loaderWarning('directory ' + str(index) + ': advisory size ' + hex(size) + ' at RVA ' + hex(address) + ' is inconsistent; using readable records')
+            elif index == 9 and size < (24 if self.process.em.arch == 32 else 40):
+                self.loaderWarning('TLS directory size is shorter than the fixed structure; using mapped structure bytes')
+
+    def relocateMappedImage(self, pe, base, imageSize, name):
+        originalBase = int(pe.OPTIONAL_HEADER.ImageBase)
+        if base == originalBase:
+            return
+        self.parseDirectories(pe, imageSize, (5,))
+        blocks = getattr(pe, 'DIRECTORY_ENTRY_BASERELOC', ())
+        if not blocks:
+            self.loaderWarning(name + ': preferred address is occupied and no relocation records are available; attempting execution at ' + hex(base))
+            return
+        if pe.FILE_HEADER.Characteristics & 1:
+            self.loaderWarning(name + ': relocation-stripped flag conflicts with readable relocation records; using the records')
+        delta = base - originalBase
+        applied = 0
+        for block in blocks:
+            index = 0
+            while index < len(block.entries):
+                entry = block.entries[index]
+                index += 1
+                kind, offset = int(entry.type), int(entry.rva)
+                if kind == 0:
+                    continue
+                adjustment = None
+                if kind == 4:
+                    if index == len(block.entries):
+                        self.loaderWarning(name + ': ignored incomplete HIGHADJ relocation')
+                        break
+                    adjustment = int(block.entries[index].struct.Data) & 0xFFFF
+                    adjustment = adjustment - 0x10000 if adjustment & 0x8000 else adjustment
+                    index += 1
+                width = {1: 2, 2: 2, 3: 4, 4: 2, 10: 8}.get(kind)
+                if width is None or offset < 0 or offset + width > imageSize:
+                    self.loaderWarning(name + ': ignored unusable relocation type ' + str(kind) + ' at ' + hex(offset))
+                    continue
+                address = base + offset
+                value = int.from_bytes(self.process.uc.mem_read(address, width), 'little')
+                if kind == 1:
+                    value += delta >> 16
+                elif kind == 4:
+                    value = ((value << 16) + adjustment + delta + 0x8000) >> 16
+                else:
+                    value += delta
+                self.process.uc.mem_write(address, (value & ((1 << (width * 8)) - 1)).to_bytes(width, 'little'))
+                applied += 1
+        if not applied:
+            self.loaderWarning(name + ': relocation directory supplied no usable fixups; execution may fault at the new base')
 
     def readTlsDirectory(self, info, callbacksOnly=False):
         if info.systemWin:
             return {'present': False}
-        uc = self.process.uc
-        width = self.process.em.arch // 8
-        self.checkRange(0, 0x40, info.sizeOfImage)
-        header = bytes(uc.mem_read(info.emBase, 0x40))
-        if header[:2] != b'MZ':
-            raise HandleOperationError(0xC000007B, 'invalid mapped image DOS header')
-        peOffset = int.from_bytes(header[0x3C:0x40], 'little')
-        self.checkRange(peOffset, 24, info.sizeOfImage)
-        header = bytes(uc.mem_read(info.emBase + peOffset, 24))
-        if header[:4] != b'PE\0\0':
-            raise HandleOperationError(0xC000007B, 'invalid mapped image PE signature')
-        optionalSize = int.from_bytes(header[20:22], 'little')
-        optionalOffset = peOffset + 24
-        self.checkRange(optionalOffset, optionalSize, info.sizeOfImage)
-        directoryOffset = 96 if width == 4 else 112
-        if optionalSize < directoryOffset:
-            raise HandleOperationError(0xC000007B, 'truncated mapped image optional header')
-        optional = bytes(uc.mem_read(info.emBase + optionalOffset, optionalSize))
-        if int.from_bytes(optional[:2], 'little') != (0x10B if width == 4 else 0x20B):
-            raise HandleOperationError(0xC000007B, 'mapped image optional header architecture mismatch')
-        if int.from_bytes(optional[directoryOffset - 4:directoryOffset], 'little') <= 9:
-            return {'present': False}
-        if optionalSize < directoryOffset + 80:
-            raise HandleOperationError(0xC000007B, 'truncated mapped image TLS data-directory entry')
-        address, directorySize = struct.unpack_from('<II', optional, directoryOffset + 72)
-        if not address:
-            return {'present': False}
-        size = 24 if width == 4 else 40
-        if directorySize < size:
-            raise HandleOperationError(0xC000007B, 'truncated mapped TLS directory')
-        self.checkRange(address, size, info.sizeOfImage)
-        rawAddress, rawEnd, indexAddress, callbackAddress, zeroSize, characteristics = struct.unpack('<IIIIII' if width == 4 else '<QQQQII', uc.mem_read(info.emBase + address, size))
-        rawSize = rawEnd - rawAddress
-        if not callbacksOnly:
-            if rawSize < 0 or rawSize + zeroSize > 0x100000:
-                raise HandleOperationError(0xC000007B, 'invalid target TLS data size')
-            if rawSize:
-                self.checkRange(rawAddress - info.emBase, rawSize, info.sizeOfImage)
-            self.checkRange(indexAddress - info.emBase, 4, info.sizeOfImage)
-        callbacks = []
-        if callbackAddress:
-            for index in range(256):
-                position = callbackAddress + index * width
-                if self.process.maps.getVirtualAccessSize(uc, self.process.em, position, width, 1) != width:
-                    raise HandleOperationError(0xC0000005, 'TLS callback array is not readable')
-                callback = int.from_bytes(uc.mem_read(position, width), 'little')
-                if callback == 0:
-                    break
-                if callback >= (0x100000000 if width == 4 else 0x800000000000):
-                    raise HandleOperationError(0xC0000005, 'TLS callback is outside user address space')
-                callbacks.append(callback - info.emBase)
-            else:
-                raise HandleOperationError(0xC000007B, 'unterminated target TLS callback list')
-        return {'present': True, 'raw_rva': rawAddress - info.emBase if rawSize else 0,
-                'raw_size': rawSize, 'zerofill': zeroSize, 'index_rva': indexAddress - info.emBase,
-                'callbacks_rva': callbackAddress - info.emBase if callbackAddress else 0,
-                'callbacks': callbacks, 'characteristics': characteristics}
+        try:
+            uc = self.process.uc
+            width = self.process.em.arch // 8
+            self.checkRange(0, 0x40, info.sizeOfImage)
+            header = bytes(uc.mem_read(info.emBase, 0x40))
+            if header[:2] != b'MZ':
+                raise HandleOperationError(0xC000007B, 'invalid mapped image DOS header')
+            peOffset = int.from_bytes(header[0x3C:0x40], 'little')
+            self.checkRange(peOffset, 24, info.sizeOfImage)
+            header = bytes(uc.mem_read(info.emBase + peOffset, 24))
+            if header[:4] != b'PE\0\0':
+                raise HandleOperationError(0xC000007B, 'invalid mapped image PE signature')
+            optionalSize = int.from_bytes(header[20:22], 'little')
+            optionalOffset = peOffset + 24
+            self.checkRange(optionalOffset, optionalSize, info.sizeOfImage)
+            directoryOffset = 96 if width == 4 else 112
+            if optionalSize < directoryOffset:
+                raise HandleOperationError(0xC000007B, 'truncated mapped image optional header')
+            optional = bytes(uc.mem_read(info.emBase + optionalOffset, optionalSize))
+            if int.from_bytes(optional[:2], 'little') != (0x10B if width == 4 else 0x20B):
+                raise HandleOperationError(0xC000007B, 'mapped image optional header architecture mismatch')
+            if int.from_bytes(optional[directoryOffset - 4:directoryOffset], 'little') <= 9:
+                return {'present': False}
+            if optionalSize < directoryOffset + 80:
+                raise HandleOperationError(0xC000007B, 'truncated mapped image TLS data-directory entry')
+            address, directorySize = struct.unpack_from('<II', optional, directoryOffset + 72)
+            if not address:
+                return {'present': False}
+            size = 24 if width == 4 else 40
+            if directorySize < size:
+                self.loaderWarning(info.modName + ': TLS Size is advisory; reading the fixed structure')
+            self.checkRange(address, size, info.sizeOfImage)
+            rawAddress, rawEnd, indexAddress, callbackAddress, zeroSize, characteristics = struct.unpack('<IIIIII' if width == 4 else '<QQQQII', uc.mem_read(info.emBase + address, size))
+            rawSize = rawEnd - rawAddress
+            if not callbacksOnly:
+                tlsLimit = int(getattr(self.process.em, 'processLoaderMaxTlsSize', 0x1000000))
+                if rawSize < 0 or tlsLimit and rawSize + zeroSize > tlsLimit:
+                    raise HandleOperationError(0xC000007B, 'invalid target TLS data size')
+                if rawSize:
+                    uc.mem_read(rawAddress, rawSize)
+                uc.mem_read(indexAddress, 4)
+            callbacks = []
+            if callbackAddress:
+                for index in range(int(getattr(self.process.em, 'processLoaderMaxTlsCallbacks', 4096))):
+                    position = callbackAddress + index * width
+                    if self.process.maps.getVirtualAccessSize(uc, self.process.em, position, width, 1) != width:
+                        self.loaderWarning(info.modName + ': TLS callback list ends in unreadable memory; retaining its readable prefix')
+                        break
+                    callback = int.from_bytes(uc.mem_read(position, width), 'little')
+                    if callback == 0:
+                        break
+                    if callback >= (0x100000000 if width == 4 else 0x800000000000):
+                        self.loaderWarning(info.modName + ': TLS callback is outside the usual user address range; retaining it for execution diagnostics')
+                    callbacks.append(callback - info.emBase)
+                else:
+                    self.loaderWarning(info.modName + ': TLS callback traversal reached processLoaderMaxTlsCallbacks; retaining its readable prefix')
+            return {'present': True, 'raw_rva': rawAddress - info.emBase if rawSize else 0, 'raw_size': rawSize, 'zerofill': zeroSize, 'index_rva': indexAddress - info.emBase, 'callbacks_rva': callbackAddress - info.emBase if callbackAddress else 0, 'callbacks': callbacks, 'characteristics': characteristics}
+        except (HandleOperationError, UcError, struct.error, OverflowError) as error:
+            self.loaderWarning(info.modName + ': unavailable TLS metadata: ' + str(error))
+            return dict(getattr(info, 'tls', None) or {'present': False})
 
     def adoptPrimaryImage(self):
         process = self.process
@@ -1046,8 +1126,9 @@ class ProcessLoader:
         self.modules = list(modules.values())
         self.initializers.clear()
         for info in self.modules:
-            if not info.sizeOfImage:
-                info.sizeOfImage = int(info.pe.OPTIONAL_HEADER.SizeOfImage)
+            info.declaredSizeOfImage = int(info.pe.OPTIONAL_HEADER.SizeOfImage)
+            entry = process.maps.getByBase(info.emBase)
+            info.sizeOfImage = max(int(info.sizeOfImage or 0), int(entry['size']) if entry is not None else self.process.maps.alignUp(info.declaredSizeOfImage, 0x1000))
             self.indexExports(info, preserveExisting=True)
             name = processModuleName(info.modName)
             process.peDict.setdefault(name, info)
@@ -1075,6 +1156,25 @@ class ProcessLoader:
                     self.recordDependency(info, forwarding.resolvedDll)
         self.initializeModuleLists()
 
+    def readLibrarySource(self, name, directories):
+        from .DLLs.hookAPIs import SimFileSystem
+        for directory, system in directories:
+            candidate = ntpath.join(directory, name)
+            if SimFileSystem.rootDir is not None:
+                try:
+                    path, data = SimFileSystem.readFileBytes(candidate)
+                    fileLimit = int(getattr(self.process.em, 'processLoaderMaxFileSize', 0x40000000))
+                    if fileLimit and len(data) > fileLimit:
+                        raise HandleOperationError(0xC0000017, 'increase processLoaderMaxFileSize to read this DLL')
+                    return data, path, system, 0
+                except FileNotFoundError:
+                    pass
+                except ValueError as error:
+                    raise HandleOperationError(0xC000007B, str(error), 193) from error
+            path = Path(directory) / name
+            if path.is_file():
+                return self.readFile(path), str(path.resolve()), system, 0
+        raise HandleOperationError(0xC0000135, 'DLL was not found in the selected search directories: ' + name, 126)
   
 
     def failInitialization(self, error):
@@ -1170,7 +1270,6 @@ def getProcessModuleHandle(uc, em, name=None, address=None, flags=2):
     if not flags & 2:
         addProcessModuleReference(em, info, bool(flags & 1))
     return info.emBase
-
 def processMappedFilePath(uc, em, handle, address):
     from .DLLs import hookAPIs
     from .DLLs.emu_helpers.handles import Handle
@@ -1179,6 +1278,8 @@ def processMappedFilePath(uc, em, handle, address):
     entry = maps.containsAddr(address)
     if entry is None or maps.getVirtualAccessSize(targetUc, targetEm, address, 1) != 1:
         raise HandleOperationError(0xC0000141, 'address has no file mapping', 487)
+    if entry.get('kind') == 'resource':
+        return processNative.processNativePath(entry['filePath'])
     if entry.get('kind') == 'mapped':
         section = getattr(targetUc, 'beastSectionBackings', {}).get(entry.get('sectionId')) or Handle.sectionObjects.get(entry.get('sectionId'))
         path = section.get('filePath') if section is not None else None
@@ -1237,7 +1338,12 @@ def queryProcessModuleInformation(uc, em, handle, module, output, size, logged=N
     if logged is not None:
         logged[2] = processNative.creationNamedLog(output, [('LPVOID', 'lpBaseOfDll', hex(info.emBase)), ('DWORD', 'SizeOfImage', hex(info.sizeOfImage)), ('LPVOID', 'EntryPoint', hex(info.emBase + info.entryPoint if info.entryPoint else 0))])
     return 1
+
 def beginProcessModuleUnload(uc, em, base):
+    if base & 3:
+        from . import processResources
+        processResources.releaseResourceModule(uc, em, base)
+        return None
     process = em.process
     loader = getattr(process, 'loader', None)
     info = findLoadedProcessModule(em, address=base)

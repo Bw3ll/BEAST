@@ -23,7 +23,7 @@ from beast.beast.DLLs.emu_helpers.handles import *
 from beast.beast.DLLs.emu_helpers.comHelper import *
 from beast.beast.DLLs.emu_helpers.handles import *
 from beast.beast.DLLs.emu_helpers.sectionHelpers import *
-from beast.beast import processSync, processThreads, processNative,processLoader,processCreation,processLoader, networkProxy
+from beast.beast import processSync, processThreads, processNative,processLoader,processCreation,processLoader, networkProxy, processResources
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType, HandlesDict, runHandleOperation
 import errno
 import ipaddress
@@ -7045,7 +7045,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print("GetBitmapBits", e,traceback.format_exc(), '\n\n')
-            breakpoint()
+            # breakpoint()
 
     def GetDIBits(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="GetDIBits", type="API")
@@ -7164,7 +7164,7 @@ class CustomWinAPIs():
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
         except Exception as e:
             print("GetDIBits", e,traceback.format_exc(), '\n\n')
-            breakpoint()
+            # breakpoint()
 
     def CreateSolidBrush(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -7866,20 +7866,20 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def LoadResource(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['HMODULE', 'HRSRC']
-        pNames= ['hModule', 'hResInfo']
-        #todo If the function succeeds, the return value is a handle to the data associated with the resource.
+        pTypes = ['HMODULE', 'HRSRC']
+        pNames = ['hModule', 'hResInfo']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        # Might Need to Expand
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
-        retVal = 0x88 # sim value until this is fixed
-        retValStr=hex(retVal)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("LoadResource", hex(callAddr), (retValStr), 'HGLOBAL', pVals, pTypes, pNames, False)
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            retVal, resourceSize = processResources.resourceData(uc, context, rawValues[1])
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+        logged_calls = ('LoadResource', hex(callAddr), retValStr, 'HGLOBAL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def SetProcessDEPPolicy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -8021,21 +8021,15 @@ class CustomWinAPIs():
         return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'DeviceIoControl', pTypes, pNames, pVals, result, 'BOOL', False)
 
     def LockResource(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes= ['HGLOBAL']
-        pNames= ['gResData']
-        #todo If the loaded resource is available, the return value is a pointer to the first byte of the resource; otherwise, it is NULL.
+        pTypes = ['HGLOBAL']
+        pNames = ['hResData']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        # Might Need to Expand
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x88888888
-
-        retValStr=hex(retVal)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("LockResource", hex(callAddr), (retValStr), 'LPVOID', pVals, pTypes, pNames, False)
+        retVal = pVals[0]
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('LockResource', hex(callAddr), hex(retVal), 'LPVOID', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     def GetTokenInformation(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['HANDLE', 'TOKEN_INFORMATION_CLASS', 'PVOID', 'DWORD', 'PDWORD']
@@ -8576,6 +8570,37 @@ class CustomWinAPIs():
         logged_calls= ("InitializeCriticalSectionAndSpinCount", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def RtlInitializeCriticalSection(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PRTL_CRITICAL_SECTION']
+        pNames = ['CriticalSection']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        try:
+            writeCriticalSection(uc, pVals[0], 0, em)
+        except UcError as error:
+            retVal = 0xC0000005
+            print('RtlInitializeCriticalSection:', error)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RtlInitializeCriticalSection', hex(callAddr), getLookUpVal(retVal, ReverseLookUps.NTSTATUS), 'NTSTATUS', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def _set_invalid_parameter_handler(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['_invalid_parameter_handler']
+        pNames = ['pNew']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        try:
+            crtData, ptrSize = getCrtStateForHook(uc, em)
+            retVal = int(crtData.get('invalidParameterHandler', 0) or 0)
+            crtData['invalidParameterHandler'] = pVals[0]
+        except Exception as error:
+            print('_set_invalid_parameter_handler:', error, traceback.format_exc())
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('_set_invalid_parameter_handler', hex(callAddr), hex(retVal), '_invalid_parameter_handler', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
     def RtlGetCurrentPeb(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from ..modules import getPEBAddr
@@ -8616,21 +8641,1037 @@ class CustomWinAPIs():
             print (e,traceback.format_exc())
 
     def FindResourceA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #todo need handle to the resource
-        pTypes= ['HMODULE', 'LPCSTR', 'LPCSTR']
-        pNames= ['hModule', 'lpName', 'lpType']
+        pTypes = ['HMODULE', 'LPCSTR', 'LPCSTR']
+        pNames = ['hModule', 'lpName', 'lpType']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        # Might Need to Expand
-
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-        retVal = 0x88888888
-
-        retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
-
-        logged_calls= ("FindResourceA", hex(callAddr), (retValStr), 'HRSRC', pVals, pTypes, pNames, False)
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            resourceType = processResources.resourceIdentifier(uc, rawValues[2], False)
+            resourceName = processResources.resourceIdentifier(uc, rawValues[1], False)
+            pVals[2] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            pVals[1] = str(resourceName)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            retVal = processResources.resourceFind(uc, em, context, resourceType, resourceName, 0)
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+        logged_calls = ('FindResourceA', hex(callAddr), retValStr, 'HRSRC', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def FindResourceExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCSTR', 'LPCSTR', 'WORD']
+        pNames = ['hModule', 'lpType', 'lpName', 'wLanguage']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], False)
+            resourceName = processResources.resourceIdentifier(uc, rawValues[2], False)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            pVals[2] = str(resourceName)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            retVal = processResources.resourceFind(uc, em, context, resourceType, resourceName, rawValues[3])
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+        logged_calls = ('FindResourceExA', hex(callAddr), retValStr, 'HRSRC', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def FindResourceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCWSTR', 'LPCWSTR']
+        pNames = ['hModule', 'lpName', 'lpType']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            resourceType = processResources.resourceIdentifier(uc, rawValues[2], True)
+            resourceName = processResources.resourceIdentifier(uc, rawValues[1], True)
+            pVals[2] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            pVals[1] = str(resourceName)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            retVal = processResources.resourceFind(uc, em, context, resourceType, resourceName, 0)
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+        logged_calls = ('FindResourceW', hex(callAddr), retValStr, 'HRSRC', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def FindResourceExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCWSTR', 'LPCWSTR', 'WORD']
+        pNames = ['hModule', 'lpType', 'lpName', 'wLanguage']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], True)
+            resourceName = processResources.resourceIdentifier(uc, rawValues[2], True)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            pVals[2] = str(resourceName)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            retVal = processResources.resourceFind(uc, em, context, resourceType, resourceName, rawValues[3])
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+        logged_calls = ('FindResourceExW', hex(callAddr), retValStr, 'HRSRC', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def SizeofResource(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'HRSRC']
+        pNames = ['hModule', 'hResInfo']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            retVal = struct.unpack_from('<I', processResources.resourceRead(uc, rawValues[1], 16), 4)[0]
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+        logged_calls = ('SizeofResource', hex(callAddr), retValStr, 'DWORD', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def FreeResource(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HGLOBAL']
+        pNames = ['hResData']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('FreeResource', hex(callAddr), hex(retVal), 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def LoadStringA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE', 'UINT', 'LPSTR', 'int']
+        pNames = ['hInstance', 'uID', 'lpBuffer', 'cchBufferMax']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            capacity = ctypes.c_int32(rawValues[3]).value
+            if capacity < 0:
+                raise processResources.resourceError(87, 'negative string buffer capacity')
+            address, length = processResources.resourceString(uc, em, rawValues[0], rawValues[1])
+            if capacity:
+                data = processResources.resourceRead(uc, address, length * 2).decode('utf-16-le', errors='replace').encode(_codepage_to_python_enc(0), errors='replace')
+                data = data[:capacity - 1]
+                uc.mem_write(rawValues[2], data + b'\0')
+                retVal = len(data)
+                pVals[2] = data.decode(_codepage_to_python_enc(0), errors='replace')
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+        logged_calls = ('LoadStringA', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def LoadStringW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE', 'UINT', 'LPWSTR', 'int']
+        pNames = ['hInstance', 'uID', 'lpBuffer', 'cchBufferMax']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            capacity = ctypes.c_int32(rawValues[3]).value
+            if capacity < 0:
+                raise processResources.resourceError(87, 'negative string buffer capacity')
+            address, length = processResources.resourceString(uc, em, rawValues[0], rawValues[1])
+            if capacity == 0:
+                uc.mem_write(rawValues[2], address.to_bytes(em.arch // 8, 'little'))
+                retVal = length
+                pVals[2] = hex(address)
+            else:
+                retVal = min(length, capacity - 1)
+                data = processResources.resourceRead(uc, address, retVal * 2)
+                uc.mem_write(rawValues[2], data + b'\0\0')
+                pVals[2] = data.decode('utf-16-le', errors='surrogatepass')
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = hex(retVal)
+        logged_calls = ('LoadStringW', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceTypesA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'FARPROC', 'LONG_PTR']
+        pNames = ['hModule', 'lpEnumFunc', 'lParam']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceTypesA', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[1:3]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            flags = 0
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'types', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'types', values, resourceType, resourceName, callback, parameter, False)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceNamesA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCSTR', 'FARPROC', 'LONG_PTR']
+        pNames = ['hModule', 'lpType', 'lpEnumFunc', 'lParam']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceNamesA', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[2:4]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], False)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            flags = 0
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'names', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'names', values, resourceType, resourceName, callback, parameter, False)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceLanguagesA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCSTR', 'LPCSTR', 'FARPROC', 'LONG_PTR']
+        pNames = ['hModule', 'lpType', 'lpName', 'lpEnumFunc', 'lParam']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceLanguagesA', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[3:5]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], False)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            resourceName = processResources.resourceIdentifier(uc, rawValues[2], False)
+            pVals[2] = str(resourceName)
+            flags = 0
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'languages', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'languages', values, resourceType, resourceName, callback, parameter, False)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceTypesExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'FARPROC', 'LONG_PTR', 'DWORD', 'LANGID']
+        pNames = ['hModule', 'lpEnumFunc', 'lParam', 'dwFlags', 'LangId']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceTypesExA', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[1:3]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            flags = rawValues[-2]
+            pVals[-2] = getLookUpVal(flags, processResources.resourceEnumFlags, True)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'types', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'types', values, resourceType, resourceName, callback, parameter, False)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceNamesExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCSTR', 'FARPROC', 'LONG_PTR', 'DWORD', 'LANGID']
+        pNames = ['hModule', 'lpType', 'lpEnumFunc', 'lParam', 'dwFlags', 'LangId']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceNamesExA', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[2:4]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], False)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            flags = rawValues[-2]
+            pVals[-2] = getLookUpVal(flags, processResources.resourceEnumFlags, True)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'names', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'names', values, resourceType, resourceName, callback, parameter, False)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceLanguagesExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCSTR', 'LPCSTR', 'FARPROC', 'LONG_PTR', 'DWORD', 'LANGID']
+        pNames = ['hModule', 'lpType', 'lpName', 'lpEnumFunc', 'lParam', 'dwFlags', 'LangId']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceLanguagesExA', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[3:5]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], False)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            resourceName = processResources.resourceIdentifier(uc, rawValues[2], False)
+            pVals[2] = str(resourceName)
+            flags = rawValues[-2]
+            pVals[-2] = getLookUpVal(flags, processResources.resourceEnumFlags, True)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'languages', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'languages', values, resourceType, resourceName, callback, parameter, False)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceTypesW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'FARPROC', 'LONG_PTR']
+        pNames = ['hModule', 'lpEnumFunc', 'lParam']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceTypesW', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[1:3]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            flags = 0
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'types', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'types', values, resourceType, resourceName, callback, parameter, True)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceNamesW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCWSTR', 'FARPROC', 'LONG_PTR']
+        pNames = ['hModule', 'lpType', 'lpEnumFunc', 'lParam']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceNamesW', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[2:4]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], True)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            flags = 0
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'names', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'names', values, resourceType, resourceName, callback, parameter, True)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceLanguagesW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCWSTR', 'LPCWSTR', 'FARPROC', 'LONG_PTR']
+        pNames = ['hModule', 'lpType', 'lpName', 'lpEnumFunc', 'lParam']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceLanguagesW', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[3:5]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], True)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            resourceName = processResources.resourceIdentifier(uc, rawValues[2], True)
+            pVals[2] = str(resourceName)
+            flags = 0
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'languages', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'languages', values, resourceType, resourceName, callback, parameter, True)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceTypesExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'FARPROC', 'LONG_PTR', 'DWORD', 'LANGID']
+        pNames = ['hModule', 'lpEnumFunc', 'lParam', 'dwFlags', 'LangId']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceTypesExW', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[1:3]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            flags = rawValues[-2]
+            pVals[-2] = getLookUpVal(flags, processResources.resourceEnumFlags, True)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'types', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'types', values, resourceType, resourceName, callback, parameter, True)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceNamesExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCWSTR', 'FARPROC', 'LONG_PTR', 'DWORD', 'LANGID']
+        pNames = ['hModule', 'lpType', 'lpEnumFunc', 'lParam', 'dwFlags', 'LangId']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceNamesExW', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[2:4]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], True)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            flags = rawValues[-2]
+            pVals[-2] = getLookUpVal(flags, processResources.resourceEnumFlags, True)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'names', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'names', values, resourceType, resourceName, callback, parameter, True)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def EnumResourceLanguagesExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HMODULE', 'LPCWSTR', 'LPCWSTR', 'FARPROC', 'LONG_PTR', 'DWORD', 'LANGID']
+        pNames = ['hModule', 'lpType', 'lpName', 'lpEnumFunc', 'lParam', 'dwFlags', 'LangId']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        logged_calls = ['EnumResourceLanguagesExW', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
+        try:
+            callback, parameter = rawValues[3:5]
+            if not callback:
+                raise processResources.resourceError(87, 'resource enumeration callback is null')
+            resourceType, resourceName = None, None
+            resourceType = processResources.resourceIdentifier(uc, rawValues[1], True)
+            pVals[1] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            resourceName = processResources.resourceIdentifier(uc, rawValues[2], True)
+            pVals[2] = str(resourceName)
+            flags = rawValues[-2]
+            pVals[-2] = getLookUpVal(flags, processResources.resourceEnumFlags, True)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            values = processResources.resourceEnumeration(uc, em, context, 'languages', resourceType, resourceName, flags)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+            logged_calls[4], logged_calls[5] = pVals, pTypes
+            operation = processResources.enumerateResources(uc, em, rawValues[0], 'languages', values, resourceType, resourceName, callback, parameter, True)
+            windowMessages.beginWindowOperation(uc, em, esp, len(pTypes), logged_calls, operation)
+            return logged_calls, 0
+        except (HandleOperationError, UcError) as error:
+            emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+            logged_calls[2] = 'FALSE (' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, 0)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def LdrFindResource_U(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PVOID', 'PLDR_RESOURCE_INFO', 'ULONG', 'PVOID*']
+        pNames = ['DllHandle', 'ResourceInfo', 'Level', 'ResourceDataEntry']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            level = rawValues[2]
+            if level > 3:
+                raise processResources.resourceError(87, 'invalid LDR resource information level')
+            infoType = processResources.ResourceInfo64 if em.arch == 64 else processResources.ResourceInfo32
+            data = processResources.resourceRead(uc, rawValues[1], level * (em.arch // 8))
+            info = infoType.from_buffer_copy(data + bytes(ctypes.sizeof(infoType) - len(data)))
+            pVals[1] = makeStructVals(uc, info, rawValues[1])
+            pVals[2] = getLookUpVal(level, processResources.resourceLevels)
+            resourceType = processResources.resourceIdentifier(uc, info.Type, True, False) if level else 0
+            resourceName = processResources.resourceIdentifier(uc, info.Name, True, False) if level > 1 else 0
+            if level:
+                pVals[1][2][0] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            if level > 1:
+                pVals[1][2][1] = str(resourceName)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            entry = processResources.resourceFind(uc, em, context, resourceType, resourceName, info.Language, False, level, False)
+            uc.mem_write(rawValues[3], entry.to_bytes(em.arch // 8, 'little'))
+            pVals[3] = hex(entry)
+        except (HandleOperationError, UcError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = getLookUpVal(retVal, processResources.resourceStatus)
+        logged_calls = ('LdrFindResource_U', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, True)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def LdrFindResourceDirectory_U(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PVOID', 'PLDR_RESOURCE_INFO', 'ULONG', 'PVOID*']
+        pNames = ['DllHandle', 'ResourceInfo', 'Level', 'ResourceDirectory']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            level = rawValues[2]
+            if level > 3:
+                raise processResources.resourceError(87, 'invalid LDR resource information level')
+            infoType = processResources.ResourceInfo64 if em.arch == 64 else processResources.ResourceInfo32
+            data = processResources.resourceRead(uc, rawValues[1], level * (em.arch // 8))
+            info = infoType.from_buffer_copy(data + bytes(ctypes.sizeof(infoType) - len(data)))
+            pVals[1] = makeStructVals(uc, info, rawValues[1])
+            pVals[2] = getLookUpVal(level, processResources.resourceLevels)
+            resourceType = processResources.resourceIdentifier(uc, info.Type, True, False) if level else 0
+            resourceName = processResources.resourceIdentifier(uc, info.Name, True, False) if level > 1 else 0
+            if level:
+                pVals[1][2][0] = getLookUpVal(resourceType, processResources.resourceTypes) if isinstance(resourceType, int) else resourceType
+            if level > 1:
+                pVals[1][2][1] = str(resourceName)
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            entry = processResources.resourceFind(uc, em, context, resourceType, resourceName, info.Language, True, level, False)
+            uc.mem_write(rawValues[3], entry.to_bytes(em.arch // 8, 'little'))
+            pVals[3] = hex(entry)
+        except (HandleOperationError, UcError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = getLookUpVal(retVal, processResources.resourceStatus)
+        logged_calls = ('LdrFindResourceDirectory_U', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, True)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+
+    def LdrAccessResource(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['PVOID', 'PIMAGE_RESOURCE_DATA_ENTRY', 'PVOID*', 'PULONG']
+        pNames = ['DllHandle', 'ResourceDataEntry', 'Address', 'Size']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        rawValues = list(pVals)
+        retVal = 0
+        try:
+            context = processResources.resourceModule(uc, em, rawValues[0])
+            entry = processResources.ResourceDataEntry.from_buffer_copy(processResources.resourceRead(uc, rawValues[1], 16))
+            pVals[1] = makeStructVals(uc, entry, rawValues[1])
+            address, size = processResources.resourceData(uc, context, rawValues[1])
+            if rawValues[2]:
+                processResources.resourceSpan(uc, rawValues[2], em.arch // 8)
+            if rawValues[3]:
+                processResources.resourceSpan(uc, rawValues[3], 4)
+            if rawValues[2]:
+                uc.mem_write(rawValues[2], address.to_bytes(em.arch // 8, 'little'))
+                pVals[2] = hex(address)
+            if rawValues[3]:
+                uc.mem_write(rawValues[3], size.to_bytes(4, 'little'))
+                pVals[3] = str(size)
+        except (HandleOperationError, UcError) as error:
+            retVal = getattr(error, 'status', 0xC0000005)
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[index for index, value in enumerate(pVals) if not isinstance(value, int) or pTypes[index] in ('LPSTR', 'LPWSTR', 'LPCSTR', 'LPCWSTR')])
+        regWriteEax(uc, em, retVal)
+        retValStr = getLookUpVal(retVal, processResources.resourceStatus)
+        logged_calls = ('LdrAccessResource', hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, True)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+    def LoadCursorA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE', 'LPCSTR']
+        pNames = ['hInstance', 'lpCursorName']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        hInstance, imageName = pVals
+        try:
+            identifier = processResources.resourceIdentifier(uc, imageName, False)
+            pVals[1] = getLookUpVal(identifier, processResources.imageSystemCursors) if not hInstance and isinstance(identifier, int) else str(identifier)
+            retVal = processResources.loadImageResource(uc, em, hInstance, identifier, 2, 0, 0, 32832)
+            detail = HandlesDict[retVal].data['simulatedReason']
+            retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('LoadCursorA:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('LoadCursorA', hex(callAddr), retValStr, 'HCURSOR', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LoadBitmapA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE', 'LPCSTR']
+        pNames = ['hInstance', 'lpBitmapName']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        hInstance, imageName = pVals
+        try:
+            identifier = processResources.resourceIdentifier(uc, imageName, False)
+            pVals[1] = getLookUpVal(identifier, processResources.resourceTypes) if not hInstance and isinstance(identifier, int) else str(identifier)
+            retVal = processResources.loadImageResource(uc, em, hInstance, identifier, 0, 0, 0, 0)
+            detail = HandlesDict[retVal].data['simulatedReason']
+            retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('LoadBitmapA:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('LoadBitmapA', hex(callAddr), retValStr, 'HBITMAP', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LoadImageA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE', 'LPCSTR', 'UINT', 'int', 'int', 'UINT']
+        pNames = ['hInst', 'name', 'type', 'cx', 'cy', 'fuLoad']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        hInstance, imageName = pVals[:2]
+        imageType, flags = pVals[2] & 0xFFFFFFFF, pVals[5] & 0xFFFFFFFF
+        width, height = C.c_int32(pVals[3] & 0xFFFFFFFF).value, C.c_int32(pVals[4] & 0xFFFFFFFF).value
+        pVals[3], pVals[4] = width, height
+        pVals[2] = getLookUpVal(imageType, processResources.imageTypes)
+        pVals[5] = getLookUpVal(flags, processResources.imageFlags, True)
+        try:
+            identifier = processResources.resourceIdentifier(uc, imageName, False, numericString=not bool(flags & 0x10))
+            pVals[1] = str(identifier)
+            retVal = processResources.loadImageResource(uc, em, hInstance, identifier, imageType, width, height, flags)
+            detail = HandlesDict[retVal].data['simulatedReason']
+            retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('LoadImageA:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('LoadImageA', hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LoadCursorFromFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['LPCSTR']
+        pNames = ['lpFileName']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        try:
+            identifier = processResources.resourceIdentifier(uc, pVals[0], False, numericString=False)
+            pVals[0] = str(identifier)
+            retVal = processResources.loadImageResource(uc, em, 0, identifier, 2, 0, 0, 0x50)
+            detail = HandlesDict[retVal].data['simulatedReason']
+            retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('LoadCursorFromFileA:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('LoadCursorFromFileA', hex(callAddr), retValStr, 'HCURSOR', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LoadCursorW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE', 'LPCWSTR']
+        pNames = ['hInstance', 'lpCursorName']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        hInstance, imageName = pVals
+        try:
+            identifier = processResources.resourceIdentifier(uc, imageName, True)
+            pVals[1] = getLookUpVal(identifier, processResources.imageSystemCursors) if not hInstance and isinstance(identifier, int) else str(identifier)
+            retVal = processResources.loadImageResource(uc, em, hInstance, identifier, 2, 0, 0, 32832)
+            detail = HandlesDict[retVal].data['simulatedReason']
+            retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('LoadCursorW:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('LoadCursorW', hex(callAddr), retValStr, 'HCURSOR', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LoadBitmapW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE', 'LPCWSTR']
+        pNames = ['hInstance', 'lpBitmapName']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        hInstance, imageName = pVals
+        try:
+            identifier = processResources.resourceIdentifier(uc, imageName, True)
+            pVals[1] = getLookUpVal(identifier, processResources.resourceTypes) if not hInstance and isinstance(identifier, int) else str(identifier)
+            retVal = processResources.loadImageResource(uc, em, hInstance, identifier, 0, 0, 0, 0)
+            detail = HandlesDict[retVal].data['simulatedReason']
+            retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('LoadBitmapW:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('LoadBitmapW', hex(callAddr), retValStr, 'HBITMAP', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LoadImageW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE', 'LPCWSTR', 'UINT', 'int', 'int', 'UINT']
+        pNames = ['hInst', 'name', 'type', 'cx', 'cy', 'fuLoad']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        hInstance, imageName = pVals[:2]
+        imageType, flags = pVals[2] & 0xFFFFFFFF, pVals[5] & 0xFFFFFFFF
+        width, height = C.c_int32(pVals[3] & 0xFFFFFFFF).value, C.c_int32(pVals[4] & 0xFFFFFFFF).value
+        pVals[3], pVals[4] = width, height
+        pVals[2] = getLookUpVal(imageType, processResources.imageTypes)
+        pVals[5] = getLookUpVal(flags, processResources.imageFlags, True)
+        try:
+            identifier = processResources.resourceIdentifier(uc, imageName, True, numericString=not bool(flags & 0x10))
+            pVals[1] = str(identifier)
+            retVal = processResources.loadImageResource(uc, em, hInstance, identifier, imageType, width, height, flags)
+            detail = HandlesDict[retVal].data['simulatedReason']
+            retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('LoadImageW:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('LoadImageW', hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LoadCursorFromFileW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['LPCWSTR']
+        pNames = ['lpFileName']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        try:
+            identifier = processResources.resourceIdentifier(uc, pVals[0], True, numericString=False)
+            pVals[0] = str(identifier)
+            retVal = processResources.loadImageResource(uc, em, 0, identifier, 2, 0, 0, 0x50)
+            detail = HandlesDict[retVal].data['simulatedReason']
+            retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('LoadCursorFromFileW:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('LoadCursorFromFileW', hex(callAddr), retValStr, 'HCURSOR', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def DestroyCursor(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HCURSOR']
+        pNames = ['hCursor']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        try:
+            retVal = processResources.destroyImageHandle(pVals[0], 2)
+            retValStr = '1 (TRUE)' if retVal else '0 (FALSE)'
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('DestroyCursor:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('DestroyCursor', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def DeleteObject(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HGDIOBJ']
+        pNames = ['ho']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        try:
+            handle = HandlesDict.get(pVals[0])
+            if getattr(handle, 'resourceImage', False):
+                retVal = processResources.destroyImageHandle(pVals[0], 0)
+            else:
+                retVal = int(bool(pVals[0]))
+                retValStr = hex(retVal) + ' (simulated GDI object cleanup)'
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('DeleteObject:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('DeleteObject', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CopyIcon(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HICON']
+        pNames = ['hIcon']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        try:
+            retVal = processResources.copyImageHandle(uc, em, pVals[0], 1, 0, 0, 0)
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('CopyIcon:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('CopyIcon', hex(callAddr), retValStr, 'HICON', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def CopyImage(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HANDLE', 'UINT', 'int', 'int', 'UINT']
+        pNames = ['h', 'type', 'cx', 'cy', 'flags']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        image = pVals[0]
+        imageType, flags = pVals[1] & 0xFFFFFFFF, pVals[4] & 0xFFFFFFFF
+        width, height = C.c_int32(pVals[2] & 0xFFFFFFFF).value, C.c_int32(pVals[3] & 0xFFFFFFFF).value
+        pVals[2], pVals[3] = width, height
+        pVals[1] = getLookUpVal(imageType, processResources.imageTypes)
+        pVals[4] = getLookUpVal(flags, processResources.imageFlags, True)
+        try:
+            retVal = processResources.copyImageHandle(uc, em, image, imageType, width, height, flags)
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('CopyImage:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('CopyImage', hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetIconInfo(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HICON', 'PICONINFO']
+        pNames = ['hIcon', 'piconinfo']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        image, address = pVals
+        maskValue, colorValue = 0, 0
+        try:
+            source = processResources.getImageHandle(image)
+            if source.data['kind'] not in (1, 2):
+                raise processResources.resourceError(6, 'GetIconInfo requires an icon or cursor')
+            info = ICONINFO.ARCH64() if em.arch == 64 else ICONINFO.ARCH32()
+            checkVirtualBuffer(uc, em, address, C.sizeof(info))
+            info.fIcon = int(source.data['kind'] == 1)
+            info.xHotspot, info.yHotspot = (source.data['width'] // 2, source.data['height'] // 2) if info.fIcon else source.data['hotspot']
+            maskValue, colorValue = processResources.imageInfoBitmaps(uc, em, source)
+            info.hbmMask, info.hbmColor = maskValue, colorValue
+            uc.mem_write(address, bytes(info))
+            pVals[1] = makeStructVals(uc, info, address)
+            retVal = 1
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('GetIconInfo:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+            for value in (maskValue, colorValue):
+                if value in HandlesDict:
+                    HandlesDict[value].relinquishHandle()
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('GetIconInfo', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetObjectA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HANDLE', 'int', 'LPVOID']
+        pNames = ['h', 'c', 'pv']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        image, size, address = pVals
+        try:
+            source = processResources.getImageHandle(image, 0)
+            info = processResources.imageBitmapInfo(em, source.data)
+            if not address:
+                retVal = C.sizeof(info)
+            elif size >= C.sizeof(info):
+                output = bytes(info)
+                if source.data['bitsAddress'] and size >= (104 if em.arch == 64 else 84):
+                    section = processResources.ImageDib64() if em.arch == 64 else processResources.ImageDib32()
+                    section.dsBm = info
+                    section.dsBmih.biSize, section.dsBmih.biWidth, section.dsBmih.biHeight = 40, info.bmWidth, -info.bmHeight if source.data['topDown'] else info.bmHeight
+                    section.dsBmih.biPlanes, section.dsBmih.biBitCount = 1, info.bmBitsPixel
+                    info = section
+                    output = bytes(info)
+                checkVirtualBuffer(uc, em, address, len(output))
+                uc.mem_write(address, output)
+                pVals[2] = makeStructVals(uc, info, address)
+                retVal = len(output)
+            else:
+                emuSimVals.setLastErrorCode(87)
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('GetObjectA:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('GetObjectA', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetObjectW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HANDLE', 'int', 'LPVOID']
+        pNames = ['h', 'c', 'pv']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        image, size, address = pVals
+        try:
+            source = processResources.getImageHandle(image, 0)
+            info = processResources.imageBitmapInfo(em, source.data)
+            if not address:
+                retVal = C.sizeof(info)
+            elif size >= C.sizeof(info):
+                output = bytes(info)
+                if source.data['bitsAddress'] and size >= (104 if em.arch == 64 else 84):
+                    section = processResources.ImageDib64() if em.arch == 64 else processResources.ImageDib32()
+                    section.dsBm = info
+                    section.dsBmih.biSize, section.dsBmih.biWidth, section.dsBmih.biHeight = 40, info.bmWidth, -info.bmHeight if source.data['topDown'] else info.bmHeight
+                    section.dsBmih.biPlanes, section.dsBmih.biBitCount = 1, info.bmBitsPixel
+                    info = section
+                    output = bytes(info)
+                checkVirtualBuffer(uc, em, address, len(output))
+                uc.mem_write(address, output)
+                pVals[2] = makeStructVals(uc, info, address)
+                retVal = len(output)
+            else:
+                emuSimVals.setLastErrorCode(87)
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('GetObjectW:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('GetObjectW', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def SetCursor(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HCURSOR']
+        pNames = ['hCursor']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        try:
+            image = pVals[0]
+            if image:
+                processResources.getImageHandle(image, 2)
+            desktop = windowMessages.getWindowDesktop(uc, em)
+            previous = getattr(desktop, 'resourceCursor', 0)
+            retVal = previous if previous in HandlesDict else 0
+            desktop.resourceCursor = image
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('SetCursor:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('SetCursor', hex(callAddr), retValStr, 'HCURSOR', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetCursor(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        retValStr = None
+        desktop = windowMessages.getWindowDesktop(uc, em)
+        image = getattr(desktop, 'resourceCursor', 0)
+        retVal = image if image in HandlesDict else 0
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('GetCursor', hex(callAddr), retValStr, 'HCURSOR', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
 
     def GetDriveTypeA(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['LPCSTR']
@@ -30084,66 +31125,112 @@ class CustomWinAPIs():
 
 
     def LoadIconA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ["HINSTANCE", "LPCSTR"]
-        pNames = ["hInstance", "lpIconName"]
+        pTypes = ['HINSTANCE', 'LPCSTR']
+        pNames = ['hInstance', 'lpIconName']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        hInstance = pVals[0]
-        lpIconName = pVals[1]
-
-        # Create a new handle instance; automatically registers into HandlesDict
-        icon_handle = Handle(HandleType.HICON, name=f"IconResource_{lpIconName}")
-        hIconVal = icon_handle.value
-
-        retValStr = f"{hex(hIconVal)}"
-        regWriteEax(uc, em, hIconVal)
-
-        logged_calls = ("LoadIconA", hex(callAddr), retValStr, 'HICON', pVals, pTypes, pNames, False)
+        retVal = 0
+        retValStr = None
+        hInstance, imageName = pVals
+        try:
+            identifier = processResources.resourceIdentifier(uc, imageName, False)
+            pVals[1] = getLookUpVal(identifier, processResources.imageSystemIcons) if not hInstance and isinstance(identifier, int) else str(identifier)
+            retVal = processResources.loadImageResource(uc, em, hInstance, identifier, 1, 0, 0, 32832)
+            detail = HandlesDict[retVal].data['simulatedReason']
+            retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('LoadIconA:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+        regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('LoadIconA', hex(callAddr), retValStr, 'HICON', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def LoadIconW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ["HINSTANCE", "LPCWSTR"]
-        pNames = ["hInstance", "lpIconName"]
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        hInstance = pVals[0]
-        lpIconName = pVals[1]
-
-        # Register the Unicode icon handle into HandlesDict
-        icon_handle = Handle(HandleType.HICON, name=f"IconResource_W_{lpIconName}")
-        hIconVal = icon_handle.value
-
-        retValStr = f"{hex(hIconVal)}"
-        regWriteEax(uc, em, hIconVal)
-
-        logged_calls = ("LoadIconW", hex(callAddr), retValStr, 'HICON', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        try:
+            pTypes = ['HINSTANCE', 'LPCWSTR']
+            pNames = ['hInstance', 'lpIconName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            retVal = 0
+            retValStr = None
+            hInstance, imageName = pVals
+            try:
+                identifier = processResources.resourceIdentifier(uc, imageName, True)
+                pVals[1] = getLookUpVal(identifier, processResources.imageSystemIcons) if not hInstance and isinstance(identifier, int) else str(identifier)
+                retVal = processResources.loadImageResource(uc, em, hInstance, identifier, 1, 0, 0, 32832)
+                detail = HandlesDict[retVal].data['simulatedReason']
+                retValStr = hex(retVal) + (' (simulated: ' + detail + ')' if detail else '')
+            except (HandleOperationError, UcError, MemoryError) as error:
+                emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+                print('LoadIconW:', error)
+                retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
+            regWriteEax(uc, em, retVal)
+            if retValStr is None:
+                retValStr = hex(retVal)
+            logged_calls = ('LoadIconW', hex(callAddr), retValStr, 'HICON', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
 
     def DestroyIcon(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ["HICON"]
-        pNames = ["hIcon"]
+        pTypes = ['HICON']
+        pNames = ['hIcon']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        hIconVal = pVals[0]
-
-        ERROR_INVALID_HANDLE = 6
-
-        # Validate handle presence in HandlesDict and verify HandleType
-        if hIconVal in HandlesDict and HandlesDict[hIconVal].type == HandleType.HICON:
-            # Remove handle from dictionary upon destruction
-            HandlesDict.pop(hIconVal)
-            retVal = 1
-            retValStr = "1 (TRUE)"
-        else:
-            # Fail on invalid, non-HICON, or double-destroyed handles
-            retVal = 0
-            retValStr = "0 (FALSE - ERROR_INVALID_HANDLE)"
-            if hasattr(emuSimVals, 'setLastErrorCode'):
-                emuSimVals.setLastErrorCode(ERROR_INVALID_HANDLE)
-
+        retVal = 0
+        retValStr = None
+        try:
+            source = processResources.getImageHandle(pVals[0])
+            kind = source.data['kind']
+            if kind == 2 and getattr(source, 'imageShared', False):
+                raise processResources.resourceError(6, 'shared cursor cannot be destroyed')
+            retVal = processResources.destroyImageHandle(pVals[0], 2 if kind == 2 else 1)
+            retValStr = '1 (TRUE)' if retVal else '0 (FALSE)'
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
+            print('DestroyIcon:', error)
+            retValStr = '0 (FALSE - ' + getLookUpVal(emuSimVals.lastErrorCode, processResources.resourceErrors) + ')'
         regWriteEax(uc, em, retVal)
+        if retValStr is None:
+            retValStr = hex(retVal)
+        logged_calls = ('DestroyIcon', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-        logged_calls = ("DestroyIcon", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+    def GetDC(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HWND']
+        pNames = ['hWnd']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        desktop = windowMessages.getWindowDesktop(uc, em)
+        active = getattr(desktop, 'resourceDisplayDCs', None)
+        if active is None:
+            active = {}
+            desktop.resourceDisplayDCs = active
+            desktop.nextResourceDisplayDC = 0x60000000
+        retVal = desktop.nextResourceDisplayDC
+        while retVal in active or retVal in HandlesDict:
+            retVal += 4
+        desktop.nextResourceDisplayDC = retVal + 4
+        active[retVal] = pVals[0]
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('GetDC', hex(callAddr), hex(retVal) + ' (simulated display DC)', 'HDC', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def ReleaseDC(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HWND', 'HDC']
+        pNames = ['hWnd', 'hDC']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        desktop = windowMessages.getWindowDesktop(uc, em)
+        active = getattr(desktop, 'resourceDisplayDCs', {})
+        retVal = 0
+        if pVals[1] == 1:
+            retVal = 1
+        elif active.get(pVals[1]) == pVals[0] and pVals[1] in active:
+            del active[pVals[1]]
+            retVal = 1
+        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('ReleaseDC', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def AddConsoleAliasA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -33561,18 +34648,16 @@ class CustomWinAPIs():
             ERROR_INSUFFICIENT_BUFFER = 122
             ERROR_INVALID_PARAMETER = 87
 
-            LOCALE_EN_US = 0x0409
-            LOCALE_SDECIMAL = 0x0000000E
-            LOCALE_STHOUSAND = 0x0000000F
-            LOCALE_SCURRENCY = 0x00000014
-            LOCALE_SISO639LANGNAME = 0x00000059
+            LOCALE_EN_US = 0x0409 # 0x0409 is the LCID for English (United States)
+            LOCALE_SLANGUAGE = 0x00000002 # 0x00000002 is the LCType for the language name
+            LOCALE_SNATIVELANGNAME = 0x00000004 # 0x00000004 is the LCType for the native language name
+            LOCALE_SDECIMAL = 0x0000000E # 0x0000000E is the LCType for the decimal separator
 
             locale_info_map = {
                 LOCALE_EN_US: {
                     LOCALE_SDECIMAL: ".",
-                    LOCALE_STHOUSAND: ",",
-                    LOCALE_SCURRENCY: "$",
-                    LOCALE_SISO639LANGNAME: "eng"
+                    LOCALE_SLANGUAGE: "English",
+                    LOCALE_SNATIVELANGNAME: "English"
                 }
             }
 
@@ -33649,18 +34734,16 @@ class CustomWinAPIs():
             ERROR_INSUFFICIENT_BUFFER = 122
             ERROR_INVALID_PARAMETER = 87
 
-            LOCALE_EN_US = 0x0409
-            LOCALE_SDECIMAL = 0x0000000E
-            LOCALE_STHOUSAND = 0x0000000F
-            LOCALE_SCURRENCY = 0x00000014
-            LOCALE_SISO639LANGNAME = 0x00000059
+            LOCALE_EN_US = 0x0409 # 0x0409 is the LCID for English (United States)
+            LOCALE_SLANGUAGE = 0x00000002 # 0x00000002 is the LCType for the language name
+            LOCALE_SNATIVELANGNAME = 0x00000004 # 0x00000004 is the LCType for the native language name
+            LOCALE_SDECIMAL = 0x0000000E # 0x0000000E is the LCType for the decimal separator
 
             locale_info_map = {
                 LOCALE_EN_US: {
                     LOCALE_SDECIMAL: ".",
-                    LOCALE_STHOUSAND: ",",
-                    LOCALE_SCURRENCY: "$",
-                    LOCALE_SISO639LANGNAME: "eng"
+                    LOCALE_SLANGUAGE: "English",
+                    LOCALE_SNATIVELANGNAME: "English"
                 }
             }
 
@@ -33721,6 +34804,42 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
 
+    def GetSystemDefaultLangID(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+    
+            LANGID_EN_US = 0x0409
+    
+            retVal = LANGID_EN_US
+            retValStr = f"{hex(retVal)} (LANGID_EN_US)"
+    
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetSystemDefaultLangID", hex(callAddr), retValStr, 'LANGID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            return None, stackCleanup(uc, em, esp, len(pTypes))
+    def GetThreadLocale(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+
+            # Simulated thread locale: English (United States)
+            LCID_EN_US = 0x0409
+
+            retVal = LCID_EN_US
+            retValStr = f"{hex(retVal)} (LCID_EN_US)"
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetThreadLocale", hex(callAddr), retValStr, 'LCID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            return None, stackCleanup(uc, em, esp, len(pTypes))
+    
     # Place Other Function Above Here
 
     def CreateSemaphoreA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -38413,7 +39532,6 @@ def _rtlgetversion(uc: Uc, address: int, unicode: bool):
 
     return STATUS_SUCCESS, versionStructure
 
-
 def _virtualquery(uc: Uc, em: EMU, lpAddress: int, processMaps=None):
     from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
     if processMaps is None:
@@ -38450,7 +39568,7 @@ def _virtualquery(uc: Uc, em: EMU, lpAddress: int, processMaps=None):
             allocationBase = entry['base']
             allocationProtect = entry.get('allocationProtect')
             memoryType = entry.get('memoryType', 0x20000)
-            if entry.get('kind') != 'private' and any(record['emu_va_start'] < entry['end'] and record['emu_va_end'] > entry['base'] for record in processMaps.perms.baseRanges):
+            if 'memoryType' not in entry and entry.get('kind') != 'private' and any(record['emu_va_start'] < entry['end'] and record['emu_va_end'] > entry['base'] for record in processMaps.perms.baseRanges):
                 memoryType = 0x1000000
             if allocationProtect is None:
                 initial = processMaps.perms.mappedPages.get(allocationBase) or processMaps.perms._findBaseRange(allocationBase)
@@ -38484,8 +39602,6 @@ def _virtualquery(uc: Uc, em: EMU, lpAddress: int, processMaps=None):
         memInfo.RegionSize = boundaries[index + 1] - lpAddress
     memInfo.AllocationBase, memInfo.AllocationProtect, memInfo.State, memInfo.Protect, memInfo.Type = firstAttributes
     return memInfo
-
-
 def queryProcessInformation(uc, em, arguments):
     return processNative.queryNativeProcessInformation(uc, em, arguments)
 
@@ -38699,6 +39815,8 @@ def loadNativeLibrary(uc, em, name, searchPath=None, loadFlags=0):
         if candidates:
             raise HandleOperationError(0xC0000135, 'DLL was not found in the requested path: ' + name)
         data, path, system, preferred = loader.readLibrarySource(moduleName, directories) if directories is not None else loader.moduleSource(moduleName)
+    if loadFlags & 0x62:
+        return processResources.loadResourceModule(uc, em, loader, data, path or name, loadFlags), None
     if not system and path:
         root = ntpath.normcase(ntpath.normpath(os.environ.get('WINDIR', r'C:\Windows')))
         directory = ntpath.normcase(ntpath.normpath(ntpath.dirname(path)))
