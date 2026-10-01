@@ -169,7 +169,6 @@ def registerProcessState(processInfo, em, maps=None, peDict=None, uc=None):
 	return processState
 
 
-
 def unregisterProcessState(pid):
     processState = processes.get(pid)
     if processState is None:
@@ -179,6 +178,10 @@ def unregisterProcessState(pid):
         closeProcessExecution(processState)        
     if processState.uc is not None and getattr(processState.uc, 'beastSectionBackings', None):
         processState.maps.clearSectionViews(processState.uc)
+    if processState.uc is not None and getattr(processState, 'resourceModules', None):
+        from . import processResources
+        for handle in list(processState.resourceModules):
+            processResources.releaseResourceModule(processState.uc, processState.em, handle, 'ProcessUnregister')
     processes.pop(pid)
     if processState.em.process is processState:
         processState.em.process = None

@@ -526,8 +526,13 @@ class BITMAPINFOHEADER(LittleEndianStructure, metaclass=StructFieldsFromTypeHint
     def read(cls, uc: Uc, addr: int):
         return cls.from_buffer_copy(uc.mem_read(addr, sizeof(cls)))
 
+def writeBitmapInfo(self, uc: Uc, address: int) -> None:
+    uc.mem_write(address, bytes(self))
 
 def BITMAPINFO(colorCount: int):
+    return type('BITMAPINFO', (LittleEndianStructure,), {'_fields_': [('bmiHeader', BITMAPINFOHEADER), ('bmiColors', RGBQUAD * colorCount)], '_pack_': 8, 'types': ['BITMAPINFOHEADER', 'RGBQUAD'], 'lookUps': {}, 'write': writeBitmapInfo})
+
+def BITMAPINFOOld(colorCount: int):
     class BITMAPINFO(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         types = ["BITMAPINFOHEADER", "RGBQUAD"]
         lookUps = {}
