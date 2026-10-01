@@ -2360,11 +2360,14 @@ class MemoryMap:
                 self.allocationCursor = baseAddr + mappedSize
         processProvenance.trackMapping(uc, entry, source, baseAddr, mappedSize, 'viewMap', protection=entry['allocationProtect'])
         return baseAddr, mappedSize, sectionOffset
-
     def unmapSectionView(self, uc, baseAddress, source='NtUnmapViewOfSection', finalize=True):
         from beast.beast.DLLs.emu_helpers.handles import Handle
         from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, finalizeSectionArtifact, flushFileSection
         entry = self.containsAddr(baseAddress)
+        if entry is not None and entry.get('kind') == 'resource':
+            from . import processResources
+            processResources.releaseResourceModule(uc, uc.beastProcess.em, entry['resourceHandle'], source)
+            return entry['base'], entry['size']
         if entry is not None and entry.get('kind') != 'mapped':
             process = getattr(uc, 'beastProcess', None)
             images = [info for info in getattr(process, 'peDict', {}).values() if getattr(info, 'emBase', 0) == entry['base'] and getattr(info, 'pe', None) is not None and not getattr(info, 'imageUnmapped', False)]
