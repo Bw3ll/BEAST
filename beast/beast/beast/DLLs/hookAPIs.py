@@ -34617,9 +34617,33 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
             return None, stackCleanup(uc, em, esp, len(pTypes))
-    
-    # Place Other Function Above Here
+    def GetCurrentPackageId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['UINT32*', 'BYTE*']
+            pNames = ['packageIdLength', 'packageId']
 
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            packageIdLength = pVals[0]
+            packageId = pVals[1]
+
+            #Windows Error codes
+            ERROR_SUCCESS = 0
+            ERROR_INSUFFICIENT_BUFFER = 122
+            APPMODEL_ERROR_NO_PACKAGE = 15700
+
+            #Simulate an unpackaged process by returning APPMODEL_ERROR_NO_PACKAGE
+            retVal = APPMODEL_ERROR_NO_PACKAGE
+            retValStr = f"{hex(retVal)} (APPMODEL_ERROR_NO_PACKAGE)"
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetCurrentPackageId", hex(callAddr), retValStr, 'LONG', pVals, pTypes, pNames, False)
+
+            print(retValStr)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(e, traceback.format_exc())
+            return None, stackCleanup(uc, em, esp, len(pTypes))
     def CreateSemaphoreA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from beast.beast import processSync
