@@ -14,17 +14,271 @@ from ..DLLs.dict4_ALL import *
 from ..DLLs.dict5_signatures import *
 from ..DLLs.dict6 import *
 from ..DLLs.dict7 import *
+from .structHelpers import getLookUpVal, read_string
+import ctypes as C
+import ipaddress
+import os
+import traceback
+from typing import Callable
 
-
-from ..DLLs.hookAPIs import *
+from .. import state as st
+from ..DLLs.emu_helpers.handles import Handle, HandlesDict
+from .structHelpers import getLookUpVal, read_string
 from ..DLLs.syscall_signatures import *
 import re
 import binascii
 from pathlib import Path
 import sys
-
+from .structHelpers import getLookUpVal, read_string
 
 _re_M_I = re.M|re.I
+
+
+
+internetLogLimit = 256
+EXTRA_ADDR = 0x20000000
+stopProcess = False
+
+networkMode = "offline"
+networkMode = "simulated"
+#networkMode = "live"
+
+networkLocalAddresses = ["192.0.2.10", "2001:db8::10"]
+networkDnsServers = []
+networkDnsTimeout = 2.0
+networkDnsLifetime = 5.0
+networkDnsMaxRecords = 256
+networkDnsCacheLimit = 256
+networkResolverMemoryLimit = 16 * 1024 * 1024
+networkDnsProfile = {
+    "beast.test": {"A": ["192.0.2.40", "192.0.2.41"], "AAAA": ["2001:db8::40"],     
+                   "TXT": [["BEAST DNS fixture", "second segment"]]},
+    "alias.beast.test": {"CNAME": ["beast.test"]},
+    "v4.beast.test": {"A": ["192.0.2.42"]},
+    "40.2.0.192.in-addr.arpa": {"PTR": ["beast.test"]},
+    ipaddress.ip_address("2001:db8::40").reverse_pointer: {"PTR": ["beast.test"]},
+}
+
+crtOnExitDebug = True
+crtExitDebug = True
+crtAtexitDebug = True
+crtQuickExitDebug = True
+crtDllOnExitDebug = True
+crtStartupStateDebug = True
+crtArgvEnvDebug = True
+crtCommandLineDebug = True
+
+
+def ensureCrtGlobalPointerSlot(uc, crtData, slotName, value, ptrSize):
+    from ..DLLs.emu_helpers import crt
+    from .. import peInfo
+    key = slotName + "Va"
+
+    if key not in crtData or int(crtData.get(key, 0)) == 0:
+        crtData[key] = int(peInfo.storeRuntimeBlob(uc, crtData, int(value).to_bytes(int(ptrSize), "little"), int(ptrSize)))
+    else:
+        try:
+            crt.writeCrtPtrSlot(uc, int(crtData[key]), int(value), ptrSize)
+        except Exception as e:
+            print("[CRT ARGV/ENV] failed writing", key, hex(int(crtData[key])), e)
+    return int(crtData[key])
+def checkVirtualBuffer(uc, em, address, size, access=2):
+    processMaps = em.process.maps if em.process is not None else maps
+    if size < 0 or processMaps.getVirtualAccessSize(uc, em, address, size, access) != size:
+        raise HandleOperationError(0xC0000005, 'memory buffer is not accessible')
+
+def regWriteEax(uc, em, value):
+    """
+    Write a return value into the appropriate  register (32 vs 64).
+    - 32-bit: EAX (low 32 bits)
+    - 64-bit: RAX (full 64 bits)
+    """
+    v = int(value)
+
+    if getattr(em, "arch", 32) == 64:
+        uc.reg_write(UC_X86_REG_RAX, v & 0xFFFFFFFFFFFFFFFF)
+    else:
+        uc.reg_write(UC_X86_REG_EAX, v & 0xFFFFFFFF)
+def regWriteIP(uc, em,val):
+    if em.arch==64:     
+        uc.reg_write(UC_X86_REG_RIP, val)
+
+    else:
+        uc.reg_write(UC_X86_REG_EIP, val)
+
+def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
+    # x64 Windows parameter order: rcx, rdx, r8, r9, stack
+    if loc == 1 and em.arch == 64:
+        arg = uc.reg_read(UC_X86_REG_RCX)
+    elif loc == 2 and em.arch == 64:
+        arg = uc.reg_read(UC_X86_REG_RDX)
+    elif loc == 3 and em.arch == 64:
+        arg = uc.reg_read(UC_X86_REG_R8)
+    elif loc == 4 and em.arch == 64:
+        arg = uc.reg_read(UC_X86_REG_R9)
+    else:
+        if em.arch == 64:
+            arg = uc.mem_read(esp + (8 * (loc)), 8)
+            arg = unpack('<Q', arg)[0]
+        else:
+            arg = uc.mem_read(esp + (4 * loc), 4)
+            arg = unpack('<I', arg)[0]
+
+    return arg
+
+def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
+    # print ("numParams", numParams)
+    if type(numParams) != int:
+        numParams=0
+    args = [0] * numParams
+    for i in range(len(args)):
+        args[i] = getStackVal(uc, em, esp, i + 1)
+    return args
+
+
+
+def makeArgValsWith64BitSupport(uc: Uc, em: EMU, esp: int, numParams: int, x64_bit_args: Collection[int]) -> list[int]:
+    """Like makeArgVals but it can handle 64 bit arguments on 32-bit architecture.
+    In both __stdcall and __cdecl 64-bit args are split into 2 32-bit words on the stack.
+    NOTE: when using __stdcall make sure to take extra care of stack cleanup"""
+
+    if em.arch == 64:
+        return makeArgVals(uc, em, esp, numParams)
+
+    argVals = []
+
+    valIter = iter(makeArgVals(uc, em, esp, numParams + len(x64_bit_args)))
+
+    i = 0
+    for val in valIter:
+        if i in x64_bit_args:
+            val |= next(valIter) << 32
+        i += 1
+        argVals.append(val)
+    
+    assert(len(argVals) == numParams)
+    return argVals
+    
+def readPointer(uc, va, ptrSize):
+    raw = uc.mem_read(int(va), int(ptrSize))
+    return int.from_bytes(raw, "little", signed=False)
+
+
+def findStringsParms(uc: Uc, pTypes: 'list[str]', pVals: 'list', skip: 'list[int]'):
+    i = 0
+    for each in pTypes:
+        if i not in skip:
+            if "STR" in pTypes[i]:  # finding ones with string
+                try:
+                    # print ("looking", i, pTypes[i], pVals[i])
+                    if "WSTR" in pTypes[i]:
+                        pVals[i] = read_unicode(uc, pVals[i])
+                    else:
+                        pVals[i] = read_string(uc, pVals[i])
+                    # print (pVals[i],"*")
+                except:
+                    # print ("pass", i)
+                    pass
+            elif "PCHAR" in pTypes[i]:
+                pVals[i] = read_string(uc, pVals[i])
+            elif "PWCHAR" in pTypes[i]:
+                pVals[i] = read_unicode(uc, pVals[i])
+            elif "char *" in pTypes[i]:
+                try:
+                    # print ("looking", i, pTypes[i], pVals[i])
+                    if "wchar" in pTypes[i]:
+                        pVals[i] = read_unicode(uc, pVals[i])
+                    else:
+                        pVals[i] = read_string(uc, pVals[i])
+                    # print (pVals[i],"*")
+                except:
+                    # print ("pass", i)
+                    pass
+            elif pTypes[i][0] == 'H': # Handle Builder
+                handleKey = getLookUpVal(pVals[i],HandlesDict)
+                if isinstance(handleKey, Handle):
+                    if handleKey.name != '':
+                        pVals[i] = f'{handleKey.name}'
+                    else:
+                        pVals[i] = hex(pVals[i])
+                else:
+                    pVals[i] = hex(pVals[i])
+            elif pTypes[i][0:2] == 'PH': # Pointer Handle Builder
+                pointerVal = getPointerVal(uc, pVals[i])
+                handleKey = getLookUpVal(pointerVal,HandlesDict)
+                if isinstance(handleKey, Handle):
+                    if handleKey.name != '':
+                        pVals[i] = f'{hex(pVals[i])} -> {handleKey.name}'
+                    else:
+                        pVals[i] = buildPtrString(pVals[i],pointerVal)
+                else:
+                    pVals[i] = buildPtrString(pVals[i],pointerVal)
+            elif pTypes[i][0] == 'P': # Pointer Builder
+                try:
+                    pointerVal = getPointerVal(uc,pVals[i])
+                    pVals[i] = buildPtrString(pVals[i], pointerVal)
+                except:
+                    pass
+            elif pTypes[i] == 'LPDWORD': # LPDWORD Builder
+                try:
+                    pointerVal = getPointerVal(uc,pVals[i])
+                    pVals[i] = buildPtrString(pVals[i], pointerVal)
+                except:
+                    pass
+            elif pTypes[i] == 'BOOLEAN' or pTypes[i] == 'BOOL':
+                if pVals[i] == 0x1:
+                    pVals[i] = 'TRUE'
+                elif pVals[i] == 0x0:
+                    pVals[i] = 'FALSE'
+                else:
+                    pVals[i] = hex(pVals[i])
+            else:
+                pVals[i] = hex(pVals[i])
+
+        i += 1
+    return pTypes, pVals
+
+
+def getStackPointer(uc, em):
+    if em.arch == 64:
+        return uc.reg_read(UC_X86_REG_RSP)
+    return uc.reg_read(UC_X86_REG_ESP)
+
+apiHookAliases = {
+    "__initterm": "_initterm",
+    "initterm": "_initterm",
+    "__initterm_e": "_initterm_e",
+    "initterm_e": "_initterm_e",
+    "__p__commode": "_p__commode",
+    "__dllonexit": "_dllonexit",
+    "___dllonexit": "_dllonexit",
+    "__p___argv": "_p___argv",
+    "__p___argc": "_p___argc",
+    "__p___wargv" : "_p___wargv",
+    "__p___wargc" : "_p___wargc",
+    "__p__environ" : "_p__environ",
+    "__p__wenviron" : "_p__wenviron",
+    "__p___initenv" : "_p___initenv",
+    "__p___winitenv" : "_p___winitenv",
+    "__p__acmdln" : "_p__acmdln",
+    "__p__wcmdln" : "_p__wcmdln",
+    "__p__pgmptr" : "_p__pgmptr",
+    "__p__wpgmptr" : "_p__wpgmptr",
+    "__p__fmode" :"_p__fmode",
+    '__acrt_iob_func': '_acrt_iob_func',
+    '__stdio_common_vfprintf': '_stdio_common_vfprintf',
+    '__stdio_common_vfwprintf': '_stdio_common_vfwprintf',
+}
+
+
+
+def add_alias(alias: str):
+    """Adds an alias to apiHookAliases"""
+    def alias_wrapper(func: Callable):
+        global apiHookAliases
+        apiHookAliases[alias] = func.__name__
+        return func
+    return alias_wrapper
 
 class timelessD:
     def __init__(self, pc):
@@ -290,7 +544,17 @@ class timelessD:
 
 tdsList=[]
 
-def read_unicode(uc, address):
+
+def read_unicode(uc: Uc, address: int, raw = False):
+    data = bytearray()
+    while True:
+        value = bytes(uc.mem_read(address + len(data), 2))
+        if value == b"\x00\x00":
+            break
+        data.extend(value)
+    return data.decode("utf-16le", errors="replace") if data else ("" if raw else "[NULL]")
+
+def read_unicodeOld(uc, address):
     ret = ""
     c = uc.mem_read(address, 1)[0]
     read_bytes = 0
@@ -602,11 +866,12 @@ def signedNegHexTo(signedVal):
     new = (int.from_bytes(ba, byteorder='big', signed=True))
     return new
 
+
 def push(uc, arch, val):
     if arch == 64:
         # read and subtract 8 from esp
         esp = uc.reg_read(UC_X86_REG_RSP) - 8
-        uc.reg_write(UC_X86_REG_ESP, esp)
+        uc.reg_write(UC_X86_REG_RSP, esp)
 
         # insert new value onto the stack
         uc.mem_write(esp, pack("<Q", val))
@@ -617,6 +882,8 @@ def push(uc, arch, val):
 
         # insert new value onto the stack
         uc.mem_write(esp, pack("<I", val))
+
+
 
 def set_register(uc, reg, val):
     if reg == 'rax':

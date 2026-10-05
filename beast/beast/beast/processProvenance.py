@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from weakref import WeakSet
 from . import classificationEvents
+from .reportPaths import ReportPaths
 
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP
 
@@ -299,16 +300,14 @@ def captureProcessMemory(process, source):
 		if entry is not None:
 			captureBeforeRelease(process.uc, base, entry['size'], source)
 
-
 def reportFolderName(uc):
-	process = getattr(uc, 'beastProcess', None)
-	peDict = (getattr(process, 'peDict', None) or {}) if process is not None else {}
-	main = peDict.get('main')
-	name = getattr(main, 'peName', '') or getattr(main, 'path', '')
-	if not name and process is not None:
-		name = process.processInfo.getName()
-	name = ntpath.splitext(ntpath.basename(name))[0]
-	return re.sub(r'[^A-Za-z0-9_. -]', '_', name).strip(' .') or 'primary'
+    process = getattr(uc, 'beastProcess', None)
+    peDict = (getattr(process, 'peDict', None) or {}) if process is not None else {}
+    main = peDict.get('main')
+    name = getattr(main, 'peName', '') or getattr(main, 'path', '')
+    if not name and process is not None:
+        name = process.processInfo.getName()
+    return ReportPaths.safeAppName(name or 'primary')
 
 
 def availableReportPath(path):
@@ -322,17 +321,18 @@ def availableReportPath(path):
 
 
 def writeReports(uc, data):
-	defaultDirectory = reportLogRoot / 'default'
-	namedDirectory = reportLogRoot / reportFolderName(uc)
-	defaultDirectory.mkdir(parents=True, exist_ok=True)
-	namedDirectory.mkdir(parents=True, exist_ok=True)
-	defaultPath = defaultDirectory / 'executionProvenance.json'
-	timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-	namedPath = availableReportPath(namedDirectory / ('executionProvenance_' + timestamp + '.json'))
-	defaultPath.write_bytes(data)
-	namedPath.write_bytes(data)
-	classificationEvents.writeReports(data, defaultPath, namedPath)
-	return defaultPath, namedPath
+    paths = ReportPaths(reportFolderName(uc))
+    defaultDirectory = paths.defaultDirectory()
+    namedDirectory = paths.jsonDirectory('executionProvenance')
+    defaultDirectory.mkdir(parents=True, exist_ok=True)
+    namedDirectory.mkdir(parents=True, exist_ok=True)
+    defaultPath = defaultDirectory / 'executionProvenance.json'
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    namedPath = availableReportPath(namedDirectory / ('executionProvenance_' + timestamp + '.json'))
+    defaultPath.write_bytes(data)
+    namedPath.write_bytes(data)
+    classificationEvents.writeReports(data, defaultPath, namedPath)
+    return defaultPath, namedPath
 
 
 def captureReport(uc=None):
