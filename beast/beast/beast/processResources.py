@@ -156,18 +156,6 @@ def resourceSelect(uc, context, offset, identifier, failure, fold=True):
             return target, directory
     raise resourceError(failure, 'resource identifier was not found: ' + str(identifier))
 
-def resourceLanguages(em, language):
-    language &= 0xFFFF
-    thread = int(getattr(em, 'threadLocale', 0x409)) & 0xFFFF
-    user = int(getattr(em, 'userDefaultLocale', 0x409)) & 0xFFFF
-    system = int(getattr(em, 'systemDefaultLocale', 0x409)) & 0xFFFF
-    if language in (0x400, 0x800):
-        language = user if language == 0x400 else system
-    choices = [language, language & 0x3FF, 0]
-    if not language & 0x3FF:
-        choices.extend((thread, thread & 0x3FF, user, user & 0x3FF, system, system & 0x3FF, 0x409, 9))
-    return list(dict.fromkeys(choices))
-
 def resourceFind(uc, em, context, resourceType, name, language=0, directory=False, level=3, fold=True):
     offset = 0
     for index, identifier in enumerate((resourceType, name)[:min(2, level)]):
@@ -638,3 +626,1045 @@ def imageInfoBitmaps(uc, em, source):
         destroyImageHandle(maskValue, 0)
         raise
     return maskValue, colorValue
+
+
+class ResourceLanguages:
+    names = {0: 'LANG_NEUTRAL', 0x400: 'LOCALE_USER_DEFAULT', 0x800: 'LOCALE_SYSTEM_DEFAULT', 0x409: 'en-US', 0x809: 'en-GB', 0x407: 'de-DE', 0x40C: 'fr-FR', 0x410: 'it-IT', 0x411: 'ja-JP', 0x412: 'ko-KR', 0x419: 'ru-RU', 0x804: 'zh-CN', 0x404: 'zh-TW', 0xC0A: 'es-ES', 0x416: 'pt-BR', 0x422: 'uk-UA'}
+
+    @staticmethod
+    def userLocale(em):
+        return int(getattr(em, 'userDefaultLocale', 0x409)) & 0xFFFFFFFF
+
+    @staticmethod
+    def systemLocale(em):
+        return int(getattr(em, 'systemDefaultLocale', 0x409)) & 0xFFFFFFFF
+
+    @staticmethod
+    def userUILanguage(em):
+        return int(getattr(em, 'userDefaultUILanguage', 0x409)) & 0xFFFF
+
+    @classmethod
+    def threadLocale(cls, em):
+        return int(getattr(em, 'threadLocale', cls.userLocale(em))) & 0xFFFFFFFF
+
+    @classmethod
+    def threadUILanguage(cls, em):
+        return int(getattr(em, 'threadUILanguage', 0) or cls.userUILanguage(em)) & 0xFFFF
+
+    @classmethod
+    def setThreadLocale(cls, em, locale):
+        locale &= 0xFFFFFFFF
+        em.threadLocale = cls.userLocale(em) if locale == 0x400 else cls.systemLocale(em) if locale == 0x800 else locale
+        return 1
+
+    @classmethod
+    def setThreadUILanguage(cls, em, language):
+        em.threadUILanguage = language & 0xFFFF
+        return cls.threadUILanguage(em)
+
+    @classmethod
+    def initializeThread(cls, thread):
+        thread.emValues['threadLocale'] = cls.threadLocale(thread.process.em)
+        thread.emValues['threadUILanguage'] = 0
+
+    @classmethod
+    def bindThread(cls, thread, previous):
+        em = thread.process.em
+        for key, default in (('threadLocale', cls.userLocale(em)), ('threadUILanguage', 0)):
+            previous[key] = getattr(em, key, default)
+            setattr(em, key, thread.emValues.get(key, default))
+
+    @classmethod
+    def candidates(cls, em, language):
+        language &= 0xFFFF
+        thread, user, system = cls.threadLocale(em) & 0xFFFF, cls.userLocale(em) & 0xFFFF, cls.systemLocale(em) & 0xFFFF
+        if language in (0x400, 0x800):
+            language = user if language == 0x400 else system
+        choices = [language, language & 0x3FF, 0]
+        if not language & 0x3FF:
+            ui = int(getattr(em, 'threadUILanguage', 0)) & 0xFFFF
+            if ui:
+                choices.extend((ui, ui & 0x3FF))
+            choices.extend((thread, thread & 0x3FF, user, user & 0x3FF, system, system & 0x3FF, 0x409, 9))
+        return list(dict.fromkeys(choices))
+
+
+class VersionResourceFile:
+    def __init__(self, data):
+        self.data = bytes(data)
+
+    def mem_regions(self):
+        return [(0, len(self.data) - 1, 1)]
+
+    def mem_read(self, address, size):
+        if address < 0 or size < 0 or address + size > len(self.data):
+            raise resourceError(13, 'truncated version file')
+        return self.data[address:address + size]
+
+
+class VersionFixedInfo(ctypes.LittleEndianStructure):
+    _fields_ = [('dwSignature', ctypes.c_uint32), ('dwStrucVersion', ctypes.c_uint32), ('dwFileVersionMS', ctypes.c_uint32), ('dwFileVersionLS', ctypes.c_uint32), ('dwProductVersionMS', ctypes.c_uint32), ('dwProductVersionLS', ctypes.c_uint32), ('dwFileFlagsMask', ctypes.c_uint32), ('dwFileFlags', ctypes.c_uint32), ('dwFileOS', ctypes.c_uint32), ('dwFileType', ctypes.c_uint32), ('dwFileSubtype', ctypes.c_uint32), ('dwFileDateMS', ctypes.c_uint32), ('dwFileDateLS', ctypes.c_uint32)]
+    types = ['DWORD'] * 13
+    lookUps = {7: {0: 'VFF_NONE', 1: 'VS_FF_DEBUG', 2: 'VS_FF_PRERELEASE', 4: 'VS_FF_PATCHED', 8: 'VS_FF_PRIVATEBUILD', 16: 'VS_FF_INFOINFERRED', 32: 'VS_FF_SPECIALBUILD'}, 8: {0: 'VOS_UNKNOWN', 0x40004: 'VOS_NT_WINDOWS32', 4: 'VOS__WINDOWS32'}, 9: {0: 'VFT_UNKNOWN', 1: 'VFT_APP', 2: 'VFT_DLL', 3: 'VFT_DRV', 4: 'VFT_FONT', 5: 'VFT_VXD', 7: 'VFT_STATIC_LIB'}}
+
+
+class VersionResources:
+    errors = resourceErrors.copy()
+    errors.update({2: 'ERROR_FILE_NOT_FOUND', 3: 'ERROR_PATH_NOT_FOUND', 122: 'ERROR_INSUFFICIENT_BUFFER', 193: 'ERROR_BAD_EXE_FORMAT'})
+    booleanNames = {0: 'FALSE', 1: 'TRUE'}
+
+    @staticmethod
+    def moduleFor(em, path):
+        from .processLoader import registeredProcessModules, loadedModulePath
+        name = ntpath.normcase(ntpath.normpath(path))
+        bare = not ntpath.dirname(path)
+        for info in registeredProcessModules(em):
+            paths = [loadedModulePath(em, info), str(getattr(info, 'path', '') or ''), str(getattr(info, 'absPath', '') or '')]
+            if any(name == ntpath.normcase(ntpath.normpath(candidate)) or bare and name == ntpath.normcase(ntpath.basename(candidate)) for candidate in paths if candidate):
+                return info
+        return None
+
+    @classmethod
+    def fileData(cls, em, path):
+        from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
+        if not path or '\0' in path:
+            raise resourceError(87, 'empty version filename')
+        fs = fileSystemFor(em)
+        module = cls.moduleFor(em, path)
+        try:
+            resolved, data = fs.readFileBytes(path) if fs.rootDir is not None else (None, None)
+        except FileNotFoundError:
+            resolved, data = None, None
+        except (ValueError, TypeError) as error:
+            raise resourceError(13, str(error)) from error
+        if data is not None:
+            if module is not None and getattr(module, 'systemWin', False) and data == bytes(getattr(getattr(module, 'pe', None), '__data__', b'') or getattr(module, 'data', b'')):
+                return cls.systemData(em, path)
+            return cls.extract(em, data)
+        if module is not None:
+            if getattr(module, 'systemWin', False):
+                return cls.systemData(em, path)
+            data = bytes(getattr(getattr(module, 'pe', None), '__data__', b'') or getattr(module, 'data', b''))
+            if data:
+                return cls.extract(em, data)
+        loader = getattr(getattr(em, 'process', None), 'loader', None)
+        if loader is not None:
+            try:
+                if ntpath.dirname(path):
+                    directories = loader.librarySearchDirectories(path, 0x800) or ()
+                    system = any(ntpath.normcase(ntpath.normpath(directory)) == ntpath.normcase(ntpath.normpath(ntpath.dirname(path))) and system for directory, system in directories)
+                    data, resolved, system, base = loader.readLibrarySource(ntpath.basename(path), [(ntpath.dirname(path), system)])
+                else:
+                    directories = loader.librarySearchDirectories(path)
+                    data, resolved, system, base = loader.readLibrarySource(path, directories) if directories is not None else loader.moduleSource(path)
+            except (HandleOperationError, OSError) as error:
+                raise resourceError(2, 'version file was not found') from error
+            return cls.systemData(em, resolved or path) if system else cls.extract(em, data)
+        raise resourceError(2, 'version file was not found')
+
+    @classmethod
+    def extract(cls, em, data):
+        view = VersionResourceFile(data)
+        context = resourceModule(view, em, 1)
+        entry = resourceFind(view, em, context, 16, 1)
+        address, size = resourceData(view, context, entry)
+        root = cls.node(view, address, address + size)
+        return resourceRead(view, address, root['end'] - address)
+
+    @staticmethod
+    def node(uc, address, limit):
+        if address + 6 > limit:
+            raise resourceError(13, 'truncated version node header')
+        length, valueLength, kind = struct.unpack('<HHH', resourceRead(uc, address, 6))
+        end = address + length
+        if length < 6 or end > limit:
+            raise resourceError(13, 'truncated version node')
+        cursor = address + 6
+        key = bytearray()
+        while cursor + 2 <= end:
+            part = resourceRead(uc, cursor, 2)
+            cursor += 2
+            if part == b'\0\0':
+                break
+            key.extend(part)
+        else:
+            raise resourceError(13, 'unterminated version node key')
+        value = (cursor + 3) & ~3
+        valueBytes = valueLength * (2 if kind == 1 else 1)
+        if valueBytes and value + valueBytes > end:
+            raise resourceError(13, 'truncated version value')
+        return {'address': address, 'end': end, 'key': bytes(key).decode('utf-16-le', errors='surrogatepass'), 'value': value, 'length': valueLength, 'bytes': valueBytes, 'kind': kind, 'keyEnd': cursor - 2, 'children': (value + valueBytes + 3) & ~3}
+
+    @classmethod
+    def query(cls, uc, block, path, wide):
+        if not block:
+            raise resourceError(87, 'null version block')
+        length = struct.unpack('<H', resourceRead(uc, block, 2))[0]
+        root = cls.node(uc, block, block + length)
+        node = root
+        for key in (part for part in path.split('\\') if part):
+            cursor, found = node['children'], None
+            while cursor + 6 <= node['end']:
+                childLength = struct.unpack('<H', resourceRead(uc, cursor, 2))[0]
+                if childLength < 6 or cursor + childLength > node['end']:
+                    raise resourceError(13, 'invalid version sibling extent')
+                try:
+                    child = cls.node(uc, cursor, node['end'])
+                    if child['key'].casefold() == key.casefold():
+                        found = child
+                        break
+                except HandleOperationError:
+                    pass
+                cursor = (cursor + childLength + 3) & ~3
+            if found is None:
+                raise resourceError(1813, 'version subblock was not found')
+            node = found
+        address, count = node['value'], node['length']
+        if node['kind'] == 1 and not node['bytes']:
+            address = node['keyEnd']
+        if not wide and node['kind'] == 1:
+            from .DLLs.hookAPIs import _codepage_to_python_enc
+            data = resourceRead(uc, address, node['bytes']).decode('utf-16-le', errors='replace').encode(_codepage_to_python_enc(0), errors='replace')
+            if resourceRead(uc, block + length, 4) != b'FE2X':
+                raise resourceError(122, 'ANSI query needs the conversion storage prepared by GetFileVersionInfo')
+            offset = address - block
+            if offset + len(data) > length:
+                raise resourceError(122, 'ANSI version conversion exceeds its reserved storage')
+            address = block + length + 4 + offset
+            resourceSpan(uc, address, len(data) or 1)
+            uc.mem_write(address, data or b'\0')
+            count = len(data)
+        return address, count, node
+
+    @staticmethod
+    def prepare(data):
+        return data + b'FE2X' + bytes(len(data))
+
+    @staticmethod
+    def buildNode(key, value=b'', kind=0, children=()):
+        data = bytearray(struct.pack('<HHH', 0, len(value) // 2 if kind == 1 else len(value), kind) + (key + '\0').encode('utf-16-le'))
+        data.extend(bytes(-len(data) & 3))
+        data.extend(value)
+        for child in children:
+            data.extend(bytes(-len(data) & 3))
+            data.extend(child)
+        struct.pack_into('<H', data, 0, len(data))
+        return bytes(data)
+
+    @classmethod
+    def systemData(cls, em, path):
+        from .helper.versioning import giveOsMajorMinorVersions
+        major, minor, buildText = giveOsMajorMinorVersions(em)
+        build = int(buildText, 16)
+        version = str(major) + '.' + str(minor) + '.' + str(build) + '.0'
+        fixed = struct.pack('<13I', 0xFEEF04BD, 0x10000, major << 16 | minor, build << 16, major << 16 | minor, build << 16, 0x3F, 0, 0x40004, 2 if path.lower().endswith('.dll') else 1, 0, 0, 0)
+        values = {'CompanyName': 'Microsoft Corporation', 'FileVersion': version, 'ProductVersion': version, 'ProductName': 'Microsoft Windows Operating System', 'OriginalFilename': ntpath.basename(path)}
+        strings = [cls.buildNode(key, (value + '\0').encode('utf-16-le'), 1) for key, value in values.items()]
+        table = cls.buildNode('040904b0', kind=1, children=strings)
+        return cls.buildNode('VS_VERSION_INFO', fixed, children=(cls.buildNode('StringFileInfo', kind=1, children=(table,)), cls.buildNode('VarFileInfo', kind=1, children=(cls.buildNode('Translation', struct.pack('<HH', 0x409, 1200)),))))
+
+
+def resourceLanguages(em, language):
+    return ResourceLanguages.candidates(em, language)
+
+class MessageFormatter:
+    flags = {0x100: 'FORMAT_MESSAGE_ALLOCATE_BUFFER', 0x200: 'FORMAT_MESSAGE_IGNORE_INSERTS', 0x400: 'FORMAT_MESSAGE_FROM_STRING', 0x800: 'FORMAT_MESSAGE_FROM_HMODULE', 0x1000: 'FORMAT_MESSAGE_FROM_SYSTEM', 0x2000: 'FORMAT_MESSAGE_ARGUMENT_ARRAY'}
+    widths = {0: 'PRESERVE_LINE_BREAKS', 0xFF: 'FORMAT_MESSAGE_MAX_WIDTH_MASK'}
+    errors = resourceErrors.copy()
+    errors.update({8: 'ERROR_NOT_ENOUGH_MEMORY', 122: 'ERROR_INSUFFICIENT_BUFFER', 234: 'ERROR_MORE_DATA', 317: 'ERROR_MR_MID_NOT_FOUND'})
+    systemMessages = {0: 'The operation completed successfully.', 2: 'The system cannot find the file specified.', 3: 'The system cannot find the path specified.', 5: 'Access is denied.', 6: 'The handle is invalid.', 8: 'Not enough memory resources are available to process this command.', 13: 'The data is invalid.', 14: 'Not enough storage is available to complete this operation.', 18: 'There are no more files.', 32: 'The process cannot access the file because it is being used by another process.', 50: 'The request is not supported.', 87: 'The parameter is incorrect.', 109: 'The pipe has been ended.', 122: 'The data area passed to a system call is too small.', 126: 'The specified module could not be found.', 127: 'The specified procedure could not be found.', 183: 'Cannot create a file when that file already exists.', 193: '%1 is not a valid Win32 application.', 234: 'More data is available.', 259: 'No more data is available.', 487: 'Attempt to access invalid address.', 995: 'The I/O operation has been aborted because of either a thread exit or an application request.', 996: 'Overlapped I/O event is not in a signaled state.', 997: 'Overlapped I/O operation is in progress.', 998: 'Invalid access to memory location.', 1114: 'A dynamic link library (DLL) initialization routine failed.', 1168: 'Element not found.', 1314: 'A required privilege is not held by the client.', 1460: 'This operation returned because the timeout period expired.', 1812: 'The specified image file did not contain a resource section.', 1813: 'The specified resource type cannot be found in the image file.', 1814: 'The specified resource name cannot be found in the image file.', 1815: 'The specified resource language ID cannot be found in the image file.'}
+
+    def __init__(self, uc, em, wide):
+        from .DLLs.hookAPIs import _codepage_to_python_enc
+        self.uc = uc
+        self.em = em
+        self.wide = wide
+        self.pointerSize = em.arch // 8
+        self.ansiEncoding = _codepage_to_python_enc(0)
+        self.outputEncoding = 'utf-16-le' if wide else self.ansiEncoding
+        self.sourceKind = ''
+        self.sourceText = ''
+        self.arguments = 0
+        self.argumentArray = False
+        self.argumentCursor = None
+        self.argumentCache = []
+
+    def readString(self, address, wide, limit=None):
+        if not address:
+            return '(null)'
+        unit = 2 if wide else 1
+        data = bytearray()
+        while limit is None or len(data) < limit * unit:
+            count = min(256, 0x1000 - ((address + len(data)) & 0xFFF))
+            count = max(unit, count - count % unit)
+            if limit is not None:
+                count = min(count, limit * unit - len(data))
+            chunk = resourceRead(self.uc, address + len(data), count)
+            end = next((index for index in range(0, len(chunk), unit) if chunk[index:index + unit] == bytes(unit)), -1)
+            if end >= 0:
+                data.extend(chunk[:end])
+                break
+            data.extend(chunk)
+        return bytes(data).decode('utf-16-le' if wide else self.ansiEncoding, errors='surrogatepass' if wide else 'replace')
+
+    def tableMessage(self, address, size, identifier):
+        if size < 4:
+            raise resourceError(13, 'message table header is truncated')
+        count = struct.unpack('<I', resourceRead(self.uc, address, 4))[0]
+        for index in range(min(count, (size - 4) // 12)):
+            low, high, offset = struct.unpack('<III', resourceRead(self.uc, address + 4 + index * 12, 12))
+            if not low <= identifier <= high:
+                continue
+            for messageId in range(low, identifier + 1):
+                if offset + 4 > size:
+                    raise resourceError(13, 'message entry header is truncated')
+                length, flags = struct.unpack('<HH', resourceRead(self.uc, address + offset, 4))
+                if length < 4 or offset + length > size:
+                    raise resourceError(13, 'message entry length is invalid')
+                if messageId == identifier:
+                    data = resourceRead(self.uc, address + offset + 4, length - 4)
+                    if flags & 1:
+                        value = data[:len(data) & ~1].decode('utf-16-le', errors='surrogatepass')
+                    else:
+                        value = data.decode(self.ansiEncoding, errors='replace')
+                    return value.split('\0', 1)[0]
+                offset += length
+        raise resourceError(317, 'message ID is absent from the message table')
+
+    def moduleMessage(self, module, identifier, language):
+        context = resourceModule(self.uc, self.em, module)
+        offset, directory = resourceSelect(self.uc, context, 0, 11, 1813)
+        if not directory:
+            raise resourceError(1813, 'message table type has no resource directory')
+        failure = resourceError(1815, 'message table language was not found')
+        for name, tableOffset, isDirectory in resourceEntries(self.uc, context, offset):
+            if not isDirectory:
+                continue
+            languages = resourceEntries(self.uc, context, tableOffset)
+            choices = [language & 0xFFFF] if language else ResourceLanguages.candidates(self.em, 0)
+            candidates = [entry for candidate in choices for entry in languages if entry[0] == candidate]
+            if not language:
+                candidates.extend(entry for entry in languages if entry not in candidates)
+            for selectedLanguage, entryOffset, isDirectory in candidates:
+                if isDirectory:
+                    continue
+                try:
+                    entry = resourceRelative(self.uc, context, entryOffset, 16)
+                    address, size = resourceData(self.uc, context, entry)
+                    result = self.tableMessage(address, size, identifier)
+                    self.sourceKind = 'module ' + hex(context['base']) + ', language ' + hex(selectedLanguage) + ', table ' + str(name)
+                    return result
+                except (HandleOperationError, UcError) as error:
+                    if getattr(failure, 'winError', 0) != 13:
+                        failure = error
+        raise failure
+
+    def systemMessage(self, identifier, language):
+        modules = getattr(getattr(self.em, 'process', None), 'peDict', None)
+        if modules is None:
+            from .DLLs.hookAPIs import peDict
+            modules = peDict
+        for name in ('kernelbase.dll', 'kernel32.dll', 'ntdll.dll'):
+            module = modules.get(name)
+            base = getattr(module, 'emBase', 0)
+            if base:
+                try:
+                    return self.moduleMessage(base, identifier, language)
+                except (HandleOperationError, UcError):
+                    pass
+        code = identifier & 0xFFFF if identifier & 0xFFFF0000 == 0x80070000 else identifier
+        message = self.systemMessages.get(code)
+        self.sourceKind = 'simulated system message' if message is not None else 'system diagnostic fallback'
+        return (message if message is not None else 'System error ' + str(identifier) + ' (' + hex(identifier) + ').') + '\r\n'
+
+    def message(self, flags, source, identifier, language):
+        if flags & 0x400:
+            if not source or flags & 0x1800:
+                raise resourceError(87, 'invalid FormatMessage string source')
+            self.sourceKind = 'caller string'
+            result = self.readString(source, self.wide)
+        elif flags & 0x1800:
+            result = None
+            if flags & 0x800:
+                try:
+                    result = self.moduleMessage(source, identifier, language)
+                except (HandleOperationError, UcError):
+                    if not flags & 0x1000:
+                        raise
+            if result is None:
+                result = self.systemMessage(identifier, language)
+        else:
+            raise resourceError(87, 'FormatMessage requires a message source')
+        self.sourceText = result
+        return result
+
+    def argument(self, index, size=None):
+        if not self.arguments:
+            raise resourceError(87, 'message insert requires arguments')
+        size = self.pointerSize if size is None else size
+        if self.argumentArray:
+            return int.from_bytes(resourceRead(self.uc, self.arguments + (index - 1) * self.pointerSize, size), 'little')
+        if self.argumentCursor is None:
+            self.argumentCursor = int.from_bytes(resourceRead(self.uc, self.arguments, self.pointerSize), 'little')
+            if not self.argumentCursor:
+                raise resourceError(87, 'message va_list is null')
+        if not index:
+            value = int.from_bytes(resourceRead(self.uc, self.argumentCursor, size), 'little')
+            self.argumentCursor += max(self.pointerSize, size)
+            return value
+        needed = index + (size - 1) // self.pointerSize
+        while len(self.argumentCache) < needed:
+            value = int.from_bytes(resourceRead(self.uc, self.argumentCursor, self.pointerSize), 'little')
+            self.argumentCache.append((self.argumentCursor, value))
+            self.argumentCursor += self.pointerSize
+        address, value = self.argumentCache[index - 1]
+        return value if size <= self.pointerSize else int.from_bytes(resourceRead(self.uc, address, size), 'little')
+
+    def insert(self, index, specification):
+        import re
+        match = re.fullmatch(r'([-+ #0]*)(\*|\d*)(?:\.(\*|\d*))?(I64|I32|ll|hh|[hlwIzjt])?([diuoxXpsScC])', specification or 's')
+        if match is None:
+            raise resourceError(87, 'unsupported message insert format: ' + specification)
+        flags, widthText, precisionText, modifier, kind = match.groups()
+        stars = 0
+        width = 0
+        precision = None
+        if widthText == '*':
+            width = ctypes.c_int32(self.argument(index)).value
+            stars += 1
+            if width < 0:
+                flags += '-'
+                width = -width
+        elif widthText:
+            if len(widthText.lstrip('0')) > 6:
+                raise resourceError(234, 'message field width exceeds the output limit')
+            width = int(widthText.lstrip('0') or '0')
+        if precisionText == '*':
+            precision = ctypes.c_int32(self.argument(index + stars)).value
+            precision = None if precision < 0 else precision
+            stars += 1
+        elif precisionText is not None:
+            if len(precisionText.lstrip('0')) > 6:
+                raise resourceError(234, 'message precision exceeds the output limit')
+            precision = int(precisionText.lstrip('0') or '0')
+        if width > 0x20000 or precision is not None and precision > 0x20000:
+            raise resourceError(234, 'message field exceeds the output limit')
+        bits = self.em.arch if kind in 'psScC' or modifier in ('I', 'z', 't') else 64 if modifier in ('I64', 'll', 'j') else 16 if modifier == 'h' else 8 if modifier == 'hh' else 32
+        value = self.argument(index + stars if self.argumentArray or not stars else 0, max(self.pointerSize, bits // 8))
+        if kind in 'sScC':
+            inputWide = modifier in ('l', 'w') if modifier else (self.wide if kind.islower() else not self.wide)
+            if modifier in ('h', 'hh'):
+                inputWide = False
+            if kind in 'sS':
+                result = self.readString(value, inputWide, precision)
+            else:
+                data = (value & (0xFFFF if inputWide else 0xFF)).to_bytes(2 if inputWide else 1, 'little')
+                result = data.decode('utf-16-le' if inputWide else self.ansiEncoding, errors='surrogatepass' if inputWide else 'replace')
+            data = result.encode(self.outputEncoding, errors='surrogatepass' if self.wide else 'replace')
+            if precision is not None and kind in 'sS':
+                data = data[:precision * (2 if self.wide else 1)]
+                result = data.decode(self.outputEncoding, errors='surrogatepass' if self.wide else 'replace')
+            padding = ' ' * max(0, width - len(data) // (2 if self.wide else 1))
+            return result + padding if '-' in flags else padding + result
+        value &= (1 << bits) - 1
+        if kind in 'di' and value & (1 << (bits - 1)):
+            value -= 1 << bits
+        sign = '-' if value < 0 else '+' if '+' in flags and kind in 'di' else ' ' if ' ' in flags and kind in 'di' else ''
+        digits = format(abs(value), 'o' if kind == 'o' else 'x' if kind == 'x' else 'X' if kind in 'Xp' else 'd')
+        if precision == 0 and value == 0:
+            digits = ''
+        if kind == 'p':
+            precision = self.em.arch // 4
+        if precision is not None:
+            digits = digits.rjust(precision, '0')
+        prefix = '0x' if '#' in flags and kind == 'x' and value else '0X' if '#' in flags and kind == 'X' and value else '0' if '#' in flags and kind == 'o' and not digits.startswith('0') else ''
+        if '0' in flags and '-' not in flags and precision is None:
+            digits = digits.rjust(max(0, width - len(sign) - len(prefix)), '0')
+        result = sign + prefix + digits
+        return result.ljust(width) if '-' in flags else result.rjust(width)
+
+    def wrapLines(self, text, width):
+        import re
+        if width in (0, 0xFF):
+            return text
+        result = []
+        line = ''
+        pending = ''
+        for part in re.findall(r'\r\n|\r|\n|[^\S\r\n]+|[^\s]+', text):
+            if part in ('\r\n', '\r', '\n'):
+                result.extend((line, pending, part))
+                line, pending = '', ''
+            elif part.isspace():
+                pending += part
+            else:
+                if line and len((line + pending + part).encode('utf-16-le', errors='surrogatepass')) // 2 > width:
+                    result.extend((line, '\r\n'))
+                    line = part
+                else:
+                    line += pending + part
+                pending = ''
+        result.extend((line, pending))
+        return ''.join(result)
+
+    def format(self, message, flags, arguments):
+        self.arguments = arguments
+        self.argumentArray = bool(flags & 0x2000)
+        self.argumentCursor = None
+        self.argumentCache = []
+        parts = []
+        total = 0
+        position = 0
+        while position < len(message):
+            char = message[position]
+            position += 1
+            if char == '%' and position < len(message):
+                code = message[position]
+                position += 1
+                if code == '0':
+                    break
+                if '1' <= code <= '9' and flags & 0x200:
+                    char = '%' + code
+                elif '1' <= code <= '9':
+                    start = position - 2
+                    if position < len(message) and '0' <= message[position] <= '9':
+                        code += message[position]
+                        position += 1
+                    specification = ''
+                    if position < len(message) and message[position] == '!':
+                        end = message.find('!', position + 1)
+                        if end < 0:
+                            raise resourceError(87, 'unterminated message insert format')
+                        specification = message[position + 1:end]
+                        position = end + 1
+                    char = self.insert(int(code), specification)
+                else:
+                    char = {'n': '\r\n', 'r': '\r', 't': '\t'}.get(code, ('%' if flags & 0x200 else '') + code)
+            elif char in '\r\n':
+                if char == '\r' and position < len(message) and message[position] == '\n':
+                    position += 1
+                char = ' ' if flags & 0xFF else '\r\n'
+            total += len(char.encode(self.outputEncoding, errors='surrogatepass' if self.wide else 'replace'))
+            if total > 0x20000:
+                raise resourceError(234, 'formatted message exceeds 128 KiB')
+            parts.append(char)
+        result = self.wrapLines(''.join(parts), flags & 0xFF)
+        if len(result.encode(self.outputEncoding, errors='surrogatepass' if self.wide else 'replace')) > 0x20000:
+            raise resourceError(234, 'formatted message exceeds 128 KiB')
+        return result
+
+    def write(self, flags, output, capacity, text):
+        if not output:
+            raise resourceError(87, 'FormatMessage output pointer is null')
+        unit = 2 if self.wide else 1
+        data = text.encode(self.outputEncoding, errors='surrogatepass' if self.wide else 'replace')
+        count = len(data) // unit
+        data += bytes(unit)
+        if not flags & 0x100:
+            if capacity <= count:
+                raise resourceError(122, 'FormatMessage output buffer is too small')
+            resourceSpan(self.uc, output, len(data))
+            self.uc.mem_write(output, data)
+            return count, output
+        resourceSpan(self.uc, output, self.pointerSize)
+        size = max(len(data), capacity * unit)
+        if size > 0x20000000:
+            raise resourceError(8, 'message allocation exceeds the modeled heap capacity')
+        address = self.em.crt.malloc(self.uc, size, self.em.process.maps, emuSimVals, label='FormatMessage buffer')
+        try:
+            self.uc.mem_write(address, data)
+            self.uc.mem_write(output, address.to_bytes(self.pointerSize, 'little'))
+            if not hasattr(self.em.crt, 'messageAllocations'):
+                self.em.crt.messageAllocations = set()
+            self.em.crt.messageAllocations.add(address)
+        except BaseException:
+            self.em.crt.free(address)
+            raise
+        return count, address
+
+    @staticmethod
+    def freeBuffer(em, address):
+        em.crt.free(address)
+        em.crt.messageAllocations.discard(address)
+        return 0
+
+
+class DialogTemplate:
+    controlClasses = {128: 'Button', 129: 'Edit', 130: 'Static', 131: 'ListBox', 132: 'ScrollBar', 133: 'ComboBox'}
+    styleNames = {1: 'DS_ABSALIGN', 2: 'DS_SYSMODAL', 4: 'DS_3DLOOK', 8: 'DS_FIXEDSYS', 16: 'DS_NOFAILCREATE', 32: 'DS_LOCALEDIT', 64: 'DS_SETFONT', 128: 'DS_MODALFRAME', 256: 'DS_NOIDLEMSG', 512: 'DS_SETFOREGROUND', 1024: 'DS_CONTROL', 2048: 'DS_CENTER', 4096: 'DS_CENTERMOUSE', 8192: 'DS_CONTEXTHELP', 65536: 'WS_TABSTOP', 131072: 'WS_GROUP', 524288: 'WS_SYSMENU', 12582912: 'WS_CAPTION', 134217728: 'WS_DISABLED', 268435456: 'WS_VISIBLE', 1073741824: 'WS_CHILD', 2147483648: 'WS_POPUP'}
+    exStyleNames = {1: 'WS_EX_DLGMODALFRAME', 4: 'WS_EX_NOPARENTNOTIFY', 8: 'WS_EX_TOPMOST', 16: 'WS_EX_ACCEPTFILES', 32: 'WS_EX_TRANSPARENT', 128: 'WS_EX_TOOLWINDOW', 256: 'WS_EX_WINDOWEDGE', 512: 'WS_EX_CLIENTEDGE', 1024: 'WS_EX_CONTEXTHELP', 4096: 'WS_EX_RIGHT', 8192: 'WS_EX_RTLREADING', 16384: 'WS_EX_LEFTSCROLLBAR', 65536: 'WS_EX_CONTROLPARENT', 4194304: 'WS_EX_LAYOUTRTL'}
+
+    def __init__(self, uc, address):
+        self.uc = uc
+        self.address = address
+        self.position = address
+        self.extended = resourceRead(uc, address, 4) == b'\x01\x00\xff\xff'
+        if self.extended:
+            version, signature, self.helpId, self.exStyle, self.style, self.count, self.x, self.y, self.cx, self.cy = self.readFields('<HHIIIHhhhh')
+        else:
+            self.style, self.exStyle, self.count, self.x, self.y, self.cx, self.cy = self.readFields('<IIHhhhh')
+            self.helpId = 0
+        self.menu = self.readIdentifier()
+        self.className = self.readIdentifier() or '#32770'
+        if self.className == 32770:
+            self.className = '#32770'
+        self.title = self.readIdentifier()
+        self.font = None
+        if self.style & 64:
+            pointSize = self.readFields('<H')[0]
+            weight, italic, charset = self.readFields('<HBB') if self.extended else (0, 0, 1)
+            self.font = {'pointSize': pointSize, 'weight': weight, 'italic': italic, 'charset': charset, 'face': self.readIdentifier()}
+        self.items = []
+        for index in range(self.count):
+            self.position = (self.position + 3) & ~3
+            if self.extended:
+                helpId, exStyle, style, x, y, cx, cy, identifier = self.readFields('<IIIhhhhI')
+            else:
+                style, exStyle, x, y, cx, cy, identifier = self.readFields('<IIhhhhH')
+                helpId = 0
+                if identifier == 65535:
+                    identifier = 4294967295
+            className = self.readIdentifier()
+            title = self.readIdentifier()
+            sizeAddress = self.position
+            extraCount = self.readFields('<H')[0]
+            extraSize = extraCount if self.extended else max(0, extraCount - 2)
+            creationData = self.position if self.extended else sizeAddress
+            if extraSize:
+                resourceRead(uc, self.position, extraSize)
+                self.position += extraSize
+            self.items.append({'className': self.controlClasses.get(className, className), 'title': title, 'id': identifier, 'style': style, 'exStyle': exStyle, 'helpId': helpId, 'x': x, 'y': y, 'cx': cx, 'cy': cy, 'creationData': creationData if extraCount else 0})
+
+    def readFields(self, formatString):
+        size = struct.calcsize(formatString)
+        values = struct.unpack(formatString, resourceRead(self.uc, self.position, size))
+        self.position += size
+        return values
+
+    def readIdentifier(self):
+        first = self.readFields('<H')[0]
+        if first == 65535:
+            return self.readFields('<H')[0]
+        data = bytearray()
+        while first:
+            data.extend(first.to_bytes(2, 'little'))
+            first = self.readFields('<H')[0]
+        return bytes(data).decode('utf-16-le', errors='surrogatepass')
+
+    @classmethod
+    def fromResource(cls, uc, em, instance, identifier):
+        context = resourceModule(uc, em, instance)
+        entry = resourceFind(uc, em, context, 5, identifier)
+        address, size = resourceData(uc, context, entry)
+        return cls(uc, address)
+
+class ResourceDirectory:
+    def __init__(self, header=bytes(12)):
+        self.header = header
+        self.entries = {}
+
+    @staticmethod
+    def sortKey(identifier):
+        if isinstance(identifier, str):
+            encoded = identifier.encode('utf-16-le', errors='surrogatepass')
+            return 0, struct.unpack('<' + 'H' * (len(encoded) // 2), encoded)
+        return 1, identifier
+
+    def matchingKey(self, identifier):
+        if isinstance(identifier, str):
+            return next((key for key in self.entries if isinstance(key, str) and key.casefold() == identifier.casefold()), identifier)
+        return identifier
+
+    def update(self, identifiers, payload):
+        node = self
+        parents = []
+        for identifier in identifiers[:-1]:
+            key = node.matchingKey(identifier)
+            child = node.entries.get(key)
+            if not isinstance(child, ResourceDirectory):
+                if payload is None:
+                    return
+                child = ResourceDirectory()
+                node.entries[key] = child
+            parents.append((node, key))
+            node = child
+        key = node.matchingKey(identifiers[-1])
+        if payload is None:
+            node.entries.pop(key, None)
+            for parent, parentKey in reversed(parents):
+                if node.entries:
+                    break
+                parent.entries.pop(parentKey, None)
+                node = parent
+        else:
+            previous = node.entries.get(key)
+            node.entries[key] = (payload, previous[1] if isinstance(previous, tuple) else 0, previous[2] if isinstance(previous, tuple) else 0)
+
+    def serialize(self, baseRva):
+        nodes = [self]
+        positions = {}
+        cursor = 0
+        for node in nodes:
+            positions[id(node)] = cursor
+            cursor += 16 + len(node.entries) * 8
+            nodes.extend(value for value in node.entries.values() if isinstance(value, ResourceDirectory))
+        output = bytearray(cursor)
+        strings = {}
+        leaves = []
+        for node in nodes:
+            offset = positions[id(node)]
+            keys = sorted(node.entries, key=self.sortKey)
+            named = sum(isinstance(key, str) for key in keys)
+            if named > 0xFFFF or len(keys) - named > 0xFFFF:
+                raise resourceError(13, 'resource directory entry count exceeds the PE field width')
+            output[offset:offset + 12] = node.header
+            struct.pack_into('<HH', output, offset + 12, named, len(keys) - named)
+            for index, key in enumerate(keys):
+                if isinstance(key, str):
+                    if key not in strings:
+                        encoded = key.encode('utf-16-le', errors='surrogatepass')
+                        if len(encoded) // 2 > 0xFFFF:
+                            raise resourceError(87, 'resource name exceeds the PE string field width')
+                        strings[key] = len(output)
+                        output.extend(struct.pack('<H', len(encoded) // 2) + encoded)
+                    nameValue = 0x80000000 | strings[key]
+                else:
+                    nameValue = key
+                value = node.entries[key]
+                entryOffset = offset + 16 + index * 8
+                if isinstance(value, ResourceDirectory):
+                    struct.pack_into('<II', output, entryOffset, nameValue, 0x80000000 | positions[id(value)])
+                else:
+                    leaves.append((entryOffset, nameValue, value))
+        output.extend(bytes(-len(output) & 3))
+        dataStart = len(output) + len(leaves) * 16
+        output.extend(bytes(len(leaves) * 16))
+        for index, (entryOffset, nameValue, value) in enumerate(leaves):
+            payload, codePage, reserved = value
+            dataOffset = dataStart - len(leaves) * 16 + index * 16
+            struct.pack_into('<II', output, entryOffset, nameValue, dataOffset)
+            if baseRva + len(output) > 0xFFFFFFFF or len(payload) > 0xFFFFFFFF:
+                raise resourceError(13, 'resource data exceeds the PE RVA or length field width')
+            struct.pack_into('<IIII', output, dataOffset, baseRva + len(output), len(payload), codePage, reserved)
+            output.extend(payload or b'\0')
+            output.extend(bytes(-len(output) & 3))
+        return bytes(output)
+
+
+class ResourcePeImage:
+    def __init__(self, data):
+        self.data = bytes(data)
+        if self.read(0, 2) != b'MZ':
+            raise resourceError(193, 'resource update target has no DOS header')
+        self.peOffset = self.number(0x3C)
+        if self.read(self.peOffset, 4) != b'PE\0\0':
+            raise resourceError(193, 'resource update target has no PE header')
+        self.optional = self.peOffset + 24
+        self.optionalSize = self.number(self.peOffset + 20, 2)
+        magic = self.number(self.optional, 2)
+        if magic not in (0x10B, 0x20B):
+            raise resourceError(193, 'resource update target has an unknown PE optional header')
+        self.directory = self.optional + (112 if magic == 0x20B else 96)
+        self.read(self.optional, self.optionalSize)
+        if self.optional + self.optionalSize < self.directory + 24:
+            raise resourceError(193, 'resource update target has no room for its resource directory field')
+        self.sectionTable = self.optional + self.optionalSize
+        self.sectionCount = self.number(self.peOffset + 6, 2)
+        self.sections = []
+        for index in range(self.sectionCount):
+            offset = self.sectionTable + index * 40
+            values = struct.unpack('<8sIIIIIIHHI', self.read(offset, 40))
+            self.sections.append({'offset': offset, 'name': values[0], 'virtualSize': values[1], 'rva': values[2], 'rawSize': values[3], 'raw': values[4], 'flags': values[9]})
+        self.rootRva = self.number(self.directory + 16)
+        self.headerSize = self.number(self.optional + 60)
+        self.fileAlignment = self.number(self.optional + 36) or 512
+        self.sectionAlignment = self.number(self.optional + 32) or 4096
+
+    def read(self, offset, size):
+        if offset < 0 or size < 0 or offset + size > len(self.data):
+            raise resourceError(13, 'resource update target contains truncated PE data')
+        return self.data[offset:offset + size]
+
+    def number(self, offset, size=4):
+        return int.from_bytes(self.read(offset, size), 'little')
+
+    def fileOffset(self, rva):
+        for section in self.sections:
+            delta = rva - section['rva']
+            if 0 <= delta < section['rawSize']:
+                return section['raw'] + delta
+        if 0 <= rva < max(self.headerSize, self.sectionTable + self.sectionCount * 40):
+            return rva
+        raise resourceError(13, 'resource RVA has no file bytes')
+
+    def readRva(self, rva, size):
+        output = bytearray()
+        while len(output) < size:
+            position = rva + len(output)
+            section = next((item for item in self.sections if item['rva'] <= position < item['rva'] + item['rawSize']), None)
+            count = min(size - len(output), section['rva'] + section['rawSize'] - position) if section else size - len(output)
+            output.extend(self.read(self.fileOffset(position), count))
+        return bytes(output)
+
+    def resources(self):
+        root = ResourceDirectory()
+        if not self.rootRva:
+            return root
+        pending = [(root, 0, ())]
+        for node, offset, ancestors in pending:
+            if offset in ancestors:
+                raise resourceError(13, 'cyclic resource directories cannot be rewritten without losing data')
+            header = self.readRva(self.rootRva + offset, 16)
+            node.header = header[:12]
+            named, numeric = struct.unpack_from('<HH', header, 12)
+            entries = self.readRva(self.rootRva + offset + 16, (named + numeric) * 8)
+            for index in range(named + numeric):
+                identifier, target = struct.unpack_from('<II', entries, index * 8)
+                if identifier & 0x80000000:
+                    address = self.rootRva + (identifier & 0x7FFFFFFF)
+                    length = int.from_bytes(self.readRva(address, 2), 'little')
+                    identifier = self.readRva(address + 2, length * 2).decode('utf-16-le', errors='surrogatepass')
+                if identifier in node.entries:
+                    raise resourceError(13, 'duplicate resource directory keys cannot be rewritten without losing data')
+                if target & 0x80000000:
+                    child = ResourceDirectory()
+                    node.entries[identifier] = child
+                    pending.append((child, target & 0x7FFFFFFF, ancestors + (offset,)))
+                else:
+                    dataRva, size, codePage, reserved = struct.unpack('<IIII', self.readRva(self.rootRva + target, 16))
+                    node.entries[identifier] = (self.readRva(dataRva, size), codePage, reserved)
+        return root
+
+    @staticmethod
+    def align(value, alignment):
+        return ((value + alignment - 1) // alignment) * alignment
+
+    @staticmethod
+    def sectionEnd(section):
+        return section['rva'] + max(section['virtualSize'], section['rawSize'])
+
+    @staticmethod
+    def checksum(data, offset):
+        struct.pack_into('<I', data, offset, 0)
+        total = sum(value[0] for value in struct.iter_unpack('<H', memoryview(data)[:len(data) & ~1]))
+        if len(data) & 1:
+            total += data[-1]
+        while total >> 16:
+            total = (total & 0xFFFF) + (total >> 16)
+        struct.pack_into('<I', data, offset, (total + len(data)) & 0xFFFFFFFF)
+
+    def filePointerLocations(self):
+        locations = [self.peOffset + 12]
+        if self.directory + 40 <= self.optional + self.optionalSize:
+            locations.append(self.directory + 32)
+        for section in self.sections:
+            locations.extend((section['offset'] + 24, section['offset'] + 28))
+        if self.directory + 56 <= self.optional + self.optionalSize:
+            debugRva, debugSize = struct.unpack('<II', self.read(self.directory + 48, 8))
+            if debugRva and debugSize:
+                for index in range(debugSize // 28):
+                    try:
+                        location = self.fileOffset(debugRva + index * 28) + 24
+                        self.read(location, 4)
+                    except HandleOperationError:
+                        break
+                    locations.append(location)
+        return locations
+
+    def shiftOverlayPointers(self, output, boundary, delta):
+        for location in self.filePointerLocations():
+            value = self.number(location)
+            if value and value >= boundary:
+                newLocation = location + delta if location >= boundary else location
+                if value + delta > 0xFFFFFFFF:
+                    raise resourceError(13, 'PE file offset exceeds its field width after resource update')
+                struct.pack_into('<I', output, newLocation, value + delta)
+
+    def reusableSection(self):
+        if not self.rootRva or not self.sections:
+            return None
+        section = max(self.sections, key=self.sectionEnd)
+        if section['rva'] != self.rootRva or section['flags'] & 0x20000020 or not section['rawSize'] or not section['raw']:
+            return None
+        if section['raw'] + section['rawSize'] != max(item['raw'] + item['rawSize'] for item in self.sections if item['rawSize']):
+            return None
+        sectionEnd = self.sectionEnd(section)
+        for index in range(min(self.number(self.directory - 4), (self.optional + self.optionalSize - self.directory) // 8)):
+            if index in (2, 4):
+                continue
+            rva, size = struct.unpack('<II', self.read(self.directory + index * 8, 8))
+            if rva and rva < sectionEnd and rva + max(1, size) > section['rva']:
+                return None
+        if section['rva'] <= self.number(self.optional + 16) < sectionEnd:
+            return None
+        if any(section['raw'] <= self.number(offset) < section['raw'] + section['rawSize'] for offset in self.filePointerLocations()):
+            return None
+        canonical = self.resources().serialize(self.rootRva)
+        if len(canonical) > section['rawSize'] or len(canonical) != self.number(self.directory + 20):
+            return None
+        rawData = self.read(section['raw'], section['rawSize'])
+        if rawData[:len(canonical)] != canonical or any(rawData[len(canonical):]):
+            return None
+        return section
+
+    def writeResources(self, root, maxBytes=0):
+        output = bytearray(self.data)
+        if not root.entries:
+            struct.pack_into('<II', output, self.directory + 16, 0, 0)
+            self.checksum(output, self.optional + 64)
+            return bytes(output)
+        tableEnd = self.sectionTable + self.sectionCount * 40
+        firstRaw = min((item['raw'] for item in self.sections if item['raw'] and item['rawSize']), default=len(self.data))
+        reuse = self.reusableSection()
+        canAdd = reuse is None and self.sectionCount < 0xFFFF and tableEnd + 40 <= firstRaw and tableEnd + 40 <= len(self.data) and not any(self.data[tableEnd:tableEnd + 40])
+        rawEnd = max([tableEnd, min(self.headerSize, len(self.data))] + [item['raw'] + item['rawSize'] for item in self.sections if item['rawSize']])
+        last = max(self.sections, key=self.sectionEnd) if self.sections else None
+        if not canAdd and last is None:
+            raise resourceError(193, 'PE has neither a usable section nor room for a new section header')
+        dataOffset = self.align(rawEnd, self.fileAlignment)
+        prefix = 0
+        if reuse is not None:
+            last = reuse
+            raw = dataOffset = last['raw']
+            rva = last['rva']
+        elif canAdd:
+            rva = self.align(max(self.headerSize, max((self.sectionEnd(item) for item in self.sections), default=0)), self.sectionAlignment)
+            raw = dataOffset
+        elif last['rawSize'] and last['raw']:
+            raw = last['raw']
+            dataOffset = self.align(max(dataOffset, raw + last['virtualSize']), max(4, self.fileAlignment))
+            rva = last['rva'] + dataOffset - raw
+        else:
+            raw = dataOffset
+            prefix = self.align(last['virtualSize'], max(4, self.fileAlignment))
+            dataOffset += prefix
+            rva = last['rva'] + prefix
+        blob = root.serialize(rva)
+        end = self.align(dataOffset + len(blob), self.fileAlignment)
+        virtualEnd = rva + len(blob)
+        imageEnd = self.align(max(virtualEnd, max((self.sectionEnd(item) for item in self.sections), default=0)), self.sectionAlignment)
+        if max(end, imageEnd) > 0xFFFFFFFF:
+            raise resourceError(13, 'updated PE exceeds its size fields')
+        boundary = min(rawEnd, len(self.data))
+        if maxBytes and end + len(self.data) - boundary > maxBytes:
+            raise resourceError(8, 'resource update exceeds the existing fileMaxBytes setting')
+        delta = end - boundary
+        prefixEnd = dataOffset if reuse is not None else boundary
+        output = bytearray(self.data[:prefixEnd])
+        output.extend(bytes(dataOffset - prefixEnd))
+        output.extend(blob)
+        output.extend(bytes(end - len(output)))
+        output.extend(self.data[boundary:])
+        self.shiftOverlayPointers(output, boundary, delta)
+        if canAdd:
+            struct.pack_into('<8sIIIIIIHHI', output, tableEnd, b'.rsrc\0\0\0', len(blob), rva, end - raw, raw, 0, 0, 0, 0, 0x40000040)
+            struct.pack_into('<H', output, self.peOffset + 6, self.sectionCount + 1)
+            struct.pack_into('<I', output, self.optional + 60, max(self.headerSize, self.align(tableEnd + 40, self.fileAlignment)))
+            addedRaw = end - raw
+        else:
+            addedRaw = end - raw - last['rawSize']
+            struct.pack_into('<I', output, last['offset'] + 8, max(last['virtualSize'], virtualEnd - last['rva']))
+            struct.pack_into('<II', output, last['offset'] + 16, end - raw, raw)
+            struct.pack_into('<I', output, last['offset'] + 36, (last['flags'] | 0x40000040) & ~0x02000080)
+        struct.pack_into('<I', output, self.optional + 8, max(0, min(0xFFFFFFFF, self.number(self.optional + 8) + addedRaw)))
+        struct.pack_into('<II', output, self.optional + 32, self.sectionAlignment, self.fileAlignment)
+        struct.pack_into('<I', output, self.optional + 56, max(self.number(self.optional + 56), imageEnd))
+        struct.pack_into('<I', output, self.directory - 4, max(3, self.number(self.directory - 4)))
+        struct.pack_into('<II', output, self.directory + 16, rva, len(blob))
+        self.checksum(output, self.optional + 64)
+        return bytes(output)
+
+
+class ResourceUpdateSession:
+    errors = resourceErrors.copy()
+    errors.update({2: 'ERROR_FILE_NOT_FOUND', 3: 'ERROR_PATH_NOT_FOUND', 5: 'ERROR_ACCESS_DENIED', 32: 'ERROR_SHARING_VIOLATION', 6800: 'ERROR_TRANSACTIONAL_CONFLICT', 8: 'ERROR_NOT_ENOUGH_MEMORY', 123: 'ERROR_INVALID_NAME', 193: 'ERROR_BAD_EXE_FORMAT'})
+    booleanNames = {0: 'FALSE', 1: 'TRUE'}
+
+    def __init__(self, uc, em, path, deleteExisting):
+        from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor, fileEntry, fileMetadata
+        from .DLLs.emu_helpers.handles import Handle, HandleType
+        self.fileSystem = fileSystemFor(em)
+        self.path, node, name, directory = self.openTarget(uc, em, path)
+        if directory or fileMetadata(node, name)['attributes'] & 1:
+            raise resourceError(5, 'resource update target is a directory or read-only file')
+        self.original = self.fileBytes()
+        self.image = ResourcePeImage(self.original)
+        self.root = ResourceDirectory() if deleteExisting else self.image.resources()
+        self.deleteExisting = bool(deleteExisting)
+        self.pending = []
+        self.active = True
+        self.handle = Handle(HandleType.HGLOBAL, data=self, name=ntpath.basename(self.path), path=self.path)
+        self.handle.onClose = self.close
+        self.handle.onDuplicate = self.rejectDuplicate
+
+    @staticmethod
+    def openTarget(uc, em, path):
+        from .DLLs.emu_helpers.sharem_filesystem import fileEntry
+        from .DLLs.hookAPIs import createSimFile, FileOperationError
+        entry = None
+        try:
+            entry = fileEntry(em, path)
+        except HandleOperationError as error:
+            if error.winError not in (2, 3):
+                raise
+        if entry is not None and (entry[3] or entry[1].files[entry[2]] != 'EMPTY'):
+            return entry
+        try:
+            handle = createSimFile(uc, em, [0, 0xC0000000, 7, 0, 3, 0x80, 0], True, None, inputPath=path)
+            HandlesDict[handle].forceHandleRelease()
+        except FileOperationError as error:
+            raise resourceError(error.code, str(error)) from error
+        return fileEntry(em, path)
+
+    def fileBytes(self):
+        try:
+            return self.fileSystem.readFileBytes(self.path)[1]
+        except FileNotFoundError as error:
+            raise resourceError(2, 'resource update target no longer exists') from error
+        except (TypeError, ValueError) as error:
+            raise resourceError(193, 'resource update requires PE bytes; this simulated file contains placeholder data') from error
+
+    @classmethod
+    def fromHandle(cls, value):
+        from .DLLs.emu_helpers.handles import getHandle
+        handle = getHandle(value)
+        if not isinstance(handle.data, cls) or not handle.data.active or handle.data.handle is not handle:
+            raise resourceError(6, 'handle is not an active resource update session')
+        return handle.data
+
+    def stage(self, uc, resourceType, name, language, address, size):
+        if not address and size:
+            raise resourceError(87, 'NULL resource data with a nonzero length')
+        payload = resourceRead(uc, address, size) if address else None
+        self.pending.append(((resourceType, name, language & 0xFFFF), payload))
+        return 1
+
+    def end(self, discard):
+        if not discard and (self.deleteExisting or self.pending):
+            data = self.fileBytes()
+            image = self.image if data == self.original else ResourcePeImage(data)
+            root = ResourceDirectory() if self.deleteExisting else self.root if data == self.original else image.resources()
+            for identifiers, payload in self.pending:
+                root.update(identifiers, payload)
+            from .DLLs.hookAPIs import fileMaxBytes
+            output = image.writeResources(root, fileMaxBytes)
+            try:
+                self.fileSystem.writeFileBytes(self.path, output)
+            except FileNotFoundError as error:
+                raise resourceError(3, 'resource update parent directory no longer exists') from error
+            except (IsADirectoryError, PermissionError) as error:
+                raise resourceError(5, 'resource update target cannot be written') from error
+            from .DLLs.emu_helpers.binaryArtifacts import recordBinaryArtifact
+            recordBinaryArtifact(output, ntpath.basename(self.path), sourcePath=self.path, reason='EndUpdateResource', resourceUpdates=len(self.pending), deleteExisting=self.deleteExisting, processId=emuSimVals.currentProcess)
+        self.handle.forceHandleRelease()
+        return 1
+
+    def close(self, handle):
+        self.active = False
+        self.pending.clear()
+        self.original = b''
+        self.image = None
+        self.root = None
+
+    def rejectDuplicate(self, handle):
+        handle.onClose = None
+        raise resourceError(6, 'resource update sessions are private to their creating process')

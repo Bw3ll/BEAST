@@ -372,7 +372,6 @@ def retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, rem
         if not blocking:
             return 0
         yield {'wait': {'kind': 'get', 'desktop': desktop, 'hwnd': hwnd, 'minimum': minimum, 'maximum': maximum}}
-
 def deliverWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide, sender=None, direct=False):
     from .DLLs import hookAPIs
     if window.get('destroyed'):
@@ -402,6 +401,8 @@ def deliverWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide,
         procedure = window.get('wndProc', 0)
         if procedure and procedure != window.get('class', {}).get('builtinProc') and not direct:
             result = yield windowCallback(procedure, (window['hWnd'].value, message, wParam, messagePointer), 'WNDPROC')
+        elif window.get('dialog') is not None and not direct:
+            result = yield from window['dialog'].dispatch(message, wParam, messagePointer, wide)
         else:
             result = yield from defaultWindowMessage(uc, em, desktop, window, message, wParam, messagePointer, wide)
         if scratch and message == 13:
@@ -439,6 +440,8 @@ def defaultWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide)
     if message == 16:
         yield from destroyWindowOperation(uc, em, desktop, window)
         return 0
+    if window['className'].casefold() == 'button' and 240 <= message <= 245:
+        return (yield from DialogSession.controlMessage(uc, em, desktop, window, message, wParam, lParam, wide))
     if window['className'].casefold() != 'syslistview32':
         return 0
     items = window['items']
@@ -664,3 +667,300 @@ def releaseThreadWindows(thread):
         frame['operation'].close()
     if hasattr(thread, 'windowFrames'):
         thread.windowFrames.clear()
+
+
+class DialogSession:
+    errors = {0: 'ERROR_SUCCESS', 87: 'ERROR_INVALID_PARAMETER', 998: 'ERROR_NOACCESS', 1400: 'ERROR_INVALID_WINDOW_HANDLE', 1407: 'ERROR_CANNOT_FIND_WND_CLASS', 1421: 'ERROR_CONTROL_ID_NOT_FOUND', 1435: 'ERROR_DESTROY_OBJECT_OF_OTHER_THREAD', 1812: 'ERROR_RESOURCE_DATA_NOT_FOUND', 1813: 'ERROR_RESOURCE_TYPE_NOT_FOUND', 1814: 'ERROR_RESOURCE_NAME_NOT_FOUND', 1815: 'ERROR_RESOURCE_LANG_NOT_FOUND'}
+    messageNames = {12: 'WM_SETTEXT', 13: 'WM_GETTEXT', 14: 'WM_GETTEXTLENGTH', 16: 'WM_CLOSE', 128: 'WM_SETICON', 176: 'EM_GETSEL', 177: 'EM_SETSEL', 240: 'BM_GETCHECK', 241: 'BM_SETCHECK', 242: 'BM_GETSTATE', 243: 'BM_SETSTATE', 244: 'BM_SETSTYLE', 245: 'BM_CLICK', 272: 'WM_INITDIALOG', 273: 'WM_COMMAND', 275: 'WM_TIMER', 1024: 'DM_GETDEFID', 1025: 'DM_SETDEFID'}
+    checkNames = {0: 'BST_UNCHECKED', 1: 'BST_CHECKED', 2: 'BST_INDETERMINATE'}
+
+    def __init__(self, uc, em, template, instance, owner, procedure, parameter, wide, modal):
+        self.uc = uc
+        self.em = em
+        self.template = template
+        self.instance = instance
+        self.owner = owner
+        self.procedure = procedure
+        self.parameter = parameter
+        self.wide = wide
+        self.modal = modal
+        self.desktop = getWindowDesktop(uc, em)
+        self.thread = getWindowThread(uc, em)
+        self.window = None
+        self.ended = False
+        self.result = 0
+        self.defaultId = 1
+        self.textIndex = 0
+        self.largeText = {}
+
+    @staticmethod
+    def findControl(desktop, hwnd, identifier):
+        parent = requireWindow(desktop, hwnd)
+        target = identifier & 4294967295
+        return next((child for child in parent.get('children', []) if not child.get('destroyed') and child.get('id', 0) & 4294967295 == target), None)
+
+    @classmethod
+    def requireControl(cls, desktop, hwnd, identifier):
+        child = cls.findControl(desktop, hwnd, identifier)
+        if child is None:
+            raise WindowApiError(1421, 'dialog control was not found')
+        return child
+
+    def registerClass(self, className, dialog=False):
+        registered = next((value for value in self.desktop.windowClasses.values() if (value['process'] is self.em.process or value['style'] & 16384) and (value.get('builtin') or value['instance'] in (self.instance, 0)) and (value['name'].casefold() == className.casefold() if isinstance(className, str) else value['atom'] == className)), None)
+        if registered is not None:
+            return registered
+        name = str(className)
+        registered = {'name': name, 'atom': 32770 if dialog else 0, 'process': self.em.process, 'instance': 0, 'wndProc': 0, 'style': 0, 'classExtra': bytearray(), 'windowExtraSize': max(30, 3 * (self.em.arch // 8)) if dialog else (self.em.arch // 8 if name.casefold() == 'syslistview32' else 0), 'icon': 0, 'smallIcon': 0, 'cursor': 0, 'background': 0, 'menu': 0, 'wide': self.wide, 'builtin': True}
+        registered['builtinProc'] = self.em.process.maps.allocateRegion('window:procedure:' + name.casefold(), 4096)
+        self.uc.mem_map(registered['builtinProc'], 4096)
+        self.uc.mem_write(registered['builtinProc'], b'\xcc')
+        registered['wndProc'] = registered['builtinProc']
+        self.desktop.windowClasses[emuSimVals.currentProcess, 0, name.casefold()] = registered
+        if not dialog and name.casefold() not in ('button', 'edit', 'static', 'listbox', 'scrollbar', 'combobox', 'syslistview32'):
+            self.report('unregistered control class ' + name + ' uses a placeholder window')
+        return registered
+
+    def report(self, message):
+        if self.em.process.outFile is not None:
+            self.em.process.outFile.write('[DIALOG SIMULATION] ' + message + '\n')
+
+    def makeWindow(self, item, parent=0, dialog=False):
+        from .DLLs.emu_helpers.handles import Handle, HandleType
+        registered = self.registerClass(item['className'], dialog)
+        title = item['title'] if isinstance(item['title'], str) else ''
+        handle = Handle(HandleType.HWND, name=title or registered['name'])
+        window = {'hWnd': handle, 'className': registered['name'], 'windowTitle': title, 'children': [], 'hasCaret': False, 'caretHideCount': 0, 'thread': self.thread, 'processId': emuSimVals.currentProcess, 'class': registered, 'wide': self.wide, 'wndProc': registered['wndProc'], 'extra': bytearray(max(registered['windowExtraSize'], max(30, 3 * (self.em.arch // 8)) if dialog else 0)), 'style': item['style'], 'exStyle': item['exStyle'], 'instance': self.instance, 'parent': parent if not dialog or item['style'] & 1073741824 else 0, 'owner': parent if dialog and not item['style'] & 1073741824 else 0, 'id': item.get('id', 0), 'userData': 0, 'items': [], 'groups': [], 'messageOnly': False, 'destroyed': False, 'resourceTitle': item['title'], 'helpId': item.get('helpId', 0), 'dialogUnits': (item['x'], item['y'], item['cx'], item['cy'])}
+        if window['parent']:
+            requireWindow(self.desktop, window['parent'])['children'].append(window)
+        else:
+            self.desktop.openWindows[handle.value] = window
+        return window
+
+    def storeText(self, value):
+        data = value.encode('utf-16-le' if self.wide else 'cp1252', errors='replace') + bytes(2 if self.wide else 1)
+        if len(data) <= 4096:
+            return windowScratch(self.uc, self.em, data)
+        size = (len(data) + 4095) & ~4095
+        self.textIndex += 1
+        address = self.em.process.maps.allocateRegion('dialog:text:' + str(self.window['hWnd'].value) + ':' + str(self.textIndex), size)
+        self.uc.mem_map(address, size)
+        self.uc.mem_write(address, data)
+        self.largeText[address] = size
+        return address
+
+    def releaseText(self, address):
+        size = self.largeText.pop(address, 0)
+        if size:
+            self.uc.mem_unmap(address, size)
+            self.em.process.maps.removeByBase(address)
+        else:
+            releaseWindowScratch(self.uc, self.em, address)
+
+    def createItem(self, item, window):
+        from .DLLs import hookAPIs
+        temporary = []
+        try:
+            title = item['title']
+            if isinstance(title, str):
+                title = self.storeText(title)
+                temporary.append(title)
+            className = item['className']
+            if isinstance(className, str):
+                className = self.storeText(className)
+                temporary.append(className)
+            value = hookAPIs.WindowCreate64() if self.em.arch == 64 else hookAPIs.WindowCreate32()
+            value.lpCreateParams, value.hInstance, value.hMenu, value.hwndParent, value.cy, value.cx, value.y, value.x, value.style, value.lpszName, value.lpszClass, value.dwExStyle = (item.get('creationData', 0), self.instance, item.get('id', 0), window['parent'] or window['owner'], item['cy'], item['cx'], item['y'], item['x'], signedWindowValue(item['style']), title, className, item['exStyle'])
+            return (yield from createWindowOperation(self.uc, self.em, self.desktop, window, value))
+        finally:
+            for address in temporary:
+                self.releaseText(address)
+
+    def end(self, result):
+        self.result = result
+        self.ended = True
+        if self.thread.pendingWait and self.window is not None:
+            from .helper.systemevents import QueuedMessage
+            self.thread.windowQueue.queue.append(QueuedMessage(self.window['hWnd'].value, 0, 0, 0, self.thread.windowTimer.currentTimeTicks() & 4294967295))
+        return 1
+
+    def run(self):
+        ownerWindow = requireWindow(self.desktop, self.owner) if self.owner else None
+        ownerDisabled = bool(ownerWindow and ownerWindow.get('style', 0) & 134217728)
+        template = self.template
+        root = {'className': template.className, 'title': template.title, 'style': template.style, 'exStyle': template.exStyle, 'helpId': template.helpId, 'x': template.x, 'y': template.y, 'cx': template.cx, 'cy': template.cy}
+        completed = False
+        try:
+            self.window = self.makeWindow(root, self.owner, True)
+            if not (yield from self.createItem(root, self.window)):
+                raise WindowApiError(1407, 'dialog window creation was rejected')
+            self.window['dialog'] = self
+            width = self.em.arch // 8
+            self.window['extra'][width:width * 2] = self.procedure.to_bytes(width, 'little')
+            if self.modal and ownerWindow and not ownerDisabled:
+                ownerWindow['style'] |= 134217728
+            for item in template.items:
+                child = self.makeWindow(item, self.window['hWnd'].value)
+                if not (yield from self.createItem(item, child)) and not template.style & 16:
+                    raise WindowApiError(1407, 'dialog control creation was rejected')
+                if child['className'].casefold() == 'button' and item['style'] & 15 == 1:
+                    self.defaultId = item['id']
+            focus = next((child['hWnd'].value for child in self.window['children'] if child['style'] & 65536 and child['style'] & 268435456 and not child['style'] & 134217728 and not child.get('destroyed')), 0)
+            yield from deliverWindowMessage(self.uc, self.em, self.desktop, self.window, 272, focus, self.parameter, self.wide, self.thread)
+            if not self.modal:
+                completed = True
+                if self.ended and not self.window.get('destroyed'):
+                    yield from destroyWindowOperation(self.uc, self.em, self.desktop, self.window)
+                return 0 if self.window.get('destroyed') else self.window['hWnd'].value
+            if not self.ended:
+                self.window['style'] |= 268435456
+            nudged = False
+            while not self.ended and not self.window.get('destroyed'):
+                yield from processSentWindowMessages(self.uc, self.em, self.desktop)
+                if self.ended or self.window.get('destroyed'):
+                    break
+                queued = selectWindowMessage(self.thread, self.desktop, 0, 0, 0, True)
+                if queued is not None:
+                    if queued.message == 18:
+                        self.thread.windowQueue.queue.appendleft(queued)
+                        self.end(0)
+                    elif queued.message == 275 and queued.lparam:
+                        yield windowCallback(queued.lparam, (queued.hwnd, 275, queued.wparam, queued.time_ms), 'TIMERPROC')
+                    else:
+                        target = self.desktop.getWindowData(queued.hwnd)
+                        if target is not None:
+                            yield from deliverWindowMessage(self.uc, self.em, self.desktop, target, queued.message, queued.wparam, queued.lparam, target.get('wide', self.wide), self.thread)
+                    continue
+                if any(timer.active for timer in self.thread.windowTimer.pending_timers.values()):
+                    yield {'wait': {'kind': 'get', 'desktop': self.desktop, 'hwnd': 0, 'minimum': 0, 'maximum': 0}}
+                    continue
+                if not nudged:
+                    nudged = True
+                    self.report('idle modal dialog: synthetic default-button command ' + str(self.defaultId))
+                    button = self.findControl(self.desktop, self.window['hWnd'].value, self.defaultId)
+                    yield from deliverWindowMessage(self.uc, self.em, self.desktop, self.window, 273, self.defaultId, button['hWnd'].value if button else 0, self.wide, self.thread)
+                else:
+                    self.report('idle modal dialog: permissive completion with IDOK; no EndDialog result was supplied')
+                    self.end(1)
+            if not self.window.get('destroyed'):
+                yield from destroyWindowOperation(self.uc, self.em, self.desktop, self.window)
+            completed = True
+            return self.result
+        finally:
+            if self.modal and ownerWindow and not ownerDisabled:
+                ownerWindow['style'] &= ~134217728
+            if not completed and self.window is not None:
+                self.desktop.removeOpenWindow(self.window['hWnd'].value)
+
+    def dispatch(self, message, wParam, lParam, wide):
+        width = self.em.arch // 8
+        procedure = int.from_bytes(self.window['extra'][width:width * 2], 'little')
+        self.window['extra'][:width] = bytes(width)
+        if procedure:
+            handled = yield windowCallback(procedure, (self.window['hWnd'].value, message, wParam, lParam), 'DLGPROC')
+            if message in (272, 47, 46, 57, 55, 306, 307, 308, 309, 310, 311, 312):
+                return handled
+            if handled:
+                return int.from_bytes(self.window['extra'][:width], 'little')
+        if message == 1024:
+            return (0x534B << 16) | (self.defaultId & 65535)
+        if message == 1025:
+            self.defaultId = wParam & 65535
+            return 1
+        if message == 16 and self.modal:
+            self.end(2)
+            return 0
+        return (yield from defaultWindowMessage(self.uc, self.em, self.desktop, self.window, message, wParam, lParam, wide))
+
+    @classmethod
+    def controlMessage(cls, uc, em, desktop, window, message, wParam, lParam, wide):
+        if message == 240:
+            return window.get('checkState', 0)
+        if message == 241:
+            window['checkState'] = min(wParam & 4294967295, 2)
+            return 0
+        if message == 242:
+            return window.get('checkState', 0) | (4 if window.get('pushed') else 0)
+        if message == 243:
+            window['pushed'] = bool(wParam)
+            return 0
+        if message == 244:
+            window['style'] = (window['style'] & ~65535) | (wParam & 65535)
+            return 0
+        if message == 245:
+            kind = window.get('style', 0) & 15
+            parent = desktop.getWindowData(window.get('parent', 0))
+            if kind in (3, 6):
+                window['checkState'] = (window.get('checkState', 0) + 1) % (3 if kind == 6 else 2)
+            elif kind == 9:
+                siblings = parent.get('children', []) if parent else [window]
+                index = siblings.index(window)
+                start = index
+                while start > 0 and not siblings[start].get('style', 0) & 131072:
+                    start -= 1
+                end = index + 1
+                while end < len(siblings) and not siblings[end].get('style', 0) & 131072:
+                    end += 1
+                for sibling in siblings[start:end]:
+                    if sibling['className'].casefold() == 'button' and sibling.get('style', 0) & 15 in (4, 9):
+                        sibling['checkState'] = int(sibling is window)
+            if parent:
+                yield from sendWindowOperation(uc, em, desktop, parent, 273, window.get('id', 0) & 65535, window['hWnd'].value, wide)
+            return 0
+        return 0
+
+    @classmethod
+    def setCheck(cls, uc, em, desktop, window, value):
+        yield from sendWindowOperation(uc, em, desktop, window, 241, value, 0, window.get('wide', True))
+        return 1
+
+    @classmethod
+    def checkRadio(cls, uc, em, desktop, window, first, last, selected):
+        first, last, selected = first & 4294967295, last & 4294967295, selected & 4294967295
+        for child in list(window.get('children', [])):
+            if not child.get('destroyed') and first <= child.get('id', 0) & 4294967295 <= last:
+                yield from sendWindowOperation(uc, em, desktop, child, 241, int(child.get('id', 0) & 4294967295 == selected), 0, child.get('wide', True))
+        return 1
+
+    @classmethod
+    def setInteger(cls, uc, em, desktop, window, value, signed):
+        number = signedWindowValue(value) if signed else value & 4294967295
+        pointer = windowScratch(uc, em, (str(number) + '\0').encode('utf-16-le'))
+        try:
+            return (yield from sendWindowOperation(uc, em, desktop, window, 12, 0, pointer, True))
+        finally:
+            releaseWindowScratch(uc, em, pointer)
+
+    @classmethod
+    def getInteger(cls, uc, em, desktop, window, translated, signed):
+        length = yield from sendWindowOperation(uc, em, desktop, window, 14, 0, 0, True)
+        size = ((length + 1) * 2 + 4095) & ~4095
+        address = em.process.maps.allocateRegion('dialog:integer', max(4096, size))
+        uc.mem_map(address, max(4096, size))
+        try:
+            copied = yield from sendWindowOperation(uc, em, desktop, window, 13, length + 1, address, True)
+            text = bytes(uc.mem_read(address, min(copied, length) * 2)).decode('utf-16-le', errors='replace').lstrip(' \t\r\n')
+            negative = text.startswith('-')
+            if text.startswith(('+', '-')):
+                text = text[1:]
+            digits = ''
+            for character in text:
+                if not '0' <= character <= '9':
+                    break
+                digits += character
+            limit = 2147483648 if signed and negative else 2147483647 if signed else 4294967295
+            normalized = digits.lstrip('0') or '0'
+            valid = bool(digits) and not (negative and not signed) and len(normalized) <= 10
+            number = int(normalized) if valid else 0
+            valid = valid and number <= limit
+            if translated:
+                uc.mem_write(translated, int(valid).to_bytes(4, 'little'))
+            return ((-number if negative else number) & 4294967295) if valid else 0
+        finally:
+            uc.mem_unmap(address, max(4096, size))
+            em.process.maps.removeByBase(address)
+
+class DialogIntegerOutput(ctypes.LittleEndianStructure):
+    _fields_ = [('translated', ctypes.c_uint32)]
+    types = ['BOOL']
+    lookUps = {0: {0: 'FALSE', 1: 'TRUE'}}

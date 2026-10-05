@@ -83,9 +83,9 @@ def processDirectoryNode(fileSystem, path):
             return None
     return node
 
-
-def readCreatedProcessImage(guestPath, parent, fileSystem):
-    if fileSystem.rootDir is not None:
+def readCreatedProcessImage(guestPath, parent, fileSystem, seedOnly=False):
+    seeded = fileSystem.rootDir is not None and fileSystem.isSeedFile(guestPath)
+    if fileSystem.rootDir is not None and seeded == seedOnly:
         try:
             fullPath, data = fileSystem.readFileBytes(guestPath)
             if len(data) > 0x10000000:
@@ -95,6 +95,8 @@ def readCreatedProcessImage(guestPath, parent, fileSystem):
             pass
         except ValueError as error:
             raise HandleOperationError(0xC000007B, str(error), 193) from error
+    if seedOnly:
+        return None
     configured = getattr(state, 'processImages', {})
     normalized = ntpath.normcase(ntpath.normpath(guestPath))
     imageName = ntpath.basename(guestPath).casefold()
@@ -121,6 +123,7 @@ def readCreatedProcessImage(guestPath, parent, fileSystem):
             raise HandleOperationError(0xC0000022, 'cannot read child image: ' + str(candidate), 5) from error
     return None
 
+
 def resolveCreatedProcessImage(application, commandLine, parent, fileSystem):
     from .DLLs.emu_helpers import structures
 
@@ -142,6 +145,7 @@ def resolveCreatedProcessImage(application, commandLine, parent, fileSystem):
     pathValue = next((str(value) for key, value in environment.items() if key.casefold() == 'path'), '')
     systemRoot = next((str(value) for key, value in environment.items() if key.casefold() == 'systemroot'), r'C:\Windows')
     parentPath = getattr(parent.loader, 'processPath', '') or parent.processInfo.getPath() or ''
+    seedCandidates = []
     for name in names:
         if not name or '"' in name or len(name) >= 32767:
             continue
@@ -154,11 +158,16 @@ def resolveCreatedProcessImage(application, commandLine, parent, fileSystem):
             directories.extend(item.strip('"') for item in pathValue.split(';') if item)
         for directory in dict.fromkeys(directories):
             guestPath = ntpath.normpath(ntpath.join(directory or fileSystem.currentDirPath, name))
+            seedCandidates.append(guestPath)
             result = readCreatedProcessImage(guestPath, parent, fileSystem)
             if result is not None:
                 return result
+    # Exhaust every original search candidate before trying seeded files.
+    for guestPath in dict.fromkeys(seedCandidates):
+        result = readCreatedProcessImage(guestPath, parent, fileSystem, seedOnly=True)
+        if result is not None:
+            return result
     raise HandleOperationError(0xC0000034, 'child executable was not found', 2)
-
 
 def readProcessStartup(uc, em, address, wide):
     from .DLLs.emu_helpers.structures import STARTUPINFO32, STARTUPINFO64

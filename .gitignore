@@ -35,3 +35,7 @@ curOut.txt
 installers/ssdeep/
 out.txt
 beast/simulatedFiles/Generics/Our Generics/AmandaPortrait.jpg
+*.zip
+/beast/logs
+beast/beast_main.py
+beast/beast_main.py
