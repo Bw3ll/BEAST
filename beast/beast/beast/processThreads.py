@@ -554,3 +554,34 @@ def releaseCompletedThread(thread, closingHandle=None):
     thread.context = None
     thread.resourcesReleased = True
     execution.processThreadState.releaseThreadId(thread)
+
+def beginFileReadWait(uc, em, operation):
+    thread = execution.ensureInitialThread(uc, em)
+    if thread.waitRequest is not None:
+        raise HandleOperationError(0xC000000D, 'thread already has a pending I/O or wait', 87)
+    thread.waitRequest = {'fileRead': operation, 'objects': [], 'all': False, 'deadline': None, 'native': False, 'record': operation.record, 'alertable': False}
+    thread.pendingWait = True
+    execution.getSchedulerProcess(em).em.processExecutionPending = True
+    return 0
+
+
+def settleFileReadWait(thread):
+    request = thread.waitRequest
+    operation = request['fileRead']
+    if not thread.suspendCount and operation.ready():
+        operation.record = request.get('record')
+        thread.pendingFileRead = operation
+        thread.waitRequest = None
+        thread.pendingWait = False
+        thread.wakeResult = None
+        thread.state = 'ready'
+
+def completeFileRead(uc, em, thread):
+    from .DLLs import hookAPIs
+    operation = thread.pendingFileRead
+    thread.pendingFileRead = None
+    result = operation.complete(uc, em)
+    if result is None:
+        beginFileReadWait(uc, em, operation)
+    else:
+        hookAPIs.regWriteEax(uc, em, result & ((1 << getattr(operation, 'returnBits', 32)) - 1))

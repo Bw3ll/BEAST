@@ -36,6 +36,10 @@ import hashlib
 import platform
 import textwrap3
 import beast.beast.state as st
+from beast.beast import classificationEvents, processProvenance, sharemu
+from beast.beast.DLLs import hookAPIs
+from beast.beast.DLLs.emu_helpers.handles import Handle
+from beast.beast.helper.finalResults import BeastResults
 
 
 platformType = platform.uname()[0]
@@ -21615,7 +21619,38 @@ def uiBits():	#Change the bit mode
 		print("\n ........\nBit Mode\n ........")
 		bitIN = input("> ")
 
+def createFinalResults():
+    sampleData = unzippedPeBytes if unzippedPeBytes is not None else peDict[n].pe.__data__
+    return BeastResults(fullPath or appName, sampleData, peDict[n].sections)
+
+def collectFinalResults(results, apiList=None, syscallList=None):
+    results.collect(em, hookAPIs.loggedList if apiList is None else apiList, hookAPIs.logged_syscalls if syscallList is None else syscallList, Variables().art, sharemu.logged_defaults, hookAPIs.logged_URLs, hookAPIs.logged_DNS, st.processes, Handle.binaryArtifacts, processProvenance.provenanceEvents, classificationEvents, printOut, emulation_verbose, hookAPIs.deduplicateDnsLog)
+    return results
+
+
 def special():
+    global fullPath, PE_path
+    logged_URLs.clear()
+    logged_DNS.clear()
+    em.finalResultsCoverage = {}
+    # print ("special func:", fullPath,PE_path)
+    Extraction2()
+    results = createFinalResults()
+    em.finalResults = results
+    # print ("start sy")
+    # print (len(sBy.bytesType))
+    initDisassemblyByteArrays(peDict[n].data, 0)
+    # print (len(sBy.bytesType))
+    try:
+        startEmuPE(peDict[n].data, True, fullPath, PE_path, n, sBy, em)
+    finally:
+        emulation_txt_out(hookAPIs.loggedList, hookAPIs.logged_syscalls)
+        if bPrintEmulation:
+            printLoggedUrls()
+            printDnsLog()
+        collectFinalResults(results).save()
+
+def specialOld():
 	global fullPath, PE_path
 	logged_URLs.clear()
 	logged_DNS.clear()
@@ -23871,7 +23906,350 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 
 	txt_output += mag + "\n*** HOOK DEFAULTS ***\n" + res
 
-	txt_output += "\n".join(f"{name}: {count}" for name,count in logged_defaults.most_common())
+	txt_output += "\n".join(f"{name}: {count}" for name,count in logged_defaults.items())
+
+	no_colors_out = Variables.cleanColors(self = Variables, out = txt_output)
+	# print(txt_output)
+	# sys.exit()
+	# global traversedAdds
+	# for each in traversedAdds:
+	# 	print (hex(each))
+
+	if bPrintEmulation and printToSc:
+		if len(apiList)>0 or len(logged_syscalls)>0:
+			try:
+				print(txt_output)
+
+				# new= (textwrap3.fill(txt_output, width=85))
+				# print (new)
+			except:
+				print(txt_output)
+		else:
+			print (gre+"\n\t[*] No APIs discovered through emulation."+res2)
+		return no_colors_out
+	else:
+		return no_colors_out
+
+	# for api, data in eachApi.items():
+			
+		# 	if api == "api_name":
+
+		# 		apName = data
+		# 		# apitxtTmp = apitxtTmp.replace("<ap>", yel + apName + res)
+		# 	elif api == "offset":
+		# 		offset = data
+		# 	elif api == "parameters":
+		# 		paramsList = data
+		# 		for p in paramsList:
+		# 			for t, val in p.items():
+						
+
+		# 				if t == "type":
+		# 					pType = val
+
+		# 					pTemp = pTemp.replace("<type>", gre + pType + res)
+		# 					# print("Type ---> ", pType)
+		# 					typeList.append(str(pType))
+
+		# 				elif t == "value":
+		# 					pValue = val
+		# 					pTemp = pTemp.replace("<value>",gre + pValue + res)
+		# 					typevalList.append(pValue)
+
+		# 		# pTemp += endParams
+
+		# 	elif api == "return_value":
+		# 		retVal = data
+		# 		apitxtTmp = apitxtTmp.replace("<ret>", gre + retVal + res)
+	# print("Apis ", api_names)
+	# print("Apis params names ", api_params_names)
+	# print("Api params", api_params)
+
+
+	# api1 = [{"api_name": "winexec",
+	# 		"offset":"0x1234",
+	# 		"parameters":[{
+	# 		"type":"LPCSTR lpCmdLine",
+	# 		"value":"cmd.exe /c ping google.com > c:\\result.txt",
+	# 		}, 
+	# 		{"type":"UINT uCmdShow",
+	# 		"value":"0x5"
+	# 		}],
+
+	# 	"return_value":"INT 0x5"
+
+	# },
+	# {"api_name": "EncryptFileA",
+	# 		"offset":"0x2222",
+	# 		"parameters":[{
+	# 		"type":"LPCSTR lpFileName",
+	# 		"value":"c:\\result.txt",
+
+	# 	}, 
+	# 	{"type":"UINT uCmdShow",
+	# 	"Value":"0x5"
+	# 	}],
+
+	# 	"return_value":"INT 0x20"
+
+	# }]
+	"""
+	0x2345 WinExec(LPCSTR lpCmdLine, UINT uCmdShow)
+	LPCSTR lpCmdLine: cmd.exe /c ping google.com > c:\result.txt
+	UINT uCmdShow: 0x5
+
+	Return: Int 0x5
+
+	Artifacts --> ["c:\\result.txt", "cmd.exe", "google.com", "result.txt", "user32.dll"]
+	Web Artifacts --> [...]
+	"""
+
+
+	# apiText = """
+	# |---------[ Api name: <ap> ]---------
+	# |
+	# |	 {}: <ret>	
+	# |
+	# |
+	# |	 ++++++ {} ++++++
+	# |
+	# """.format(red + "Return Value" + res, mag + "Parameters" + res)
+	# paramsText = """|
+	# |	  {} : <type>
+	# |	  {}: <value>
+	# |
+	# """.format(cya + "Type" + res, cya + "Value" + res)
+	# endParams = """|
+	# |
+	# |	 ++++++ {} ++++++
+	# """.format(mag + "End of Parameters" + res)
+	# separator = """|
+	# |
+	# |
+	# |"""
+
+	# dllTxt = ', '.join(emu_dlls)
+	# artifactsTxt = ', '.join(artifacts)
+	# dllList = """|
+	# |
+	# |	 ++++++ {} ++++++
+	# |
+	# |	  {}
+	# """.format(mag + "DLLS" + res, cya+dllTxt+res)
+
+	# artifactsList = """|
+	# |
+	# |	 ++++++ {} ++++++
+	# |
+	# |	  {}
+	# """.format(mag + "Artifacts" + res, cya+artifactsTxt+res)
+
+	
+	"""
+	|=========[ Api name: EncryptFileA ]=========
+	|
+	|	****** Return Value: 0x20 ******
+	|
+	|	++++++ Parameters ++++++
+	|
+	|		Type : LPCSTR lpFileName
+	|		Value: c:\\result.txt
+	|
+	|
+	|=========[ Api name: EncryptFileA ]=========
+	|
+	|	****** Return Value: 0x20 ******
+	|
+	|	++++++ Parameters ++++++
+	|
+	|		Type : LPCSTR lpFileName
+	|		Value: c:\\result.txt
+	"""
+
+
+
+def emulation_txt_outOld(apiList, logged_syscalls,printToSc=True):
+	
+	global logged_defaults
+	#test printing the set of commandline values found inthe hook apis
+
+	# for each in apiList:
+		# print (type(each), each, "\n\n")
+	sample = [('WinExec', '0x123123', '0x20', 'INT', ['cmd.exe /c ping google.com > C:\\result.txt', '0x5'], ['LPCSTR', 'UINT'], ['lpCmdLine', 'uCmdShow'], False, "kernel32.dll"), ('EncyptFileA', '0x321321', '0x20', 'INT', ['C:\\result.txt'], ['LPCSTR'], ['lpFileName'], False, "kernel32.dll"),
+('LoadLibraryA', '0x1337c0de', '0x45664c88', 'HINSTANCE', ['user32.dll'], ['LPCTSTR'], ['lpLibFileName'], False,"kernel32.dll"),('MessageBoxA', '0xdeadc0de', '0x20', 'INT', ['0x987987', 'You have been hacked by an elite haxor. Your IP address is now stored in C:\\result.txt but it is encrypted :)cmd.exe /c ping google.com > C:\\result.txt', 'You have been hacked by an elite haxor. Your IP address is now stored in C:\\result.txt but it is encrypted :)cmd.exe /c ping google.com > C:\\result.txt', '0x0'], ['HWND', 'LPCSTR', 'LPCSTR', 'UINT'], ['hWnd', 'lpText', 'lpCaption', 'uType'], True,"user32.dll")]
+
+	# artifacts, net_artifacts, file_artifacts, exec_artifacts = findArtifacts()
+	#path_artifacts, file_artifacts, commandLine_artifacts, web_artifacts, registry_artifacts, exe_dll_artifacts = findArtifacts()
+	findArtifacts()
+	api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID = build_emu_results(apiList)
+
+	api_par_bundle = []
+	# txt_output = printOut.textOut()
+	# txt_output+= printOut.apisOut(api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID)
+	# for v, t in zip(api_params_types[0], api_params_types[0]):
+	# 	api_par_bundle.append(v + " " + t)
+
+	# artifacts = ["c:\\result.txt", "cmd.exe", "google.com", "result.txt", "user32.dll", "www.msn.com", "http://74.32.123.2:8080", "c:\\windows\\system32\\ipconfig.exe"]
+		
+
+	# web_artifacts = ["www.msn.com", "http://74.32.123.2:8080", "google.com"]
+	# file_artifacts = ["c:\\result.txt", "cmd.exe", "result.txt"]
+	# executables = ["c:\\windows\\system32\\ipconfig.exe", "cmd.exe"]
+	# # print(commandLine_arg)
+	txt_output = ""
+	# # no_colors_out = ""
+
+	txt_output += "\n**************************\n"
+	txt_output += "	 Emulation\n"
+	txt_output += "**************************\n\n"
+
+	# no_colors_out += txt_output
+	
+
+	txt_output += mag + "\n************* APIs *************\n\n" + res
+	# no_colors_out += "\n************* APIs *************\n\n"
+	txt_output =  printOut.apisOut(emulation_verbose,api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID)
+	# verbose_mode = emulation_verbose
+	# t = 0
+	# for eachApi in api_names:
+	# 	tuple_flag = 0
+	# 	apName = api_names[t]
+	# 	offset = api_address[t]
+	# 	pType = api_params_types[t]
+	# 	pName = api_params_names[t]
+	# 	TypeBundle = []
+	# 	retVal = ret_values[t]
+	# 	retType = ret_type[t]
+	# 	paramVal = api_params_values[t]
+	# 	paramVal_tuple = api_params_values[t]
+	# 	# print(paramVal)
+	# 	for potentialTuple in paramVal:
+	# 		if( type(potentialTuple) == tuple):
+	# 			# print("is a tuple")
+	# 			# print(potentialTuple)
+	# 			tuple_flag = 1
+				
+
+	# 	# DLL = dll_name[t]
+	# 	for v, typ in zip(pType, pName):
+	# 		TypeBundle.append(v + " " + typ)
+	# 	joinedBund = ', '.join(TypeBundle)
+	# 	try:
+	# 		joinedBund= (textwrap3.fill(joinedBund, width=86))
+	# 	except:
+	# 		pass
+	# 	joinedBundclr = joinedBund.replace(",", cya + "," + res)
+	# 	retBundle = retType + " " + retVal
+
+
+	# 	if verbose_mode:
+	# 		txt_output += '{} {}{}\n'.format(gre + offset + res, yel + apName + res,
+	# 										 cya + "(" + res + joinedBundclr + cya + ")" + res)  # Example: WinExec(LPCSTR lpCmdLine, UINT uCmdShow)
+	# 	else:
+	# 		txt_output += '{} {}{} {}{}\n'.format(gre + offset + res, yel + apName + res,
+	# 											  cya + "(" + res + joinedBundclr + cya + ")" + res,
+	# 											  cya + "Ret: " + res,
+	# 											  red + retBundle + res)  # Example: WinExec(LPCSTR lpCmdLine, UINT uCmdShow)
+
+	# 	t += 1
+	# 	if verbose_mode:
+	# 		if (tuple_flag == 1):
+	# 			# txt_output += printOut.printTuples(paramVal,retBundle)
+	# 			index = 0
+	# 			for pv in paramVal:
+	# 				# print(paramVal[index])
+	# 				# if there is a tuple in the list
+	# 				if(type(paramVal[index]) == tuple):
+	# 					# print(paramVal[1])
+	# 					structure_names = paramVal[index][0]
+	# 					structure_types = paramVal[index][1]
+	# 					structure_values = paramVal[index][2]
+	# 					#if there is only one tuple in the list.
+	# 					# for ptyp, pname in zip(pType, pName):
+	# 						# print(ptyp)
+	# 						# print(type(pname))
+	# 						# print(sname)
+	# 						# print(stype)
+	# 						# print(sval)
+	# 						#gre ,structure_names, structure_types + res, structure_values
+	# 					txt_output += '\t{} {} \n'.format(cya + pType[index], pName[index] + ":")
+	# 					z = 0
+	# 					for sn in structure_names:
+	# 						txt_output += '\t\t{} {} {}\n'.format(gre + structure_names[z], structure_types[z] +":"+ res, structure_values[z])
+	# 						z += 1
+	# 				#normal printing
+	# 				else:
+	# 					# for ptyp, pname, pval in zip(pType, pName, potentialTuple):
+	# 					txt_params='\t{} {} {}\n'.format(cya + pType[index], pName[index] + ":" + res, paramVal[index])
+
+	# 					txt_output += txt_params
+	# 				index += 1
+	# 			txt_output += "\t{} {}\n".format(red + "Return:" + res, retBundle)
+	# 		else:
+	# 			for ptyp, pname, pval in zip(pType, pName, paramVal):
+	# 				txt_output += '\t{} {} {}\n'.format(cya + ptyp, pname + ":" + res, pval)
+	# 			txt_output += "\t{} {}\n".format(red + "Return:" + res, retBundle)
+	# 		if api_bruteforce:
+	# 			txt_output += "\t{}\n\n".format(whi + "Brute-forced" + res, )
+	# 		else:
+	# 			txt_output += "\n"
+
+	# 		# no_colors_out += "\t{} {}\n\n".format( "Return:", retVal)
+
+	if len(logged_syscalls) > 0:
+		syscall_names, syscall_params_values, syscall_params_types, syscall_params_names, syscall_address, ret_values, ret_type, syscall_bruteforce, syscallID = build_emu_results(logged_syscalls)
+
+
+		txt_output += printOut.syscallsOut(emulation_verbose,syscall_names, syscall_params_values, syscall_params_types, syscall_params_names, syscall_address, ret_values, ret_type, syscall_bruteforce, syscallID,em)
+		# txt_output += mag + "\n************* Syscalls *************\n\n" + res
+		# verbose_mode = emulation_verbose
+		# t = 0
+		# for eachApi in syscall_names:
+		# 	apName = syscall_names[t]
+		# 	offset = syscall_address[t]
+		# 	pType = syscall_params_types[t]
+		# 	pName = syscall_params_names[t]
+		# 	TypeBundle = []
+		# 	retVal = ret_values[t]
+		# 	retType = ret_type[t]
+		# 	paramVal = syscall_params_values[t]
+		# 	# DLL = dll_name[t]
+		# 	for v, typ in zip(pType, pName):
+		# 		TypeBundle.append(v + " " + typ)
+		# 	joinedBund = ', '.join(TypeBundle)
+		# 	joinedBundclr = joinedBund.replace(",", cya + "," + res)
+		# 	retBundle = retType + " " + retVal
+
+		# 	if verbose_mode:
+		# 		txt_output += '{} {}{}\n'.format(gre + offset + res, yel + apName + res,
+		# 											cya + "(" + res + joinedBundclr + cya + ")" + res)  # Example: WinExec(LPCSTR lpCmdLine, UINT uCmdShow)
+		# 	else:
+		# 		txt_output += '{} {}{} {}{}\n'.format(gre + offset + res, yel + apName + res,
+		# 											  cya + "(" + res + joinedBundclr + cya + ")" + res,
+		# 											  cya + "Ret: " + res,
+		# 											  red + retBundle + res)  # Example: WinExec(LPCSTR lpCmdLine, UINT uCmdShow)
+
+		# 	t += 1
+		# 	if verbose_mode:
+		# 		for ptyp, pname, pval in zip(pType, pName, paramVal):
+		# 			txt_output += '\t{} {} {}\n'.format(cya + ptyp, pname + ":" + res, pval)
+		# 		txt_output += "\t{} {}\n".format(red + "Return:" + res, retBundle)
+		# 		txt_output += "\t{} {} - ({}, SP {})\n".format(red + "EAX: " + res, hex(syscallID) + res, em.winVersion + res, em.winSP + res)
+		# 		if syscall_bruteforce:
+		# 			txt_output += "\t{}\n\n".format(whi + "Brute-forced" + res, )
+		# 		else:
+		# 			txt_output += "\n"
+
+
+	txt_output += printOut.artifactsOut(logged_dlls)
+
+	txt_output += mag + "*** CONSOLE OUTPUT ***\n" + res
+
+	txt_output += Variables().emu.conout.decode(errors="ignore")
+
+	txt_output += mag + "\n*** HOOK DEFAULTS ***\n" + res
+
+	txt_output += "\n".join(f"{name}: {count}" for name,count in logged_defaults.items())
 
 	no_colors_out = Variables.cleanColors(self = Variables, out = txt_output)
 	# print(txt_output)

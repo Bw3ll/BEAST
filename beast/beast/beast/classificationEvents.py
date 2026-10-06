@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from .reportPaths import ReportPaths
 
 
 processInjectionRule = 'processInjection.crossProcessWrittenBytesReached'
@@ -345,49 +346,60 @@ def formatReport(report):
 			lines.extend(formatFields(event, '  '))
 	return '\n'.join(line.replace('\r', '\\r').replace('\n', '\\n').replace('\x1b', '\\x1b') for line in lines) + '\n'
 
-
-def availablePair(directory, stem):
-	for number in range(1, 10000):
-		candidate = stem if number == 1 else stem + '_' + str(number)
-		jsonPath, textPath = directory / (candidate + '.json'), directory / (candidate + '.txt')
-		if not jsonPath.exists() and not textPath.exists():
-			return jsonPath, textPath
-	raise FileExistsError('cannot allocate classificationEvents report names')
-
+def availablePair(directory, stem, textDirectory=None):
+    directory = Path(directory)
+    textDirectory = directory if textDirectory is None else Path(textDirectory)
+    directory.mkdir(parents=True, exist_ok=True)
+    textDirectory.mkdir(parents=True, exist_ok=True)
+    for number in range(1, 10000):
+        candidate = stem if number == 1 else stem + '_' + str(number)
+        jsonPath, textPath = directory / (candidate + '.json'), textDirectory / (candidate + '.txt')
+        if not jsonPath.exists() and not textPath.exists():
+            return jsonPath, textPath
+    raise FileExistsError('cannot allocate classificationEvents report names')
 
 def writeReports(data, defaultProvenancePath, namedProvenancePath):
-	defaultProvenancePath, namedProvenancePath = Path(defaultProvenancePath), Path(namedProvenancePath)
-	logRoot = defaultProvenancePath.parent.parent
-	report = buildReport(data, namedProvenancePath.relative_to(logRoot).as_posix())
-	jsonData = (json.dumps(report, indent=2) + '\n').encode('utf-8')
-	textData = formatReport(report).encode('utf-8')
-	stem = namedProvenancePath.stem.replace('executionProvenance', 'classificationEvents', 1)
-	if stem == namedProvenancePath.stem:
-		stem = 'classificationEvents_' + namedProvenancePath.stem
-	namedJson, namedText = availablePair(namedProvenancePath.parent, stem)
-	defaultJson, defaultText = defaultProvenancePath.parent / 'classificationEvents.json', defaultProvenancePath.parent / 'classificationEvents.txt'
-	namedJson.write_bytes(jsonData)
-	namedText.write_bytes(textData)
-	defaultJson.write_bytes(jsonData)
-	defaultText.write_bytes(textData)
-	return defaultJson, defaultText, namedJson, namedText
+    defaultProvenancePath, namedProvenancePath = Path(defaultProvenancePath), Path(namedProvenancePath)
+    logRoot = defaultProvenancePath.parent.parent
+    provenanceFile = namedProvenancePath.relative_to(logRoot).as_posix()
+    appName = namedProvenancePath.relative_to(logRoot).parts[0]
+    paths = ReportPaths(appName, root=logRoot)
+    report = buildReport(data, provenanceFile)
+    jsonData = (json.dumps(report, indent=2) + '\n').encode('utf-8')
+    textData = formatReport(report).encode('utf-8')
+    stem = namedProvenancePath.stem.replace('executionProvenance', 'classificationEvents', 1)
+    if stem == namedProvenancePath.stem:
+        stem = 'classificationEvents_' + namedProvenancePath.stem
+    namedJson, namedText = availablePair(paths.jsonDirectory('classificationEvents'), stem, paths.textDirectory('classificationEvents'))
+    defaultJson, defaultText = paths.defaultDirectory() / 'classificationEvents.json', paths.defaultDirectory() / 'classificationEvents.txt'
+    namedJson.write_bytes(jsonData)
+    namedText.write_bytes(textData)
+    defaultJson.write_bytes(jsonData)
+    defaultText.write_bytes(textData)
+    return defaultJson, defaultText, namedJson, namedText
 
 
 def main():
-	parser = argparse.ArgumentParser(description='Classify an existing BEAST execution provenance report without rerunning emulation.')
-	parser.add_argument('report', type=Path)
-	arguments = parser.parse_args()
-	report = buildReport(arguments.report.read_bytes(), arguments.report.name)
-	stem = arguments.report.stem.replace('executionProvenance', 'classificationEvents', 1)
-	if stem == arguments.report.stem:
-		stem = 'classificationEvents'
-	jsonPath, textPath = availablePair(arguments.report.parent, stem)
-	jsonPath.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-	textPath.write_text(formatReport(report), encoding='utf-8')
-	print('Process Injection classifications: ' + str(report['classificationCount']))
-	print('JSON: ' + str(jsonPath))
-	print('Text: ' + str(textPath))
-
+    parser = argparse.ArgumentParser(description='Classify an existing BEAST execution provenance report without rerunning emulation.')
+    parser.add_argument('report', type=Path)
+    arguments = parser.parse_args()
+    stem = arguments.report.stem.replace('executionProvenance', 'classificationEvents', 1)
+    if stem == arguments.report.stem:
+        stem = 'classificationEvents'
+    if arguments.report.parent.name == 'executionProvenance' and arguments.report.parent.parent.name == '.json':
+        jsonDirectory = arguments.report.parent.parent / 'classificationEvents'
+        textDirectory = arguments.report.parent.parent.parent / 'classificationEvents'
+        provenanceFile = arguments.report.relative_to(textDirectory.parent.parent).as_posix()
+        jsonPath, textPath = availablePair(jsonDirectory, stem, textDirectory)
+    else:
+        provenanceFile = arguments.report.name
+        jsonPath, textPath = availablePair(arguments.report.parent, stem)
+    report = buildReport(arguments.report.read_bytes(), provenanceFile)
+    jsonPath.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    textPath.write_text(formatReport(report), encoding='utf-8')
+    print('Process Injection classifications: ' + str(report['classificationCount']))
+    print('JSON: ' + str(jsonPath))
+    print('Text: ' + str(textPath))
 
 if __name__ == '__main__':
 	main()

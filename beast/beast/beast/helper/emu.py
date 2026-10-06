@@ -31,7 +31,7 @@ class EmulationState:
         self.ranSigsLoad = False
         self.runSigsBefore = True
         self.ranSigsBefore = False
-        self.verbose = True
+        self.verbose = False
         self.comRuntime = None
         self.runSigsAfter = False
         self.ranSigsAfter = False

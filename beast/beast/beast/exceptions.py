@@ -161,6 +161,38 @@ class ExceptionDispatch:
     pending_terminator:        bool = False
 
 
+    def continueLocalUnwind(self, uc, em):
+        for register, value in self.localUnwindRegisters.items():
+            uc.reg_write(register, value)
+        try:
+            while True:
+                level = int.from_bytes(uc.mem_read(self.frame + 12, 4), 'little')
+                if level == self.localUnwindStop or level == EH3_TOPMOST_TRY_LEVEL:
+                    break
+                if level in self.localUnwindVisited:
+                    print('[CRT LOCAL UNWIND] cycle at level', level, 'in frame', hex(self.frame))
+                    break
+                self.localUnwindVisited.add(level)
+                entry = readScopeEntry(uc, self.scope_ptr, level)
+                nextLevel = int(entry.EnclosingLevel) & 0xFFFFFFFF
+                uc.mem_write(self.frame + 12, nextLevel.to_bytes(4, 'little'))
+                if entry.FilterFunc == 0 and entry.HandlerFunc != 0:
+                    self.queue = [(self.frame + 0x10, entry.HandlerFunc)]
+                    self.continuation = self.continueLocalUnwind
+                    unwindExecuteNext(uc, em)
+                    return
+        except Exception as error:
+            print('[CRT LOCAL UNWIND] frame', hex(self.frame), ':', error)
+            print(traceback.format_exc())
+        self.queue = []
+        self.continuation = None
+        self.in_finally = False
+        uc.reg_write(UC_X86_REG_ESP, self.real_esp)
+        uc.reg_write(UC_X86_REG_EIP, self.real_ret)
+        if exceptionStack and exceptionStack[-1] is self:
+            exceptionStack.pop()
+
+
 exceptionStack: list[ExceptionDispatch] = []
 global trace_on
 trace_on = False

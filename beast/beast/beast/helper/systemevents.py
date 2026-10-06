@@ -126,7 +126,7 @@ class SystemTimer:
     def __init__(self, clock_speed: int = 2_400_000_000,
                  boot_offset_ns: int = 45 * 60 * 1_000_000_000, clockState=None):
         self.clockState = clockState if clockState is not None else VirtualClockState(
-            clock_speed, boot_offset_ns, time.time_ns() + WINDOWS_EPOCH_OFFSET_NS - boot_offset_ns
+            clock_speed, boot_offset_ns, time.time_ns() + WINDOWS_EPOCH_OFFSET_NS
         )
         self._programCounter = 0
         self.TIMER_RETURN_ADDR = 0x00DEAD70
@@ -135,6 +135,7 @@ class SystemTimer:
         self.pending_timers   = {}   # timer_id -> PendingTimer
         self.timer_call_stack = []   # list[TimerCallFrame], LIFO for re-entrant firing
         self._next_timer_id   = 1
+
 
     # ── clock / time-query conversions ──────────────────────────────────────
     @property
@@ -183,7 +184,7 @@ class SystemTimer:
         """Emulated time in nanoseconds since Windows epoch (Jan 1 1601)."""
         instructions = (self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed
         return self.start_time + self.sleep_time + instructions
-
+        
     def currentDateTime(self):
         unixtime = self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS
         return time.localtime(unixtime / 1_000_000_000)

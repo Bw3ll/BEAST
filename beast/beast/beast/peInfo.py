@@ -1965,7 +1965,6 @@ class MemoryMap:
             if position == end:
                 break
         return position - address
-
     def allocateVirtualMemory(self, uc, em, baseAddress, regionSize, allocationType, protect, source, zeroBits=0):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
         from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
@@ -2030,7 +2029,17 @@ class MemoryMap:
         else:
             entry = self.containsAddr(allocLoc)
             if entry is None or entry.get('kind') != 'private' or allocLoc + alignedSize > entry['end']:
-                raise HandleOperationError(0xC0000018, 'commit requires one existing private reservation', winError=487)
+                position = allocLoc
+                for begin, last, permissions in committedRegions:
+                    if last < position:
+                        continue
+                    if begin > position:
+                        break
+                    position = min(allocLoc + alignedSize, last + 1)
+                    if position == allocLoc + alignedSize:
+                        break
+                if position != allocLoc + alignedSize:
+                    raise HandleOperationError(0xC0000018, 'commit range contains unreserved pages', winError=487)
         newRanges = []
         existingRanges = []
         if allocationType & 0x1000:
@@ -2049,6 +2058,20 @@ class MemoryMap:
                 position = max(position, min(last + 1, allocLoc + alignedSize))
             if position < allocLoc + alignedSize:
                 newRanges.append((position, allocLoc + alignedSize - position))
+        recoveredRanges = []
+        if not reserve:
+            position = allocLoc
+            for begin, end in sorted((record['base'], record['end']) for record in self.all()):
+                if end <= position:
+                    continue
+                if begin >= allocLoc + alignedSize:
+                    break
+                if begin > position:
+                    recoveredRanges.append((position, begin - position))
+                position = max(position, min(end, allocLoc + alignedSize))
+            if position < allocLoc + alignedSize:
+                recoveredRanges.append((position, allocLoc + alignedSize - position))
+        recoveredEntries = []
         mappedRanges = []
         oldOverrides = {page: self.perms.pageOverrides.get(page) for begin, size, permissions in existingRanges for page in range(begin, begin + size, 0x1000)}
         oldLogLength = len(self.perms.changeLog)
@@ -2059,11 +2082,20 @@ class MemoryMap:
             if reserve:
                 entry = self.add(source.lower() + '_' + format(allocLoc, 'x'), allocLoc, alignedSize)
                 entry.update(kind='private', memoryType=0x20000, allocationProtect=protect, source=source)
+            for begin, size in recoveredRanges:
+                recovered = self.add(source.lower() + '_existing_' + format(begin, 'x'), begin, size)
+                recovered.update(kind='private', memoryType=0x20000, allocationProtect=protect, source=source)
+                recoveredEntries.append(recovered)
             for begin, size in newRanges:
                 self.perms.addRegion(entry['name'], begin, size, protect, label=source, kind='alloc', source=source)
             for begin, size, permissions in existingRanges:
                 uc.mem_protect(begin, size, self.perms._protectToPermBits(protect) & 7)
-                self.perms.protectRange(begin, size, protect, source=source, owner=entry['name'])
+                position = begin
+                while position < begin + size:
+                    owner = self.containsAddr(position)
+                    end = min(begin + size, owner['end'])
+                    self.perms.protectRange(position, end - position, protect, source=source, owner=owner['name'])
+                    position = end
         except Exception:
             for begin, size, permissions in existingRanges:
                 uc.mem_protect(begin, size, permissions)
@@ -2076,6 +2108,8 @@ class MemoryMap:
             for begin, size in reversed(mappedRanges):
                 uc.mem_unmap(begin, size)
                 self.perms.removeRange(begin, size)
+            for recovered in recoveredEntries:
+                self.removeByName(recovered['name'])
             if reserve and entry is not None:
                 self.removeByName(entry['name'])
             raise
@@ -2084,8 +2118,12 @@ class MemoryMap:
                 emuSimVals.availMem = allocLoc + alignedSize
             else:
                 self.allocationCursor = allocLoc + alignedSize
-        processProvenance.trackMapping(uc, entry, source, allocLoc, alignedSize, 'memoryAllocate' if reserve else 'memoryCommit', allocationType=allocationType, protection=protect)
+        if reserve:
+            processProvenance.trackMapping(uc, entry, source, allocLoc, alignedSize, 'memoryAllocate', allocationType=allocationType, protection=protect)
+        else:
+            processProvenance.recordRange(uc, 'memoryCommit', source, allocLoc, alignedSize, allocationType=allocationType, protection=protect)
         return allocLoc, alignedSize
+
 
     def freeVirtualMemory(self, uc, em, baseAddress, regionSize, freeType):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
@@ -2360,11 +2398,14 @@ class MemoryMap:
                 self.allocationCursor = baseAddr + mappedSize
         processProvenance.trackMapping(uc, entry, source, baseAddr, mappedSize, 'viewMap', protection=entry['allocationProtect'])
         return baseAddr, mappedSize, sectionOffset
-
     def unmapSectionView(self, uc, baseAddress, source='NtUnmapViewOfSection', finalize=True):
         from beast.beast.DLLs.emu_helpers.handles import Handle
         from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, finalizeSectionArtifact, flushFileSection
         entry = self.containsAddr(baseAddress)
+        if entry is not None and entry.get('kind') == 'resource':
+            from . import processResources
+            processResources.releaseResourceModule(uc, uc.beastProcess.em, entry['resourceHandle'], source)
+            return entry['base'], entry['size']
         if entry is not None and entry.get('kind') != 'mapped':
             process = getattr(uc, 'beastProcess', None)
             images = [info for info in getattr(process, 'peDict', {}).values() if getattr(info, 'emBase', 0) == entry['base'] and getattr(info, 'pe', None) is not None and not getattr(info, 'imageUnmapped', False)]
@@ -2441,6 +2482,9 @@ class MemoryMap:
                 Handle.sectionObjects.pop(obj['sectionId'], None)
                 if Handle.sectionNames.get(obj['objectName']) is obj:
                     Handle.sectionNames.pop(obj['objectName'], None)
+                if obj['fileNode'] is not None:
+                    from beast.beast.DLLs.hookAPIs import finishSimFileDeletion
+                    finishSimFileDeletion(obj['fileNode'], obj['fileName'], obj['filePath'])
         return entry['base'], entry['size']
 
     def flushSectionView(self, uc, em, baseAddress, size):

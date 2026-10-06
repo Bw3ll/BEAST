@@ -7,6 +7,7 @@ import beast.beast.state as st
 from ...helper.emu import EMU
 from unicorn import Uc
 from typing import Literal, Union
+from .reverseLookUps import ReverseLookUpEnum
 
 # from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals  # already used by Heap
 
@@ -115,9 +116,14 @@ class HandleType(Enum):
     VectoredExceptionHandler = auto()
     VectoredContinueHandler = auto()
     HDEVINFO = auto()
+    HBRUSH = auto()
+
     Semaphore = auto()
     MemoryReserve = auto()
     FindFile = auto()
+
+    HCURSOR = auto()
+    HBITMAP = auto()
 
 # Process-wide standard handle table (created on first use)
 _StdHandles: dict[Literal['stdin', 'stdout', 'stderr'], Handle] = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
@@ -322,11 +328,12 @@ def duplicateHandleCore(hSourceHandle: int, dwDesiredAccess: int, bInheritHandle
 
     Returns (retValBOOL, newHandleValue)."""
 
+
     import beast.beast.DLLs.emu_helpers.sim_values as sv
     duplicate = None
     try:
         source = getHandle(hSourceHandle)
-        if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile):
+        if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
             raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
         try:
             if dwOptions & ~3:
@@ -350,7 +357,6 @@ def duplicateHandleCore(hSourceHandle: int, dwDesiredAccess: int, bInheritHandle
             duplicate.forceHandleRelease()
         sv.emuSimVals.setLastErrorCode(31)
         return 0, 0
-
 
 
 class HandleOperationError(Exception):
@@ -440,7 +446,7 @@ def mapHandleAccess(handle, access):
 
 
 def copyHandle(source, desiredAccess, inherit, options, targetProcessID, attributes=0):
-    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile):
+    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
         raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
     oldAccess = getattr(source, "grantedAccess", getattr(source, "fileAccess", getattr(source, "processAccess", 0x1FFFFF)))
     access = oldAccess if options & 2 else mapHandleAccess(source, desiredAccess)
@@ -490,7 +496,7 @@ def duplicateHandle(uc, em, args, display, native=False):
         sourceValue = temporary.value
     source = getHandle(sourceValue, sourceProcessID)
     source = getHandle(sourceValue, sourceProcessID)
-    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile):
+    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
         raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
     try:
         try:
@@ -522,14 +528,13 @@ def duplicateHandle(uc, em, args, display, native=False):
 
 def closeHandle(value, native=False):
     handle = getHandle(value)
-    if handle.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile) or handle.type == HandleType.HKEY and not native:
+    if handle.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE) or handle.type == HandleType.HKEY and not native:
         raise HandleOperationError(0xC0000008, "handle requires its own close API")
     if getattr(handle, "protectFromClose", False):
         raise HandleOperationError(0xC0000235, "handle is protected from closing")
     if not handle.relinquishHandle():
         raise HandleOperationError(0xC0000008, "handle could not be closed")
     return 0 if native else 1
-
 
 
 def runHandleOperation(operation, *args, native=False):
@@ -999,6 +1004,31 @@ class Handle:
         return 0
 
 
+class BrushStyle(ReverseLookUpEnum):
+    BS_SOLID            = 0
+    BS_HOLLOW           = 1
+    BS_HATCHED          = 2
+    BS_PATTERN          = 3
+    BS_INDEXED          = 4
+    BS_DIBPATTERN       = 5
+    BS_DIBPATTERNPT     = 6
+    BS_PATTERN8X8       = 7
+    BS_DIBPATTERN8X8    = 8
+    BS_MONOPATTERN      = 9
+
+class HBRUSH(Handle):
+
+    style: BrushStyle
+    color: int # 0x00BBGGRR
+    hatch: int # address
+
+    def __init__(self, style: Union[BrushStyle, int] = 0, color: int = 0, hatch: int = 0, name="Brush"):
+        Handle.__init__(self, type=HandleType.HBRUSH, data=self, name=name)
+        self.style = BrushStyle(style)
+        self.color = color & 0xFFFF_FFFF
+        self.hatch = hatch
+        ...
+
 # Cached process‑wide state
 _CMDLINE_TEXT   = None
 _CMDLINE_A_ADDR = 0   # char* for GetCommandLineA
@@ -1111,6 +1141,43 @@ def build_process_cmdlineOld():
 
     return exe_full
 
+class SimPipeBuffer:
+    def __init__(self, size=0):
+        self.data = bytearray()
+        self.readHandles = set()
+        self.writeHandles = set()
+        self.requestedSize = size
+
+    def attach(self, handle):
+        if handle.type in (HandleType.ReadPipe, HandleType.ReadWritePipe):
+            self.readHandles.add(handle.value)
+        if handle.type in (HandleType.WritePipe, HandleType.ReadWritePipe):
+            self.writeHandles.add(handle.value)
+
+    def detach(self, handle):
+        self.readHandles.discard(handle.value)
+        self.writeHandles.discard(handle.value)
+
+    def ready(self):
+        return bool(self.data) or not self.writeHandles or not self.readHandles
+
+    def read(self, count):
+        if not count:
+            return b''
+        if not self.data and self.writeHandles:
+            return None
+        result = bytes(self.data[:count])
+        del self.data[:len(result)]
+        return result
+
+    def write(self, data):
+        if not self.readHandles:
+            raise HandleOperationError(0xC000014B, 'pipe has no open read endpoint', 109)
+        self.data.extend(data)
+        return len(data)
+
+    def unread(self, data):
+        self.data[:0] = data
     
 
 # print ("Checking STD handles")
