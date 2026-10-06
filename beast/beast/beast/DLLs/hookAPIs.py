@@ -23253,6 +23253,35 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+    def CharLowerBuffA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPSTR', 'DWORD']
+            pNames = ['lpsz', 'cchLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpsz = pVals[0]
+            cchLength = pVals[1]
+
+            strAddr = lpsz
+            chrIndex = 0
+            while chrIndex < cchLength:
+                rawStr = uc.mem_read(strAddr, 1)
+                lowStr = bytes((chr(rawStr[0]).lower().encode('ascii')[0],))
+                uc.mem_write(strAddr, lowStr)
+                strAddr += 1
+                chrIndex += 1
+            retVal = cchLength
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CharLowerBuffA", hex(callAddr), retValStr, 'LPSTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
     def CharNextA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['LPCSTR']
