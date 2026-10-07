@@ -26956,6 +26956,24 @@ class CustomWinAPIs():
         logged_calls= ("CountClipboardFormats", hex(callAddr), (retValStr), 'INT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def GetKeyboardType(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int']
+        pNames = ['nTypeFlag']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        flag = pVals[0] & 0xFFFFFFFF
+        # Enhanced 101/102-key keyboard, OEM subtype 0, with F1 through F12.
+        values = (4, 0, 12)
+        retVal = values[flag] if flag < len(values) else 0
+        if flag >= len(values):
+            emuSimVals.lastErrorCode = 87
+        labels = ('keyboard type', 'keyboard subtype', 'function-key count')
+        pVals[0] = str(flag) + (' (' + labels[flag] + ')' if flag < len(labels) else ' (invalid flag)')
+        regWriteEax(uc, em, retVal)
+        loggedCalls = ('GetKeyboardType', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+
+
     def GetKeyNameTextA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'GetKeyNameTextA': (3, ['LONG', 'LPSTR', 'INT'], ['lParam', 'lpBuffer', 'nSize'], 'INT')
         pTypes= ['LONG', 'LPSTR', 'INT']
