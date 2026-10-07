@@ -35805,7 +35805,7 @@ class CustomWinSysCalls():
                 return logged_calls
             print(e, traceback.format_exc())
 
-
+##
     def NtDuplicateObject(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         pTypes = ["HANDLE", "HANDLE", "HANDLE", "PHANDLE", "ACCESS_MASK", "ULONG", "ULONG"]
         pNames = ["SourceProcessHandle", "SourceHandle", "TargetProcessHandle", "TargetHandle", "DesiredAccess", "HandleAttributes", "Options"]

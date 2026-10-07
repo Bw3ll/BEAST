@@ -278,6 +278,7 @@ class SystemTimer:
             uc.reg_write(UC_X86_REG_EIP, frame.saved_eip)
             uc.reg_write(UC_X86_REG_ESP, frame.saved_esp)
 
+#
     def systemTimeToFileTime(self, raw):
         import datetime
         import struct
