@@ -8207,6 +8207,120 @@ class CustomWinAPIs():
         result = runFileBatchOperation(sharem_filesystem.findClose, uc, em, [arguments[0]], native=False, failure=0)
         return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'FindClose', pTypes, pNames, pVals, result, 'BOOL', False)
 
+
+    def SystemTimeToFileTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        print ("systemTimeToFileTime")
+        pTypes = ['const SYSTEMTIME *', 'LPFILETIME']
+        pNames = ['lpSystemTime', 'lpFileTime']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        try:
+            if not pVals[0] or not pVals[1]:
+                raise ValueError('null SYSTEMTIME or FILETIME pointer')
+            checkVirtualBuffer(uc, em, pVals[0], 16, access=1)
+            checkVirtualBuffer(uc, em, pVals[1], 8, access=2)
+            raw = bytes(uc.mem_read(pVals[0], 16))
+            result = em.timer.systemTimeToFileTime(raw)
+            uc.mem_write(pVals[1], result.to_bytes(8, 'little'))
+            pVals[0] = makeStructVals(uc, get_SYSTEMTIME(uc, pVals[0], em), pVals[0])
+            pVals[1] = hex(pVals[1]) + ' -> ' + hex(result)
+            retVal = 1
+        except (ValueError, OverflowError) as error:
+            print('[SystemTimeToFileTime]', error)
+            emuSimVals.setLastErrorCode(87)
+        except (HandleOperationError, UcError) as error:
+            print('[SystemTimeToFileTime]', error)
+            emuSimVals.setLastErrorCode(error.winError if isinstance(error, HandleOperationError) else 998)
+        pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('SystemTimeToFileTime', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def LocalFileTimeToFileTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['const FILETIME *', 'LPFILETIME']
+        pNames = ['lpLocalFileTime', 'lpFileTime']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
+        try:
+            if not pVals[0] or not pVals[1]:
+                raise ValueError('null local FILETIME or UTC FILETIME pointer')
+            checkVirtualBuffer(uc, em, pVals[0], 8, access=1)
+            checkVirtualBuffer(uc, em, pVals[1], 8, access=2)
+            localValue = int.from_bytes(uc.mem_read(pVals[0], 8), 'little')
+            result = em.timer.localFileTimeToFileTime(localValue)
+            uc.mem_write(pVals[1], result.to_bytes(8, 'little'))
+            pVals[0] = hex(pVals[0]) + ' -> ' + hex(localValue)
+            pVals[1] = hex(pVals[1]) + ' -> ' + hex(result)
+            retVal = 1
+        except (ValueError, OverflowError) as error:
+            print('[LocalFileTimeToFileTime]', error)
+            emuSimVals.setLastErrorCode(87)
+        except (HandleOperationError, UcError) as error:
+            print('[LocalFileTimeToFileTime]', error)
+            emuSimVals.setLastErrorCode(error.winError if isinstance(error, HandleOperationError) else 998)
+        pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('LocalFileTimeToFileTime', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def wsprintfA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        from .emu_helpers.crtCore import CrtFormatArguments
+        pTypes = ['LPSTR', 'LPCSTR']
+        pNames = ['lpOut', 'lpFmt']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], 1024, pVals[1], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=0, secure=False)
+        retVal = -1 if retVal < 0 else retVal
+        if failure is not None:
+            print('[wsprintfA]', failure[1])
+        pVals = [hex(value) for value in pVals]
+        if formatText is not None:
+            pVals[1] += ' -> ' + repr(formatText[:160])
+        if retVal >= 0 and pVals[0] != '0x0':
+            pVals[0] += ' -> ' + repr(read_string(uc, int(pVals[0], 16), raw=True)[:160])
+        regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        logged_calls = ('wsprintfA', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return logged_calls, 0
+
+    def FileTimeToSystemTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        #print("Made it to filetimetosystemtime")
+        # input()
+        try:
+            pTypes = ['FILETIME*', 'SYSTEMTIME*']
+            pNames = ['lpFileTime', 'lpSystemTime']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpFileTime   = pVals[0]
+            lpSystemTime = pVals[1]
+
+            if lpFileTime == 0 or lpSystemTime == 0:
+                retVal = 0
+            else:
+                # Read FILETIME - two DWORDs (low, high)
+                raw      = bytes(uc.mem_read(lpFileTime, 8))
+                ft_low   = int.from_bytes(raw[0:4], 'little')
+                ft_high  = int.from_bytes(raw[4:8], 'little')
+                ft       = (ft_high << 32) | ft_low
+
+                # Convert to nanoseconds then write SYSTEMTIME
+                # ft is in 100ns intervals since Jan 1 1601
+                ft_ns = ft * 100
+                writeSystemTime(uc, lpSystemTime, ft_ns)
+
+                retVal = 1
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("FileTimeToSystemTime", hex(callAddr), retValStr,
+                            'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"FileTimeToSystemTime EXCEPTION: {e}")
+            print(traceback.format_exc())
+
+
     def GetEnvironmentStrings(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = []
         pNames = []
@@ -35856,116 +35970,6 @@ class CustomWinSysCalls():
         regWriteEax(uc, em, retVal)
         logged_calls = ["NtQuerySystemTime", hex(callAddr), retValStr, 'NTSTATUS', pVals, pTypes, pNames, False]
         return logged_calls
-    def SystemTimeToFileTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['const SYSTEMTIME *', 'LPFILETIME']
-        pNames = ['lpSystemTime', 'lpFileTime']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        retVal = 0
-        try:
-            if not pVals[0] or not pVals[1]:
-                raise ValueError('null SYSTEMTIME or FILETIME pointer')
-            checkVirtualBuffer(uc, em, pVals[0], 16, access=1)
-            checkVirtualBuffer(uc, em, pVals[1], 8, access=2)
-            raw = bytes(uc.mem_read(pVals[0], 16))
-            result = em.timer.systemTimeToFileTime(raw)
-            uc.mem_write(pVals[1], result.to_bytes(8, 'little'))
-            pVals[0] = makeStructVals(uc, get_SYSTEMTIME(uc, pVals[0], em), pVals[0])
-            pVals[1] = hex(pVals[1]) + ' -> ' + hex(result)
-            retVal = 1
-        except (ValueError, OverflowError) as error:
-            print('[SystemTimeToFileTime]', error)
-            emuSimVals.setLastErrorCode(87)
-        except (HandleOperationError, UcError) as error:
-            print('[SystemTimeToFileTime]', error)
-            emuSimVals.setLastErrorCode(error.winError if isinstance(error, HandleOperationError) else 998)
-        pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
-        regWriteEax(uc, em, retVal)
-        logged_calls = ('SystemTimeToFileTime', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def LocalFileTimeToFileTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        pTypes = ['const FILETIME *', 'LPFILETIME']
-        pNames = ['lpLocalFileTime', 'lpFileTime']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        retVal = 0
-        try:
-            if not pVals[0] or not pVals[1]:
-                raise ValueError('null local FILETIME or UTC FILETIME pointer')
-            checkVirtualBuffer(uc, em, pVals[0], 8, access=1)
-            checkVirtualBuffer(uc, em, pVals[1], 8, access=2)
-            localValue = int.from_bytes(uc.mem_read(pVals[0], 8), 'little')
-            result = em.timer.localFileTimeToFileTime(localValue)
-            uc.mem_write(pVals[1], result.to_bytes(8, 'little'))
-            pVals[0] = hex(pVals[0]) + ' -> ' + hex(localValue)
-            pVals[1] = hex(pVals[1]) + ' -> ' + hex(result)
-            retVal = 1
-        except (ValueError, OverflowError) as error:
-            print('[LocalFileTimeToFileTime]', error)
-            emuSimVals.setLastErrorCode(87)
-        except (HandleOperationError, UcError) as error:
-            print('[LocalFileTimeToFileTime]', error)
-            emuSimVals.setLastErrorCode(error.winError if isinstance(error, HandleOperationError) else 998)
-        pVals = [hex(value) if isinstance(value, int) else value for value in pVals]
-        regWriteEax(uc, em, retVal)
-        logged_calls = ('LocalFileTimeToFileTime', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def wsprintfA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        from .emu_helpers.crtCore import CrtFormatArguments
-        pTypes = ['LPSTR', 'LPCSTR']
-        pNames = ['lpOut', 'lpFmt']
-        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
-        pVals = makeArgVals(uc, em, stack, len(pTypes))
-        retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], 1024, pVals[1], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=0, secure=False)
-        retVal = -1 if retVal < 0 else retVal
-        if failure is not None:
-            print('[wsprintfA]', failure[1])
-        pVals = [hex(value) for value in pVals]
-        if formatText is not None:
-            pVals[1] += ' -> ' + repr(formatText[:160])
-        if retVal >= 0 and pVals[0] != '0x0':
-            pVals[0] += ' -> ' + repr(read_string(uc, int(pVals[0], 16), raw=True)[:160])
-        regWriteEax(uc, em, retVal & 0xFFFFFFFF)
-        logged_calls = ('wsprintfA', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
-        return logged_calls, 0
-
-    def FileTimeToSystemTime(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #print("Made it to filetimetosystemtime")
-        # input()
-        try:
-            pTypes = ['FILETIME*', 'SYSTEMTIME*']
-            pNames = ['lpFileTime', 'lpSystemTime']
-            pVals  = makeArgVals(uc, em, esp, len(pTypes))
-
-            lpFileTime   = pVals[0]
-            lpSystemTime = pVals[1]
-
-            if lpFileTime == 0 or lpSystemTime == 0:
-                retVal = 0
-            else:
-                # Read FILETIME - two DWORDs (low, high)
-                raw      = bytes(uc.mem_read(lpFileTime, 8))
-                ft_low   = int.from_bytes(raw[0:4], 'little')
-                ft_high  = int.from_bytes(raw[4:8], 'little')
-                ft       = (ft_high << 32) | ft_low
-
-                # Convert to nanoseconds then write SYSTEMTIME
-                # ft is in 100ns intervals since Jan 1 1601
-                ft_ns = ft * 100
-                writeSystemTime(uc, lpSystemTime, ft_ns)
-
-                retVal = 1
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1])
-            retValStr = hex(retVal)
-            regWriteEax(uc, em, retVal)
-            logged_calls = ("FileTimeToSystemTime", hex(callAddr), retValStr,
-                            'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-        except Exception as e:
-            print(f"FileTimeToSystemTime EXCEPTION: {e}")
-            print(traceback.format_exc())
 
     def NtQueryPerformanceCounter(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU):
         AntiDebugLogger.log(name="NtQueryPerformanceCounter", type="API")
