@@ -147,6 +147,15 @@ class CRT:
             state = CrtStringState(uc, self.em)
             self.stringState = state
         return state
+
+    def getFloatingPointState(self, uc):
+        from .crtCore import CrtFloatingPointState
+        state = getattr(self, 'floatingPointState', None)
+        if state is None:
+            state = CrtFloatingPointState(uc, self.em)
+            self.floatingPointState = state
+        state.uc = uc
+        return state
         
     def getMultibyteState(self, uc):
         from .crtCore import CrtMultibyteState

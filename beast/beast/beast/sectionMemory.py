@@ -12,8 +12,15 @@ class SectionUc(UcIntel):
 
     def __init__(self, arch, mode, cpu=None):
         super().__init__(arch, mode, cpu)
+        from unicorn import UC_MODE_32
+        from unicorn.x86_const import UC_X86_REG_FPCW, UC_X86_REG_FPSW, UC_X86_REG_FPTAG, UC_X86_REG_MXCSR
+        self.reg_write(UC_X86_REG_FPCW, 0x27F if mode & UC_MODE_32 else 0x37F)
+        self.reg_write(UC_X86_REG_FPSW, 0)
+        self.reg_write(UC_X86_REG_FPTAG, 0xFFFF)
+        self.reg_write(UC_X86_REG_MXCSR, 0x1F80)
         self.beastSectionMaps = None
         self.beastSectionWriteHooks = {}
+
 
     def addSectionWriteHook(self, maps, address, size):
         if self.beastSectionMaps is not None and self.beastSectionMaps is not maps:
