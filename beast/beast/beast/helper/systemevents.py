@@ -278,6 +278,29 @@ class SystemTimer:
             uc.reg_write(UC_X86_REG_EIP, frame.saved_eip)
             uc.reg_write(UC_X86_REG_ESP, frame.saved_esp)
 
+    def systemTimeToFileTime(self, raw):
+        import datetime
+        import struct
+        year, month, weekday, day, hour, minute, second, millisecond = struct.unpack('<8H', raw)
+        if year < 1601 or millisecond > 999:
+            raise ValueError('invalid SYSTEMTIME date')
+        instant = datetime.datetime(year, month, day, hour, minute, second, millisecond * 1000)
+        delta = instant - datetime.datetime(1601, 1, 1)
+        value = (delta.days * 86400 + delta.seconds) * 10000000 + delta.microseconds * 10
+        if value > 0xFFFFFFFFFFFFFFFF:
+            raise ValueError('SYSTEMTIME is outside the FILETIME range')
+        return value
+
+    def localFileTimeToFileTime(self, value):
+        virtualSeconds = (self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS) // 1000000000
+        daylight = time.daylight and time.localtime(virtualSeconds).tm_isdst > 0
+        biasSeconds = time.altzone if daylight else time.timezone
+        result = value + biasSeconds * 10000000
+        if result < 0 or result > 0xFFFFFFFFFFFFFFFF:
+            raise ValueError('local FILETIME is outside the UTC FILETIME range')
+        return result
+
+
 
 # ════════════════════════════════════════════════════════════════════════════
 # MessageQueue — posted messages + WM_TIMER synthesis
@@ -386,3 +409,4 @@ class ScrollManager:
         em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, (sysEvents.WHEEL_DELTA << 16), 0, now)
         em.msgQueue.post(0, sysEvents.WM_VSCROLL, 0, 0, now)
         em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, ((-sysEvents.WHEEL_DELTA) << 16) & 0xFFFFFFFF, 0, now)
+
