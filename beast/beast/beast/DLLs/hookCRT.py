@@ -4947,18 +4947,6 @@ class CustomCRTs:
         loggedCalls = ('_wfdopen', hex(callAddr), hex(retVal), 'FILE *', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
-    def fclose(self, uc, eip, esp, export_dict, callAddr, em):
-        pTypes = ['FILE *']
-        pNames = ['stream']
-        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
-        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
-        retVal, display = self.crtCore.streamOperation(uc, em, 'close', pVals, failure=-1, secure=False)
-        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
-        if not em.api_control_transferred:
-            emuHelpers.regWriteEax(uc, em, retVal & 0xFFFFFFFF)
-        loggedCalls = ('fclose', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
-        return loggedCalls, 0
-
     @add_alias('__fileno')
     @add_alias('fileno')
     def _fileno(self, uc, eip, esp, export_dict, callAddr, em):
@@ -4987,7 +4975,8 @@ class CustomCRTs:
         loggedCalls = ('fread', hex(callAddr), str(retVal), 'size_t', pVals, pTypes, pNames, False)
         return processThreads.attachThreadWaitLog(em, loggedCalls), 0
 
-
+    @add_alias('_fread_nolock_s')
+    @add_alias('__fread_nolock_s')
     def fread_s(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['void *', 'size_t', 'size_t', 'size_t', 'FILE *']
         pNames = ['buffer', 'bufferSize', 'size', 'count', 'stream']
@@ -5015,6 +5004,8 @@ class CustomCRTs:
         loggedCalls = ('fwrite', hex(callAddr), str(retVal), 'size_t', pVals, pTypes, pNames, False)
         return processThreads.attachThreadWaitLog(em, loggedCalls), 0
 
+    @add_alias('_fgetc_nolock')
+    @add_alias('__fgetc_nolock')
     @add_alias('getc')
     def fgetc(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *']
@@ -5028,6 +5019,8 @@ class CustomCRTs:
         loggedCalls = ('fgetc', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return processThreads.attachThreadWaitLog(em, loggedCalls), 0
 
+    @add_alias('_fputc_nolock')
+    @add_alias('__fputc_nolock')
     @add_alias('putc')
     def fputc(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['int', 'FILE *']
@@ -5106,6 +5099,8 @@ class CustomCRTs:
         loggedCalls = ('ungetwc', hex(callAddr), str(retVal), 'wint_t', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+    @add_alias('_fseek_nolock')
+    @add_alias('__fseek_nolock')
     def fseek(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *', 'long', 'int']
         pNames = ['stream', 'offset', 'origin']
@@ -5119,6 +5114,8 @@ class CustomCRTs:
         loggedCalls = ('fseek', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+    @add_alias('_ftell_nolock')
+    @add_alias('__ftell_nolock')
     def ftell(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *']
         pNames = ['stream']
@@ -5131,6 +5128,8 @@ class CustomCRTs:
         loggedCalls = ('ftell', hex(callAddr), str(retVal), 'long', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+    @add_alias('_fseeki64_nolock')
+    @add_alias('__fseeki64_nolock')
     @add_alias('__fseeki64')
     def _fseeki64(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *', '__int64', 'int']
@@ -5145,6 +5144,8 @@ class CustomCRTs:
         loggedCalls = ('_fseeki64', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+    @add_alias('_ftelli64_nolock')
+    @add_alias('__ftelli64_nolock')
     @add_alias('__ftelli64')
     def _ftelli64(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *']
@@ -5160,6 +5161,7 @@ class CustomCRTs:
         loggedCalls = ('_ftelli64', hex(callAddr), str(retVal), '__int64', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+
     def rewind(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *']
         pNames = ['stream']
@@ -5170,6 +5172,23 @@ class CustomCRTs:
         loggedCalls = ('rewind', hex(callAddr), '', 'void', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+
+    @add_alias('_fclose_nolock')
+    @add_alias('__fclose_nolock')
+    def fclose(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['FILE *']
+        pNames = ['stream']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.streamOperation(uc, em, 'close', pVals, failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            emuHelpers.regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('fclose', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_fflush_nolock')
+    @add_alias('__fflush_nolock')
     def fflush(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *']
         pNames = ['stream']
@@ -5181,7 +5200,6 @@ class CustomCRTs:
             emuHelpers.regWriteEax(uc, em, retVal & 0xFFFFFFFF)
         loggedCalls = ('fflush', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
-
     def setvbuf(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *', 'char *', 'int', 'size_t']
         pNames = ['stream', 'buffer', 'mode', 'size']
@@ -8011,6 +8029,8 @@ class CustomCRTs:
         loggedCalls = ('fputs', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+    @add_alias('_fgetwc_nolock')
+    @add_alias('__fgetwc_nolock')
     @add_alias('getwc')
     def fgetwc(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *']
@@ -8024,6 +8044,8 @@ class CustomCRTs:
         loggedCalls = ('fgetwc', hex(callAddr), str(retVal), 'wint_t', pVals, pTypes, pNames, False)
         return processThreads.attachThreadWaitLog(em, loggedCalls), 0
 
+    @add_alias('_fputwc_nolock')
+    @add_alias('__fputwc_nolock')
     @add_alias('putwc')
     def fputwc(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['wchar_t', 'FILE *']
@@ -11228,6 +11250,918 @@ class CustomCRTs:
             regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
         loggedCalls = ('_mbsspnp_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
         return loggedCalls, 0
+    @add_alias('__spawnv')
+    @add_alias('spawnv')
+    def _spawnv(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const char *', 'const char * const *']
+        pNames = ['mode', 'filename', 'argv']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_spawnv', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_spawnv', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__spawnve')
+    @add_alias('spawnve')
+    def _spawnve(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const char *', 'const char * const *', 'const char * const *']
+        pNames = ['mode', 'filename', 'argv', 'envp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_spawnve', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_spawnve', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__spawnvp')
+    @add_alias('spawnvp')
+    def _spawnvp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const char *', 'const char * const *']
+        pNames = ['mode', 'filename', 'argv']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_spawnvp', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_spawnvp', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__spawnvpe')
+    @add_alias('spawnvpe')
+    def _spawnvpe(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const char *', 'const char * const *', 'const char * const *']
+        pNames = ['mode', 'filename', 'argv', 'envp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_spawnvpe', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_spawnvpe', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__spawnl')
+    @add_alias('spawnl')
+    def _spawnl(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const char *', 'const char *']
+        pNames = ['mode', 'filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_spawnl', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_spawnl', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__spawnle')
+    @add_alias('spawnle')
+    def _spawnle(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const char *', 'const char *']
+        pNames = ['mode', 'filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_spawnle', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_spawnle', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__spawnlp')
+    @add_alias('spawnlp')
+    def _spawnlp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const char *', 'const char *']
+        pNames = ['mode', 'filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_spawnlp', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_spawnlp', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__spawnlpe')
+    @add_alias('spawnlpe')
+    def _spawnlpe(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const char *', 'const char *']
+        pNames = ['mode', 'filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_spawnlpe', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_spawnlpe', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wspawnv')
+    @add_alias('wspawnv')
+    def _wspawnv(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const wchar_t *', 'const wchar_t * const *']
+        pNames = ['mode', 'filename', 'argv']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wspawnv', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wspawnv', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wspawnve')
+    @add_alias('wspawnve')
+    def _wspawnve(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const wchar_t *', 'const wchar_t * const *', 'const wchar_t * const *']
+        pNames = ['mode', 'filename', 'argv', 'envp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wspawnve', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wspawnve', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wspawnvp')
+    @add_alias('wspawnvp')
+    def _wspawnvp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const wchar_t *', 'const wchar_t * const *']
+        pNames = ['mode', 'filename', 'argv']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wspawnvp', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wspawnvp', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wspawnvpe')
+    @add_alias('wspawnvpe')
+    def _wspawnvpe(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const wchar_t *', 'const wchar_t * const *', 'const wchar_t * const *']
+        pNames = ['mode', 'filename', 'argv', 'envp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wspawnvpe', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wspawnvpe', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wspawnl')
+    @add_alias('wspawnl')
+    def _wspawnl(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const wchar_t *', 'const wchar_t *']
+        pNames = ['mode', 'filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wspawnl', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wspawnl', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wspawnle')
+    @add_alias('wspawnle')
+    def _wspawnle(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const wchar_t *', 'const wchar_t *']
+        pNames = ['mode', 'filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wspawnle', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wspawnle', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wspawnlp')
+    @add_alias('wspawnlp')
+    def _wspawnlp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const wchar_t *', 'const wchar_t *']
+        pNames = ['mode', 'filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wspawnlp', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wspawnlp', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wspawnlpe')
+    @add_alias('wspawnlpe')
+    def _wspawnlpe(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'const wchar_t *', 'const wchar_t *']
+        pNames = ['mode', 'filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wspawnlpe', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wspawnlpe', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__execv')
+    @add_alias('execv')
+    def _execv(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char * const *']
+        pNames = ['filename', 'argv']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_execv', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_execv', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__execve')
+    @add_alias('execve')
+    def _execve(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char * const *', 'const char * const *']
+        pNames = ['filename', 'argv', 'envp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_execve', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_execve', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__execvp')
+    @add_alias('execvp')
+    def _execvp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char * const *']
+        pNames = ['filename', 'argv']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_execvp', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_execvp', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__execvpe')
+    @add_alias('execvpe')
+    def _execvpe(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char * const *', 'const char * const *']
+        pNames = ['filename', 'argv', 'envp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_execvpe', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_execvpe', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__execl')
+    @add_alias('execl')
+    def _execl(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char *']
+        pNames = ['filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_execl', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_execl', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__execle')
+    @add_alias('execle')
+    def _execle(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char *']
+        pNames = ['filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_execle', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_execle', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__execlp')
+    @add_alias('execlp')
+    def _execlp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char *']
+        pNames = ['filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_execlp', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_execlp', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__execlpe')
+    @add_alias('execlpe')
+    def _execlpe(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char *']
+        pNames = ['filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_execlpe', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_execlpe', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wexecv')
+    @add_alias('wexecv')
+    def _wexecv(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t * const *']
+        pNames = ['filename', 'argv']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wexecv', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wexecv', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wexecve')
+    @add_alias('wexecve')
+    def _wexecve(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t * const *', 'const wchar_t * const *']
+        pNames = ['filename', 'argv', 'envp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wexecve', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wexecve', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wexecvp')
+    @add_alias('wexecvp')
+    def _wexecvp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t * const *']
+        pNames = ['filename', 'argv']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wexecvp', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wexecvp', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wexecvpe')
+    @add_alias('wexecvpe')
+    def _wexecvpe(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t * const *', 'const wchar_t * const *']
+        pNames = ['filename', 'argv', 'envp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wexecvpe', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wexecvpe', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wexecl')
+    @add_alias('wexecl')
+    def _wexecl(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t *']
+        pNames = ['filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wexecl', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wexecl', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wexecle')
+    @add_alias('wexecle')
+    def _wexecle(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t *']
+        pNames = ['filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wexecle', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wexecle', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wexeclp')
+    @add_alias('wexeclp')
+    def _wexeclp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t *']
+        pNames = ['filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wexeclp', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wexeclp', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wexeclpe')
+    @add_alias('wexeclpe')
+    def _wexeclpe(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t *']
+        pNames = ['filename', 'arg0']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_wexeclpe', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_wexeclpe', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cwait')
+    @add_alias('cwait')
+    def _cwait(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int *', 'intptr_t', 'int']
+        pNames = ['termstat', 'procHandle', 'action']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_cwait', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_cwait', hex(callAddr), result, 'intptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__getpid')
+    @add_alias('getpid')
+    def _getpid(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '_getpid', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('_getpid', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__threadid')
+    def _threadid(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '__threadid', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('__threadid', hex(callAddr), result, 'unsigned long', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__threadhandle')
+    def _threadhandle(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.processOperation(uc, em, '__threadhandle', pVals, stack)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = 'process replaced' if em.api_control_transferred and getattr(em.process, 'exited', False) else str(retVal)
+        loggedCalls = ('__threadhandle', hex(callAddr), result, 'uintptr_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+    @add_alias('__fsopen')
+    def _fsopen(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char *', 'int']
+        pNames = ['filename', 'mode', 'shflag']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'open', [pVals[0], pVals[1], False, pVals[2]], secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_fsopen', hex(callAddr), hex(retVal), 'FILE *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    def tmpnam(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['char *']
+        pNames = ['buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'temporaryName', [pVals[0], None, False], secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('tmpnam', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__mktemp')
+    def _mktemp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['char *']
+        pNames = ['nameTemplate']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'templateTemporaryName', [pVals[0], None, False], secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_mktemp', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    def tmpnam_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['char *', 'size_t']
+        pNames = ['buffer', 'sizeInChars']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'temporaryName', [pVals[0], pVals[1], False], secure=True, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('tmpnam_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__mktemp_s')
+    def _mktemp_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['char *', 'size_t']
+        pNames = ['nameTemplate', 'sizeInChars']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'templateTemporaryName', [pVals[0], pVals[1], False], secure=True, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mktemp_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__tempnam')
+    def _tempnam(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'const char *']
+        pNames = ['directory', 'prefix']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'allocatedTemporaryName', pVals + [False], secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_tempnam', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wfsopen')
+    def _wfsopen(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t *', 'int']
+        pNames = ['filename', 'mode', 'shflag']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'open', [pVals[0], pVals[1], True, pVals[2]], secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wfsopen', hex(callAddr), hex(retVal), 'FILE *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wtmpnam')
+    def _wtmpnam(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wchar_t *']
+        pNames = ['buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'temporaryName', [pVals[0], None, True], secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wtmpnam', hex(callAddr), hex(retVal), 'wchar_t *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wmktemp')
+    def _wmktemp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wchar_t *']
+        pNames = ['nameTemplate']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'templateTemporaryName', [pVals[0], None, True], secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wmktemp', hex(callAddr), hex(retVal), 'wchar_t *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wtmpnam_s')
+    def _wtmpnam_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wchar_t *', 'size_t']
+        pNames = ['buffer', 'sizeInChars']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'temporaryName', [pVals[0], pVals[1], True], secure=True, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wtmpnam_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wmktemp_s')
+    def _wmktemp_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wchar_t *', 'size_t']
+        pNames = ['nameTemplate', 'sizeInChars']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'templateTemporaryName', [pVals[0], pVals[1], True], secure=True, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wmktemp_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wtempnam')
+    def _wtempnam(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const wchar_t *', 'const wchar_t *']
+        pNames = ['directory', 'prefix']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.pathOperation(uc, em, 'allocatedTemporaryName', pVals + [True], secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wtempnam', hex(callAddr), hex(retVal), 'wchar_t *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wfreopen_s')
+    def _wfreopen_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['FILE **', 'const wchar_t *', 'const wchar_t *', 'FILE *']
+        pNames = ['newStream', 'filename', 'mode', 'stream']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'reopenSecure', pVals + [True], secure=True, failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wfreopen_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    def setbuf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['FILE *', 'char *']
+        pNames = ['stream', 'buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'setSimpleBuffer', pVals, secure=False, failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('setbuf', hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__fcloseall')
+    def _fcloseall(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'bulkStreams', ['close'], secure=False, failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_fcloseall', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__flushall')
+    def _flushall(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'bulkStreams', ['flush'], secure=False, failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_flushall', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__rmtmp')
+    def _rmtmp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'bulkStreams', ['temporary'], secure=False, failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_rmtmp', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__getmaxstdio')
+    def _getmaxstdio(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'maximumStreams', pVals, secure=False, failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_getmaxstdio', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__setmaxstdio')
+    def _setmaxstdio(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int']
+        pNames = ['newMaximum']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'maximumStreams', pVals, secure=False, failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_setmaxstdio', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__locking')
+    def _locking(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'int', 'long']
+        pNames = ['fd', 'mode', 'nbytes']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.descriptorOperation(uc, em, 'locking', pVals, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_locking', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__isatty')
+    def _isatty(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int']
+        pNames = ['fd']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.descriptorOperation(uc, em, 'terminal', pVals, secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_isatty', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__umask')
+    def _umask(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int']
+        pNames = ['mode']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.descriptorOperation(uc, em, 'creationMask', pVals, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_umask', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__umask_s')
+    def _umask_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'int *']
+        pNames = ['mode', 'oldMode']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'long') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.descriptorOperation(uc, em, 'creationMask', pVals, secure=True)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_umask_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
         
 
 class CustomApiHooks(hookAPIs.CustomWinAPIs, CustomCRTs):

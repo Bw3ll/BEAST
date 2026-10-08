@@ -148,6 +148,15 @@ class CRT:
             self.stringState = state
         return state
 
+    def getProcessState(self, uc):
+        from .crtCore import CrtProcessState
+        state = getattr(self, 'processState', None)
+        if state is None:
+            state = CrtProcessState(uc, self.em)
+            self.processState = state
+        return state
+
+
     def getFloatingPointState(self, uc):
         from .crtCore import CrtFloatingPointState
         state = getattr(self, 'floatingPointState', None)
