@@ -33028,18 +33028,16 @@ class CustomWinAPIs():
             ERROR_INSUFFICIENT_BUFFER = 122
             ERROR_INVALID_PARAMETER = 87
 
-            LOCALE_EN_US = 0x0409
-            LOCALE_SDECIMAL = 0x0000000E
-            LOCALE_STHOUSAND = 0x0000000F
-            LOCALE_SCURRENCY = 0x00000014
-            LOCALE_SISO639LANGNAME = 0x00000059
+            LOCALE_EN_US = 0x0409 # 0x0409 is the LCID for English (United States)
+            LOCALE_SLANGUAGE = 0x00000002 # 0x00000002 is the LCType for the language name
+            LOCALE_SNATIVELANGNAME = 0x00000004 # 0x00000004 is the LCType for the native language name
+            LOCALE_SDECIMAL = 0x0000000E # 0x0000000E is the LCType for the decimal separator
 
             locale_info_map = {
                 LOCALE_EN_US: {
                     LOCALE_SDECIMAL: ".",
-                    LOCALE_STHOUSAND: ",",
-                    LOCALE_SCURRENCY: "$",
-                    LOCALE_SISO639LANGNAME: "eng"
+                    LOCALE_SLANGUAGE: "English",
+                    LOCALE_SNATIVELANGNAME: "English"
                 }
             }
 
@@ -33116,18 +33114,16 @@ class CustomWinAPIs():
             ERROR_INSUFFICIENT_BUFFER = 122
             ERROR_INVALID_PARAMETER = 87
 
-            LOCALE_EN_US = 0x0409
-            LOCALE_SDECIMAL = 0x0000000E
-            LOCALE_STHOUSAND = 0x0000000F
-            LOCALE_SCURRENCY = 0x00000014
-            LOCALE_SISO639LANGNAME = 0x00000059
+            LOCALE_EN_US = 0x0409 # 0x0409 is the LCID for English (United States)
+            LOCALE_SLANGUAGE = 0x00000002 # 0x00000002 is the LCType for the language name
+            LOCALE_SNATIVELANGNAME = 0x00000004 # 0x00000004 is the LCType for the native language name
+            LOCALE_SDECIMAL = 0x0000000E # 0x0000000E is the LCType for the decimal separator
 
             locale_info_map = {
                 LOCALE_EN_US: {
                     LOCALE_SDECIMAL: ".",
-                    LOCALE_STHOUSAND: ",",
-                    LOCALE_SCURRENCY: "$",
-                    LOCALE_SISO639LANGNAME: "eng"
+                    LOCALE_SLANGUAGE: "English",
+                    LOCALE_SNATIVELANGNAME: "English"
                 }
             }
 
@@ -33188,8 +33184,68 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
 
-    # Place Other Function Above Here
+    def GetSystemDefaultLangID(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
+    
+            LANGID_EN_US = 0x0409
+    
+            retVal = LANGID_EN_US
+            retValStr = f"{hex(retVal)} (LANGID_EN_US)"
+    
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetSystemDefaultLangID", hex(callAddr), retValStr, 'LANGID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            return None, stackCleanup(uc, em, esp, len(pTypes))
+    def GetThreadLocale(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = []
+            pNames = []
+            pVals = []
 
+            # Simulated thread locale: English (United States)
+            LCID_EN_US = 0x0409
+
+            retVal = LCID_EN_US
+            retValStr = f"{hex(retVal)} (LCID_EN_US)"
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetThreadLocale", hex(callAddr), retValStr, 'LCID', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e, traceback.format_exc())
+            return None, stackCleanup(uc, em, esp, len(pTypes))
+    def GetCurrentPackageId(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['UINT32*', 'BYTE*']
+            pNames = ['packageIdLength', 'packageId']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            packageIdLength = pVals[0]
+            packageId = pVals[1]
+
+            #Windows Error codes
+            ERROR_SUCCESS = 0
+            ERROR_INSUFFICIENT_BUFFER = 122
+            APPMODEL_ERROR_NO_PACKAGE = 15700
+
+            #Simulate an unpackaged process by returning APPMODEL_ERROR_NO_PACKAGE
+            retVal = APPMODEL_ERROR_NO_PACKAGE
+            retValStr = f"{hex(retVal)} (APPMODEL_ERROR_NO_PACKAGE)"
+
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("GetCurrentPackageId", hex(callAddr), retValStr, 'LONG', pVals, pTypes, pNames, False)
+
+            print(retValStr)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(e, traceback.format_exc())
+            return None, stackCleanup(uc, em, esp, len(pTypes))
     def CreateSemaphoreA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from beast.beast import processSync
