@@ -77,6 +77,16 @@ class CrtStringReader:
 
 class CrtCore:
     errorMessages = {0: 'No error', 1: 'Operation not permitted', 2: 'No such file or directory', 3: 'No such process', 4: 'Interrupted function call', 5: 'Input/output error', 6: 'No such device or address', 7: 'Arg list too long', 8: 'Exec format error', 9: 'Bad file descriptor', 10: 'No child processes', 11: 'Resource temporarily unavailable', 12: 'Not enough space', 13: 'Permission denied', 14: 'Bad address', 16: 'Resource device', 17: 'File exists', 18: 'Improper link', 19: 'No such device', 20: 'Not a directory', 21: 'Is a directory', 22: 'Invalid argument', 23: 'Too many open files in system', 24: 'Too many open files', 25: 'Inappropriate I/O control operation', 27: 'File too large', 28: 'No space left on device', 29: 'Invalid seek', 30: 'Read-only file system', 31: 'Too many links', 32: 'Broken pipe', 33: 'Domain error', 34: 'Result too large', 36: 'Resource deadlock avoided', 38: 'Filename too long', 39: 'No locks available', 40: 'Function not implemented', 41: 'Directory not empty', 42: 'Illegal byte sequence', 100: 'address in use', 101: 'address not available', 102: 'address family not supported', 103: 'connection already in progress', 104: 'bad message', 105: 'operation canceled', 106: 'connection aborted', 107: 'connection refused', 108: 'connection reset', 109: 'destination address required', 110: 'host unreachable', 111: 'identifier removed', 112: 'operation in progress', 113: 'already connected', 114: 'too many symbolic link levels', 115: 'message size', 116: 'network down', 117: 'network reset', 118: 'network unreachable', 119: 'no buffer space', 120: 'no message available', 121: 'no link', 122: 'no message', 123: 'no protocol option', 124: 'no stream resources', 125: 'not a stream', 126: 'not connected', 127: 'state not recoverable', 128: 'not a socket', 129: 'not supported', 130: 'operation not supported', 132: 'value too large', 133: 'owner dead', 134: 'protocol error', 135: 'protocol not supported', 136: 'wrong protocol type', 137: 'stream timeout', 138: 'timed out', 139: 'text file busy', 140: 'operation would block'}
+    def processOperation(self, uc, em, name, arguments, stack):
+        state = em.crt.getProcessState(uc)
+        state.display = {}
+        try:
+            return state.invoke(name, arguments, stack), dict(state.display)
+        except (CrtDescriptorError, HandleOperationError, UcError, UnicodeError, MemoryError) as error:
+            code = state.setError(error)
+            if isinstance(error, CrtDescriptorError) and error.invalid:
+                self.beginInvalidParameter(uc, em, result=(1 << em.arch) - 1, errnoValue=code)
+            return -1, dict(state.display)
 
     def errorString(self, uc, em, number, output=None, capacity=0):
         secure = output is not None
@@ -874,7 +884,8 @@ class CrtCore:
             print('[CRT FORMAT ALLOCATION]', error)
         return -1, formatText, failure
 
-    def descriptorOperation(self, uc, em, name, arguments, secure=False):
+    
+    def descriptorOperation(self, uc, em, name, arguments, secure=False, failure=-1):
         table = em.crt.getDescriptorTable(uc)
         table.display = {}
         try:
@@ -887,10 +898,11 @@ class CrtCore:
             return result, dict(table.display)
         except (CrtDescriptorError, HandleOperationError, sharem_filesystem.FileOperationError, UcError, UnicodeError, MemoryError) as error:
             code = table.setError(error)
-            result = code if secure else -1
+            result = code if secure else failure
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=result, errnoValue=code)
             return result, dict(table.display)
+
 
     def streamOperation(self, uc, em, name, arguments, failure=-1, secure=False):
         table = em.crt.getStreamTable(uc)
@@ -1428,11 +1440,59 @@ class CrtDescriptorTable:
             handle = handles.get_std_handle_value(selector)
             self.entries[index] = CrtDescriptor(handle if handle in handles.HandlesDict else -2, flags=0 if index == 0 else 1)
 
+        inherited = getattr(em.process, 'startup', {}).get('crtDescriptors')
+        if inherited is not None:
+            self.entries = {}
+            for number, (value, mode, flags) in inherited.items():
+                try:
+                    handles.getHandle(value)
+                except HandleOperationError:
+                    continue
+                self.entries[number] = CrtDescriptor(value, mode, flags)
+            for index in range(3):
+                if index not in self.entries:
+                    self.entries[index] = CrtDescriptor(-2, flags=0 if index == 0 else 1)
+
     def length32(self, value):
         size = self.length(value)
         if size > 0x7FFFFFFF:
             raise CrtDescriptorError(132, 'file length exceeds signed 32-bit range')
         return size
+    def terminal(self, value):
+        descriptor = self.get(value)
+        if descriptor.handle == -2:
+            raise CrtDescriptorError(9, 'standard descriptor is not attached to a device')
+        handle, device = sharem_filesystem.getSimIoHandle(descriptor.handle)
+        return int(device in ('CONIN$', 'CONOUT$', 'NUL'))
+
+    def creationMask(self, mode, output=None):
+        mode &= 0xFFFFFFFF
+        if output is not None and (mode & ~0x180 or output == 0):
+            raise CrtDescriptorError(22, 'invalid file-permission mask or previous-mask output', invalid=True)
+        if output is not None:
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, output, 4, access=2)
+        previous = getattr(self, 'fileCreationMask', 0)
+        if output is not None:
+            self.uc.mem_write(output, previous.to_bytes(4, 'little'))
+            self.display[1] = hex(output) + ' -> ' + hex(previous)
+        self.fileCreationMask = mode & 0x180
+        return previous if output is None else 0
+
+    def locking(self, value, mode, count):
+        descriptor = self.get(value)
+        mode, count = self.signed(mode), self.signed(count)
+        if mode not in (0, 1, 2, 3, 4) or count < 0:
+            raise CrtDescriptorError(22, 'invalid byte-range lock mode or length', invalid=True)
+        handle, device = sharem_filesystem.getSimIoHandle(descriptor.handle)
+        if device:
+            raise CrtDescriptorError(9, 'byte-range locking requires a disk file', 6)
+        operation = CrtFileLockOperation(self, handle, mode, count)
+        result = operation.attempt()
+        if result is not None:
+            return result
+        result = processThreads.beginFileReadWait(self.uc, self.em, operation)
+        operation.thread.waitRequest['deadline'] = operation.deadline
+        return result
 
     def endOfFile(self, value):
         descriptor = self.get(value)
@@ -1602,11 +1662,11 @@ class CrtDescriptorTable:
         if unicodeMode not in (0, 0x10000, 0x20000, 0x40000):
             raise CrtDescriptorError(22, 'conflicting CRT text modes', invalid=True)
         return unicodeMode or selected
-
     def open(self, address, flags, permission=0x180, wide=False, share=0x40):
         path = self.path(address, wide)
         flags &= 0xFFFFFFFF
         permission &= 0xFFFFFFFF
+        permission &= ~getattr(self, 'fileCreationMask', 0)
         if flags & 3 == 3 or share not in (0x10, 0x20, 0x30, 0x40, 0x80):
             raise CrtDescriptorError(22, 'invalid CRT access or sharing flags', invalid=True)
         value = self.next()
@@ -2768,6 +2828,39 @@ class CrtStreamTable:
         self.display = {}
         self.activeStream = None
 
+    def maximumStreams(self, count=None):
+        if count is None:
+            return getattr(self, 'maximumStreamCount', 512)
+        count = self.descriptors.signed(count)
+        minimum, maximum = (20, 2048) if self.runtimeName().startswith('msvcr') else (3, 8192)
+        if not minimum <= count <= maximum:
+            raise CrtDescriptorError(22, 'stdio limit is outside the runtime range', invalid=True)
+        if any(not stream.closed and getattr(stream, 'stdioSlot', stream.value if stream.standard else 3) >= count for stream in self.entries.values()):
+            raise CrtDescriptorError(22, 'cannot shrink stdio below an occupied stream slot')
+        self.maximumStreamCount = count
+        return count
+
+    def streamSlot(self, address=0, standard=False, value=0):
+        if standard:
+            return value
+        previous = self.entries.get(address)
+        if previous is not None and hasattr(previous, 'stdioSlot'):
+            return previous.stdioSlot
+        used = {getattr(stream, 'stdioSlot', stream.value if stream.standard else 3) for stream in self.entries.values() if not stream.closed}
+        for index in range(3, self.maximumStreams()):
+            if index not in used:
+                return index
+        raise CrtDescriptorError(24, 'maximum number of FILE streams reached', 4)
+
+    def setSimpleBuffer(self, address, buffer):
+        return self.setBuffer(address, buffer, 0 if buffer else 4, 512)
+
+    def bulkStreams(self, action):
+        self.standard(0)
+        operation = CrtBulkStreamOperation(self, action)
+        result = operation.complete(self.uc, self.em)
+        return processThreads.beginFileReadWait(self.uc, self.em, operation) if result is None else result
+
     def lockHandle(self, value, file=False):
         if file:
             self.get(value)
@@ -2808,115 +2901,40 @@ class CrtStreamTable:
             return processThreads.beginFileReadWait(self.uc, self.em, CrtLockOperation(self, handle))
         return 0
 
-    def operationLock(self, name, arguments):
-        export = getattr(self.em, 'activeApiExport', None) or {}
-        if '_nolock' in export.get('apiName', ''):
-            return None
-        indices = {'descriptorNumber': 0, 'close': 0, 'closeProcess': 0, 'reopen': 2, 'read': 3, 'readSecure': 4, 'readLine': 2, 'readCharacter': 0, 'write': 3, 'writeCharacter': 1, 'writeWideString': 1, 'writeFormatted': 0, 'flush': 0, 'tell': 0, 'seek': 0, 'rewind': 0, 'clear': 0, 'status': 0, 'pushCharacter': 1, 'setBuffer': 0, 'writeString': 1, 'getPosition': 0, 'setPosition': 0, 'reopenSecure': 3}
-        if name in ('readStandard', 'writeStandard'):
-            address = self.standard(0 if name == 'readStandard' else 1)
-        elif name in indices:
-            address = arguments[indices[name]]
-            if address is None and name == 'writeString':
-                address = self.standard(1)
-            if not address:
-                return None
-        else:
-            return None
-        return self.lockHandle(address, True)
-
-    def writeString(self, source, address, newline=False):
-        if not source:
-            raise CrtDescriptorError(22, 'null stream string', invalid=True)
-        data = readCrtStdioString(self.uc, self.em, source, False)
-        self.display[0] = hex(source) + ' -> ' + repr(data)
-        self.writeFormatted(self.standard(1) if address is None else address, data + (b'\n' if newline else b''))
-        return 0
-
-    def readStandard(self, wide=False):
-        return self.readCharacter(self.standard(0), wide)
-
-    def writeStandard(self, value, wide=False):
-        return self.writeCharacter(value, self.standard(1), wide)
-
-    def getPosition(self, address, output):
-        self.get(address)
-        if not output:
-            raise CrtDescriptorError(22, 'null fpos_t output', invalid=True)
-        emuHelpers.checkVirtualBuffer(self.uc, self.em, output, 8, access=2)
-        self.uc.mem_write(output, b'\xff' * 8)
-        self.display[1] = hex(output) + ' -> -1'
-        position = self.tell(address, True)
-        self.uc.mem_write(output, position.to_bytes(8, 'little', signed=True))
-        self.display[1] = hex(output) + ' -> ' + str(position)
-        return 0
-
-    def setPosition(self, address, source):
-        self.get(address)
-        if not source:
-            raise CrtDescriptorError(22, 'null fpos_t input', invalid=True)
-        emuHelpers.checkVirtualBuffer(self.uc, self.em, source, 8, access=1)
-        position = int.from_bytes(self.uc.mem_read(source, 8), 'little', signed=True)
-        self.display[1] = hex(source) + ' -> ' + str(position)
-        return self.seek(address, position, 0, True)
-
-    def reopenSecure(self, output, path, mode, address):
-        if not output:
-            raise CrtDescriptorError(22, 'null FILE output pointer', invalid=True)
-        width = self.em.arch // 8
-        emuHelpers.checkVirtualBuffer(self.uc, self.em, output, width, access=2)
-        self.uc.mem_write(output, bytes(width))
-        if not path:
-            raise CrtDescriptorError(9, 'freopen_s does not support a null filename')
-        if not mode or not address:
-            raise CrtDescriptorError(22, 'null freopen_s mode or stream', invalid=True)
-        if not self.descriptors.path(path, False):
-            raise CrtDescriptorError(22, 'empty freopen_s filename')
-        result = self.reopen(path, mode, address, share=0x80)
-        self.display = {index + 1: value for index, value in self.display.items()}
-        self.uc.mem_write(output, result.to_bytes(width, 'little'))
-        self.display[0] = hex(output) + ' -> ' + hex(result)
-        return 0
-
-    def temporary(self, output=None):
-        width = self.em.arch // 8
-        if output is not None:
-            if not output:
-                raise CrtDescriptorError(22, 'null temporary FILE output', invalid=True)
-            emuHelpers.checkVirtualBuffer(self.uc, self.em, output, width, access=2)
-            self.uc.mem_write(output, bytes(width))
-        fileSystem = sharem_filesystem.fileSystemFor(self.em)
-        directory = fileSystem.rootDir.name.rstrip('\\') + '\\TEMP'
-        state, ptrSize = crt.getCrtStateForHook(self.uc, self.em)
-        for attempt in range(32767):
-            sequence = int(state.get('temporaryFileSequence', 0)) + 1
-            state['temporaryFileSequence'] = sequence
-            path = ntpath.join(directory, 't' + format(sequence, 'x') + '.tmp')
-            try:
-                handleValue = sharem_filesystem.createSimFile(self.uc, self.em, [0, 0xC0010000, 7 if output is None else 4, 0, 1, 0x04000080, 0], False, None, inputPath=path)
-                break
-            except sharem_filesystem.FileOperationError as error:
-                if error.code not in (80, 183):
-                    raise
-        else:
-            raise CrtDescriptorError(17, 'temporary file names exhausted', 80)
-        value = None
+    def open(self, path, mode, wide=False, share=0x40):
+        self.streamSlot()
+        flags = self.parseMode(mode, wide)
+        self.descriptors.display = {}
+        value = self.descriptors.open(path, flags, wide=wide, share=share)
+        self.display[0] = self.descriptors.display.get(0, hex(path))
         try:
-            value = self.descriptors.fromHandle(handleValue, 0x8542)
-            result = self.attach(value, 0x8542)
+            return self.attach(value, flags)
         except Exception:
-            if value is not None:
-                self.descriptors.close(value)
-            else:
-                handles.closeHandle(handleValue)
+            self.descriptors.close(value)
             raise
-        if output is None:
-            return result
-        self.uc.mem_write(output, result.to_bytes(width, 'little'))
-        self.display[0] = hex(output) + ' -> ' + hex(result)
-        return 0
+
+    def attach(self, value, flags, address=0, standard=False):
+        slot = self.streamSlot(address, standard, value)
+        allocated = not address
+        address = address or self.allocate(self.structureSize)
+        try:
+            stream = CrtStream(self, address, value, flags, standard)
+            stream.stdioSlot = slot
+            self.entries[address] = stream
+            return address
+        except Exception:
+            if allocated:
+                self.em.crt.free(address)
+            raise
+
+    def fromDescriptor(self, value, mode, wide=False):
+        self.streamSlot()
+        flags = self.parseMode(mode, wide)
+        self.descriptors.get(value)
+        return self.attach(self.descriptors.signed(value), flags)
 
     def openProcess(self, commandAddress, modeAddress, wide=False):
+        self.streamSlot()
         timeState = self.em.crt.getTimeState(self.uc)
         command = timeState.text(commandAddress, wide)
         mode = timeState.text(modeAddress, wide)
@@ -2975,6 +2993,117 @@ class CrtStreamTable:
         finally:
             for handle, inherit in inherited:
                 handle.inherit = inherit
+
+    def temporary(self, output=None):
+        width = self.em.arch // 8
+        if output is not None:
+            if not output:
+                raise CrtDescriptorError(22, 'null temporary FILE output', invalid=True)
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, output, width, access=2)
+            self.uc.mem_write(output, bytes(width))
+        self.streamSlot()
+        fileSystem = sharem_filesystem.fileSystemFor(self.em)
+        directory = fileSystem.rootDir.name.rstrip('\\') + '\\TEMP'
+        state, ptrSize = crt.getCrtStateForHook(self.uc, self.em)
+        for attempt in range(32767):
+            sequence = int(state.get('temporaryFileSequence', 0)) + 1
+            state['temporaryFileSequence'] = sequence
+            path = ntpath.join(directory, 't' + format(sequence, 'x') + '.tmp')
+            try:
+                handleValue = sharem_filesystem.createSimFile(self.uc, self.em, [0, 0xC0010000, 7 if output is None else 4, 0, 1, 0x04000080, 0], False, None, inputPath=path)
+                break
+            except sharem_filesystem.FileOperationError as error:
+                if error.code not in (80, 183):
+                    raise
+        else:
+            raise CrtDescriptorError(17, 'temporary file names exhausted', 80)
+        value = None
+        try:
+            value = self.descriptors.fromHandle(handleValue, 0x8542)
+            result = self.attach(value, 0x8542)
+            self.entries[result].temporaryFile = True
+        except Exception:
+            if value is not None:
+                self.descriptors.close(value)
+            else:
+                handles.closeHandle(handleValue)
+            raise
+        if output is None:
+            return result
+        self.uc.mem_write(output, result.to_bytes(width, 'little'))
+        self.display[0] = hex(output) + ' -> ' + hex(result)
+        return 0
+
+    def reopenSecure(self, output, path, mode, address, wide=False):
+        if not output:
+            raise CrtDescriptorError(22, 'null FILE output pointer', invalid=True)
+        width = self.em.arch // 8
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, output, width, access=2)
+        self.uc.mem_write(output, bytes(width))
+        if not path:
+            raise CrtDescriptorError(9, 'freopen_s does not support a null filename')
+        if not mode or not address:
+            raise CrtDescriptorError(22, 'null freopen_s mode or stream', invalid=True)
+        if not self.descriptors.path(path, wide):
+            raise CrtDescriptorError(22, 'empty freopen_s filename')
+        result = self.reopen(path, mode, address, wide=wide, share=0x80)
+        self.display = {index + 1: value for index, value in self.display.items()}
+        self.uc.mem_write(output, result.to_bytes(width, 'little'))
+        self.display[0] = hex(output) + ' -> ' + hex(result)
+        return 0
+
+    def operationLock(self, name, arguments):
+        export = getattr(self.em, 'activeApiExport', None) or {}
+        if '_nolock' in export.get('apiName', ''):
+            return None
+        indices = {'descriptorNumber': 0, 'close': 0, 'closeProcess': 0, 'reopen': 2, 'read': 3, 'readSecure': 4, 'readLine': 2, 'readCharacter': 0, 'write': 3, 'writeCharacter': 1, 'writeWideString': 1, 'writeFormatted': 0, 'flush': 0, 'tell': 0, 'seek': 0, 'rewind': 0, 'clear': 0, 'status': 0, 'pushCharacter': 1, 'setBuffer': 0, 'setSimpleBuffer': 0, 'writeString': 1, 'getPosition': 0, 'setPosition': 0, 'reopenSecure': 3}
+        if name in ('readStandard', 'writeStandard'):
+            address = self.standard(0 if name == 'readStandard' else 1)
+        elif name in indices:
+            address = arguments[indices[name]]
+            if address is None and name == 'writeString':
+                address = self.standard(1)
+            if not address:
+                return None
+        else:
+            return None
+        return self.lockHandle(address, True)
+
+
+    def writeString(self, source, address, newline=False):
+        if not source:
+            raise CrtDescriptorError(22, 'null stream string', invalid=True)
+        data = readCrtStdioString(self.uc, self.em, source, False)
+        self.display[0] = hex(source) + ' -> ' + repr(data)
+        self.writeFormatted(self.standard(1) if address is None else address, data + (b'\n' if newline else b''))
+        return 0
+
+    def readStandard(self, wide=False):
+        return self.readCharacter(self.standard(0), wide)
+
+    def writeStandard(self, value, wide=False):
+        return self.writeCharacter(value, self.standard(1), wide)
+
+    def getPosition(self, address, output):
+        self.get(address)
+        if not output:
+            raise CrtDescriptorError(22, 'null fpos_t output', invalid=True)
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, output, 8, access=2)
+        self.uc.mem_write(output, b'\xff' * 8)
+        self.display[1] = hex(output) + ' -> -1'
+        position = self.tell(address, True)
+        self.uc.mem_write(output, position.to_bytes(8, 'little', signed=True))
+        self.display[1] = hex(output) + ' -> ' + str(position)
+        return 0
+
+    def setPosition(self, address, source):
+        self.get(address)
+        if not source:
+            raise CrtDescriptorError(22, 'null fpos_t input', invalid=True)
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, source, 8, access=1)
+        position = int.from_bytes(self.uc.mem_read(source, 8), 'little', signed=True)
+        self.display[1] = hex(source) + ' -> ' + str(position)
+        return self.seek(address, position, 0, True)
 
     def closeProcess(self, address):
         stream = self.get(address)
@@ -3066,28 +3195,8 @@ class CrtStreamTable:
             flags |= {'ccs=UTF-8': 0x40000, 'ccs=UTF-16LE': 0x20000, 'ccs=UNICODE': 0x20000}[encoding]
         return flags
 
-    def attach(self, value, flags, address=0, standard=False):
-        allocated = not address
-        address = address or self.allocate(self.structureSize)
-        try:
-            stream = CrtStream(self, address, value, flags, standard)
-            self.entries[address] = stream
-            return address
-        except Exception:
-            if allocated:
-                self.em.crt.free(address)
-            raise
 
-    def open(self, path, mode, wide=False):
-        flags = self.parseMode(mode, wide)
-        self.descriptors.display = {}
-        value = self.descriptors.open(path, flags, wide=wide)
-        self.display[0] = self.descriptors.display.get(0, hex(path))
-        try:
-            return self.attach(value, flags)
-        except Exception:
-            self.descriptors.close(value)
-            raise
+
 
     def openSecure(self, output, path, mode, wide=False):
         if not output:
@@ -3100,11 +3209,6 @@ class CrtStreamTable:
         self.uc.mem_write(output, result.to_bytes(width, 'little'))
         self.display[0] = hex(output) + ' -> ' + hex(result)
         return 0
-
-    def fromDescriptor(self, value, mode, wide=False):
-        flags = self.parseMode(mode, wide)
-        self.descriptors.get(value)
-        return self.attach(self.descriptors.signed(value), flags)
 
     def descriptorNumber(self, address):
         return self.get(address).value
@@ -4569,11 +4673,104 @@ class CrtNumericState:
         self.writeBytes(address, (text + '\0').encode('utf-16-le' if wide else 'ascii'))
         self.display[1] = hex(address) + ' -> ' + repr(text)
         return 0 if secure else address
+        
 class CrtPathState:
     def __init__(self, uc, em):
         self.uc = uc
         self.em = em
         self.display = {}
+    def temporaryExists(self, path):
+        try:
+            sharem_filesystem.fileEntry(self.em, path)
+            return True
+        except (HandleOperationError, sharem_filesystem.FileOperationError) as error:
+            code = error.winError if isinstance(error, HandleOperationError) else error.code
+            if code in (2, 3):
+                return False
+            raise
+
+    def temporaryDirectory(self, path):
+        if not path:
+            return None
+        try:
+            fullPath, node, name, directory = sharem_filesystem.fileEntry(self.em, path)
+            return fullPath if directory else None
+        except (HandleOperationError, sharem_filesystem.FileOperationError) as error:
+            code = error.winError if isinstance(error, HandleOperationError) else error.code
+            if code in (2, 3, 5, 267):
+                return None
+            raise
+
+    def temporaryName(self, output, capacity=None, wide=False):
+        if capacity is not None and not output:
+            raise CrtDescriptorError(22, 'null temporary-name output', invalid=True)
+        fileSystem = sharem_filesystem.fileSystemFor(self.em)
+        directory = fileSystem.rootDir.name.rstrip('\\') + '\\TEMP'
+        # Match the directory exposed by BEAST's existing GetTempPath hooks.
+        for attempt in range(32767):
+            sequence = getattr(self, 'temporaryNameSequence', 0) + 1
+            self.temporaryNameSequence = sequence
+            number, suffix = sequence, ''
+            while number:
+                suffix = '0123456789abcdefghijklmnopqrstuv'[number % 32] + suffix
+                number //= 32
+            path = ntpath.join(directory, 'u' + format(self.em.process.processInfo.getProcessID(), 'x') + '.' + suffix)
+            if not self.temporaryExists(path):
+                break
+        else:
+            raise CrtDescriptorError(17, 'temporary file names exhausted', 80)
+        data = self.encode(path, wide)
+        if capacity is not None and len(data) // (2 if wide else 1) > capacity:
+            raise CrtDescriptorError(34, 'temporary-name output buffer is too small')
+        if not output:
+            buffers = getattr(self, 'temporaryNameBuffers', None)
+            if buffers is None:
+                buffers = self.temporaryNameBuffers = {}
+            if wide not in buffers:
+                buffers[wide] = self.allocateBytes(bytes(520 if wide else 260))
+            output = buffers[wide]
+        if len(data) > (520 if wide else 260):
+            raise CrtDescriptorError(34, 'temporary filename exceeds L_tmpnam')
+        self.writeBytes(output, data)
+        self.display[0] = hex(output) + ' -> ' + repr(path)
+        return 0 if capacity is not None else output
+
+    def allocatedTemporaryName(self, directoryAddress, prefixAddress, wide=False):
+        directory = self.text(directoryAddress, wide, 0, optional=True)
+        prefix = self.text(prefixAddress, wide, 1, optional=True)
+        configured = self.em.crt.getStartupState(self.uc).environmentValue('TMP')
+        fileSystem = sharem_filesystem.fileSystemFor(self.em)
+        directory = self.temporaryDirectory(configured) or self.temporaryDirectory(directory) or fileSystem.currentDirPath
+        for attempt in range(32767):
+            sequence = getattr(self, 'allocatedTemporarySequence', 0) + 1
+            self.allocatedTemporarySequence = sequence
+            path = ntpath.join(directory, prefix + str(sequence))
+            if not self.temporaryExists(path):
+                return self.allocateBytes(self.encode(path, wide))
+        raise CrtDescriptorError(17, 'temporary file names exhausted', 80)
+
+    def templateTemporaryName(self, address, capacity=None, wide=False):
+        unit = 2 if wide else 1
+        if not address or capacity == 0:
+            raise CrtDescriptorError(22, 'invalid temporary-name template buffer', invalid=True)
+        limit = 32768 if capacity is None else min(capacity, 32768)
+        reader = CrtStringReader(self.uc, self.em, address, wide, limit)
+        data = bytes(CrtCore().readStringBytes(reader))
+        if not reader.terminated or not data.endswith(('XXXXXX').encode('utf-16-le' if wide else 'ascii')):
+            self.writeBytes(address, bytes(unit))
+            raise CrtDescriptorError(22, 'temporary-name template must end in six uppercase X characters', invalid=True)
+        base = data[:-6 * unit]
+        thread = processExecution.ensureInitialThread(self.uc, self.em)
+        suffix = format(thread.threadId % 100000, '05d')
+        for letter in 'abcdefghijklmnopqrstuvwxyz':
+            candidate = base + (letter + suffix).encode('utf-16-le' if wide else 'ascii')
+            path = candidate.decode('utf-16-le' if wide else 'cp1252', errors='surrogatepass' if wide else 'replace')
+            if not self.temporaryExists(path):
+                self.writeBytes(address, candidate + bytes(unit))
+                self.display[0] = hex(address) + ' -> ' + repr(path)
+                return 0 if capacity is not None else address
+        self.writeBytes(address, bytes(unit))
+        raise CrtDescriptorError(17, 'all 26 temporary template names already exist', 80)
 
     def stringBytes(self, address, wide=False):
         if not address:
@@ -6891,3 +7088,389 @@ class CrtCompilerState:
         if operation.startswith('_CI'):
             return self.intrinsic(operation[3:])
         return self.integer(operation, stack)
+
+class CrtProcessState:
+    def __init__(self, uc, em):
+        self.uc = uc
+        self.em = em
+        self.display = {}
+
+    def setError(self, error):
+        if isinstance(error, CrtDescriptorError):
+            code, osCode = error.code, error.osCode
+        elif isinstance(error, HandleOperationError):
+            osCode = error.winError
+            code = {2: 2, 3: 2, 5: 13, 6: 9, 8: 12, 14: 12, 32: 13, 33: 13, 87: 22, 193: 8, 206: 7, 216: 8, 267: 2}.get(osCode, 22)
+        else:
+            code, osCode = (12, 8) if isinstance(error, MemoryError) else (42, 1113) if isinstance(error, UnicodeError) else (14, 998)
+        self.em.crt.errno = code
+        if osCode is not None:
+            self.em.crt.currentThreadState(self.uc).writeError('doserrno', osCode)
+        print('[CRT PROCESS]', error)
+        return code
+
+    def text(self, address, wide=False):
+        # Use the same guest path/environment decoding as the existing CRT.
+        return self.em.crt.getPathState(self.uc).text(address, wide)
+
+    def pointer(self, address):
+        width = self.em.arch // 8
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, address, width, access=1)
+        return int.from_bytes(self.uc.mem_read(address, width), 'little')
+
+    def vector(self, address, wide=False, environment=False):
+        if not address:
+            raise CrtDescriptorError(22, 'null process argument vector', invalid=True)
+        values = []
+        total = 0
+        limit = 1048576 if environment else 32767
+        for index in range(limit):
+            value = self.pointer(address + index * (self.em.arch // 8))
+            if not value:
+                return values
+            text = self.text(value, wide)
+            total += len(text.encode('utf-16-le', errors='surrogatepass')) // 2 + 1
+            if total > limit:
+                break
+            values.append(text)
+        raise CrtDescriptorError(7, 'process argument or environment vector exceeds limit', 206)
+
+    def environment(self, address, wide=False):
+        parent = processCreation.processEnvironmentManager(self.em).envVars
+        if not address:
+            return dict(parent)
+        values = self.vector(address, wide, environment=True)
+        result = {key: value for key, value in parent.items() if key.startswith('=')}
+        names = {key.casefold() for key in result}
+        for value in values:
+            separator = value.find('=', 1 if value.startswith('=') else 0)
+            if separator <= 0:
+                raise CrtDescriptorError(22, 'invalid process environment entry', 87)
+            key = value[:separator]
+            if key.casefold() not in names:
+                result[key] = value[separator + 1:]
+                names.add(key.casefold())
+        if 'systemroot' not in names:
+            result['SystemRoot'] = next((value for key, value in parent.items() if key.casefold() == 'systemroot'), '')
+        return result
+
+    def invoke(self, name, values, stack):
+        if name == '_getpid':
+            return self.em.process.processInfo.getProcessID()
+        if name == '__threadid':
+            return processExecution.ensureInitialThread(self.uc, self.em).threadId
+        if name == '__threadhandle':
+            return (1 << self.em.arch) - 2
+        if name == '_cwait':
+            return self.wait(*values)
+        operation = name.lstrip('_')
+        wide = operation.startswith('w')
+        if wide:
+            operation = operation[1:]
+        spawning = operation.startswith('spawn')
+        suffix = operation[5 if spawning else 4:]
+        mode = ctypes.c_int32(values[0]).value if spawning else 2
+        offset = 1 if spawning else 0
+        filename = self.text(values[offset], wide)
+        self.display[offset] = hex(values[offset]) + ' -> ' + repr(filename)
+        if not filename:
+            raise CrtDescriptorError(22, 'empty process filename', invalid=True)
+        if mode not in (0, 1, 2, 3, 4):
+            raise CrtDescriptorError(22, 'invalid spawn mode', invalid=True)
+        environment = 0
+        if suffix.startswith('v'):
+            arguments = self.vector(values[offset + 1], wide)
+            if suffix.endswith('e'):
+                environment = values[offset + 2]
+        else:
+            # On x64 this crosses RCX/RDX/R8/R9 into the stack; on x86 every
+            # argument is a stack pointer. The terminator is pointer-sized.
+            cursor = CrtFormatArguments(self.uc, self.em, stack, offset + 1)
+            arguments = []
+            total = 0
+            while total <= 32767:
+                address = cursor.read(self.em.arch // 8)
+                if not address:
+                    break
+                value = self.text(address, wide)
+                total += len(value.encode('utf-16-le', errors='surrogatepass')) // 2 + 1
+                arguments.append(value)
+            else:
+                raise CrtDescriptorError(7, 'process argument list exceeds limit', 206)
+            if suffix.endswith('e'):
+                environment = cursor.read(self.em.arch // 8)
+        if not arguments or not arguments[0]:
+            raise CrtDescriptorError(22, 'process requires a nonempty arg0', invalid=True)
+        self.display[offset + 1] = repr(arguments)
+        return self.start(mode, filename, arguments, self.environment(environment, wide), 'p' in suffix, wide)
+
+    def resolve(self, filename, searchPath):
+        fs = sharem_filesystem.fileSystemFor(self.em)
+        if '"' in filename:
+            raise CrtDescriptorError(2, 'quotes are not part of an executable filename', 2)
+        directories = [fs.currentDirPath]
+        if searchPath and not any(value in filename for value in ('\\', '/', ':')):
+            path = self.em.crt.getStartupState(self.uc).environmentValue('PATH') or ''
+            directories.extend(value.strip('"') for value in path.split(';') if value)
+        suffixes = ('',) if '.' in ntpath.basename(filename) else ('.com', '.exe', '.bat', '.cmd')
+        candidates = []
+        for directory in directories:
+            base = ntpath.normpath(ntpath.join(directory or fs.currentDirPath, filename))
+            candidates.extend(base + suffix for suffix in suffixes)
+        # Preserve BEAST's original sources across all candidates. Supplied
+        # filesystem seed files remain the final additional source.
+        for seedOnly in (False, True):
+            for path in dict.fromkeys(candidates):
+                result = processCreation.readCreatedProcessImage(path, self.em.process, fs, seedOnly=seedOnly)
+                if result is not None:
+                    return result
+        raise CrtDescriptorError(2, 'child executable was not found', 2)
+
+    def inheritedDescriptors(self, detached):
+        result = {}
+        table = self.em.crt.getDescriptorTable(self.uc)
+        for number, descriptor in table.entries.items():
+            if descriptor.flags & 0x80 or detached and number < 3:
+                continue
+            try:
+                handle = handles.getHandle(descriptor.handle)
+            except HandleOperationError:
+                continue
+            if getattr(handle, 'inherit', True):
+                result[number] = (descriptor.handle, descriptor.mode, descriptor.flags & ~0x80)
+        return result
+
+    def start(self, mode, filename, arguments, environment, searchPath=False, wide=False):
+        # MS CRT joins arguments verbatim. Callers supply quotes themselves.
+        commandLine = ' '.join(arguments)
+        if len(commandLine.encode('utf-16-le', errors='surrogatepass')) // 2 >= 32767:
+            raise CrtDescriptorError(7, 'process command line exceeds Windows limit', 206)
+        guestPath, hostPath, imageData = self.resolve(filename, searchPath)
+        fs = sharem_filesystem.fileSystemFor(self.em)
+        descriptors = self.inheritedDescriptors(mode == 4)
+        standard = [handles.get_std_handle_value(-10 - index) for index in range(3)] if mode != 4 else [-2] * 3
+        for index, value in enumerate(standard):
+            try:
+                handle = handles.getHandle(value)
+                if not getattr(handle, 'inherit', True):
+                    standard[index] = -2
+            except HandleOperationError:
+                standard[index] = -2
+        startup = {'title': None, 'desktop': None, 'flags': 0, 'showWindow': 0,
+                   'standardHandles': standard, 'imagePath': guestPath,
+                   'commandLine': commandLine, 'currentDirectory': fs.currentDirPath,
+                   'environment': environment, 'crtDescriptors': descriptors}
+        inherited = []
+        bundle = None
+        try:
+            for value in dict.fromkeys([item[0] for item in descriptors.values()] + [value for value in standard if value != -2]):
+                handle = handles.getHandle(value)
+                inherited.append((handle, hasattr(handle, 'inherit'), getattr(handle, 'inherit', False)))
+                handle.inherit = True
+            flags = (8 if mode == 4 else 0) | (0x400 if wide else 0)
+            bundle = processCreation.createProcessObjects(self.uc, self.em, guestPath, hostPath, imageData, startup, flags=flags, inheritHandles=True)
+            process = bundle['process']
+            value = bundle['processHandle'].value
+            # Publish owns rollback once called. There are no guest output slots.
+            pending = bundle
+            bundle = None
+            processCreation.publishProcessObjects(self.uc, self.em, pending, [])
+            handles.closeHandle(pending['threadHandle'].value)
+        except BaseException:
+            if bundle is not None:
+                processCreation.rollbackProcessObjects(bundle)
+            raise
+        finally:
+            for handle, existed, inherit in inherited:
+                if existed:
+                    handle.inherit = inherit
+                else:
+                    del handle.inherit
+        self.em.crt.currentThreadState(self.uc).writeError('doserrno', 0)
+        if mode in (1, 3):
+            return value
+        if mode == 0:
+            return self.defer(CrtProcessWait(self, process, value))
+        handles.closeHandle(value)
+        if mode == 2:
+            self.em.api_control_transferred = True
+            processExecution.terminateCurrentProcess(self.uc, self.em, 0)
+        return 0
+
+    def defer(self, operation):
+        return operation.complete(self.uc, self.em) if operation.ready() else processThreads.beginFileReadWait(self.uc, self.em, operation)
+
+    def wait(self, status, value, action):
+        # The action argument is ignored by the Windows CRT.
+        mask = (1 << self.em.arch) - 1
+        value &= mask
+        if status:
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, status, 4, access=2)
+            self.uc.mem_write(status, b'\xff' * 4)
+        try:
+            if value in (mask, mask - 1):
+                raise CrtDescriptorError(10, 'cannot _cwait on a pseudo handle', None)
+            handle = handles.getHandle(value)
+            if handle.type != handles.HandleType.Process:
+                raise CrtDescriptorError(10, '_cwait requires a process handle', 6)
+            access = getattr(handle, 'grantedAccess', 0x1FFFFF)
+            if not access & 0x100000 or not access & (0x400 | 0x1000):
+                raise CrtDescriptorError(13, 'process handle lacks wait/query access', 5)
+            processId = handle.target.getProcessID() if hasattr(handle.target, 'getProcessID') else handle.target
+            process = processCreation.state.processes.get(processId)
+            if process is None:
+                raise CrtDescriptorError(10, 'process has no managed execution state', 6)
+        except (HandleOperationError, CrtDescriptorError) as error:
+            if status:
+                self.uc.mem_write(status, b'\xff' * 4)
+            # A real handle supplied to _cwait is consumed even on wait failure.
+            if value not in (mask, mask - 1):
+                try:
+                    handles.closeHandle(value)
+                except HandleOperationError:
+                    pass
+            if isinstance(error, CrtDescriptorError):
+                raise
+            code = 10 if error.winError == 6 else 13 if error.winError == 5 else 22
+            raise CrtDescriptorError(code, str(error), error.winError) from error
+        return self.defer(CrtProcessWait(self, process, value, status, returnHandle=True))
+
+
+class CrtProcessWait:
+    def __init__(self, owner, process, handle, status=0, returnHandle=False):
+        self.owner = owner
+        self.process = process
+        self.handle = handle
+        self.status = status
+        self.returnHandle = returnHandle
+        self.returnBits = owner.em.arch
+        self.record = None
+
+    def ready(self):
+        return bool(self.process.exited) or any(thread.state not in ('ready', 'running', 'waiting', 'suspended', 'completed') for thread in self.process.threads.values())
+
+    def complete(self, uc, em):
+        if not self.ready():
+            return None
+        try:
+            if not self.process.exited:
+                raise CrtDescriptorError(10, 'child analysis stopped without a process exit status', 50)
+            code = self.process.exitCode & 0xFFFFFFFF
+            if self.status:
+                emuHelpers.checkVirtualBuffer(uc, em, self.status, 4, access=2)
+                uc.mem_write(self.status, code.to_bytes(4, 'little'))
+            result = self.handle if self.returnHandle else ctypes.c_int32(code).value
+        except (CrtDescriptorError, HandleOperationError, UcError) as error:
+            self.owner.setError(error)
+            result = -1
+        finally:
+            try:
+                handles.closeHandle(self.handle)
+            except HandleOperationError as error:
+                self.owner.setError(CrtDescriptorError(10, str(error), error.winError))
+                result = -1
+            self.handle = 0
+        if self.record is not None:
+            self.record[2] = str(result)
+        return result
+
+class CrtFileLockOperation:
+    def __init__(self, table, handle, mode, count):
+        self.table = table
+        self.handle = handle
+        self.mode = mode
+        self.count = count
+        self.position = handle.filePos
+        self.thread = processExecution.ensureInitialThread(table.uc, table.em)
+        self.deadline = table.em.currentTimeMs() + 1000
+        self.retries = 0
+        self.record = None
+        self.returnBits = 32
+
+    def attempt(self):
+        try:
+            sharem_filesystem.SimFileRangeLocks.forHandle(self.handle).change(self.table.em, self.handle, self.position, self.count, self.mode == 0)
+            return 0
+        except HandleOperationError as error:
+            if error.winError == 158:
+                raise CrtDescriptorError(13, 'no matching byte-range lock', 158) from error
+            if error.winError != 33 or self.mode not in (1, 3):
+                raise
+            return None
+
+    def ready(self):
+        return self.table.em.currentTimeMs() >= self.deadline
+
+    def complete(self, uc, em):
+        try:
+            handles.getHandle(self.handle.value)
+            if not self.ready():
+                return None
+            self.retries += 1
+            if self.retries >= 10:
+                raise CrtDescriptorError(36, 'byte-range lock retries exhausted', 33)
+            result = self.attempt()
+            if result is None:
+                self.deadline = em.currentTimeMs() + 1000
+                processThreads.beginFileReadWait(uc, em, self)
+                self.thread.waitRequest['deadline'] = self.deadline
+                return 0
+        except (CrtDescriptorError, HandleOperationError, sharem_filesystem.FileOperationError) as error:
+            self.table.setError(error)
+            result = -1
+        if self.record is not None:
+            self.record[2] = str(result)
+        return result
+
+
+class CrtBulkStreamOperation:
+    def __init__(self, table, action):
+        self.table = table
+        self.action = action
+        self.streams = [stream for stream in table.entries.values() if not stream.closed and (action == 'flush' or not stream.standard and (action == 'close' or getattr(stream, 'temporaryFile', False)))]
+        self.index = 0
+        self.count = 0
+        self.failed = False
+        self.lock = None
+        self.thread = processExecution.ensureInitialThread(table.uc, table.em)
+        self.record = None
+        self.returnBits = 32
+
+    def ready(self):
+        return self.lock is None or processSync.syncObjectReady(self.lock.data, self.thread)
+
+    def complete(self, uc, em):
+        while self.index < len(self.streams):
+            stream = self.streams[self.index]
+            if stream.closed or self.table.entries.get(stream.address) is not stream:
+                self.index += 1
+                continue
+            self.lock = self.table.lockHandle(stream.address, True)
+            if not self.table.acquireLock(self.lock):
+                return None
+            try:
+                self.table.activeStream = stream
+                if self.action == 'flush':
+                    self.count += 1
+                    stream.flushOutput()
+                    if stream.direction == 'read':
+                        stream.discardInput()
+                    stream.pushback = b''
+                    stream.wideBytes = b''
+                    stream.publish()
+                else:
+                    self.table.close(stream.address)
+                    self.count += 1
+            except (CrtDescriptorError, HandleOperationError, sharem_filesystem.FileOperationError, UcError, UnicodeError, MemoryError) as error:
+                self.table.setError(error)
+                self.failed = True
+                if self.action == 'temporary' and stream.closed:
+                    self.count += 1
+            finally:
+                self.table.releaseLock(self.lock)
+                self.lock = None
+            self.index += 1
+        result = -1 if self.failed and self.action == 'close' else self.count
+        if self.record is not None:
+            self.record[2] = str(result)
+        return result

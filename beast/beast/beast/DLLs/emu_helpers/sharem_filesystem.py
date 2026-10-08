@@ -2022,7 +2022,6 @@ def createNativeDirectory(em, path):
     parent.childrenDir[name] = Dir_nodes(name, parent)
     fileMetadata(parent.childrenDir[name], '', True)
     return parent.childrenDir[name]
-
 def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=False):    
     from beast.beast.DLLs import hookAPIs
     from .handles import HandleOperationError
@@ -2070,6 +2069,8 @@ def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=
         checkTransactionFile(sourceNode, sourceName, not copying)
         checkTransactionFile(targetNode, existingName or targetName, True)
         sourceMetadata = fileMetadata(sourceNode, sourceName)
+        if copying and sourceMetadata.get('rangeLocks') is not None:
+            sourceMetadata['rangeLocks'].check(em, None, 0, sourceMetadata['size'])
         if existingName is not None:
             targetNode.files.pop(existingName)
             getattr(targetNode, 'fileAttributes', {}).pop(existingName, None)
@@ -2279,11 +2280,13 @@ def finishSimFileDeletion(node, name, path, closingHandle=None):
         hookAPIs.art.files_delete.append(name)
         hookAPIs.art.path_artifacts.append(path)
 
-
 def closeSimFileHandle(handle):
     node, name = handle.data, handle.name
     if not hasattr(node, "files"):
         return
+    locks = getattr(node, 'fileMetadata', {}).get(name, {}).get('rangeLocks')
+    if locks is not None:
+        locks.release(handle)
     if getattr(handle, "fileFlags", 0) & 0x04000000:
         pending = getattr(node, "deleteOnCloseFiles", None)
         if pending is None:
@@ -2557,7 +2560,6 @@ def createSimPipePair(em, inherit=False, size=0):
             handle.forceHandleRelease()
         raise
 
-
 def readSimFileBytes(em, hFile, count, pipeEof=False):
     from .. import hookAPIs
     handle, device = getSimIoHandle(hFile)
@@ -2573,6 +2575,8 @@ def readSimFileBytes(em, hFile, count, pipeEof=False):
         raise FileOperationError(50, "console input is not implemented")
     position = getattr(handle, "filePos", 0)
     data = b"" if device else simFileContents(handle)
+    if not device:
+        SimFileRangeLocks.forHandle(handle).check(em, handle, position, count)
     chunk = data[position:position + count]
     if not device:
         handle.filePos = position + len(chunk)
@@ -2581,7 +2585,6 @@ def readSimFileBytes(em, hFile, count, pipeEof=False):
         hookAPIs.art.path_artifacts.append(handle.path)
         hookAPIs.art.files_access.append(handle.name)
     return chunk
-
 
 def writeSimFileBytes(em, hFile, data):
     from .. import hookAPIs
@@ -2601,6 +2604,7 @@ def writeSimFileBytes(em, hFile, data):
     if not device and count:
         oldData = simFileContents(handle)
         position = len(oldData) if access & 4 and not access & 0x50000002 else getattr(handle, "filePos", 0)
+        SimFileRangeLocks.forHandle(handle).check(em, handle, position, count)
         end = position + count
         if end > fileMaxBytes:
             raise FileOperationError(112, "resulting file exceeds BEAST fileMaxBytes")
@@ -2633,7 +2637,6 @@ def simFileSeek(value, distance, method, maxPosition):
         raise FileOperationError(87, "file position is outside the supported integer range")
     return handle, position
 
-
 def completeSimFileEx(uc, em, value, buffer, count, overlapped, routine, write=False):
     from .. import hookAPIs
     from ... import processApc, processExecution, processThreads
@@ -2663,6 +2666,7 @@ def completeSimFileEx(uc, em, value, buffer, count, overlapped, routine, write=F
         raise FileOperationError(112, 'completion write exceeds BEAST fileMaxBytes')
     if not write and count and position >= len(oldData):
         raise FileOperationError(38, 'completion read starts at end of file')
+    SimFileRangeLocks.forHandle(handle).check(em, handle, position, count)
     transferred = count if write else min(count, len(oldData) - position) if count else 0
     if transferred:
         processThreads.checkThreadBuffer(uc, em, buffer, transferred, 1 if write else 2)
@@ -2808,7 +2812,6 @@ def getAmbientFileTransaction(uc, em):
     value = getattr(thread, 'transactionHandle', 0)
     return getFileTransaction(value) if value else None
 
-
 def nativeFileIo(uc, em, args, writing):
     from .. import hookAPIs
     from ... import processApc, processExecution, processSync, processThreads
@@ -2839,6 +2842,7 @@ def nativeFileIo(uc, em, args, writing):
         raise HandleOperationError(0xC000000D, 'invalid native file offset', 87)
     if writing and position + count > fileMaxBytes:
         raise HandleOperationError(0xC000007F, 'write exceeds fileMaxBytes', 112)
+    SimFileRangeLocks.forHandle(handle).check(em, handle, position, count)
     if count:
         processThreads.checkThreadBuffer(uc, em, buffer, count, 1 if writing else 2)
     event = processSync.getSyncObject(eventValue, 'Event', 2) if eventValue else None
@@ -3328,3 +3332,44 @@ def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=Non
     handle.filePos = 0
     handle.inherit = bool(security.bInheritHandle) if security is not None else False
     return handle.value
+
+class SimFileRangeLocks:
+    # Byte ranges belong to the existing simulated file, not to a CRT-only copy.
+    def __init__(self):
+        self.ranges = []
+
+    @classmethod
+    def forHandle(cls, handle):
+        fileMetadata(handle.data, handle.name)
+        metadata = handle.data.fileMetadata[handle.name]
+        if 'rangeLocks' not in metadata:
+            metadata['rangeLocks'] = cls()
+        return metadata['rangeLocks']
+
+    def prune(self):
+        self.ranges[:] = [item for item in self.ranges if HandlesDict.get(item[0].value) is item[0] and item[1] in item[0].owners]
+
+    def change(self, em, handle, position, count, unlock=False):
+        self.prune()
+        if not any(fileAccessBits(getattr(handle, 'fileAccess', 0))[:2]):
+            raise HandleOperationError(0xC0000022, 'file handle lacks read or write access for locking', 5)
+        processId = em.process.processInfo.getProcessID()
+        requested = (handle, processId, position, position + count)
+        if unlock:
+            if requested not in self.ranges:
+                raise HandleOperationError(0xC000007E, 'no matching byte-range lock', 158)
+            self.ranges.remove(requested)
+        else:
+            if any(position < end and start < position + count for owner, pid, start, end in self.ranges):
+                raise HandleOperationError(0xC0000055, 'file byte range is already locked', 33)
+            self.ranges.append(requested)
+        return 0
+
+    def check(self, em, handle, position, count):
+        self.prune()
+        processId = em.process.processInfo.getProcessID()
+        if count and any(position < end and start < position + count and (owner is not handle or pid != processId) for owner, pid, start, end in self.ranges):
+            raise HandleOperationError(0xC0000054, 'I/O overlaps another handle\'s byte-range lock', 33)
+
+    def release(self, handle):
+        self.ranges[:] = [item for item in self.ranges if item[0] is not handle]
