@@ -6927,6 +6927,8 @@ class CustomWinAPIs():
             pNames = ['lpBuffer']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+            lpBuffer = pVals[0]
+
             other_process_usage = 4 * (1024)**3 # 4 GiB
             page_file_size = 2 * (1024)**3 # 2 GiB
 
@@ -6971,6 +6973,8 @@ class CustomWinAPIs():
                 retValStr = "TRUE"
 
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            pVals[0] = makeStructVals(uc, memStatus, lpBuffer)
 
             regWriteEax(uc, em, retVal)
 
@@ -7347,48 +7351,6 @@ class CustomWinAPIs():
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("CreateRemoteThreadEx", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def EnumServicesStatusExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name='EnumServicesStatusExA', type='API')
-        pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
-        pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName = pVals
-        args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
-        ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSA.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSA.ARCH32
-        success, errorCode = False, None
-        try:
-            groupName = processTokens.tokenString(uc, em, pszGroupName, False) if pszGroupName else None
-            pVals[9] = groupName if groupName is not None else hex(pszGroupName)
-            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'cp1252', groupName, *args)
-            if success or errorCode == 234:
-                count = processTokens.tokenNumber(uc, em, lpServicesReturned)
-                entries = []
-                for index in range(count):
-                    address = lpServices + index * sizeof(ENUM_STRUCT)
-                    info = ENUM_STRUCT.from_buffer_copy(uc.mem_read(address, sizeof(ENUM_STRUCT)))
-                    entry = makeStructVals(uc, info, address)
-                    status = makeStructVals(uc, info.ServiceStatusProcess, address + em.arch // 4)
-                    status[2][0] = getLookUpVal(info.ServiceStatusProcess.dwServiceType, ReverseLookUps.Service.TYPE, True)
-                    status[2][2] = getLookUpVal(info.ServiceStatusProcess.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
-                    status[2][4] = hex(info.ServiceStatusProcess.dwServiceSpecificExitCode)
-                    entry[2][2] = status
-                    entries.append(entry)
-                pVals[4] = (hex(lpServices), entries)
-        except (HandleOperationError, UcError, UnicodeError) as error:
-            success, errorCode = False, getattr(error, 'winError', 998)
-        if errorCode is not None:
-            emuSimVals.setLastErrorCode(errorCode)
-        pVals[1] = getLookUpVal(InfoLevel, {0: 'SC_ENUM_PROCESS_INFO'})
-        pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE, True)
-        pVals[3] = getLookUpVal(dwServiceState, {1: 'SERVICE_ACTIVE', 2: 'SERVICE_INACTIVE', 3: 'SERVICE_STATE_ALL'})
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 9])
-        retValStr = getLookUpVal(int(success), {0: 'FALSE', 1: 'TRUE'})
-        if errorCode:
-            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
-        regWriteEax(uc, em, int(success))
-        logged_calls = ('EnumServicesStatusExA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def EnumServicesStatusExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):

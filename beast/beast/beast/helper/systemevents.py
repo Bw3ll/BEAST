@@ -181,8 +181,8 @@ class SystemTimer:
 
     def currentTimeNs(self) -> int:
         """Emulated time in nanoseconds since Windows epoch (Jan 1 1601)."""
-        instructions = (self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed
-        return self.start_time + self.sleep_time + instructions
+        execution_time_ns = (self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed
+        return self.start_time + self.sleep_time + execution_time_ns
 
     def currentDateTime(self):
         unixtime = self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS
