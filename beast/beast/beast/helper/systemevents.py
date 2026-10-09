@@ -126,7 +126,7 @@ class SystemTimer:
     def __init__(self, clock_speed: int = 2_400_000_000,
                  boot_offset_ns: int = 45 * 60 * 1_000_000_000, clockState=None):
         self.clockState = clockState if clockState is not None else VirtualClockState(
-            clock_speed, boot_offset_ns, time.time_ns() + WINDOWS_EPOCH_OFFSET_NS - boot_offset_ns
+            clock_speed, boot_offset_ns, time.time_ns() + WINDOWS_EPOCH_OFFSET_NS
         )
         self._programCounter = 0
         self.TIMER_RETURN_ADDR = 0x00DEAD70
@@ -135,6 +135,7 @@ class SystemTimer:
         self.pending_timers   = {}   # timer_id -> PendingTimer
         self.timer_call_stack = []   # list[TimerCallFrame], LIFO for re-entrant firing
         self._next_timer_id   = 1
+
 
     # ── clock / time-query conversions ──────────────────────────────────────
     @property
@@ -181,9 +182,9 @@ class SystemTimer:
 
     def currentTimeNs(self) -> int:
         """Emulated time in nanoseconds since Windows epoch (Jan 1 1601)."""
-        execution_time_ns = (self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed
-        return self.start_time + self.sleep_time + execution_time_ns
-
+        instructions = (self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed
+        return self.start_time + self.sleep_time + instructions
+        
     def currentDateTime(self):
         unixtime = self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS
         return time.localtime(unixtime / 1_000_000_000)
@@ -276,6 +277,30 @@ class SystemTimer:
             from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_EIP 
             uc.reg_write(UC_X86_REG_EIP, frame.saved_eip)
             uc.reg_write(UC_X86_REG_ESP, frame.saved_esp)
+
+#
+    def systemTimeToFileTime(self, raw):
+        import datetime
+        import struct
+        year, month, weekday, day, hour, minute, second, millisecond = struct.unpack('<8H', raw)
+        if year < 1601 or millisecond > 999:
+            raise ValueError('invalid SYSTEMTIME date')
+        instant = datetime.datetime(year, month, day, hour, minute, second, millisecond * 1000)
+        delta = instant - datetime.datetime(1601, 1, 1)
+        value = (delta.days * 86400 + delta.seconds) * 10000000 + delta.microseconds * 10
+        if value > 0xFFFFFFFFFFFFFFFF:
+            raise ValueError('SYSTEMTIME is outside the FILETIME range')
+        return value
+
+    def localFileTimeToFileTime(self, value):
+        virtualSeconds = (self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS) // 1000000000
+        daylight = time.daylight and time.localtime(virtualSeconds).tm_isdst > 0
+        biasSeconds = time.altzone if daylight else time.timezone
+        result = value + biasSeconds * 10000000
+        if result < 0 or result > 0xFFFFFFFFFFFFFFFF:
+            raise ValueError('local FILETIME is outside the UTC FILETIME range')
+        return result
+
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -385,3 +410,4 @@ class ScrollManager:
         em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, (sysEvents.WHEEL_DELTA << 16), 0, now)
         em.msgQueue.post(0, sysEvents.WM_VSCROLL, 0, 0, now)
         em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, ((-sysEvents.WHEEL_DELTA) << 16) & 0xFFFFFFFF, 0, now)
+

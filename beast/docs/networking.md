@@ -9,6 +9,8 @@
 
 Simulated downloads contain actual file bytes. You can provide a specific file of your choosing in `named artifacts`, where `evil.exe` matches requests for that filename on any domain, but not requests for `evil2.exe`. For more general replacements, put one file of each type in `Generics\Our Generics`--any name will do. A JPEG there can answer requests for any `.jpg` or `.jpeg` filename, and other common aliases are spported. Explicitly configured responses (i.e. specific files you supply, if any) take priority; when no replacement exists, BEAST uses a generic. There are also built-in executable placeholders, which are just a few bytes, not runnable programs, although you can supply your own executable. For security purposes, we do not supply a sample executable. Downloaded files keep the destination names requested by the malware and are available in the simulated filesystem for the malware to use. File name artifacts and hashes recorded.
 
+`simulatedFilesRoot` provides replacement bytes for network responses; it is entirely and complete separate from the `filesystem` directory, which exists on the same level next to `docs`. The filesystem can be used to optionally seed ordinary guest files at startup. See [BEAST File System](BEAST_filesystem.md).
+
 ## Configuring simulated files
 
 Set `networkMode` to `"simulated"` and update `simulatedFilesRoot` in `DLLs/hookAPIs.py` to the directory containing your replacement files. The default is `C:\beast\beast\beast\simulatedFiles`. Under that directory, the folders `named artifacts`, `Generics`, and `Generics\Our Generics` must all exist, even when empty. Place files directly inside these folders; subfolders are not searched.

@@ -356,11 +356,15 @@ class ProcessLoader:
         if not system:
             self.imports.extend((info, dll, symbol, offset) for dll, symbol, offset in requests)
         return info
- 
     def indexExports(self, info, preserveExisting=False):
         table = self.exports.setdefault(info.modName, {})
         public = self.process.reverseExportsByName.setdefault(info.modName, {})
-        for symbol in getattr(getattr(info.pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', []):
+        symbols = getattr(getattr(info.pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', [])
+        nativeNames = {}
+        for symbol in symbols:
+            if not symbol.forwarder and symbol.address:
+                nativeNames.setdefault(int(symbol.address), set()).add(symbol.name.decode('latin-1') if symbol.name else 'ord_' + str(symbol.ordinal))
+        for symbol in symbols:
             name = symbol.name.decode('latin-1') if symbol.name else 'ord_' + str(symbol.ordinal)
             ordinal = int(symbol.ordinal)
             offset = int(symbol.address)
@@ -388,19 +392,15 @@ class ProcessLoader:
                     record['va'] = int(forwarding.resolvedVa)
                 self.process.forwardedExports[key] = forwarding
             else:
-                self.process.liveExportDict.setdefault(record['va'], record.copy())
+                existing = self.process.liveExportDict.get(record['va'])
+                if existing is None or existing.get('dllName', '').lower() != info.modName.lower() or existing.get('apiName') not in nativeNames[offset]:
+                    self.process.liveExportDict[record['va']] = record.copy()
             table[name] = record
             table[ordinal] = record
             for key in (name, 'ord_' + str(ordinal)):
-                if preserveExisting and key in public:
-                    if 'forwarder' in record:
-                        public[key]['forwarder'] = record['forwarder']
-                        public[key]['va'] = record['va']
-                else:
-                    public[key] = record.copy()
+                public[key] = record.copy()
             reverse = self.process.reverseExports.setdefault(info.modName, {})
-            if not preserveExisting or name.lower() not in reverse:
-                reverse[name.lower()] = offset
+            reverse[name.lower()] = offset
 
     def resolveExport(self, dll, symbol, seen=None):
         requestedName = processModuleName(dll)

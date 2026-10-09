@@ -1141,6 +1141,43 @@ def build_process_cmdlineOld():
 
     return exe_full
 
+class SimPipeBuffer:
+    def __init__(self, size=0):
+        self.data = bytearray()
+        self.readHandles = set()
+        self.writeHandles = set()
+        self.requestedSize = size
+
+    def attach(self, handle):
+        if handle.type in (HandleType.ReadPipe, HandleType.ReadWritePipe):
+            self.readHandles.add(handle.value)
+        if handle.type in (HandleType.WritePipe, HandleType.ReadWritePipe):
+            self.writeHandles.add(handle.value)
+
+    def detach(self, handle):
+        self.readHandles.discard(handle.value)
+        self.writeHandles.discard(handle.value)
+
+    def ready(self):
+        return bool(self.data) or not self.writeHandles or not self.readHandles
+
+    def read(self, count):
+        if not count:
+            return b''
+        if not self.data and self.writeHandles:
+            return None
+        result = bytes(self.data[:count])
+        del self.data[:len(result)]
+        return result
+
+    def write(self, data):
+        if not self.readHandles:
+            raise HandleOperationError(0xC000014B, 'pipe has no open read endpoint', 109)
+        self.data.extend(data)
+        return len(data)
+
+    def unread(self, data):
+        self.data[:0] = data
     
 
 # print ("Checking STD handles")

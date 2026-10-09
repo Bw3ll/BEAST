@@ -532,6 +532,16 @@ class VersionedStructure(UcStructure, metaclass=_VersionedMeta):
 
 _CData = TypeVar("T", bound=typing.Union[_SimpleCData,Structure])
 
+class StructResultText(str):
+    def __new__(cls, text, resultValue=None):
+        value = str.__new__(cls, text)
+        value.resultValue = resultValue
+        return value
+
+    def __str__(self):
+        return self
+
+
 class ptr(Generic[_CData]):
     value: typing.Union[_CData, None]
     def __init__(self, uc: Uc, address: int, type: type[_CData]):
@@ -555,7 +565,8 @@ def read_string(uc: Uc, address: int, raw = False):
     c = uc.mem_read(address, 1)[0]
     read_bytes = 1
 
-    if c == 0x0 and not raw: ret = "[NULL]"  # Option for NULL String
+    if c == 0x0 and not raw:
+        ret = "[NULL]"
 
     while c != 0x0:
         ret += chr(c)
@@ -594,7 +605,6 @@ def getLookUpVal(search: int, dictionary: 'dict[int,str]', flags=False):
     if remaining or not values:
         values.append(hex(remaining))
     return ' | '.join(values)
-
 
 
 def makeStructVals(uc: Uc, struct, address: int):
@@ -678,7 +688,7 @@ def makeStructVals(uc: Uc, struct, address: int):
             try:
                 pVals[i] = hex(pVals[i])
             except:
-                pVals[i] = str(pVals[i])
+                pVals[i] = makeStructFieldValue(uc, pVals[i])
                 if pVals[i][0:2] == "b'": # Clean Up CHAR Strings
                     pVals[i] = pVals[i][2:]
                     if pVals[i][-1] == "'":
@@ -687,9 +697,12 @@ def makeStructVals(uc: Uc, struct, address: int):
                     pVals[i] = "[NULL]"
                 # If fail then Param is Probably String and Just Display value
 
+    pVals = [makeStructFieldValue(uc, value) if isinstance(value, list) else value for value in pVals]
+
     # zipped = tuple(zip(pTypes, pNames, pVals))
     
     return (pTypes, pNames, pVals, hex(address))
+
 
 def makeSubStructVals(uc: Uc, struct):
     pTypes = struct.types
@@ -763,12 +776,15 @@ def makeSubStructVals(uc: Uc, struct):
             try:
                 pVals[i] = hex(pVals[i])
             except:
-                pVals[i] = str(pVals[i])
+                pVals[i] = makeStructFieldValue(uc, pVals[i])
                 # If fail then Param is Probably String and Just Display value
+
+    pVals = [makeStructFieldValue(uc, value) if isinstance(value, list) else value for value in pVals]
 
     # zipped = tuple(zip(pTypes, pNames, pVals))
     
     return (pTypes, pNames, pVals)
+
 
 def makeSubStructValsString(uc: Uc, struct):
     pTypes = struct.types
@@ -839,8 +855,10 @@ def makeSubStructValsString(uc: Uc, struct):
             try:
                 pVals[i] = hex(pVals[i])
             except:
-                pVals[i] = str(pVals[i])
+                pVals[i] = makeStructFieldValue(uc, pVals[i])
                 # If fail then Param is Probably String and Just Display value
+
+    pVals = [makeStructFieldValue(uc, value) if isinstance(value, list) else value for value in pVals]
 
     # zipped = tuple(zip(pTypes, pNames, pVals))
     red ='\u001b[31;1m'
@@ -863,4 +881,24 @@ def makeSubStructValsString(uc: Uc, struct):
     stringForm += yel + "}"
 
     # return (pTypes, pNames, pVals)
-    return stringForm 
+    return StructResultText(stringForm, (pTypes, pNames, pVals)) 
+
+
+def makeStructFieldValue(uc, value):
+    if isinstance(value, list):
+        items = []
+        for item in value:
+            if "emu_helpers.structures" in str(item):
+                try:
+                    items.append(makeSubStructValsString(uc, item))
+                except Exception:
+                    items.append(str(item))
+            elif isinstance(item, ctypes.Array):
+                items.append(makeStructFieldValue(uc, item[:]))
+            elif isinstance(item, list):
+                items.append(makeStructFieldValue(uc, item))
+            else:
+                items.append(item)
+        return StructResultText(str(value), items)
+    return str(value)
+
