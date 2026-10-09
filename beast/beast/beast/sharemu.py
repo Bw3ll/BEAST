@@ -2962,8 +2962,19 @@ def getParams(uc, esp, apiDict, dictName):
         # print ("paramVals 2", paramVals)
 
         for i in range(numParams):
+
+            if apiDict[1][i] in {"PSTR", "LPSTR", "PCSTR", "LPCSTR"}:
+                try:
+                    paramVals[i] = f"{hex(paramVals[i])} -> {read_string(uc, paramVals[i], raw=True)!r}"
+                except:
+                    pass
+            elif apiDict[1][i] in {"PWSTR", "LPWSTR", "PCWSTR", "LPCWSTR"}:
+                try:
+                    paramVals[i] = f"{hex(paramVals[i])} -> {read_unicode(uc, paramVals[i], raw=True)!r}"
+                except:
+                    pass
             # Check if parameter is pointer, then convert
-            if apiDict[1][i][0] == 'P':
+            elif apiDict[1][i][0] == 'P':
                 try:
                     pointer = paramVals[i]
                     pointerVal = getPointerVal(uc, pointer)
