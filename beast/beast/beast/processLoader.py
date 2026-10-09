@@ -13,6 +13,7 @@ from .DLLs.emu_helpers.structures import RTL_USER_PROCESS_PARAMETERS, UNICODE_ST
 from .helper.versioning import giveOsMajorMinorVersions
 from .modules import Win32Addresses, Win64Addresses, WinDLL, forwardedExport
 from .peInfo import PEInfo, aliasApiSet, resolveApiSetViaLoader
+from .dllResolver import getDllResolver, isApiContract
 
 def processModuleName(name):
     name = ntpath.basename(str(name)).lower()
@@ -204,7 +205,6 @@ class ProcessLoader:
             return path.read_bytes()
         except OSError as error:
             raise HandleOperationError(0xC0000135, 'target image or DLL is unavailable: ' + str(path)) from error
-
     def moduleSource(self, name, importer=None):
         name = processModuleName(name)
         directories = getattr(self, 'libraryDirectories', None)
@@ -216,9 +216,8 @@ class ProcessLoader:
         if guestDirectory and SimFileSystem.rootDir is not None:
             try:
                 path, data = SimFileSystem.readFileBytes(ntpath.join(guestDirectory, name))
-                fileLimit = int(getattr(self.process.em, 'processLoaderMaxFileSize', 0x40000000))
-                if fileLimit and len(data) > fileLimit:
-                    raise HandleOperationError(0xC0000017, 'increase processLoaderMaxFileSize to read this DLL')
+                if len(data) > 0x10000000:
+                    raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
                 return data, path, False, 0
             except FileNotFoundError:
                 pass
@@ -230,10 +229,12 @@ class ProcessLoader:
         directories.extend(self.dllDirectories)
         if self.imagePath:
             directories.append(os.path.dirname(os.path.abspath(self.imagePath)))
-        for directory in dict.fromkeys(directories):
-            path = Path(directory) / name
-            if path.is_file():
-                return self.readFile(path), str(path), False, 0
+        resolver = getDllResolver()
+        result = resolver.resolve(name, importer=getattr(importer, 'path', '') or '',
+                                  searchDirectories=directories, is64=self.process.em.arch == 64,
+                                  primaryPath=self.imagePath or None, recursive=False, systemSearch=False, configuredSearch=False)
+        if result:
+            return self.readFile(result.path), result.path, resolver.isSystemPath(result.path), 0
         if self.sourceProcess is not None:
             for key, info in self.sourceProcess.peDict.items():
                 if key == 'main' or processModuleName(getattr(info, 'modName', key)) != name:
@@ -245,15 +246,16 @@ class ProcessLoader:
                     data = bytes(getattr(getattr(info, 'pe', None), '__data__', b''))
                 if data:
                     return data, path, bool(getattr(info, 'systemWin', True)), int(info.emBase)
-        winDir = os.environ.get('WINDIR', r'C:\Windows')
-        systemDirs = ['System32'] if self.process.em.arch == 64 else ['SysWOW64', 'System32']
-        for directory in systemDirs:
-            path = Path(winDir) / directory / name
-            if path.is_file():
-                return self.readFile(path), str(path), True, 0
+        result = resolver.resolve(name, importer=getattr(importer, 'path', '') or '',
+                                  searchDirectories=directories, is64=self.process.em.arch == 64,
+                                  primaryPath=self.imagePath or None)
+        if result:
+            return self.readFile(result.path), result.path, resolver.isSystemPath(result.path), 0
         raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name)
 
-    def resolveModuleName(self, name):
+
+
+    def resolveModuleName(self, name, importer=None):
         name = processModuleName(name)
         seen = set()
 
@@ -262,23 +264,22 @@ class ProcessLoader:
                 raise HandleOperationError(0xC000007B, 'target DLL alias cycle')
             seen.add(name)
 
-            target = self.process.modsAlias.get(name)
-            if target is None and name.startswith(('api-ms-', 'ext-ms-')):
-                target = resolveApiSetViaLoader(name) or aliasApiSet(name)
-                if target:
-                    self.process.modsAlias[name] = processModuleName(target)
+            if isApiContract(name):
+                target = getDllResolver().resolveApiSet(name, getattr(importer, 'path', '') or '', self.process.em.arch == 64)
+            else:
+                target = self.process.modsAlias.get(name)
 
             if not target:
                 return name
             name = processModuleName(target)
 
-    
+
     def loadModule(self, name, importer=None):
-        name = self.resolveModuleName(name)
+        name = self.resolveModuleName(name, importer)
         if name in self.process.peDict:
             return self.process.peDict[name]
         data, path, system, preferred = self.runStep(name + ' source bytes', self.moduleSource, name, importer)
-        return self.loadImage(name, data, path, system, preferred)    
+        return self.loadImage(name, data, path, system, preferred)
 
     def loadImage(self, name, data, path, system=False, preferred=0, main=False):
         moduleLimit = int(getattr(self.process.em, 'processLoaderMaxModules', 4096))
@@ -402,31 +403,27 @@ class ProcessLoader:
             reverse = self.process.reverseExports.setdefault(info.modName, {})
             reverse[name.lower()] = offset
 
-    def resolveExport(self, dll, symbol, seen=None):
+    def resolveExport(self, dll, symbol, seen=None, importer=None):
         requestedName = processModuleName(dll)
-        dll = self.resolveModuleName(dll)
+        dll = self.resolveModuleName(dll, importer)
         seen = set() if seen is None else set(seen)
         key = (dll, symbol)
 
         if key in seen:
-            hintedName = aliasApiSet(requestedName) if requestedName.startswith(('api-ms-', 'ext-ms-')) else None
-            if hintedName and processModuleName(hintedName) != dll:
-                self.process.modsAlias[requestedName] = processModuleName(hintedName)
-                return self.resolveExport(hintedName, symbol, seen)
             raise HandleOperationError(0xC000007B, f'target export forwarder cycle at {dll}!{symbol} via {requestedName}')
 
         if len(seen) >= int(getattr(self.process.em, 'processLoaderMaxForwarders', 256)):
             raise HandleOperationError(0xC0000017, f'increase processLoaderMaxForwarders to resolve {dll}!{symbol}')
 
         seen.add(key)
-        self.loadModule(dll)
+        self.loadModule(dll, importer)
         record = self.exports.get(dll, {}).get(symbol)
         if record is None:
             raise HandleOperationError(0xC0000139, 'target export is unavailable: ' + dll + '!' + str(symbol))
 
         if 'forwarder' in record:
             self.recordDependency(self.process.peDict[dll], record['forwarder'][0])
-            address = self.resolveExport(*record['forwarder'], seen=seen)
+            address = self.resolveExport(*record['forwarder'], seen=seen, importer=self.process.peDict[dll])
             record['va'] = address
             public = self.process.reverseExportsByName[dll]
             public[record['apiName']]['va'] = address
@@ -459,7 +456,7 @@ class ProcessLoader:
             for directory in ('DIRECTORY_ENTRY_IMPORT', 'DIRECTORY_ENTRY_DELAY_IMPORT'):
                 for descriptor in getattr(pe, directory, ()):
                     dll = processModuleName(descriptor.dll.decode('latin-1'))
-                    imported = self.process.peDict.get(self.resolveModuleName(dll))
+                    imported = self.process.peDict.get(self.resolveModuleName(dll, info))
                     self.recordDependency(info, dll)
                     for entry in descriptor.imports:
                         symbol = entry.name.decode('latin-1') if entry.name else int(entry.ordinal)
@@ -494,7 +491,7 @@ class ProcessLoader:
             info, dll, symbol, offset = self.imports[self.importCursor]
             self.loadModule(dll, info)
             self.recordDependency(info, dll)
-            address = self.resolveExport(dll, symbol)
+            address = self.resolveExport(dll, symbol, importer=info)
             self.process.uc.mem_write(info.emBase + offset, address.to_bytes(self.process.em.arch // 8, 'little'))
             self.importCursor += 1
 
@@ -742,12 +739,13 @@ class ProcessLoader:
             self.error = str(error)
             raise
             
+
     def recordDependency(self, info, name):
         owner = processModuleName(info.modName)
-        target = self.resolveModuleName(name)
+        target = self.resolveModuleName(name, info)
         dependencies = self.dependencies.setdefault(owner, [])
         if target != owner and target not in dependencies:
-            dependencies.append(target)   
+            dependencies.append(target)
 
     def buildInitializationOrder(self):
         modules = {}
@@ -834,53 +832,6 @@ class ProcessLoader:
             self.writePointer(self.pebAddress + (8 if arch == 32 else 0x10), main.emBase)
 
 
-    def moduleSource(self, name, importer=None):
-        name = processModuleName(name)
-        directories = getattr(self, 'libraryDirectories', None)
-        if directories is not None:
-            return self.readLibrarySource(name, directories)
-        from .DLLs.hookAPIs import SimFileSystem
-
-        guestDirectory = ntpath.dirname(importer.path) if importer is not None and not importer.systemWin and importer.path else ntpath.dirname(self.processPath)
-        if guestDirectory and SimFileSystem.rootDir is not None:
-            try:
-                path, data = SimFileSystem.readFileBytes(ntpath.join(guestDirectory, name))
-                if len(data) > 0x10000000:
-                    raise HandleOperationError(0xC0000017, 'target DLL exceeds the loader size limit')
-                return data, path, False, 0
-            except FileNotFoundError:
-                pass
-            except ValueError as error:
-                raise HandleOperationError(0xC000007B, str(error), 193) from error
-        directories = []
-        if importer and not importer.systemWin and importer.path:
-            directories.append(os.path.dirname(importer.path))
-        directories.extend(self.dllDirectories)
-        if self.imagePath:
-            directories.append(os.path.dirname(os.path.abspath(self.imagePath)))
-        for directory in dict.fromkeys(directories):
-            path = Path(directory) / name
-            if path.is_file():
-                return self.readFile(path), str(path), False, 0
-        if self.sourceProcess is not None:
-            for key, info in self.sourceProcess.peDict.items():
-                if key == 'main' or processModuleName(getattr(info, 'modName', key)) != name:
-                    continue
-                path = str(getattr(info, 'path', '') or '')
-                if path and Path(path).is_file():
-                    data = self.readFile(path)
-                else:
-                    data = bytes(getattr(getattr(info, 'pe', None), '__data__', b''))
-                if data:
-                    return data, path, bool(getattr(info, 'systemWin', True)), int(info.emBase)
-        winDir = os.environ.get('WINDIR', r'C:\Windows')
-        systemDirs = ['System32'] if self.process.em.arch == 64 else ['SysWOW64', 'System32']
-        for directory in systemDirs:
-            path = Path(winDir) / directory / name
-            if path.is_file():
-                return self.readFile(path), str(path), True, 0
-        raise HandleOperationError(0xC0000135, 'target DLL is unavailable: ' + name)
-        
     def librarySearchDirectories(self, name, flags=0):
         flags = int(flags) & 0xFFFFFFFF
         if flags & ~0x3FFB:
@@ -908,8 +859,7 @@ class ProcessLoader:
         if flags & 0x408:
             directories.extend((str(directory), False) for directory in self.dllDirectories)
         if flags & 0x808:
-            root = os.environ.get('WINDIR', r'C:\Windows')
-            directories.extend((ntpath.join(root, directory), True) for directory in (('System32',) if self.process.em.arch == 64 else ('SysWOW64', 'System32')))
+            directories.extend((directory, True) for directory in getDllResolver().systemDirectories(self.process.em.arch == 64))
         if flags & 8:
             from .DLLs.hookAPIs import SimFileSystem
             directories.append((os.environ.get('WINDIR', r'C:\Windows'), True))

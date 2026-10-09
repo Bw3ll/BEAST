@@ -8669,6 +8669,13 @@ class ConsoleSimulation:
         self.alias_exes.add(exe_name.strip().lower())
         return True
 
+    def inputFor(self, em):
+        from .sharem_filesystem import SimConsoleInput
+        owner = getattr(em, 'process', None) or em
+        if not hasattr(owner, 'consoleInput'):
+            owner.consoleInput = SimConsoleInput()
+        return owner.consoleInput
+
     def get_exes_length_a(self) -> int:
         if not self.alias_exes:
             return 0

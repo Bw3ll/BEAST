@@ -2102,7 +2102,7 @@ class SimFileReadOperation:
         from .sim_values import emuSimVals
         self.handle = handle
         self.processId = emuSimVals.currentProcess
-        self.pipe = handle.simPipe
+        self.pipe = getattr(handle, 'simPipe', None) or handle.simConsole
         handle.fileIoState['signaled'] = False
         self.operation = operation
         self.arguments = arguments
@@ -2571,6 +2571,9 @@ def readSimFileBytes(em, hFile, count, pipeEof=False):
         if count and not handle.simPipe.data and not handle.simPipe.writeHandles and not pipeEof:
             raise FileOperationError(109, 'pipe writer has closed')
         return handle.simPipe.read(count)
+    if device == 'CONIN$':
+        console, handle, device = SimConsoleInput.forHandle(em, hFile, True)
+        return console.read(em, count)
     if device and device != "NUL":
         raise FileOperationError(50, "console input is not implemented")
     position = getattr(handle, "filePos", 0)
@@ -3373,3 +3376,136 @@ class SimFileRangeLocks:
 
     def release(self, handle):
         self.ranges[:] = [item for item in self.ranges if item[0] is not handle]
+
+class SimConsoleInput:
+    def __init__(self):
+        self.records = []
+        self.pending = b''
+        self.line = bytearray()
+        self.inputMode = 0x1F7
+        self.outputMode = 0x1F
+        self.codePage = 437
+
+    @classmethod
+    def forProcess(cls, em):
+        from .structures import get_console_sim
+        return get_console_sim(em).inputFor(em)
+
+    @classmethod
+    def forHandle(cls, em, value, inputOnly=False):
+        handle, device = getSimIoHandle(value)
+        if device not in (('CONIN$',) if inputOnly else ('CONIN$', 'CONOUT$')):
+            raise FileOperationError(6, 'handle is not a console handle')
+        state = getattr(handle, 'simConsole', None) or cls.forProcess(em)
+        handle.simConsole = state
+        if not hasattr(handle, 'fileIoState'):
+            handle.fileIoState = {'signaled': True}
+        return state, handle, device
+
+    def ready(self):
+        return bool(self.pending or self.records)
+
+    def keyAvailable(self):
+        return any(int.from_bytes(record[:2], 'little') == 1 and int.from_bytes(record[4:8], 'little') and (int.from_bytes(record[14:16], 'little') or int.from_bytes(record[10:12], 'little') in tuple(range(0x21, 0x29)) + tuple(range(0x70, 0x7C)) + (0x2D, 0x2E)) for record in self.records)
+
+    def character(self):
+        while self.records:
+            record = self.records[0]
+            if int.from_bytes(record[:2], 'little') != 1 or not int.from_bytes(record[4:8], 'little'):
+                self.records.pop(0)
+                continue
+            repeat = int.from_bytes(record[8:10], 'little')
+            if repeat > 1:
+                self.records[0] = record[:8] + (repeat - 1).to_bytes(2, 'little') + record[10:]
+            else:
+                self.records.pop(0)
+            value = int.from_bytes(record[14:16], 'little')
+            key = int.from_bytes(record[10:12], 'little')
+            if value:
+                return value, None
+            if key in tuple(range(0x21, 0x29)) + tuple(range(0x70, 0x7C)) + (0x2D, 0x2E):
+                return 0xE0 if key < 0x70 else 0, int.from_bytes(record[12:14], 'little') & 0xFF
+        return None
+
+    def read(self, em, count):
+        if not count:
+            return b''
+        if self.pending:
+            data, self.pending = self.pending[:count], self.pending[count:]
+            return data
+        while True:
+            item = self.character()
+            if item is None:
+                return None
+            value, scan = item
+            if scan is not None:
+                continue
+            data = chr(value).encode('cp' + str(self.codePage), errors='replace')
+            if self.inputMode & 2:
+                if value == 8:
+                    if self.line:
+                        self.line.pop()
+                    continue
+                self.line.extend(b'\r\n' if value == 13 else data)
+                if self.inputMode & 4:
+                    em.conout += b'\r\n' if value == 13 else data
+                if value not in (10, 13):
+                    continue
+                self.pending, self.line = bytes(self.line), bytearray()
+            else:
+                self.pending = data
+                if self.inputMode & 4:
+                    em.conout += data
+            data, self.pending = self.pending[:count], self.pending[count:]
+            return data
+
+    def flush(self):
+        self.records.clear()
+        self.pending = b''
+        self.line.clear()
+
+    def writeRecords(self, uc, em, value, source, count, output, wide=True):
+        from ...helper import emuHelpers
+        self.forHandle(em, value, True)
+        if not output or count and not source or count > fileMaxBytes // 20:
+            raise FileOperationError(87, 'invalid console input record buffer')
+        emuHelpers.checkVirtualBuffer(uc, em, output, 4, access=2)
+        uc.mem_write(output, bytes(4))
+        if count:
+            emuHelpers.checkVirtualBuffer(uc, em, source, count * 20, access=1)
+        records = bytes(uc.mem_read(source, count * 20)) if count else b''
+        if len(self.records) + count > fileMaxBytes // 20:
+            raise FileOperationError(8, 'console input queue exceeds BEAST fileMaxBytes')
+        for offset in range(0, len(records), 20):
+            record = records[offset:offset + 20]
+            if not wide and int.from_bytes(record[:2], 'little') == 1:
+                value = ord(record[14:15].decode('cp' + str(self.codePage), errors='replace'))
+                record = record[:14] + value.to_bytes(2, 'little') + record[16:]
+            self.records.append(record)
+        uc.mem_write(output, count.to_bytes(4, 'little'))
+        return 1
+
+
+def consoleInputOperation(uc, em, name, arguments):
+    from ...helper import emuHelpers
+    state, handle, device = SimConsoleInput.forHandle(em, arguments[0], name in ('write', 'flush', 'count'))
+    if name == 'write':
+        return state.writeRecords(uc, em, *arguments)
+    if name == 'flush':
+        state.flush()
+        return 1
+    if name == 'setMode':
+        mode = arguments[1] & 0xFFFFFFFF
+        if mode & ~(0x3FF if device == 'CONIN$' else 0x1F):
+            raise FileOperationError(87, 'unsupported console mode bits')
+        if device == 'CONIN$':
+            state.inputMode = mode
+        else:
+            state.outputMode = mode
+        return 1
+    value = len(state.records) if name == 'count' else state.inputMode if device == 'CONIN$' else state.outputMode
+    if not arguments[1]:
+        raise FileOperationError(87, 'null console output pointer')
+    emuHelpers.checkVirtualBuffer(uc, em, arguments[1], 4, access=2)
+    uc.mem_write(arguments[1], value.to_bytes(4, 'little'))
+    return 1

@@ -811,6 +811,8 @@ class CustomCRTs:
         regWriteEax(uc, em, retVal)
         loggedCalls = ('_wcsnset', hex(callAddr), hex(retVal), 'wchar_t *', pVals, pTypes, pNames, False)
         return loggedCalls, 0
+
+        
     @add_alias('__calloc_base')
     @add_alias('_calloc_base')
     def calloc(self, uc, eip, esp, export_dict, callAddr, em):
@@ -828,10 +830,12 @@ class CustomCRTs:
             errorCode = 12
             em.crt.errno = errorCode
             print('calloc: ENOMEM (12):', error)
-        regWriteEax(uc, em, retVal)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[0] * pVals[1], em.crt.calloc, [uc, pVals[0], pVals[1], peInfo.maps, emuSimVals], {})
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
         resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
         loggedCalls = ('calloc', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
-        return loggedCalls, 0
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
 
     @add_alias('__realloc_base')
     @add_alias('_realloc_base')
@@ -853,13 +857,15 @@ class CustomCRTs:
             errorCode = 12
             em.crt.errno = errorCode
             print('realloc: ENOMEM (12):', error)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[1], em.crt.realloc, [uc, pVals[0], pVals[1], peInfo.maps, emuSimVals], {})
         pVals[0] = hex(pVals[0])
-        regWriteEax(uc, em, retVal)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
         resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
         loggedCalls = ('realloc', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
         if errorCode == 22:
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
-        return loggedCalls, 0
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
 
     @add_alias('__recalloc')
     def _recalloc(self, uc, eip, esp, export_dict, callAddr, em):
@@ -881,13 +887,16 @@ class CustomCRTs:
             errorCode = 12
             em.crt.errno = errorCode
             print('_recalloc: ENOMEM (12):', error)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[1] * pVals[2], em.crt.realloc, [uc, pVals[0], pVals[1] * pVals[2], peInfo.maps, emuSimVals], {'zero': True})
         pVals[0] = hex(pVals[0])
-        regWriteEax(uc, em, retVal)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
         resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
         loggedCalls = ('_recalloc', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
         if errorCode == 22:
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
-        return loggedCalls, 0
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
+
 
     @add_alias('__expand')
     def _expand(self, uc, eip, esp, export_dict, callAddr, em):
@@ -966,12 +975,14 @@ class CustomCRTs:
             errorCode = 12
             em.crt.errno = errorCode
             print('_aligned_malloc: ENOMEM (12):', error)
-        regWriteEax(uc, em, retVal)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[0] + pVals[1] - 1, em.crt.alignedMalloc, [uc, pVals[0], pVals[1], 0, peInfo.maps, emuSimVals], {})
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
         resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
         loggedCalls = ('_aligned_malloc', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
         if errorCode == 22:
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
-        return loggedCalls, 0
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
 
     @add_alias('__aligned_offset_malloc')
     def _aligned_offset_malloc(self, uc, eip, esp, export_dict, callAddr, em):
@@ -992,12 +1003,14 @@ class CustomCRTs:
             errorCode = 12
             em.crt.errno = errorCode
             print('_aligned_offset_malloc: ENOMEM (12):', error)
-        regWriteEax(uc, em, retVal)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[0] + pVals[1] - 1, em.crt.alignedMalloc, [uc, pVals[0], pVals[1], pVals[2], peInfo.maps, emuSimVals], {})
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
         resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
         loggedCalls = ('_aligned_offset_malloc', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
         if errorCode == 22:
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
-        return loggedCalls, 0
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
 
     @add_alias('__aligned_free')
     def _aligned_free(self, uc, eip, esp, export_dict, callAddr, em):
@@ -1040,13 +1053,15 @@ class CustomCRTs:
             errorCode = 12
             em.crt.errno = errorCode
             print('_aligned_realloc: ENOMEM (12):', error)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[1] + pVals[2] - 1, em.crt.alignedRealloc, [uc, pVals[0], pVals[1], pVals[2], 0, peInfo.maps, emuSimVals], {})
         pVals[0] = hex(pVals[0])
-        regWriteEax(uc, em, retVal)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
         resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
         loggedCalls = ('_aligned_realloc', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
         if errorCode == 22:
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
-        return loggedCalls, 0
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
 
     @add_alias('__aligned_offset_realloc')
     def _aligned_offset_realloc(self, uc, eip, esp, export_dict, callAddr, em):
@@ -1067,13 +1082,15 @@ class CustomCRTs:
             errorCode = 12
             em.crt.errno = errorCode
             print('_aligned_offset_realloc: ENOMEM (12):', error)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[1] + pVals[2] - 1, em.crt.alignedRealloc, [uc, pVals[0], pVals[1], pVals[2], pVals[3], peInfo.maps, emuSimVals], {})
         pVals[0] = hex(pVals[0])
-        regWriteEax(uc, em, retVal)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
         resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
         loggedCalls = ('_aligned_offset_realloc', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
         if errorCode == 22:
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
-        return loggedCalls, 0
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
 
     @add_alias('__aligned_recalloc')
     def _aligned_recalloc(self, uc, eip, esp, export_dict, callAddr, em):
@@ -1095,13 +1112,15 @@ class CustomCRTs:
             errorCode = 12
             em.crt.errno = errorCode
             print('_aligned_recalloc: ENOMEM (12):', error)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[1] * pVals[2] + pVals[3] - 1, em.crt.alignedRealloc, [uc, pVals[0], pVals[1] * pVals[2], pVals[3], 0, peInfo.maps, emuSimVals], {'zero': True})
         pVals[0] = hex(pVals[0])
-        regWriteEax(uc, em, retVal)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
         resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
         loggedCalls = ('_aligned_recalloc', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
         if errorCode == 22:
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
-        return loggedCalls, 0
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
 
     @add_alias('__aligned_offset_recalloc')
     def _aligned_offset_recalloc(self, uc, eip, esp, export_dict, callAddr, em):
@@ -1123,13 +1142,16 @@ class CustomCRTs:
             errorCode = 12
             em.crt.errno = errorCode
             print('_aligned_offset_recalloc: ENOMEM (12):', error)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[1] * pVals[2] + pVals[3] - 1, em.crt.alignedRealloc, [uc, pVals[0], pVals[1] * pVals[2], pVals[3], pVals[4], peInfo.maps, emuSimVals], {'zero': True})
         pVals[0] = hex(pVals[0])
-        regWriteEax(uc, em, retVal)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
         resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
         loggedCalls = ('_aligned_offset_recalloc', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
         if errorCode == 22:
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
-        return loggedCalls, 0
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
+
 
     @add_alias('__aligned_msize')
     def _aligned_msize(self, uc, eip, esp, export_dict, callAddr, em):
@@ -3330,16 +3352,19 @@ class CustomCRTs:
             logged_calls = ('_set_fmode', hex(callAddr), hex(0), 'int', [], [], [], False)
             return (logged_calls, 0)
 
-
     @add_alias('__set_new_mode')
     def _set_new_mode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['int']
             pNames = ['NewMode']
             pVals = emuHelpers.makeArgVals(uc, em, esp, len(pTypes))
-            newMode = int(pVals[0])
+            newMode = int(pVals[0]) & 0xFFFFFFFF
             crtData, ptrSize = crt.getCrtStateForHook(uc, em)
             prevMode = int(crtData.get('newMode', 0) or 0)
+            if newMode not in (0, 1):
+                self.crtCore.beginInvalidParameter(uc, em, result=0xFFFFFFFF, errnoValue=22)
+                logged_calls = ('_set_new_mode', hex(callAddr), '-1', 'int', pVals, pTypes, pNames, False)
+                return (logged_calls, 0)
             crtData['newMode'] = newMode
             pVals[0] = hex(newMode)
             if emuHelpers.crtStartupStateDebug:
@@ -4468,10 +4493,12 @@ class CustomCRTs:
                 em.crt.errno = 12
                 retVal = 0
                 print('malloc: ENOMEM (12):', error)
+                retVal = self.crtCore.callNewHandler(uc, em, size, em.crt.malloc, [uc, size, peInfo.maps, emuSimVals], {})
             pTypes, pVals = emuHelpers.findStringsParms(uc, pTypes, pVals, skip=[])
-            regWriteEax(uc, em, retVal)
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, retVal)
             logged_calls = ('malloc', hex(callAddr), hex(retVal), 'void*', pVals, pTypes, pNames, False)
-            return (logged_calls, 0)
+            return (self.crtCore.attachAllocationLog(uc, em, logged_calls), 0)
         except Exception as e:
             print(e, traceback.format_exc())
 
@@ -5004,6 +5031,8 @@ class CustomCRTs:
         loggedCalls = ('fwrite', hex(callAddr), str(retVal), 'size_t', pVals, pTypes, pNames, False)
         return processThreads.attachThreadWaitLog(em, loggedCalls), 0
 
+    @add_alias('_getc_nolock')
+    @add_alias('__getc_nolock')
     @add_alias('_fgetc_nolock')
     @add_alias('__fgetc_nolock')
     @add_alias('getc')
@@ -5019,6 +5048,9 @@ class CustomCRTs:
         loggedCalls = ('fgetc', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return processThreads.attachThreadWaitLog(em, loggedCalls), 0
 
+
+    @add_alias('_putc_nolock')
+    @add_alias('__putc_nolock')
     @add_alias('_fputc_nolock')
     @add_alias('__fputc_nolock')
     @add_alias('putc')
@@ -5073,6 +5105,9 @@ class CustomCRTs:
         loggedCalls = ('fputws', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+
+    @add_alias('_ungetc_nolock')
+    @add_alias('__ungetc_nolock')
     def ungetc(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['int', 'FILE *']
         pNames = ['character', 'stream']
@@ -5086,6 +5121,8 @@ class CustomCRTs:
         loggedCalls = ('ungetc', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+    @add_alias('_ungetwc_nolock')
+    @add_alias('__ungetwc_nolock')
     def ungetwc(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['wint_t', 'FILE *']
         pNames = ['character', 'stream']
@@ -5098,6 +5135,7 @@ class CustomCRTs:
             emuHelpers.regWriteEax(uc, em, retVal & 0xFFFF)
         loggedCalls = ('ungetwc', hex(callAddr), str(retVal), 'wint_t', pVals, pTypes, pNames, False)
         return loggedCalls, 0
+
 
     @add_alias('_fseek_nolock')
     @add_alias('__fseek_nolock')
@@ -7186,6 +7224,629 @@ class CustomCRTs:
             regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
         loggedCalls = ('isalnum', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
+    @add_alias('__isalnum_l')
+    def _isalnum_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 263, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isalnum_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isalpha_l')
+    def _isalpha_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 259, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isalpha_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__iscntrl_l')
+    def _iscntrl_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 32, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_iscntrl_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isdigit_l')
+    def _isdigit_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 4, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isdigit_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isgraph_l')
+    def _isgraph_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 279, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isgraph_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__islower_l')
+    def _islower_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 2, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_islower_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isprint_l')
+    def _isprint_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 343, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isprint_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ispunct_l')
+    def _ispunct_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 16, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_ispunct_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isspace_l')
+    def _isspace_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 8, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isspace_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isupper_l')
+    def _isupper_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 1, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isupper_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isxdigit_l')
+    def _isxdigit_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 128, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isxdigit_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isleadbyte_l')
+    def _isleadbyte_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], 32768, False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isleadbyte_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isblank_l')
+    def _isblank_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'blankCharacter', [pVals[0], False, pVals[1]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isblank_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+    @add_alias('__iswcsym')
+    @add_alias('__iswcsym_l')
+    def _iswcsym_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'symbolCharacter', [pVals[0], False, True, 0], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_iswcsym_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__iswcsymf')
+    @add_alias('__iswcsymf_l')
+    def _iswcsymf_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'symbolCharacter', [pVals[0], True, True, 0], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_iswcsymf_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+
+    @add_alias('__mbctolower_l')
+    def _mbctolower_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbMapCharacter', [pVals[0], False, pVals[1]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbctolower_l', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbctoupper_l')
+    def _mbctoupper_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbMapCharacter', [pVals[0], True, pVals[1]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbctoupper_l', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbslead_l')
+    def _ismbslead_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', 'const unsigned char *', '_locale_t']
+        pNames = ['start', 'current', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbBoundary', [pVals[0], pVals[1], False, pVals[2]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_ismbslead_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbstrail_l')
+    def _ismbstrail_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', 'const unsigned char *', '_locale_t']
+        pNames = ['start', 'current', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbBoundary', [pVals[0], pVals[1], True, pVals[2]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_ismbstrail_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbccpy_l')
+    def _mbccpy_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'const unsigned char *', '_locale_t']
+        pNames = ['destination', 'source', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopyCharacter', [pVals[0], pVals[1], None, 0, pVals[2]], secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbccpy_l', hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbccpy_s_l')
+    def _mbccpy_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'int *', 'const unsigned char *', '_locale_t']
+        pNames = ['destination', 'capacityBytes', 'copied', 'source', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopyCharacter', [pVals[0], pVals[3], pVals[1], pVals[2], pVals[4]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbccpy_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbscat_s_l')
+    def _mbscat_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', '_locale_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], None, False, True, pVals[1], pVals[3]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbscat_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbscpy_s_l')
+    def _mbscpy_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', '_locale_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], None, False, False, pVals[1], pVals[3]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbscpy_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsdec_l')
+    def _mbsdec_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', 'const unsigned char *', '_locale_t']
+        pNames = ['start', 'current', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbPrevious', [pVals[0], pVals[1], pVals[2]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsdec_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsinc_l')
+    def _mbsinc_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', '_locale_t']
+        pNames = ['current', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbNext', [pVals[0], False, None, pVals[1]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsinc_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbslwr_l')
+    def _mbslwr_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', '_locale_t']
+        pNames = ['string', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCase', [pVals[0], None, False, pVals[1]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbslwr_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbslwr_s_l')
+    def _mbslwr_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', '_locale_t']
+        pNames = ['string', 'capacityBytes', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCase', [pVals[0], pVals[1], False, pVals[2]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbslwr_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcat_l')
+    def _mbsnbcat_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['destination', 'source', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[1], pVals[2], True, True, None, pVals[3]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbcat_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcat_s_l')
+    def _mbsnbcat_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], pVals[3], True, True, pVals[1], pVals[4]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbcat_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcpy_l')
+    def _mbsnbcpy_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['destination', 'source', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[1], pVals[2], True, False, None, pVals[3]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbcpy_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcpy_s_l')
+    def _mbsnbcpy_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], pVals[3], True, False, pVals[1], pVals[4]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbcpy_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbset_l')
+    def _mbsnbset_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'unsigned int', 'size_t', '_locale_t']
+        pNames = ['string', 'character', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[1], pVals[2], True, None, pVals[3]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbset_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbset_s_l')
+    def _mbsnbset_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'unsigned int', 'size_t', '_locale_t']
+        pNames = ['string', 'capacityBytes', 'character', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[2], pVals[3], True, pVals[1], pVals[4]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbset_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsncat_l')
+    def _mbsncat_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['destination', 'source', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[1], pVals[2], False, True, None, pVals[3]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsncat_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsncat_s_l')
+    def _mbsncat_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], pVals[3], False, True, pVals[1], pVals[4]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsncat_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsncpy_l')
+    def _mbsncpy_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['destination', 'source', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[1], pVals[2], False, False, None, pVals[3]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsncpy_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsncpy_s_l')
+    def _mbsncpy_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], pVals[3], False, False, pVals[1], pVals[4]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsncpy_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsninc_l')
+    def _mbsninc_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['string', 'characters', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbNext', [pVals[0], False, pVals[1], pVals[2]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsninc_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnset_l')
+    def _mbsnset_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'unsigned int', 'size_t', '_locale_t']
+        pNames = ['string', 'character', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[1], pVals[2], False, None, pVals[3]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnset_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnset_s_l')
+    def _mbsnset_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'unsigned int', 'size_t', '_locale_t']
+        pNames = ['string', 'capacityBytes', 'character', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[2], pVals[3], False, pVals[1], pVals[4]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnset_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsrev_l')
+    def _mbsrev_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', '_locale_t']
+        pNames = ['string', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbReverse', [pVals[0], pVals[1]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsrev_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsset_l')
+    def _mbsset_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'unsigned int', '_locale_t']
+        pNames = ['string', 'character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[1], None, False, None, pVals[2]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsset_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsset_s_l')
+    def _mbsset_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', 'unsigned int', '_locale_t']
+        pNames = ['string', 'capacityBytes', 'character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[2], None, False, pVals[1], pVals[3]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsset_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbstok_l')
+    def _mbstok_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'const unsigned char *', '_locale_t']
+        pNames = ['string', 'delimiters', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbToken', [pVals[0], pVals[1], 0, False, pVals[2]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbstok_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbstrlen_l')
+    def _mbstrlen_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', '_locale_t']
+        pNames = ['string', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbLength', [pVals[0], None, True, pVals[1]], secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbstrlen_l', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbstrnlen_l')
+    def _mbstrnlen_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', 'size_t', '_locale_t']
+        pNames = ['string', 'maximumBytes', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbLength', [pVals[0], pVals[1], True, pVals[2]], secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbstrnlen_l', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsupr_l')
+    def _mbsupr_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', '_locale_t']
+        pNames = ['string', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCase', [pVals[0], None, True, pVals[1]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsupr_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsupr_s_l')
+    def _mbsupr_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'size_t', '_locale_t']
+        pNames = ['string', 'capacityBytes', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCase', [pVals[0], pVals[1], True, pVals[2]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsupr_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
 
     def isxdigit(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['int']
@@ -7259,6 +7920,8 @@ class CustomCRTs:
         loggedCalls = ('islower', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+    @add_alias('_iswspace_l')
+    @add_alias('__iswspace_l')
     def iswspace(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['wint_t']
         pNames = ['character']
@@ -7270,6 +7933,7 @@ class CustomCRTs:
             regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
         loggedCalls = ('iswspace', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
+
 
     def towlower(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['wint_t']
@@ -8029,6 +8693,10 @@ class CustomCRTs:
         loggedCalls = ('fputs', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
+
+
+    @add_alias('_getwc_nolock')
+    @add_alias('__getwc_nolock')
     @add_alias('_fgetwc_nolock')
     @add_alias('__fgetwc_nolock')
     @add_alias('getwc')
@@ -8044,6 +8712,9 @@ class CustomCRTs:
         loggedCalls = ('fgetwc', hex(callAddr), str(retVal), 'wint_t', pVals, pTypes, pNames, False)
         return processThreads.attachThreadWaitLog(em, loggedCalls), 0
 
+
+    @add_alias('_putwc_nolock')
+    @add_alias('__putwc_nolock')
     @add_alias('_fputwc_nolock')
     @add_alias('__fputwc_nolock')
     @add_alias('putwc')
@@ -8058,7 +8729,6 @@ class CustomCRTs:
             regWriteEax(uc, em, retVal & 0xFFFF)
         loggedCalls = ('fputwc', hex(callAddr), str(retVal), 'wint_t', pVals, pTypes, pNames, False)
         return loggedCalls, 0
-
     def fgetpos(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['FILE *', 'fpos_t *']
         pNames = ['stream', 'position']
@@ -12163,6 +12833,6445 @@ class CustomCRTs:
         loggedCalls = ('_umask_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
         return processThreads.attachThreadWaitLog(em, loggedCalls), 0
         
+    @add_alias('_lrotl')
+    @add_alias('__lrotl')
+    @add_alias('__rotl')
+    def _rotl(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned int', 'int']
+        pNames = ['value', 'shift']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = em.crt.getNumericState(uc).rotate(pVals[0], pVals[1], 32, False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_rotl', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_lrotr')
+    @add_alias('__lrotr')
+    @add_alias('__rotr')
+    def _rotr(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned int', 'int']
+        pNames = ['value', 'shift']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = em.crt.getNumericState(uc).rotate(pVals[0], pVals[1], 32, True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_rotr', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+
+    @add_alias('__rotl64')
+    def _rotl64(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned __int64', 'int']
+        pNames = ['value', 'shift']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), x64_bit_args={0})
+        retVal = em.crt.getNumericState(uc).rotate(pVals[0], pVals[1], 64, False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFFFFFFFFFF)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+        loggedCalls = ('_rotl64', hex(callAddr), hex(retVal), 'unsigned __int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__rotr64')
+    def _rotr64(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned __int64', 'int']
+        pNames = ['value', 'shift']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), x64_bit_args={0})
+        retVal = em.crt.getNumericState(uc).rotate(pVals[0], pVals[1], 64, True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFFFFFFFFFF)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+        loggedCalls = ('_rotr64', hex(callAddr), hex(retVal), 'unsigned __int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__byteswap_ushort')
+    def _byteswap_ushort(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned short']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = em.crt.getNumericState(uc).swapIntegerBytes(pVals[0], 16)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_byteswap_ushort', hex(callAddr), hex(retVal), 'unsigned short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__byteswap_ulong')
+    def _byteswap_ulong(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned long']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = em.crt.getNumericState(uc).swapIntegerBytes(pVals[0], 32)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_byteswap_ulong', hex(callAddr), hex(retVal), 'unsigned long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__byteswap_uint64')
+    def _byteswap_uint64(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned __int64']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), x64_bit_args={0})
+        retVal = em.crt.getNumericState(uc).swapIntegerBytes(pVals[0], 64)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFFFFFFFFFF)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+        loggedCalls = ('_byteswap_uint64', hex(callAddr), hex(retVal), 'unsigned __int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__swab')
+    def _swab(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['char *', 'char *', 'int']
+        pNames = ['source', 'destination', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'swapBytes', pVals)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_swab', hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strset_s')
+    def _strset_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['char *', 'size_t', 'int']
+        pNames = ['string', 'capacity', 'character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'fillSecure', pVals + [None, False], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strset_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strnset_s')
+    def _strnset_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['char *', 'size_t', 'int', 'size_t']
+        pNames = ['string', 'capacity', 'character', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'fillSecure', pVals + [False], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strnset_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcsset_s')
+    def _wcsset_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wchar_t *', 'size_t', 'wchar_t']
+        pNames = ['string', 'capacity', 'character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'fillSecure', pVals + [None, True], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcsset_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcsnset_s')
+    def _wcsnset_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wchar_t *', 'size_t', 'wchar_t', 'size_t']
+        pNames = ['string', 'capacity', 'character', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'fillSecure', pVals + [True], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcsnset_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def wmemcpy_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wchar_t *', 'size_t', 'const wchar_t *', 'size_t']
+        pNames = ['destination', 'capacity', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'copyWideMemorySecure', pVals + [False], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('wmemcpy_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def wmemmove_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wchar_t *', 'size_t', 'const wchar_t *', 'size_t']
+        pNames = ['destination', 'capacity', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'copyWideMemorySecure', pVals + [True], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('wmemmove_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__get_heap_handle')
+    def _get_heap_handle(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = self.crtCore.heapOperation(uc, em, 'handle', pVals, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_get_heap_handle', hex(callAddr), hex(retVal), 'intptr_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__heapchk')
+    def _heapchk(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = self.crtCore.heapOperation(uc, em, 'check', pVals, failure=-4)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_heapchk', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__heapmin')
+    def _heapmin(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = self.crtCore.heapOperation(uc, em, 'minimize', pVals, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_heapmin', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__heapwalk')
+    def _heapwalk(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['_HEAPINFO *']
+        pNames = ['entry']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = self.crtCore.heapOperation(uc, em, 'walk', pVals, failure=-6)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_heapwalk', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__query_new_mode')
+    def _query_new_mode(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = int(crt.getCrtStateForHook(uc, em)[0].get('newMode', 0))
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_query_new_mode', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__query_new_handler')
+    def _query_new_handler(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = self.crtCore.newHandler(uc, em)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_query_new_handler', hex(callAddr), hex(retVal), '_PNH', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__set_new_handler')
+    def _set_new_handler(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['_PNH']
+        pNames = ['handler']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = self.crtCore.newHandler(uc, em, pVals[0])
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_set_new_handler', hex(callAddr), hex(retVal), '_PNH', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__callnewh')
+    def _callnewh(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['size_t']
+        pNames = ['size']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = self.crtCore.callNewHandler(uc, em, pVals[0])
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_callnewh', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        loggedCalls = self.crtCore.attachAllocationLog(uc, em, loggedCalls)
+        return loggedCalls, 0
+
+    @add_alias('__lfind')
+    def _lfind(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const void *', 'void *', 'unsigned int *', 'unsigned int', 'compare_fn']
+        pNames = ['key', 'base', 'count', 'size', 'compare']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        pVals[3] &= 0xFFFFFFFF
+        retVal = self.crtCore.linearSearch(uc, em, *pVals, inserting=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_lfind', hex(callAddr), hex(retVal), 'void *', pVals, pTypes, pNames, False)
+        frames = self.crtCore.threadState(uc, em).runtimeFrames
+        if frames and isinstance(frames[-1], CrtLinearSearchFrame) and frames[-1].record is None:
+            loggedCalls = list(loggedCalls)
+            loggedCalls[2] = 'PENDING'
+            frames[-1].record = loggedCalls
+        return loggedCalls, 0
+
+    @add_alias('__lfind_s')
+    def _lfind_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const void *', 'void *', 'unsigned int *', 'size_t', 'compare_fn', 'void *']
+        pNames = ['key', 'base', 'count', 'size', 'compare', 'context']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = self.crtCore.linearSearch(uc, em, *pVals, inserting=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_lfind_s', hex(callAddr), hex(retVal), 'void *', pVals, pTypes, pNames, False)
+        frames = self.crtCore.threadState(uc, em).runtimeFrames
+        if frames and isinstance(frames[-1], CrtLinearSearchFrame) and frames[-1].record is None:
+            loggedCalls = list(loggedCalls)
+            loggedCalls[2] = 'PENDING'
+            frames[-1].record = loggedCalls
+        return loggedCalls, 0
+
+    @add_alias('__lsearch')
+    def _lsearch(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const void *', 'void *', 'unsigned int *', 'unsigned int', 'compare_fn']
+        pNames = ['key', 'base', 'count', 'size', 'compare']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        pVals[3] &= 0xFFFFFFFF
+        retVal = self.crtCore.linearSearch(uc, em, *pVals, inserting=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_lsearch', hex(callAddr), hex(retVal), 'void *', pVals, pTypes, pNames, False)
+        frames = self.crtCore.threadState(uc, em).runtimeFrames
+        if frames and isinstance(frames[-1], CrtLinearSearchFrame) and frames[-1].record is None:
+            loggedCalls = list(loggedCalls)
+            loggedCalls[2] = 'PENDING'
+            frames[-1].record = loggedCalls
+        return loggedCalls, 0
+
+    @add_alias('__lsearch_s')
+    def _lsearch_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const void *', 'void *', 'unsigned int *', 'size_t', 'compare_fn', 'void *']
+        pNames = ['key', 'base', 'count', 'size', 'compare', 'context']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = self.crtCore.linearSearch(uc, em, *pVals, inserting=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_lsearch_s', hex(callAddr), hex(retVal), 'void *', pVals, pTypes, pNames, False)
+        frames = self.crtCore.threadState(uc, em).runtimeFrames
+        if frames and isinstance(frames[-1], CrtLinearSearchFrame) and frames[-1].record is None:
+            loggedCalls = list(loggedCalls)
+            loggedCalls[2] = 'PENDING'
+            frames[-1].record = loggedCalls
+        return loggedCalls, 0
+
+    @add_alias('ldiv')
+    def div(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'int']
+        pNames = ['numerator', 'denominator']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        quotient, remainder = self.crtCore.integerDivision(uc, em, pVals[0], pVals[1], 32)
+        loggedCalls = ('div', hex(callAddr), str((quotient, remainder)), 'div_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('imaxdiv')
+    def lldiv(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['lldiv_t *', 'long long', 'long long']
+        pNames = ['returnBuffer', 'numerator', 'denominator']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), x64_bit_args={1, 2})
+        quotient, remainder = self.crtCore.integerDivision(uc, em, pVals[1], pVals[2], 64, pVals[0])
+        loggedCalls = ('lldiv', hex(callAddr), str((quotient, remainder)), 'lldiv_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbslen')
+    def _mbslen(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *']
+        pNames = ['string']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbLength', [pVals[0], None, False], secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbslen', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnlen')
+    def _mbsnlen(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *', 'size_t']
+        pNames = ['string', 'maximumBytes']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbLength', [pVals[0], pVals[1], False], secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnlen', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbstrlen')
+    def _mbstrlen(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *']
+        pNames = ['string']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbLength', [pVals[0], None, True], secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbstrlen', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbstrnlen')
+    def _mbstrnlen(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'size_t']
+        pNames = ['string', 'maximumBytes']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbLength', [pVals[0], pVals[1], True], secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbstrnlen', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsinc')
+    def _mbsinc(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *']
+        pNames = ['current']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbNext', pVals, secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsinc', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsdec')
+    def _mbsdec(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *', 'const unsigned char *']
+        pNames = ['start', 'current']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbPrevious', pVals, secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsdec', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsninc')
+    def _mbsninc(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *', 'size_t']
+        pNames = ['string', 'characters']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbNext', [pVals[0], False, pVals[1]], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsninc', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnextc')
+    def _mbsnextc(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *']
+        pNames = ['string']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbNext', pVals + [True], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnextc', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcnt')
+    def _mbsnbcnt(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *', 'size_t']
+        pNames = ['string', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCount', pVals + [False], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbcnt', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnccnt')
+    def _mbsnccnt(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *', 'size_t']
+        pNames = ['string', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCount', pVals + [True], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnccnt', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbscpy_s')
+    def _mbscpy_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *']
+        pNames = ['destination', 'capacityBytes', 'source']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], None, False, False, pVals[1]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbscpy_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsncpy')
+    def _mbsncpy(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'const unsigned char *', 'size_t']
+        pNames = ['destination', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[1], pVals[2], False, False, None], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsncpy', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsncpy_s')
+    def _mbsncpy_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', 'size_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], pVals[3], False, False, pVals[1]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsncpy_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcpy')
+    def _mbsnbcpy(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'const unsigned char *', 'size_t']
+        pNames = ['destination', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[1], pVals[2], True, False, None], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbcpy', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcpy_s')
+    def _mbsnbcpy_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', 'size_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], pVals[3], True, False, pVals[1]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbcpy_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbscat_s')
+    def _mbscat_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *']
+        pNames = ['destination', 'capacityBytes', 'source']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], None, False, True, pVals[1]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbscat_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsncat')
+    def _mbsncat(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'const unsigned char *', 'size_t']
+        pNames = ['destination', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[1], pVals[2], False, True, None], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsncat', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsncat_s')
+    def _mbsncat_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', 'size_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], pVals[3], False, True, pVals[1]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsncat_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcat')
+    def _mbsnbcat(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'const unsigned char *', 'size_t']
+        pNames = ['destination', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[1], pVals[2], True, True, None], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbcat', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcat_s')
+    def _mbsnbcat_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'const unsigned char *', 'size_t']
+        pNames = ['destination', 'capacityBytes', 'source', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopy', [pVals[0], pVals[2], pVals[3], True, True, pVals[1]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbcat_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbstok')
+    def _mbstok(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'const unsigned char *']
+        pNames = ['string', 'delimiters']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbToken', pVals, secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbstok', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbstok_s')
+    def _mbstok_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'const unsigned char *', 'unsigned char **']
+        pNames = ['string', 'delimiters', 'context']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbToken', pVals + [True], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbstok_s', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbslwr')
+    def _mbslwr(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *']
+        pNames = ['string']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCase', [pVals[0], None, False], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbslwr', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbslwr_s')
+    def _mbslwr_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t']
+        pNames = ['string', 'capacityBytes']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCase', [pVals[0], pVals[1], False], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbslwr_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbctolower')
+    def _mbctolower(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbMapCharacter', pVals + [False], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbctolower', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsupr')
+    def _mbsupr(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *']
+        pNames = ['string']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCase', [pVals[0], None, True], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsupr', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsupr_s')
+    def _mbsupr_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t']
+        pNames = ['string', 'capacityBytes']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCase', [pVals[0], pVals[1], True], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsupr_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbctoupper')
+    def _mbctoupper(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbMapCharacter', pVals + [True], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbctoupper', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsset')
+    def _mbsset(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'unsigned int']
+        pNames = ['string', 'character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[1], None, False, None], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsset', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsset_s')
+    def _mbsset_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'unsigned int']
+        pNames = ['string', 'capacityBytes', 'character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[2], None, False, pVals[1]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsset_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnset')
+    def _mbsnset(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'unsigned int', 'size_t']
+        pNames = ['string', 'character', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[1], pVals[2], False, None], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnset', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnset_s')
+    def _mbsnset_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'unsigned int', 'size_t']
+        pNames = ['string', 'capacityBytes', 'character', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[2], pVals[3], False, pVals[1]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnset_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbset')
+    def _mbsnbset(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'unsigned int', 'size_t']
+        pNames = ['string', 'character', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[1], pVals[2], True, None], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbset', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbset_s')
+    def _mbsnbset_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'unsigned int', 'size_t']
+        pNames = ['string', 'capacityBytes', 'character', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbFill', [pVals[0], pVals[2], pVals[3], True, pVals[1]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsnbset_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsrev')
+    def _mbsrev(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *']
+        pNames = ['string']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbReverse', pVals, secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbsrev', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbclen')
+    def _mbclen(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCharacterSize', pVals, secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbclen', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbccpy')
+    def _mbccpy(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'const unsigned char *']
+        pNames = ['destination', 'source']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopyCharacter', pVals, secure=False, failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbccpy', hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbccpy_s')
+    def _mbccpy_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['unsigned char *', 'size_t', 'int *', 'const unsigned char *']
+        pNames = ['destination', 'capacityBytes', 'copied', 'source']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCopyCharacter', [pVals[0], pVals[3], pVals[1], pVals[2]], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbccpy_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbslead')
+    def _ismbslead(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *', 'const unsigned char *']
+        pNames = ['start', 'current']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbBoundary', pVals + [False], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_ismbslead', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbstrail')
+    def _ismbstrail(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const unsigned char *', 'const unsigned char *']
+        pNames = ['start', 'current']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbBoundary', pVals + [True], secure=False, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_ismbstrail', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def isblank(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'blankCharacter', pVals + [False], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('isblank', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+        
+    @add_alias('_iswblank_l')
+    @add_alias('__iswblank_l')
+    def iswblank(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'blankCharacter', pVals + [True], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('iswblank', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+
+    @add_alias('_iswalnum_l')
+    @add_alias('__iswalnum_l')
+    def iswalnum(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', pVals + [263, True], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('iswalnum', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_iswcntrl_l')
+    @add_alias('__iswcntrl_l')
+    def iswcntrl(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', pVals + [32, True], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('iswcntrl', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_iswgraph_l')
+    @add_alias('__iswgraph_l')
+    def iswgraph(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', pVals + [279, True], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('iswgraph', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_iswprint_l')
+    @add_alias('__iswprint_l')
+    def iswprint(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', pVals + [343, True], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('iswprint', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_iswpunct_l')
+    @add_alias('__iswpunct_l')
+    def iswpunct(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', pVals + [16, True], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('iswpunct', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('is_wctype')
+    @add_alias('_iswctype_l')
+    @add_alias('__iswctype_l')
+    def iswctype(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t', 'wctype_t']
+        pNames = ['character', 'mask']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], pVals[1] & 0xFFFF, True], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('iswctype', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isctype')
+    def _isctype(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'int']
+        pNames = ['character', 'mask']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', pVals, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isctype', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__isctype_l')
+    def _isctype_l(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', 'int', '_locale_t']
+        pNames = ['character', 'mask', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', [pVals[0], pVals[1], False, pVals[2]], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_isctype_l', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def isleadbyte(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'classify', pVals + [0x8000], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('isleadbyte', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_isascii')
+    @add_alias('__isascii')
+    def isascii(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal = int((pVals[0] & 0xFFFFFFFF) <= 127)
+        display = {}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('isascii', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def wctype(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *']
+        pNames = ['property']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'characterDescriptor', pVals + [False], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('wctype', hex(callAddr), hex(retVal), 'wctype_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def wctrans(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *']
+        pNames = ['property']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'characterDescriptor', pVals + [True], failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('wctrans', hex(callAddr), hex(retVal), 'wctrans_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def towctrans(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t', 'wctrans_t']
+        pNames = ['character', 'transform']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'transformCharacter', pVals, failure=65535)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('towctrans', hex(callAddr), hex(retVal), 'wint_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__tolower_l')
+    def _tolower_l(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'caseCharacter', [pVals[0], False, False, pVals[1]], failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_tolower_l', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__toupper_l')
+    def _toupper_l(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'caseCharacter', [pVals[0], True, False, pVals[1]], failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_toupper_l', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__towlower_l')
+    def _towlower_l(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'caseCharacter', [pVals[0], False, True, pVals[1]], failure=65535)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_towlower_l', hex(callAddr), hex(retVal), 'wint_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__towupper_l')
+    def _towupper_l(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.localeOperation(uc, em, 'caseCharacter', [pVals[0], True, True, pVals[1]], failure=65535)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_towupper_l', hex(callAddr), hex(retVal), 'wint_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__memicmp_l')
+    def _memicmp_l(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const void *', 'const void *', 'size_t', '_locale_t']
+        pNames = ['first', 'second', 'count', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'compare', [pVals[0], pVals[1], pVals[2], False, True, pVals[3]], secure=False, failure=2147483647)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_memicmp_l', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def wctob(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'singleByteCharacter', pVals + [False], secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('wctob', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def btowc(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'singleByteCharacter', pVals + [True], secure=False, failure=65535)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('btowc', hex(callAddr), hex(retVal), 'wint_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def mblen(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'size_t']
+        pNames = ['source', 'maximumBytes']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'characterLength', pVals, secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('mblen', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def mbrlen(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['const char *', 'size_t', 'mbstate_t *']
+        pNames = ['source', 'maximumBytes', 'state']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'toWideCharacter', [0, pVals[0], pVals[1], pVals[2], True, 'mbrlen'], secure=False, failure=-1)
+        if 1 in display:
+            display[0] = display.pop(1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('mbrlen', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def wctomb_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['int *', 'char *', 'size_t', 'wchar_t']
+        pNames = ['converted', 'destination', 'capacityBytes', 'character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'secureCharacter', pVals, secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('wctomb_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def wcrtomb_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['size_t *', 'char *', 'size_t', 'wchar_t', 'mbstate_t *']
+        pNames = ['converted', 'destination', 'capacityBytes', 'character', 'state']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'secureCharacter', pVals + [True], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('wcrtomb_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def wcsrtombs_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['size_t *', 'char *', 'size_t', 'const wchar_t **', 'size_t', 'mbstate_t *']
+        pNames = ['converted', 'destination', 'capacity', 'source', 'count', 'state']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'secureRestartString', pVals + [False], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('wcsrtombs_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def mbsrtowcs_s(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['size_t *', 'wchar_t *', 'size_t', 'const char **', 'size_t', 'mbstate_t *']
+        pNames = ['converted', 'destination', 'capacity', 'source', 'count', 'state']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'secureRestartString', pVals + [True], secure=True, failure=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('mbsrtowcs_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def mbrtoc16(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['char16_t *', 'const char *', 'size_t', 'mbstate_t *']
+        pNames = ['destination', 'source', 'maximumBytes', 'state']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'utf16Character', pVals, secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('mbrtoc16', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def c16rtomb(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['char *', 'char16_t', 'mbstate_t *']
+        pNames = ['destination', 'character', 'state']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'utf8Character', pVals, secure=False, failure=-1)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('c16rtomb', hex(callAddr), hex(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+    def log(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['log', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('log', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def logf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['log', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('logf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def log10(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['log10', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('log10', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def log10f(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['log10', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('log10f', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def log2(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['log2', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('log2', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def log2f(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['log2', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('log2f', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def log1p(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['log1p', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('log1p', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def log1pf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['log1p', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('log1pf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def exp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['exp', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('exp', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def expf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['exp', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('expf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def exp2(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['exp2', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('exp2', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def exp2f(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['exp2', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('exp2f', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def expm1(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['expm1', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('expm1', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def expm1f(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['expm1', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('expm1f', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fmod(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double', 'double']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['fmod', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('fmod', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fmodf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float', 'float']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['fmod', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('fmodf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def remainder(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double', 'double']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['remainder', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('remainder', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def remainderf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float', 'float']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['remainder', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('remainderf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def frexp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double', 'int *']
+        pNames = ['x', 'exponentOutput']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        arguments = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, 2, {0})
+        pVals.append(arguments[1])
+        retVal, display = self.crtCore.numericOperation(uc, em, 'mathDecompose', ['frexp', pVals[0], pVals[1], 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0]) + ' [bits=' + hex(pVals[0]) + ']'
+        pVals[1] = display.get(1, hex(pVals[1]))
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('frexp', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def ldexp(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double', 'int']
+        pNames = ['x', 'exponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        arguments = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, 2, {0})
+        pVals.append(arguments[1])
+        retVal, display = self.crtCore.numericOperation(uc, em, 'mathScale', pVals + [64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0]) + ' [bits=' + hex(pVals[0]) + ']'
+        pVals[1] = str((pVals[1] & 0x7FFFFFFF) - (pVals[1] & 0x80000000))
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('ldexp', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def modf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double', 'double *']
+        pNames = ['x', 'integerOutput']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        arguments = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, 2, {0})
+        pVals.append(arguments[1])
+        retVal, display = self.crtCore.numericOperation(uc, em, 'mathDecompose', ['modf', pVals[0], pVals[1], 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0]) + ' [bits=' + hex(pVals[0]) + ']'
+        pVals[1] = display.get(1, hex(pVals[1]))
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('modf', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def modff(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float', 'float *']
+        pNames = ['x', 'integerOutput']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        arguments = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, 2, set())
+        pVals.append(arguments[1])
+        retVal, display = self.crtCore.numericOperation(uc, em, 'mathDecompose', ['modf', pVals[0], pVals[1], 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0]) + ' [bits=' + hex(pVals[0]) + ']'
+        pVals[1] = display.get(1, hex(pVals[1]))
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('modff', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fmin(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double', 'double']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['fmin', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('fmin', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fminf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float', 'float']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['fmin', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('fminf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fmax(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double', 'double']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['fmax', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('fmax', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fmaxf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float', 'float']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['fmax', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('fmaxf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__hypot')
+    @add_alias('hypot')
+    def _hypot(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double', 'double']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['hypot', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('_hypot', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__hypotf')
+    @add_alias('hypotf')
+    def _hypotf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float', 'float']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['hypot', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('_hypotf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fma(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['double', 'double', 'double']
+        pNames = ['x', 'y', 'z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['fma', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('fma', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fmaf(self, uc, eip, esp, export_dict, callAddr, em):
+        # NOTE: __cdecl
+        pTypes = ['float', 'float', 'float']
+        pNames = ['x', 'y', 'z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingMath', ['fma', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('fmaf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_atol_l')
+    @add_alias('__atoi_l')
+    @add_alias('__atol_l')
+    def _atoi_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', [pVals[0], 0, 10, 32, True, False, pVals[1]], secure=False)
+        display = {0: display.get(0, hex(pVals[0]))}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_atoi_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_atoll_l')
+    @add_alias('__atoi64_l')
+    @add_alias('__atoll_l')
+    def _atoi64_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        if em.arch == 32:
+            uc.reg_write(UC_X86_REG_EDX, 0)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', [pVals[0], 0, 10, 64, True, False, pVals[1]], secure=False)
+        display = {0: display.get(0, hex(pVals[0]))}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffffffffffff)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_atoi64_l', hex(callAddr), str(retVal), '__int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strtol_l')
+    def _strtol_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', 'char **', 'int', '_locale_t']
+        pNames = ['text', 'endptr', 'base', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', pVals[:3] + [32, True, False, pVals[3]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strtol_l', hex(callAddr), str(retVal), 'long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strtoul_l')
+    def _strtoul_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', 'char **', 'int', '_locale_t']
+        pNames = ['text', 'endptr', 'base', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', pVals[:3] + [32, False, False, pVals[3]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strtoul_l', hex(callAddr), str(retVal), 'unsigned long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_strtoll_l')
+    @add_alias('_strtoimax_l')
+    @add_alias('__strtoi64_l')
+    @add_alias('__strtoll_l')
+    @add_alias('__strtoimax_l')
+    def _strtoi64_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', 'char **', 'int', '_locale_t']
+        pNames = ['text', 'endptr', 'base', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        if em.arch == 32:
+            uc.reg_write(UC_X86_REG_EDX, 0)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', pVals[:3] + [64, True, False, pVals[3]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffffffffffff)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strtoi64_l', hex(callAddr), str(retVal), '__int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_strtoull_l')
+    @add_alias('_strtoumax_l')
+    @add_alias('__strtoui64_l')
+    @add_alias('__strtoull_l')
+    @add_alias('__strtoumax_l')
+    def _strtoui64_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', 'char **', 'int', '_locale_t']
+        pNames = ['text', 'endptr', 'base', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        if em.arch == 32:
+            uc.reg_write(UC_X86_REG_EDX, 0)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', pVals[:3] + [64, False, False, pVals[3]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffffffffffff)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strtoui64_l', hex(callAddr), str(retVal), 'unsigned __int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__atof_l')
+    def _atof_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floating', [pVals[0], 0, 64, False, pVals[1]], secure=False, floatBits=64)
+        display = {0: display.get(0, hex(pVals[0]))}
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_atof_l', hex(callAddr), repr(unpack('<d', retVal.to_bytes(8, "little"))[0]), 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_strtold_l')
+    @add_alias('__strtod_l')
+    @add_alias('__strtold_l')
+    def _strtod_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', 'char **', '_locale_t']
+        pNames = ['text', 'endptr', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floating', [pVals[0], pVals[1], 64, False, pVals[2]], secure=False, floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strtod_l', hex(callAddr), repr(unpack('<d', retVal.to_bytes(8, "little"))[0]), 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strtof_l')
+    def _strtof_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', 'char **', '_locale_t']
+        pNames = ['text', 'endptr', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floating', [pVals[0], pVals[1], 32, False, pVals[2]], secure=False, floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strtof_l', hex(callAddr), repr(unpack('<f', retVal.to_bytes(4, "little"))[0]), 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_wtol_l')
+    @add_alias('__wtoi_l')
+    @add_alias('__wtol_l')
+    def _wtoi_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', [pVals[0], 0, 10, 32, True, True, pVals[1]], secure=False)
+        display = {0: display.get(0, hex(pVals[0]))}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wtoi_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_wtoll_l')
+    @add_alias('__wtoi64_l')
+    @add_alias('__wtoll_l')
+    def _wtoi64_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        if em.arch == 32:
+            uc.reg_write(UC_X86_REG_EDX, 0)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', [pVals[0], 0, 10, 64, True, True, pVals[1]], secure=False)
+        display = {0: display.get(0, hex(pVals[0]))}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffffffffffff)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wtoi64_l', hex(callAddr), str(retVal), '__int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcstol_l')
+    def _wcstol_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', 'wchar_t **', 'int', '_locale_t']
+        pNames = ['text', 'endptr', 'base', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', pVals[:3] + [32, True, True, pVals[3]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcstol_l', hex(callAddr), str(retVal), 'long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcstoul_l')
+    def _wcstoul_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', 'wchar_t **', 'int', '_locale_t']
+        pNames = ['text', 'endptr', 'base', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', pVals[:3] + [32, False, True, pVals[3]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcstoul_l', hex(callAddr), str(retVal), 'unsigned long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_wcstoll_l')
+    @add_alias('_wcstoimax_l')
+    @add_alias('__wcstoi64_l')
+    @add_alias('__wcstoll_l')
+    @add_alias('__wcstoimax_l')
+    def _wcstoi64_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', 'wchar_t **', 'int', '_locale_t']
+        pNames = ['text', 'endptr', 'base', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        if em.arch == 32:
+            uc.reg_write(UC_X86_REG_EDX, 0)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', pVals[:3] + [64, True, True, pVals[3]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffffffffffff)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcstoi64_l', hex(callAddr), str(retVal), '__int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_wcstoull_l')
+    @add_alias('_wcstoumax_l')
+    @add_alias('__wcstoui64_l')
+    @add_alias('__wcstoull_l')
+    @add_alias('__wcstoumax_l')
+    def _wcstoui64_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', 'wchar_t **', 'int', '_locale_t']
+        pNames = ['text', 'endptr', 'base', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        if em.arch == 32:
+            uc.reg_write(UC_X86_REG_EDX, 0)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'integer', pVals[:3] + [64, False, True, pVals[3]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffffffffffff)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcstoui64_l', hex(callAddr), str(retVal), 'unsigned __int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wtof_l')
+    def _wtof_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floating', [pVals[0], 0, 64, True, pVals[1]], secure=False, floatBits=64)
+        display = {0: display.get(0, hex(pVals[0]))}
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wtof_l', hex(callAddr), repr(unpack('<d', retVal.to_bytes(8, "little"))[0]), 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_wcstold_l')
+    @add_alias('__wcstod_l')
+    @add_alias('__wcstold_l')
+    def _wcstod_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', 'wchar_t **', '_locale_t']
+        pNames = ['text', 'endptr', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floating', [pVals[0], pVals[1], 64, True, pVals[2]], secure=False, floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcstod_l', hex(callAddr), repr(unpack('<d', retVal.to_bytes(8, "little"))[0]), 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcstof_l')
+    def _wcstof_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', 'wchar_t **', '_locale_t']
+        pNames = ['text', 'endptr', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floating', [pVals[0], pVals[1], 32, True, pVals[2]], secure=False, floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcstof_l', hex(callAddr), repr(unpack('<f', retVal.to_bytes(4, "little"))[0]), 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('ecvt')
+    @add_alias('__ecvt')
+    def _ecvt(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'int', 'int *', 'int *']
+        pNames = ['value', 'count', 'decimal', 'sign']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        if em.arch == 64:
+            pVals[0] = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)[0]
+        retVal, display = self.crtCore.numericOperation(uc, em, 'convertDigits', [0, 349] + pVals + [False, False], secure=False)
+        display = {2: display.get(4, hex(pVals[2])), 3: display.get(5, hex(pVals[3]))}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        display[0] = repr(unpack("<d", pVals[0].to_bytes(8, "little"))[0])
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_ecvt', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ecvt_s')
+    def _ecvt_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', 'double', 'int', 'int *', 'int *']
+        pNames = ['buffer', 'capacity', 'value', 'count', 'decimal', 'sign']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {2})
+        if em.arch == 64:
+            pVals[2] = self.crtCore.readFloatingArguments(uc, em, stack, 64, 3)[2]
+        retVal, display = self.crtCore.numericOperation(uc, em, 'convertDigits', pVals + [False, True], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        display[2] = repr(unpack("<d", pVals[2].to_bytes(8, "little"))[0])
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_ecvt_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('fcvt')
+    @add_alias('__fcvt')
+    def _fcvt(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'int', 'int *', 'int *']
+        pNames = ['value', 'count', 'decimal', 'sign']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        if em.arch == 64:
+            pVals[0] = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)[0]
+        retVal, display = self.crtCore.numericOperation(uc, em, 'convertDigits', [0, 349] + pVals + [True, False], secure=False)
+        display = {2: display.get(4, hex(pVals[2])), 3: display.get(5, hex(pVals[3]))}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        display[0] = repr(unpack("<d", pVals[0].to_bytes(8, "little"))[0])
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fcvt', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fcvt_s')
+    def _fcvt_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', 'double', 'int', 'int *', 'int *']
+        pNames = ['buffer', 'capacity', 'value', 'count', 'decimal', 'sign']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {2})
+        if em.arch == 64:
+            pVals[2] = self.crtCore.readFloatingArguments(uc, em, stack, 64, 3)[2]
+        retVal, display = self.crtCore.numericOperation(uc, em, 'convertDigits', pVals + [True, True], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        display[2] = repr(unpack("<d", pVals[2].to_bytes(8, "little"))[0])
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fcvt_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('gcvt')
+    @add_alias('__gcvt')
+    def _gcvt(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'int', 'char *']
+        pNames = ['value', 'digits', 'buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        if em.arch == 64:
+            pVals[0] = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)[0]
+        retVal, display = self.crtCore.numericOperation(uc, em, 'convertGeneral', [pVals[2], None, pVals[0], pVals[1]], secure=False)
+        display = {2: display.get(0, hex(pVals[2]))}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        display[0] = repr(unpack("<d", pVals[0].to_bytes(8, "little"))[0])
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_gcvt', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__gcvt_s')
+    def _gcvt_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', 'double', 'int']
+        pNames = ['buffer', 'capacity', 'value', 'digits']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {2})
+        if em.arch == 64:
+            pVals[2] = self.crtCore.readFloatingArguments(uc, em, stack, 64, 3)[2]
+        retVal, display = self.crtCore.numericOperation(uc, em, 'convertGeneral', pVals, secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        display[2] = repr(unpack("<d", pVals[2].to_bytes(8, "little"))[0])
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_gcvt_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__atodbl')
+    def _atodbl(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_CRT_DOUBLE *', 'const char *']
+        pNames = ['value', 'text']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingOutput', pVals[:2] + [64, 0], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_atodbl', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__atodbl_l')
+    def _atodbl_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_CRT_DOUBLE *', 'const char *', '_locale_t']
+        pNames = ['value', 'text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingOutput', pVals[:2] + [64, pVals[2]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_atodbl_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__atoflt')
+    def _atoflt(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_CRT_FLOAT *', 'const char *']
+        pNames = ['value', 'text']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingOutput', pVals[:2] + [32, 0], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_atoflt', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__atoflt_l')
+    def _atoflt_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_CRT_FLOAT *', 'const char *', '_locale_t']
+        pNames = ['value', 'text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingOutput', pVals[:2] + [32, pVals[2]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_atoflt_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__atoldbl')
+    def _atoldbl(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_LDOUBLE *', 'const char *']
+        pNames = ['value', 'text']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingOutput', pVals[:2] + [80, 0], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_atoldbl', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__atoldbl_l')
+    def _atoldbl_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_LDOUBLE *', 'const char *', '_locale_t']
+        pNames = ['value', 'text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.numericOperation(uc, em, 'floatingOutput', pVals[:2] + [80, pVals[2]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_atoldbl_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strlwr_l')
+    def _strlwr_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'caseString', [pVals[0], None, False, False, pVals[1]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strlwr_l', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strlwr_s_l')
+    def _strlwr_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', '_locale_t']
+        pNames = ['text', 'capacity', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'caseString', [pVals[0], pVals[1], False, False, pVals[2]], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strlwr_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strupr_l')
+    def _strupr_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'caseString', [pVals[0], None, False, True, pVals[1]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strupr_l', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strupr_s_l')
+    def _strupr_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', '_locale_t']
+        pNames = ['text', 'capacity', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'caseString', [pVals[0], pVals[1], False, True, pVals[2]], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_strupr_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcslwr_l')
+    def _wcslwr_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'caseString', [pVals[0], None, True, False, pVals[1]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcslwr_l', hex(callAddr), hex(retVal), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcslwr_s_l')
+    def _wcslwr_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t', '_locale_t']
+        pNames = ['text', 'capacity', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'caseString', [pVals[0], pVals[1], True, False, pVals[2]], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcslwr_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcsupr_l')
+    def _wcsupr_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', '_locale_t']
+        pNames = ['text', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'caseString', [pVals[0], None, True, True, pVals[1]], secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcsupr_l', hex(callAddr), hex(retVal), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcsupr_s_l')
+    def _wcsupr_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t', '_locale_t']
+        pNames = ['text', 'capacity', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.stringOperation(uc, em, 'caseString', [pVals[0], pVals[1], True, True, pVals[2]], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wcsupr_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wctomb_s_l')
+    def _wctomb_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int *', 'char *', 'size_t', 'wchar_t', '_locale_t']
+        pNames = ['converted', 'destination', 'capacityBytes', 'character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'explicitLocale', ['secureCharacter', pVals[:4], pVals[4]], secure=True)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wctomb_s_l', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbclen_l')
+    def _mbclen_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', '_locale_t']
+        pNames = ['source', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCharacterSize', pVals, secure=False)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xffffffff)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_mbclen_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+    @add_alias('__sopen_dispatch')
+    def _sopen_dispatch(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', 'int', 'int', 'int', 'int *', 'int']
+        pNames = ['filename', 'oflag', 'shflag', 'pmode', 'descriptor', 'secure']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.descriptorOperation(uc, em, 'sopenDispatch', pVals + [False], failure=-1, secure=True)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        pVals[1] += ' -> ' + (' | '.join(label for bit, label in ((0x100, '_O_CREAT'), (0x200, '_O_TRUNC'), (0x400, '_O_EXCL'), (0x4000, '_O_TEXT'), (0x8000, '_O_BINARY')) if int(pVals[1], 16) & bit) or 'default')
+        pVals[2] += ' -> ' + {0x10: '_SH_DENYRW', 0x20: '_SH_DENYWR', 0x30: '_SH_DENYRD', 0x40: '_SH_DENYNO', 0x80: '_SH_SECURE'}.get(int(pVals[2], 16), 'unknown')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_sopen_dispatch', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    def gets_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t']
+        pNames = ['buffer', 'capacity']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'readAdditionalLine', pVals + [False], failure=0, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('gets_s', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('_getch_nolock')
+    @add_alias('__getch')
+    @add_alias('__getch_nolock')
+    def _getch(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consoleCharacter', [False, False], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_getch', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('_getche_nolock')
+    @add_alias('__getche')
+    @add_alias('__getche_nolock')
+    def _getche(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consoleCharacter', [False, True], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_getche', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('_ungetch_nolock')
+    @add_alias('__ungetch')
+    @add_alias('__ungetch_nolock')
+    def _ungetch(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consolePush', pVals + [False], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ungetch', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('_putch_nolock')
+    @add_alias('__putch')
+    @add_alias('__putch_nolock')
+    def _putch(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consolePut', pVals + [False], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_putch', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cgets_s')
+    def _cgets_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', 'size_t *']
+        pNames = ['buffer', 'capacity', 'sizeRead']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'readAdditionalLine', pVals[:2] + [False, True, pVals[2]], failure=-1, secure=True)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cgets_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cgets')
+    def _cgets(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *']
+        pNames = ['buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'readAdditionalLine', [pVals[0], 0, False, True, 0, True], failure=0, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_cgets', hex(callAddr), hex(retVal), 'char *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cputs')
+    def _cputs(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *']
+        pNames = ['text']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consoleString', pVals + [False], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cputs', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__conio_common_vcprintf')
+    def _conio_common_vcprintf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned __int64', 'const char *', '_locale_t', 'va_list']
+        pNames = ['options', 'format', 'locale', 'arguments']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options, formatAddress, localeAddress, arguments = pVals
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, False, self.crtCore, secure=False, positional=False)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[1] = formatText
+        pVals[0] += ' -> ' + (' | '.join(label for bit, label in ((4, 'LEGACY_WIDE_SPECIFIERS'), (8, 'LEGACY_MSVCRT_COMPATIBILITY'), (16, 'THREE_DIGIT_EXPONENTS'), (32, 'STANDARD_ROUNDING')) if options & bit) or 'standard')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_conio_common_vcprintf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__conio_common_vcprintf_p')
+    def _conio_common_vcprintf_p(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned __int64', 'const char *', '_locale_t', 'va_list']
+        pNames = ['options', 'format', 'locale', 'arguments']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options, formatAddress, localeAddress, arguments = pVals
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, False, self.crtCore, secure=False, positional=True)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[1] = formatText
+        pVals[0] += ' -> ' + (' | '.join(label for bit, label in ((4, 'LEGACY_WIDE_SPECIFIERS'), (8, 'LEGACY_MSVCRT_COMPATIBILITY'), (16, 'THREE_DIGIT_EXPONENTS'), (32, 'STANDARD_ROUNDING')) if options & bit) or 'standard')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_conio_common_vcprintf_p', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__conio_common_vcprintf_s')
+    def _conio_common_vcprintf_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned __int64', 'const char *', '_locale_t', 'va_list']
+        pNames = ['options', 'format', 'locale', 'arguments']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options, formatAddress, localeAddress, arguments = pVals
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, False, self.crtCore, secure=True, positional=False)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[1] = formatText
+        pVals[0] += ' -> ' + (' | '.join(label for bit, label in ((4, 'LEGACY_WIDE_SPECIFIERS'), (8, 'LEGACY_MSVCRT_COMPATIBILITY'), (16, 'THREE_DIGIT_EXPONENTS'), (32, 'STANDARD_ROUNDING')) if options & bit) or 'standard')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_conio_common_vcprintf_s', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__conio_common_vcscanf')
+    def _conio_common_vcscanf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned __int64', 'const char *', '_locale_t', 'va_list']
+        pNames = ['options', 'format', 'locale', 'arguments']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options, formatAddress, localeAddress, arguments = pVals
+        stream = em.crt.getStreamTable(uc).consoleStream(True)
+        retVal, display = self.crtCore.scanOperation(uc, em, stream, formatAddress, arguments, wide=False, options=options, stream=True, localeAddress=localeAddress)
+        formatText = display.get("format", hex(formatAddress))
+        pVals = [hex(value) for value in pVals]
+        pVals[1] = formatText
+        pVals[0] += ' -> ' + (' | '.join(label for bit, label in ((1, 'SECURECRT'), (2, 'LEGACY_WIDE_SPECIFIERS'), (4, 'LEGACY_MSVCRT_COMPATIBILITY')) if options & bit) or 'standard')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_conio_common_vcscanf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cprintf')
+    def _cprintf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *']
+        pNames = ['format']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options = 0
+        formatAddress = pVals[0]
+        localeAddress = 0
+        arguments = CrtFormatArguments(uc, em, stack, 1)
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, False, self.crtCore, secure=False, positional=False)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[0] = formatText
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cprintf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cprintf_l')
+    def _cprintf_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', '_locale_t']
+        pNames = ['format', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options = 0
+        formatAddress = pVals[0]
+        localeAddress = pVals[1]
+        arguments = CrtFormatArguments(uc, em, stack, 2)
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, False, self.crtCore, secure=False, positional=False)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[0] = formatText
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cprintf_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cscanf')
+    def _cscanf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *']
+        pNames = ['format']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options = 0
+        formatAddress = pVals[0]
+        localeAddress = 0
+        arguments = CrtFormatArguments(uc, em, stack, 1)
+        stream = em.crt.getStreamTable(uc).consoleStream(True)
+        retVal, display = self.crtCore.scanOperation(uc, em, stream, formatAddress, arguments, wide=False, options=options, stream=True, localeAddress=localeAddress)
+        formatText = display.get("format", hex(formatAddress))
+        pVals = [hex(value) for value in pVals]
+        pVals[0] = formatText
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cscanf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cscanf_s')
+    def _cscanf_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *']
+        pNames = ['format']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options = 1
+        formatAddress = pVals[0]
+        localeAddress = 0
+        arguments = CrtFormatArguments(uc, em, stack, 1)
+        stream = em.crt.getStreamTable(uc).consoleStream(True)
+        retVal, display = self.crtCore.scanOperation(uc, em, stream, formatAddress, arguments, wide=False, options=options, stream=True, localeAddress=localeAddress)
+        formatText = display.get("format", hex(formatAddress))
+        pVals = [hex(value) for value in pVals]
+        pVals[0] = formatText
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cscanf_s', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__wsopen_dispatch')
+    def _wsopen_dispatch(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', 'int', 'int', 'int', 'int *', 'int']
+        pNames = ['filename', 'oflag', 'shflag', 'pmode', 'descriptor', 'secure']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.descriptorOperation(uc, em, 'sopenDispatch', pVals + [True], failure=-1, secure=True)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        pVals[1] += ' -> ' + (' | '.join(label for bit, label in ((0x100, '_O_CREAT'), (0x200, '_O_TRUNC'), (0x400, '_O_EXCL'), (0x4000, '_O_TEXT'), (0x8000, '_O_BINARY')) if int(pVals[1], 16) & bit) or 'default')
+        pVals[2] += ' -> ' + {0x10: '_SH_DENYRW', 0x20: '_SH_DENYWR', 0x30: '_SH_DENYRD', 0x40: '_SH_DENYNO', 0x80: '_SH_SECURE'}.get(int(pVals[2], 16), 'unknown')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wsopen_dispatch', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__getws_s')
+    def _getws_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t']
+        pNames = ['buffer', 'capacity']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'readAdditionalLine', pVals + [True], failure=0, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_getws_s', hex(callAddr), hex(retVal), 'wchar_t *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('_getwch_nolock')
+    @add_alias('__getwch')
+    @add_alias('__getwch_nolock')
+    def _getwch(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consoleCharacter', [True, False], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        loggedCalls = ('_getwch', hex(callAddr), str(retVal), 'wint_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('_getwche_nolock')
+    @add_alias('__getwche')
+    @add_alias('__getwche_nolock')
+    def _getwche(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consoleCharacter', [True, True], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        loggedCalls = ('_getwche', hex(callAddr), str(retVal), 'wint_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('_ungetwch_nolock')
+    @add_alias('__ungetwch')
+    @add_alias('__ungetwch_nolock')
+    def _ungetwch(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consolePush', pVals + [True], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        loggedCalls = ('_ungetwch', hex(callAddr), str(retVal), 'wint_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('_putwch_nolock')
+    @add_alias('__putwch')
+    @add_alias('__putwch_nolock')
+    def _putwch(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wint_t']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consolePut', pVals + [True], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFF)
+        loggedCalls = ('_putwch', hex(callAddr), str(retVal), 'wint_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cgetws_s')
+    def _cgetws_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t', 'size_t *']
+        pNames = ['buffer', 'capacity', 'sizeRead']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'readAdditionalLine', pVals[:2] + [True, True, pVals[2]], failure=-1, secure=True)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cgetws_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cgetws')
+    def _cgetws(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *']
+        pNames = ['buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'readAdditionalLine', [pVals[0], 0, True, True, 0, True], failure=0, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_cgetws', hex(callAddr), hex(retVal), 'wchar_t *', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cputws')
+    def _cputws(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *']
+        pNames = ['text']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consoleString', pVals + [True], failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cputws', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__conio_common_vcwprintf')
+    def _conio_common_vcwprintf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned __int64', 'const wchar_t *', '_locale_t', 'va_list']
+        pNames = ['options', 'format', 'locale', 'arguments']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options, formatAddress, localeAddress, arguments = pVals
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, True, self.crtCore, secure=False, positional=False)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[1] = formatText
+        pVals[0] += ' -> ' + (' | '.join(label for bit, label in ((4, 'LEGACY_WIDE_SPECIFIERS'), (8, 'LEGACY_MSVCRT_COMPATIBILITY'), (16, 'THREE_DIGIT_EXPONENTS'), (32, 'STANDARD_ROUNDING')) if options & bit) or 'standard')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_conio_common_vcwprintf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__conio_common_vcwprintf_p')
+    def _conio_common_vcwprintf_p(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned __int64', 'const wchar_t *', '_locale_t', 'va_list']
+        pNames = ['options', 'format', 'locale', 'arguments']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options, formatAddress, localeAddress, arguments = pVals
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, True, self.crtCore, secure=False, positional=True)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[1] = formatText
+        pVals[0] += ' -> ' + (' | '.join(label for bit, label in ((4, 'LEGACY_WIDE_SPECIFIERS'), (8, 'LEGACY_MSVCRT_COMPATIBILITY'), (16, 'THREE_DIGIT_EXPONENTS'), (32, 'STANDARD_ROUNDING')) if options & bit) or 'standard')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_conio_common_vcwprintf_p', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__conio_common_vcwprintf_s')
+    def _conio_common_vcwprintf_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned __int64', 'const wchar_t *', '_locale_t', 'va_list']
+        pNames = ['options', 'format', 'locale', 'arguments']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options, formatAddress, localeAddress, arguments = pVals
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, True, self.crtCore, secure=True, positional=False)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[1] = formatText
+        pVals[0] += ' -> ' + (' | '.join(label for bit, label in ((4, 'LEGACY_WIDE_SPECIFIERS'), (8, 'LEGACY_MSVCRT_COMPATIBILITY'), (16, 'THREE_DIGIT_EXPONENTS'), (32, 'STANDARD_ROUNDING')) if options & bit) or 'standard')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_conio_common_vcwprintf_s', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__conio_common_vcwscanf')
+    def _conio_common_vcwscanf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned __int64', 'const wchar_t *', '_locale_t', 'va_list']
+        pNames = ['options', 'format', 'locale', 'arguments']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options, formatAddress, localeAddress, arguments = pVals
+        stream = em.crt.getStreamTable(uc).consoleStream(True)
+        retVal, display = self.crtCore.scanOperation(uc, em, stream, formatAddress, arguments, wide=True, options=options, stream=True, localeAddress=localeAddress)
+        formatText = display.get("format", hex(formatAddress))
+        pVals = [hex(value) for value in pVals]
+        pVals[1] = formatText
+        pVals[0] += ' -> ' + (' | '.join(label for bit, label in ((1, 'SECURECRT'), (2, 'LEGACY_WIDE_SPECIFIERS'), (4, 'LEGACY_MSVCRT_COMPATIBILITY')) if options & bit) or 'standard')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_conio_common_vcwscanf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cwprintf')
+    def _cwprintf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *']
+        pNames = ['format']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options = 4
+        formatAddress = pVals[0]
+        localeAddress = 0
+        arguments = CrtFormatArguments(uc, em, stack, 1)
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, True, self.crtCore, secure=False, positional=False)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[0] = formatText
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cwprintf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cwprintf_l')
+    def _cwprintf_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', '_locale_t']
+        pNames = ['format', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options = 4
+        formatAddress = pVals[0]
+        localeAddress = pVals[1]
+        arguments = CrtFormatArguments(uc, em, stack, 2)
+        stream = em.crt.getStreamTable(uc).consoleStream(False)
+        values = [options, stream, formatAddress, localeAddress, arguments]
+        retVal = writeCrtStdio(uc, em, values, True, self.crtCore, secure=False, positional=False)
+        formatText = values[2]
+        pVals = [hex(value) for value in pVals]
+        pVals[0] = formatText
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cwprintf_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cwscanf')
+    def _cwscanf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *']
+        pNames = ['format']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options = 2
+        formatAddress = pVals[0]
+        localeAddress = 0
+        arguments = CrtFormatArguments(uc, em, stack, 1)
+        stream = em.crt.getStreamTable(uc).consoleStream(True)
+        retVal, display = self.crtCore.scanOperation(uc, em, stream, formatAddress, arguments, wide=True, options=options, stream=True, localeAddress=localeAddress)
+        formatText = display.get("format", hex(formatAddress))
+        pVals = [hex(value) for value in pVals]
+        pVals[0] = formatText
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cwscanf', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__cwscanf_s')
+    def _cwscanf_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *']
+        pNames = ['format']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        options = 3
+        formatAddress = pVals[0]
+        localeAddress = 0
+        arguments = CrtFormatArguments(uc, em, stack, 1)
+        stream = em.crt.getStreamTable(uc).consoleStream(True)
+        retVal, display = self.crtCore.scanOperation(uc, em, stream, formatAddress, arguments, wide=True, options=options, stream=True, localeAddress=localeAddress)
+        formatText = display.get("format", hex(formatAddress))
+        pVals = [hex(value) for value in pVals]
+        pVals[0] = formatText
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_cwscanf_s', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__getdiskfree')
+    def _getdiskfree(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', 'struct _diskfree_t *']
+        pNames = ['drive', 'diskSpace']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.descriptorOperation(uc, em, 'diskFree', pVals, failure=-1, secure=True)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_getdiskfree', hex(callAddr), str(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__get_stream_buffer_pointers')
+    def _get_stream_buffer_pointers(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['FILE *', 'char ***', 'char ***', 'int **']
+        pNames = ['stream', 'base', 'pointer', 'count']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'bufferPointers', pVals, failure=-1, secure=True)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_get_stream_buffer_pointers', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__getw')
+    def _getw(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['FILE *']
+        pNames = ['stream']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'readWord', pVals, failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_getw', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__putw')
+    def _putw(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', 'FILE *']
+        pNames = ['word', 'stream']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'writeWord', pVals, failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_putw', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__putws')
+    def _putws(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *']
+        pNames = ['text']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'writeStandardWideLine', pVals, failure=-1, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_putws', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__kbhit')
+    def _kbhit(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind in ('int', 'unsigned int') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.streamOperation(uc, em, 'consoleHit', [], failure=0, secure=False)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_kbhit', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+
+    @add_alias('__ismbbalnum')
+    def _ismbbalnum(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'alnum', True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbalnum', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbalpha')
+    def _ismbbalpha(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'alpha', True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbalpha', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbblank')
+    def _ismbbblank(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'blank', True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbblank', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbgraph')
+    def _ismbbgraph(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'graph', True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbgraph', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbkalnum')
+    def _ismbbkalnum(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'kalnum', True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbkalnum', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbkprint')
+    @add_alias('_ismbbkana')
+    @add_alias('__ismbbkana')
+    def _ismbbkprint(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'kprint', True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbkprint', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbkpunct')
+    def _ismbbkpunct(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'kpunct', True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbkpunct', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbprint')
+    def _ismbbprint(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'print', True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbprint', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbpunct')
+    def _ismbbpunct(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'punct', True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbpunct', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcalnum')
+    def _ismbcalnum(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'alnum', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcalnum', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcalpha')
+    def _ismbcalpha(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'alpha', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcalpha', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcblank')
+    def _ismbcblank(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'blank', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcblank', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcdigit')
+    def _ismbcdigit(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'digit', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcdigit', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcgraph')
+    def _ismbcgraph(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'graph', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcgraph', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbchira')
+    def _ismbchira(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'hira', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbchira', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbckata')
+    def _ismbckata(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'kata', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbckata', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcl0')
+    def _ismbcl0(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'l0', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcl0', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcl1')
+    def _ismbcl1(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'l1', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcl1', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcl2')
+    def _ismbcl2(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'l2', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcl2', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbclegal')
+    def _ismbclegal(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'legal', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbclegal', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbclower')
+    def _ismbclower(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'lower', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbclower', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcprint')
+    def _ismbcprint(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'print', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcprint', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcpunct')
+    def _ismbcpunct(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'punct', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcpunct', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcspace')
+    def _ismbcspace(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'space', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcspace', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcsymbol')
+    def _ismbcsymbol(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'symbol', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcsymbol', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcupper')
+    def _ismbcupper(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'upper', False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcupper', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbbtype')
+    def _mbbtype(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char', 'int']
+        pNames = ['character', 'previousType']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbByteType', [pVals[0], pVals[1], 0], failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        pVals[1] += ' -> ' + {0: '_MBC_SINGLE', 1: '_MBC_LEAD', 2: '_MBC_TRAIL', 0xFFFFFFFF: '_MBC_ILLEGAL'}.get(int(pVals[1], 16), 'other previous type')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbbtype', hex(callAddr), str(retVal) + ' -> ' + {-1: '_MBC_ILLEGAL', 0: '_MBC_SINGLE', 1: '_MBC_LEAD', 2: '_MBC_TRAIL'}.get(retVal, 'unknown'), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsbtype')
+    def _mbsbtype(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', 'size_t']
+        pNames = ['string', 'byteOffset']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbStringType', [pVals[0], pVals[1], 0], failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbsbtype', hex(callAddr), str(retVal) + ' -> ' + {-1: '_MBC_ILLEGAL', 0: '_MBC_SINGLE', 1: '_MBC_LEAD', 2: '_MBC_TRAIL'}.get(retVal, 'unknown'), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbbtombc')
+    def _mbbtombc(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbWidth', [pVals[0], False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbbtombc', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbctombb')
+    def _mbctombb(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbWidth', [pVals[0], True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbctombb', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbcjistojms')
+    def _mbcjistojms(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbJis', [pVals[0], False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbcjistojms', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbcjmstojis')
+    def _mbcjmstojis(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbJis', [pVals[0], True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbcjmstojis', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbctohira')
+    def _mbctohira(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbKana', [pVals[0], False, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbctohira', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbctokata')
+    def _mbctokata(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int']
+        pNames = ['character']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbKana', [pVals[0], True, 0], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbctokata', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbslen_l')
+    def _mbslen_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', '_locale_t']
+        pNames = ['string', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbLength', [pVals[0], None, False, pVals[-1]], failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_mbslen_l', hex(callAddr), str(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnlen_l')
+    def _mbsnlen_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['string', 'maximumBytes', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbLength', [pVals[0], pVals[1], False, pVals[-1]], failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_mbsnlen_l', hex(callAddr), str(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbstok_s_l')
+    def _mbstok_s_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char *', 'const unsigned char *', 'unsigned char **', '_locale_t']
+        pNames = ['string', 'delimiters', 'context', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbToken', [pVals[0], pVals[1], pVals[2], True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_mbstok_s_l', hex(callAddr), hex(retVal), 'unsigned char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnbcnt_l')
+    def _mbsnbcnt_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['string', 'maximumCharacters', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCount', [pVals[0], pVals[1], False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_mbsnbcnt_l', hex(callAddr), str(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnccnt_l')
+    def _mbsnccnt_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['string', 'maximumBytes', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbCount', [pVals[0], pVals[1], True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_mbsnccnt_l', hex(callAddr), str(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsnextc_l')
+    def _mbsnextc_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', '_locale_t']
+        pNames = ['string', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbNext', [pVals[0], True, None, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbsnextc_l', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbalnum_l')
+    def _ismbbalnum_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'alnum', True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbalnum_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbalpha_l')
+    def _ismbbalpha_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'alpha', True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbalpha_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbblank_l')
+    def _ismbbblank_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'blank', True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbblank_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbgraph_l')
+    def _ismbbgraph_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'graph', True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbgraph_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbkalnum_l')
+    def _ismbbkalnum_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'kalnum', True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbkalnum_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbkprint_l')
+    @add_alias('_ismbbkana_l')
+    @add_alias('__ismbbkana_l')
+    def _ismbbkprint_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'kprint', True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbkprint_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbkpunct_l')
+    def _ismbbkpunct_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'kpunct', True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbkpunct_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbprint_l')
+    def _ismbbprint_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'print', True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbprint_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbbpunct_l')
+    def _ismbbpunct_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'punct', True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbbpunct_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcalnum_l')
+    def _ismbcalnum_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'alnum', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcalnum_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcalpha_l')
+    def _ismbcalpha_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'alpha', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcalpha_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcblank_l')
+    def _ismbcblank_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'blank', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcblank_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcdigit_l')
+    def _ismbcdigit_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'digit', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcdigit_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcgraph_l')
+    def _ismbcgraph_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'graph', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcgraph_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbchira_l')
+    def _ismbchira_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'hira', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbchira_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbckata_l')
+    def _ismbckata_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'kata', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbckata_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcl0_l')
+    def _ismbcl0_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'l0', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcl0_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcl1_l')
+    def _ismbcl1_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'l1', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcl1_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcl2_l')
+    def _ismbcl2_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'l2', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcl2_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbclegal_l')
+    def _ismbclegal_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'legal', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbclegal_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbclower_l')
+    def _ismbclower_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'lower', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbclower_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcprint_l')
+    def _ismbcprint_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'print', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcprint_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcpunct_l')
+    def _ismbcpunct_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'punct', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcpunct_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcspace_l')
+    def _ismbcspace_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'space', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcspace_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcsymbol_l')
+    def _ismbcsymbol_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'symbol', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcsymbol_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ismbcupper_l')
+    def _ismbcupper_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbClassify', [pVals[0], 'upper', False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ismbcupper_l', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbbtype_l')
+    def _mbbtype_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned char', 'int', '_locale_t']
+        pNames = ['character', 'previousType', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbByteType', [pVals[0], pVals[1], pVals[-1]], failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        pVals[1] += ' -> ' + {0: '_MBC_SINGLE', 1: '_MBC_LEAD', 2: '_MBC_TRAIL', 0xFFFFFFFF: '_MBC_ILLEGAL'}.get(int(pVals[1], 16), 'other previous type')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbbtype_l', hex(callAddr), str(retVal) + ' -> ' + {-1: '_MBC_ILLEGAL', 0: '_MBC_SINGLE', 1: '_MBC_LEAD', 2: '_MBC_TRAIL'}.get(retVal, 'unknown'), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbsbtype_l')
+    def _mbsbtype_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const unsigned char *', 'size_t', '_locale_t']
+        pNames = ['string', 'byteOffset', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbStringType', [pVals[0], pVals[1], pVals[-1]], failure=-1)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbsbtype_l', hex(callAddr), str(retVal) + ' -> ' + {-1: '_MBC_ILLEGAL', 0: '_MBC_SINGLE', 1: '_MBC_LEAD', 2: '_MBC_TRAIL'}.get(retVal, 'unknown'), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbbtombc_l')
+    def _mbbtombc_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbWidth', [pVals[0], False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbbtombc_l', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbctombb_l')
+    def _mbctombb_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbWidth', [pVals[0], True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbctombb_l', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbcjistojms_l')
+    def _mbcjistojms_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbJis', [pVals[0], False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbcjistojms_l', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbcjmstojis_l')
+    def _mbcjmstojis_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbJis', [pVals[0], True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbcjmstojis_l', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbctohira_l')
+    def _mbctohira_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbKana', [pVals[0], False, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbctohira_l', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__mbctokata_l')
+    def _mbctokata_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned int', '_locale_t']
+        pNames = ['character', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & (0xFF if kind == 'unsigned char' else 0xFFFFFFFF) if kind in ('int', 'unsigned int', 'unsigned char') else value for kind, value in zip(pTypes, pVals)]
+        retVal, display = self.crtCore.multibyteOperation(uc, em, 'mbKana', [pVals[0], True, pVals[-1]], failure=0)
+        pVals = [display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_mbctokata_l', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+    @add_alias('__ctime32')
+    def _ctime32(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const __time32_t *']
+        pNames = ['sourceTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[0], 32, False, None, 0], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_ctime32', hex(callAddr), display.get('result', hex(retVal)), 'char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ctime64')
+    def _ctime64(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const __time64_t *']
+        pNames = ['sourceTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[0], 64, False, None, 0], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_ctime64', hex(callAddr), display.get('result', hex(retVal)), 'char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ctime32_s')
+    def _ctime32_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', 'const __time32_t *']
+        pNames = ['buffer', 'numberOfElements', 'sourceTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[2], 32, False, pVals[0], pVals[1]], failure=0, secure=True)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ctime32_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__ctime64_s')
+    def _ctime64_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', 'const __time64_t *']
+        pNames = ['buffer', 'numberOfElements', 'sourceTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[2], 64, False, pVals[0], pVals[1]], failure=0, secure=True)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_ctime64_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wctime32')
+    def _wctime32(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const __time32_t *']
+        pNames = ['sourceTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[0], 32, True, None, 0], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wctime32', hex(callAddr), display.get('result', hex(retVal)), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wctime64')
+    def _wctime64(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const __time64_t *']
+        pNames = ['sourceTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[0], 64, True, None, 0], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wctime64', hex(callAddr), display.get('result', hex(retVal)), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wctime32_s')
+    def _wctime32_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t', 'const __time32_t *']
+        pNames = ['buffer', 'numberOfElements', 'sourceTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[2], 32, True, pVals[0], pVals[1]], failure=0, secure=True)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wctime32_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wctime64_s')
+    def _wctime64_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t', 'const __time64_t *']
+        pNames = ['buffer', 'numberOfElements', 'sourceTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[2], 64, True, pVals[0], pVals[1]], failure=0, secure=True)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wctime64_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wasctime')
+    def _wasctime(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const struct tm *']
+        pNames = ['tmSource']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[0], 0, True, None, 0], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wasctime', hex(callAddr), display.get('result', hex(retVal)), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wasctime_s')
+    def _wasctime_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t', 'const struct tm *']
+        pNames = ['buffer', 'numberOfElements', 'tmSource']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[2], 0, True, pVals[0], pVals[1]], failure=0, secure=True)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wasctime_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def asctime_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', 'const struct tm *']
+        pNames = ['buffer', 'numberOfElements', 'tmSource']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'calendarString', [pVals[2], 0, False, pVals[0], pVals[1]], failure=0, secure=True)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('asctime_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__difftime32')
+    def _difftime32(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['__time32_t', '__time32_t']
+        pNames = ['endTime', 'beginTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0, 1} if 32 == 64 else set())
+        pVals = [LONG(value).value for value in pVals]
+        difference = pVals[0] - pVals[1]
+        if min(pVals) < 0:
+            em.crt.errno = 22
+            difference = 0
+        raw = em.crt.getNumericState(uc).floatBits(abs(difference), 1, 64, difference < 0)
+        retVal = unpack("<d", raw.to_bytes(8, "little"))[0]
+        self.crtCore.writeNumericFloatReturn(uc, em, raw, 64)
+        pVals = [str(value) for value in pVals]
+        loggedCalls = ('_difftime32', hex(callAddr), str(retVal), 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__difftime64')
+    def _difftime64(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['__time64_t', '__time64_t']
+        pNames = ['endTime', 'beginTime']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0, 1} if 64 == 64 else set())
+        pVals = [LONGLONG(value).value for value in pVals]
+        difference = pVals[0] - pVals[1]
+        if min(pVals) < 0:
+            em.crt.errno = 22
+            difference = 0
+        raw = em.crt.getNumericState(uc).floatBits(abs(difference), 1, 64, difference < 0)
+        retVal = unpack("<d", raw.to_bytes(8, "little"))[0]
+        self.crtCore.writeNumericFloatReturn(uc, em, raw, 64)
+        pVals = [str(value) for value in pVals]
+        loggedCalls = ('_difftime64', hex(callAddr), str(retVal), 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__timespec32_get')
+    def _timespec32_get(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['struct _timespec32 *', 'int']
+        pNames = ['timeValue', 'base']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'timespec', [pVals[0], pVals[1] & 0xFFFFFFFF, 32], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        pVals[1] += ' -> ' + ('TIME_UTC' if pVals[1] == '0x1' else 'unsupported time base')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_timespec32_get', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__timespec64_get')
+    def _timespec64_get(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['struct _timespec64 *', 'int']
+        pNames = ['timeValue', 'base']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'timespec', [pVals[0], pVals[1] & 0xFFFFFFFF, 64], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        pVals[1] += ' -> ' + ('TIME_UTC' if pVals[1] == '0x1' else 'unsupported time base')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_timespec64_get', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wstrdate')
+    def _wstrdate(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *']
+        pNames = ['buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'currentDateString', [pVals[0], 9, True, False, True], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wstrdate', hex(callAddr), display.get('result', hex(retVal)), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wstrdate_s')
+    def _wstrdate_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t']
+        pNames = ['buffer', 'numberOfElements']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'currentDateString', [pVals[0], pVals[1], True, True, True], failure=0, secure=True)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wstrdate_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wstrtime')
+    def _wstrtime(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *']
+        pNames = ['buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'currentDateString', [pVals[0], 9, False, False, True], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wstrtime', hex(callAddr), display.get('result', hex(retVal)), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wstrtime_s')
+    def _wstrtime_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t']
+        pNames = ['buffer', 'numberOfElements']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'currentDateString', [pVals[0], pVals[1], False, True, True], failure=0, secure=True)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wstrtime_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strftime_l')
+    def _strftime_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', 'const char *', 'const struct tm *', '_locale_t']
+        pNames = ['buffer', 'capacity', 'format', 'timeValue', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'format', [pVals[0], pVals[1], pVals[2], pVals[3], False, pVals[4]], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_strftime_l', hex(callAddr), str(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcsftime_l')
+    def _wcsftime_l(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t', 'const wchar_t *', 'const struct tm *', '_locale_t']
+        pNames = ['buffer', 'capacity', 'format', 'timeValue', 'locale']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'format', [pVals[0], pVals[1], pVals[2], pVals[3], True, pVals[4]], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wcsftime_l', hex(callAddr), str(retVal), 'size_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__getsystime')
+    def _getsystime(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['struct tm *']
+        pNames = ['timeValue']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'systemTime', pVals, failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_getsystime', hex(callAddr), str(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__setsystime')
+    def _setsystime(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['struct tm *', 'unsigned int']
+        pNames = ['timeValue', 'milliseconds']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'systemTime', pVals, failure=87, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_setsystime', hex(callAddr), str(retVal) + ' -> ' + {0: 'ERROR_SUCCESS', 87: 'ERROR_INVALID_PARAMETER', 1314: 'ERROR_PRIVILEGE_NOT_HELD'}.get(retVal, 'system-time error'), 'unsigned int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def perror(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *']
+        pNames = ['prefix']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'perror', [pVals[0], False], failure=0)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('perror', hex(callAddr), display.get('result', 'void'), 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wperror')
+    def _wperror(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *']
+        pNames = ['prefix']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'perror', [pVals[0], True], failure=0)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wperror', hex(callAddr), display.get('result', 'void'), 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strerror')
+    def _strerror(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *']
+        pNames = ['prefix']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'error', [None, 0, pVals[0], False, True], failure=0)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_strerror', hex(callAddr), display.get('result', hex(retVal)), 'char *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__strerror_s')
+    def _strerror_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['char *', 'size_t', 'const char *']
+        pNames = ['buffer', 'numberOfElements', 'prefix']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'error', [pVals[0], pVals[1], pVals[2], False, True], failure=22)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_strerror_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def _wcserror(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int']
+        pNames = ['errnum']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'error', [None, 0, pVals[0], True, False], failure=0)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_wcserror', hex(callAddr), display.get('result', hex(retVal)), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def _wcserror_s(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t', 'int']
+        pNames = ['buffer', 'numberOfElements', 'errnum']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'error', [pVals[0], pVals[1], pVals[2], True, False], failure=22)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_wcserror_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcserror')
+    def crtWcserror(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *']
+        pNames = ['prefix']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'error', [None, 0, pVals[0], True, True], failure=0)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('__wcserror', hex(callAddr), display.get('result', hex(retVal)), 'wchar_t *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wcserror_s')
+    def crtWcserrorSecure(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['wchar_t *', 'size_t', 'const wchar_t *']
+        pNames = ['buffer', 'numberOfElements', 'prefix']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'error', [pVals[0], pVals[1], pVals[2], True, True], failure=22)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('__wcserror_s', hex(callAddr), str(retVal), 'errno_t', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__assert')
+    def _assert(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *', 'const char *', 'unsigned int']
+        pNames = ['expression', 'filename', 'line']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        display = self.crtCore.assertion(uc, em, pVals[0], pVals[1], pVals[2], False)
+        retVal = 0
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_assert', hex(callAddr), display.get('result', 'void'), 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__wassert')
+    def _wassert(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const wchar_t *', 'const wchar_t *', 'unsigned int']
+        pNames = ['expression', 'filename', 'line']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        display = self.crtCore.assertion(uc, em, pVals[0], pVals[1], pVals[2], True)
+        retVal = 0
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_wassert', hex(callAddr), display.get('result', 'void'), 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__resetstkoflw')
+    def _resetstkoflw(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'resetStack', pVals, failure=0)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_resetstkoflw', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__set_error_mode')
+    def _set_error_mode(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int']
+        pNames = ['mode']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'errorMode', pVals, failure=-1)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        pVals[0] += ' -> ' + {0: '_OUT_TO_DEFAULT', 1: '_OUT_TO_STDERR', 2: '_OUT_TO_MSGBOX', 3: '_REPORT_ERRMODE'}.get(int(pVals[0], 16), 'invalid mode')
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_set_error_mode', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__query_app_type')
+    def _query_app_type(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.diagnosticOperation(uc, em, 'appType', pVals, failure=0)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        loggedCalls = ('_query_app_type', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__timezone')
+    def crtTimezone(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'zonePointer', ['timezone'], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('__timezone', hex(callAddr), display.get('result', hex(retVal)), 'long *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__daylight')
+    def crtDaylight(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'zonePointer', ['daylight'], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('__daylight', hex(callAddr), display.get('result', hex(retVal)), 'int *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dstbias')
+    def crtDstbias(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'zonePointer', ['dstbias'], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('__dstbias', hex(callAddr), display.get('result', hex(retVal)), 'long *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__tzname')
+    def crtTzname(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        retVal, display = self.crtCore.timeOperation(uc, em, 'zonePointer', ['names'], failure=0, secure=False)
+        pVals = [makeStructVals(uc, display[index], value) if isinstance(display.get(index), (CrtTm, CrtTimespec32, CrtTimespec64)) else display.get(index, hex(value)) for index, value in enumerate(pVals)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('__tzname', hex(callAddr), display.get('result', hex(retVal)), 'char **', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cbrt(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['cbrt', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('cbrt', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cbrtf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['cbrt', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('cbrtf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def asinh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['asinh', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('asinh', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def asinhf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['asinh', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('asinhf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def acosh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['acosh', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('acosh', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def acoshf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['acosh', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('acoshf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def atanh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['atanh', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('atanh', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def atanhf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['atanh', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('atanhf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def erf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['erf', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('erf', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def erff(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['erf', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('erff', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def erfc(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['erfc', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('erfc', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def erfcf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['erfc', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('erfcf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def tgamma(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['tgamma', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('tgamma', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def tgammaf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['tgamma', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('tgammaf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def lgamma(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['lgamma', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('lgamma', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def lgammaf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['lgamma', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('lgammaf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fdim(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'double']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 2)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['fdim', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:2] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:2]]
+        loggedCalls = ('fdim', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fdimf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float', 'float']
+        pNames = ['x', 'y']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 2)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['fdim', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:2] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:2]]
+        loggedCalls = ('fdimf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def ilogb(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['ilogb', pVals, 64])
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str((retVal & 2147483647) - (retVal & 2147483648))
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('ilogb', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def ilogbf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['ilogb', pVals, 32])
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str((retVal & 2147483647) - (retVal & 2147483648))
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('ilogbf', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def logb(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['logb', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('logb', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def logbf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['logb', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('logbf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def remquo(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'double', 'int *']
+        pNames = ['x', 'y', 'quotientOutput']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 2)
+        arguments = makeArgValsWith64BitSupport(uc, em, stack, 3, {0, 1})
+        pVals.append(arguments[2])
+        retVal, display = self.crtCore.numericOperation(uc, em, 'mathQuotient', pVals + [64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:2] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:2]]
+        pVals[2] = display.get(2, hex(pVals[2]))
+        loggedCalls = ('remquo', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def remquof(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float', 'float', 'int *']
+        pNames = ['x', 'y', 'quotientOutput']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 2)
+        arguments = makeArgValsWith64BitSupport(uc, em, stack, 3, set())
+        pVals.append(arguments[2])
+        retVal, display = self.crtCore.numericOperation(uc, em, 'mathQuotient', pVals + [32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:2] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:2]]
+        pVals[2] = display.get(2, hex(pVals[2]))
+        loggedCalls = ('remquof', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def rint(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['rint', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('rint', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def rintf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['rint', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('rintf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def nan(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *']
+        pNames = ['tag']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['nan', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[0] = hex(pVals[0]) + ' (tag ignored by CRT)' 
+        loggedCalls = ('nan', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def nanf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const char *']
+        pNames = ['tag']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['nan', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[0] = hex(pVals[0]) + ' (tag ignored by CRT)' 
+        loggedCalls = ('nanf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def llround(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['llround', pVals, 64])
+        if not em.api_control_transferred:
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str((retVal & 9223372036854775807) - (retVal & 9223372036854775808))
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('llround', hex(callAddr), result, '__int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def llroundf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['llround', pVals, 32])
+        if not em.api_control_transferred:
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str((retVal & 9223372036854775807) - (retVal & 9223372036854775808))
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('llroundf', hex(callAddr), result, '__int64', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def lrint(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['lrint', pVals, 64])
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str((retVal & 2147483647) - (retVal & 2147483648))
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('lrint', hex(callAddr), result, 'long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def lrintf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['lrint', pVals, 32])
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str((retVal & 2147483647) - (retVal & 2147483648))
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('lrintf', hex(callAddr), result, 'long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def lround(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['lround', pVals, 64])
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str((retVal & 2147483647) - (retVal & 2147483648))
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('lround', hex(callAddr), result, 'long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def lroundf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['lround', pVals, 32])
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str((retVal & 2147483647) - (retVal & 2147483648))
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('lroundf', hex(callAddr), result, 'long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def sinh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['sinh', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('sinh', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def sinhf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['sinh', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('sinhf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cosh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['cosh', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('cosh', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def coshf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['cosh', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('coshf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def tanh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['tanh', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('tanh', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def tanhf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['x']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        retVal, display = self.crtCore.numericOperation(uc, em, 'extendedMath', ['tanh', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        loggedCalls = ('tanhf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('scalbln')
+    def scalbn(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'int']
+        pNames = ['x', 'exponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 64, 1)
+        arguments = makeArgValsWith64BitSupport(uc, em, stack, 2, {0})
+        pVals.append(arguments[1])
+        retVal, display = self.crtCore.numericOperation(uc, em, 'mathScaleRadix', pVals + [64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        pVals[1] = str((pVals[1] & 0x7FFFFFFF) - (pVals[1] & 0x80000000))
+        loggedCalls = ('scalbn', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('scalblnf')
+    def scalbnf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float', 'int']
+        pNames = ['x', 'exponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readFloatingArguments(uc, em, stack, 32, 1)
+        arguments = makeArgValsWith64BitSupport(uc, em, stack, 2, set())
+        pVals.append(arguments[1])
+        retVal, display = self.crtCore.numericOperation(uc, em, 'mathScaleRadix', pVals + [32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']' 
+        pVals[:1] = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pVals[:1]]
+        pVals[1] = str((pVals[1] & 0x7FFFFFFF) - (pVals[1] & 0x80000000))
+        loggedCalls = ('scalbnf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+    @add_alias('cabsl')
+    def cabs(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=True, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cabs', values, 64)
+        self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('cabs', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cabsf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=True, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cabs', values, 32)
+        self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('cabsf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('cargl')
+    def carg(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=True, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('carg', values, 64)
+        self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('carg', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cargf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=True, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('carg', values, 32)
+        self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('cargf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('creall')
+    def creal(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=True, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('creal', values, 64)
+        self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('creal', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def crealf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=True, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('creal', values, 32)
+        self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('crealf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('cimagl')
+    def cimag(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=True, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cimag', values, 64)
+        self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('cimag', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cimagf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=True, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cimag', values, 32)
+        self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(retVal) + ']'
+        loggedCalls = ('cimagf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('conjl')
+    def conj(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('conj', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('conj', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def conjf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('conj', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('conjf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('cprojl')
+    def cproj(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cproj', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cproj', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cprojf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cproj', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cprojf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('cexpl')
+    def cexp(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cexp', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cexp', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cexpf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cexp', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cexpf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('clogl')
+    def clog(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('clog', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('clog', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def clogf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('clog', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('clogf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('clog10l')
+    def clog10(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('clog10', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('clog10', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def clog10f(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('clog10', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('clog10f', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('cpowl')
+    def cpow(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex', '_Dcomplex']
+        pNames = ['base', 'exponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 2, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cpow', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cpow', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cpowf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex', '_Fcomplex']
+        pNames = ['base', 'exponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 2, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cpow', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cpowf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('csqrtl')
+    def csqrt(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('csqrt', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('csqrt', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def csqrtf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('csqrt', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('csqrtf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('csinl')
+    def csin(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('csin', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('csin', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def csinf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('csin', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('csinf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('ccosl')
+    def ccos(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('ccos', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('ccos', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def ccosf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('ccos', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('ccosf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('ctanl')
+    def ctan(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('ctan', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('ctan', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def ctanf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('ctan', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('ctanf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('csinhl')
+    def csinh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('csinh', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('csinh', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def csinhf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('csinh', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('csinhf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('ccoshl')
+    def ccosh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('ccosh', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('ccosh', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def ccoshf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('ccosh', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('ccoshf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('ctanhl')
+    def ctanh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('ctanh', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('ctanh', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def ctanhf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('ctanh', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('ctanhf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('casinl')
+    def casin(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('casin', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('casin', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def casinf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('casin', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('casinf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('cacosl')
+    def cacos(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cacos', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cacos', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cacosf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cacos', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cacosf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('catanl')
+    def catan(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('catan', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('catan', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def catanf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('catan', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('catanf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('casinhl')
+    def casinh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('casinh', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('casinh', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def casinhf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('casinh', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('casinhf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('cacoshl')
+    def cacosh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cacosh', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cacosh', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def cacoshf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('cacosh', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('cacoshf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('catanhl')
+    def catanh(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Dcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('catanh', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = ['(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('catanh', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def catanhf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['_Fcomplex']
+        pNames = ['z']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=False)
+        retVal = em.crt.getNumericState(uc).complexMath('catanh', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = ['(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in pair) + ')' for pair in values]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('catanhf', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__Cbuild')
+    @add_alias('_LCbuild')
+    @add_alias('__LCbuild')
+    def _Cbuild(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'double']
+        pNames = ['real', 'imaginary']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 64, 1, scalar=False, build=True)
+        retVal = em.crt.getNumericState(uc).complexMath('build', values, 64)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 64, output)
+        pVals = [repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in values[0]]
+        result = '(' + ', '.join(repr(unpack('<d', value.to_bytes(8, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('_Cbuild', hex(callAddr), result, '_Dcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__FCbuild')
+    def _FCbuild(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float', 'float']
+        pNames = ['real', 'imaginary']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values, output = self.crtCore.readComplexArguments(uc, em, stack, 32, 1, scalar=False, build=True)
+        retVal = em.crt.getNumericState(uc).complexMath('build', values, 32)
+        self.crtCore.writeComplexReturn(uc, em, retVal, 32, output)
+        pVals = [repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in values[0]]
+        result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
+        loggedCalls = ('_FCbuild', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+    @add_alias('__dclass')
+    @add_alias('_ldclass')
+    @add_alias('__ldclass')
+    def _dclass(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['class', pVals, 64], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dclass', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dsign')
+    @add_alias('_ldsign')
+    @add_alias('__ldsign')
+    def _dsign(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['sign', pVals, 64], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dsign', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dpcomp')
+    @add_alias('_ldpcomp')
+    @add_alias('__ldpcomp')
+    def _dpcomp(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'double']
+        pNames = ['first', 'second']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64, 1: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['pcomp', pVals, 64], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals[1] = repr(unpack('<d', pVals[1].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dpcomp', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dtest')
+    @add_alias('_ldtest')
+    @add_alias('__ldtest')
+    def _dtest(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double *']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['test', pVals, 64], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dtest', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__d_int')
+    @add_alias('_ld_int')
+    @add_alias('__ld_int')
+    def _d_int(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double *', 'short']
+        pNames = ['value', 'binaryExponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['_int', pVals, 64], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_d_int', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dscale')
+    @add_alias('_ldscale')
+    @add_alias('__ldscale')
+    def _dscale(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double *', 'long']
+        pNames = ['value', 'exponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['scale', pVals, 64], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dscale', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dunscale')
+    @add_alias('_ldunscale')
+    @add_alias('__ldunscale')
+    def _dunscale(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['short *', 'double *']
+        pNames = ['exponent', 'value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['unscale', pVals, 64], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dunscale', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dexp')
+    @add_alias('_ldexp')
+    @add_alias('__ldexp')
+    def _dexp(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double *', 'double', 'long']
+        pNames = ['value', 'scale', 'exponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {1: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['exp', pVals, 64], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals[1] = repr(unpack('<d', pVals[1].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dexp', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dnorm')
+    def _dnorm(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned short *']
+        pNames = ['words']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['norm', pVals, 64], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dnorm', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dpoly')
+    @add_alias('_ldpoly')
+    @add_alias('__ldpoly')
+    def _dpoly(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'const double *', 'int']
+        pNames = ['value', 'coefficients', 'degree']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['poly', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dpoly', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dlog')
+    @add_alias('_ldlog')
+    @add_alias('__ldlog')
+    def _dlog(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'int']
+        pNames = ['value', 'baseFlag']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['log', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dlog', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__dsin')
+    @add_alias('_ldsin')
+    @add_alias('__ldsin')
+    def _dsin(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double', 'unsigned int']
+        pNames = ['value', 'quadrant']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['sin', pVals, 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_dsin', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdclass')
+    def _fdclass(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 32})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['class', pVals, 32], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdclass', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdsign')
+    def _fdsign(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 32})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['sign', pVals, 32], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdsign', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdpcomp')
+    def _fdpcomp(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float', 'float']
+        pNames = ['first', 'second']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 32, 1: 32})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['pcomp', pVals, 32], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0])
+        pVals[1] = repr(unpack('<f', pVals[1].to_bytes(4, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdpcomp', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdtest')
+    def _fdtest(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float *']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['test', pVals, 32], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdtest', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fd_int')
+    def _fd_int(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float *', 'short']
+        pNames = ['value', 'binaryExponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['_int', pVals, 32], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fd_int', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdscale')
+    def _fdscale(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float *', 'long']
+        pNames = ['value', 'exponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['scale', pVals, 32], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdscale', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdunscale')
+    def _fdunscale(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['short *', 'float *']
+        pNames = ['exponent', 'value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['unscale', pVals, 32], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdunscale', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdexp')
+    def _fdexp(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float *', 'float', 'long']
+        pNames = ['value', 'scale', 'exponent']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {1: 32})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['exp', pVals, 32], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals[1] = repr(unpack('<f', pVals[1].to_bytes(4, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdexp', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdnorm')
+    def _fdnorm(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned short *']
+        pNames = ['words']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['norm', pVals, 32], floatBits=0)
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdnorm', hex(callAddr), result, 'short', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdpoly')
+    def _fdpoly(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float', 'const float *', 'int']
+        pNames = ['value', 'coefficients', 'degree']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 32})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['poly', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0])
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdpoly', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdlog')
+    def _fdlog(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float', 'int']
+        pNames = ['value', 'baseFlag']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 32})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['log', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0])
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdlog', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__fdsin')
+    def _fdsin(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float', 'unsigned int']
+        pNames = ['value', 'quadrant']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 32})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'numericHelper', ['sin', pVals, 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0])
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_fdsin', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fegetenv(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['fenv_t *']
+        pNames = ['environment']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal = self.crtCore.floatingPointOperation(uc, em, 'saveEnvironment', pVals)
+        display = {}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('fegetenv', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def feholdexcept(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['fenv_t *']
+        pNames = ['environment']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal = self.crtCore.floatingPointOperation(uc, em, 'saveEnvironment', pVals + [True])
+        display = {}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('feholdexcept', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fesetenv(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const fenv_t *']
+        pNames = ['environment']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal = self.crtCore.floatingPointOperation(uc, em, 'restoreEnvironment', pVals)
+        display = {}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('fesetenv', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fegetexceptflag(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['fexcept_t *', 'int']
+        pNames = ['exceptions', 'mask']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal = self.crtCore.floatingPointOperation(uc, em, 'exceptionFlags', pVals)
+        display = {}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('fegetexceptflag', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def fesetexceptflag(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['const fexcept_t *', 'int']
+        pNames = ['exceptions', 'mask']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {})
+        retVal = self.crtCore.floatingPointOperation(uc, em, 'exceptionFlags', pVals + [True])
+        display = {}
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & 0xFFFFFFFF)
+        result = str(retVal)
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('fesetexceptflag', hex(callAddr), result, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('nearbyintl')
+    def nearbyint(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'roundNumeric', ['nearbyint', pVals[0], 64], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('nearbyint', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('llrintl')
+    def llrint(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'roundNumeric', ['llrint', pVals[0], 64], floatBits=0)
+        if not em.api_control_transferred:
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str(retVal)
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('llrint', hex(callAddr), result, 'long long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def nearbyintf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 32})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'roundNumeric', ['nearbyint', pVals[0], 32], floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0])
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('nearbyintf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def llrintf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 32})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'roundNumeric', ['llrint', pVals[0], 32], floatBits=0)
+        if not em.api_control_transferred:
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        result = str(retVal)
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('llrintf', hex(callAddr), result, 'long long', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    def nexttowardf(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['float', 'long double']
+        pNames = ['value', 'toward']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 32, 1: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'nextTowardFloat', pVals, floatBits=32)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 32)
+        result = repr(unpack('<f', retVal.to_bytes(4, 'little'))[0])
+        pVals[0] = repr(unpack('<f', pVals[0].to_bytes(4, 'little'))[0])
+        pVals[1] = repr(unpack('<d', pVals[1].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('nexttowardf', hex(callAddr), result, 'float', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__j0')
+    @add_alias('j0')
+    def _j0(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'bessel', [pVals[0], 0, False], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_j0', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__j1')
+    @add_alias('j1')
+    def _j1(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'bessel', [pVals[0], 1, False], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_j1', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__jn')
+    @add_alias('jn')
+    def _jn(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', 'double']
+        pNames = ['order', 'value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {1: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'bessel', [pVals[1], pVals[0], False], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[1] = repr(unpack('<d', pVals[1].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_jn', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__y0')
+    @add_alias('y0')
+    def _y0(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'bessel', [pVals[0], 0, True], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_y0', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__y1')
+    @add_alias('y1')
+    def _y1(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['double']
+        pNames = ['value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {0: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'bessel', [pVals[0], 1, True], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[0] = repr(unpack('<d', pVals[0].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_y1', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__yn')
+    @add_alias('yn')
+    def _yn(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['int', 'double']
+        pNames = ['order', 'value']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = self.crtCore.readMixedNumericArguments(uc, em, stack, len(pTypes), {1: 64})
+        retVal, display = self.crtCore.numericOperation(uc, em, 'bessel', [pVals[1], pVals[0], True], floatBits=64)
+        if not em.api_control_transferred:
+            self.crtCore.writeNumericFloatReturn(uc, em, retVal, 64)
+        result = repr(unpack('<d', retVal.to_bytes(8, 'little'))[0])
+        pVals[1] = repr(unpack('<d', pVals[1].to_bytes(8, 'little'))[0])
+        pVals = [display.get(index, value if isinstance(value, str) else hex(value)) for index, value in enumerate(pVals)]
+        loggedCalls = ('_yn', hex(callAddr), result, 'double', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
 
 class CustomApiHooks(hookAPIs.CustomWinAPIs, CustomCRTs):
     pass
