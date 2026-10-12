@@ -20,6 +20,7 @@ from .DLLs.dict5_signatures import *
 from .DLLs.dict6 import *
 from .DLLs.dict7 import *
 from .DLLs.hookAPIs import *
+from .DLLs.hookCRT import CustomApiHooks
 from .DLLs.syscall_signatures import *
 from .helper.emuHelpers import *
 from .helper.sharemuDeob import *
@@ -33,6 +34,8 @@ from .processExecution import processExecutionBoundary, runProcessEmulation
 from dataclasses import dataclass
 from typing import Iterable, Iterator, Sequence
 from . import exceptions as exp
+from .DLLs.emu_helpers.crtCore import dispatchInittermCallback, finishInittermCallbacks, finishCrtExitCallbacks, finishCrtQuickExitCallbacks
+from beast.beast.helper.finalResults import BeastResults,DefaultResultCall
 
 import collections
 from collections import OrderedDict
@@ -277,7 +280,9 @@ restartCovObjects = {}
 covObjs =  {}
 programCounter = 0
 verbose = True
-WinAPI = CustomWinAPIs()
+# WinAPI = CustomWinAPIs()
+WinAPI = CustomApiHooks()
+
 WinSysCall = CustomWinSysCalls()
 
 CODE_ADDR = 0x12000000
@@ -932,6 +937,56 @@ class CustomThunks():
             uc.emu_stop()
             return True, 0            
     
+    def crt_invalid_parameter_continue(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        global cleanBytes, extraAddrDoCleanup, cleanStackFlag, stopProcess
+        cleanBytes = 0
+        extraAddrDoCleanup = False
+        cleanStackFlag = False
+        try:
+            WinAPI.crtCore.resumeInvalidParameter(uc, em)
+        except Exception as error:
+            print('[CRT INVALID PARAMETER CALLBACK]', error, traceback.format_exc())
+            stopProcess = True
+            uc.emu_stop()
+        return True, 0
+
+    def urlmon_continue(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
+        global stopProcess
+        try:
+            continueUrlMonCallbacks(uc, em)
+            return True, 0
+        except Exception as e:
+            print("[URLMON CALLBACK ERROR]", e, traceback.format_exc())
+            stopProcess = True
+            uc.emu_stop()
+            return True, 0          
+    def crt_lifecycle_continue(self, uc, eip, esp, callAddr, em, valInstruction, size):
+        global cleanBytes, extraAddrDoCleanup, cleanStackFlag, stopProcess
+        cleanBytes = 0
+        extraAddrDoCleanup = False
+        cleanStackFlag = False
+        try:
+            WinAPI.crtCore.resumeLifecycle(uc, em)
+        except Exception as error:
+            print('[CRT LIFECYCLE CALLBACK]', error, traceback.format_exc())
+            stopProcess = True
+            uc.emu_stop()
+        em.api_control_transferred = False
+        return True, 0
+
+    def crt_thread_return(self, uc, eip, esp, callAddr, em, valInstruction, size):
+        global cleanBytes, extraAddrDoCleanup, cleanStackFlag, stopProcess
+        cleanBytes = 0
+        extraAddrDoCleanup = False
+        cleanStackFlag = False
+        try:
+            WinAPI.crtCore.endCrtThread(uc, em)
+        except Exception as error:
+            print('[CRT THREAD RETURN]', error, traceback.format_exc())
+            stopProcess = True
+            uc.emu_stop()
+        em.api_control_transferred = False
+        return True, 0
 
 
 def handleGuardDispatchLike(uc, callAddr, size, em, valInstruction):
@@ -1003,13 +1058,6 @@ def handleGuardDispatchLikeOld(uc, callAddr, size, em, valInstruction):
     return True, 0
 
 SpecialThunk = CustomThunks()
-
-def regWriteIP(uc, em,val):
-    if em.arch==64:		
-        uc.reg_write(UC_X86_REG_RIP, val)
-
-    else:
-        uc.reg_write(UC_X86_REG_EIP, val)
 
 #sys.stdout.reconfigure(line_buffering=False)
 
@@ -1103,6 +1151,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         # print ("we are trying funcAddress", hex(funcAddress))
 
         entry = st.liveExportDict.get(funcAddress)
+        em.activeApiExport = entry
+
         # print ("we are trying entry", entry)
         if entry is None:
             print(f"unknown export VA 0x{funcAddress:016X}")
@@ -1141,8 +1191,6 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
 
         if hookName != funcName:
             print("[API ALIAS]", funcName, "->", hookName)
-        if "GetModuleFileNameA" in funcName:
-            print("[HOOK SOURCE]",inspect.getsourcefile(WinAPI.GetModuleFileNameA),inspect.getsourcelines(WinAPI.GetModuleFileNameA)[1])            
         funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
         if cleanBytes is not None:
             cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
@@ -1157,6 +1205,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     except BdbQuit as e: # allow breakpoints to quit for debugging reasons
         raise e
     except:
+        print('[HOOK FIRST FAILURE]', funcName, '->', hookName, 'method:', getattr(WinAPI, hookName, None))
+        print(traceback.format_exc())
 
         try:
             funcName2 = funcName
@@ -2573,8 +2623,12 @@ def hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, syscallID):
         retVal, retValStr = findRetVal(funcName, syscallRS)
 
         uc.reg_write(UC_X86_REG_EAX, retVal)
+        logDefault(funcName)
+
 
         funcInfo = (funcName, hex(callLoc),retValStr, 'INT', paramVals, paramTypes, paramNames, False, syscallID)
+        logDefault(funcName)
+        funcInfo = DefaultResultCall(funcInfo)
         logSysCall(funcName, funcInfo)
     except Exception as e:
         print("Error!", e)
@@ -2599,7 +2653,10 @@ def hook_syscallDefault(uc, eip, esp, funcAddress, funcName, sysCallID, callLoc)
 
 
         funcInfo = (funcName, hex(callLoc), retValStr, returnType, paramVals, paramTypes, paramNames, False, sysCallID)
+        logDefault(funcName)
+        funcInfo = DefaultResultCall(funcInfo)
         logSysCall(funcName, funcInfo)
+
     except:
         hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, sysCallID)
 
@@ -2905,8 +2962,19 @@ def getParams(uc, esp, apiDict, dictName):
         # print ("paramVals 2", paramVals)
 
         for i in range(numParams):
+
+            if apiDict[1][i] in {"PSTR", "LPSTR", "PCSTR", "LPCSTR"}:
+                try:
+                    paramVals[i] = f"{hex(paramVals[i])} -> {read_string(uc, paramVals[i], raw=True)!r}"
+                except:
+                    pass
+            elif apiDict[1][i] in {"PWSTR", "LPWSTR", "PCWSTR", "LPCWSTR"}:
+                try:
+                    paramVals[i] = f"{hex(paramVals[i])} -> {read_unicode(uc, paramVals[i], raw=True)!r}"
+                except:
+                    pass
             # Check if parameter is pointer, then convert
-            if apiDict[1][i][0] == 'P':
+            elif apiDict[1][i][0] == 'P':
                 try:
                     pointer = paramVals[i]
                     pointerVal = getPointerVal(uc, pointer)
@@ -3017,6 +3085,7 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
             funcInfo = (funcName, hex(callLoc), hex(retValStr), 'INT', paramVals, paramTypes, paramNames, False)
         else:
             funcInfo = (funcName, hex(callLoc), (retValStr), '', paramVals, paramTypes, paramNames, False)
+        funcInfo = DefaultResultCall(funcInfo)
 
         logCall(funcName, funcInfo)
         return funcInfo, cleanBytes
@@ -4141,16 +4210,8 @@ def reportMissingNonLibraryCodeRanges(libraryStats):
     except Exception as e:
         import traceback
         return "[MISSING NON-LIBRARY CODE REPORT ERROR]\n" + str(e) + "\n" + traceback.format_exc()
-def calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges):
-    print("calcCoverage")
-    global traversedAdds
-    global traversedAddsDict
-    global bAddRead
-    global bAddWrite
-    global maps
-    global peDict
 
-    try:
+
         execCovered = set()
         dataCovered = set()
         execSectionBytes = set()
@@ -4201,7 +4262,7 @@ def calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges):
                 address += 1
 
         # 1) Executed bytes actually traversed anywhere in the main image
-        #	(even if they are in non-executable sections)
+        #   (even if they are in non-executable sections)
         for address in traversedAdds:
             size = traversedAddsDict.get(address, 1)
             if not isinstance(size, int) or size <= 0:
@@ -4227,8 +4288,8 @@ def calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges):
             return calcCoverageZeroReturn()
 
         # 2) Data bytes from mem reads/writes:
-        #	only consider them if they are inside executable sections
-        #	and not already executed
+        #   only consider them if they are inside executable sections
+        #   and not already executed
         for address in bAddRead:
             if address in execSectionBytes:
                 if address not in execCovered:
@@ -4242,8 +4303,8 @@ def calcCoverage(zeroRanges, int3Ranges, nopRanges, ud2Ranges, trapRanges):
         totalCovered = execCovered | dataCovered
 
         # 3) Zero-padding bytes:
-        #	only consider them if they are inside executable sections
-        #	and not already executed / already counted
+        #   only consider them if they are inside executable sections
+        #   and not already executed / already counted
         for startAddr, endAddr, runLen in (zeroRanges or []):
             if not isinstance(startAddr, int) or not isinstance(endAddr, int):
                 continue
@@ -5943,3 +6004,4 @@ def countInt3BytesInRuns(buf: bytes, baseAddress: int = 0, minRunLen: int = 2):
         i = end
 
     return total, int3Ranges
+

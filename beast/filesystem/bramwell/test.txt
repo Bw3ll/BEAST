@@ -1,0 +1,3 @@
+[BEAST]
+owner=Bramwell
+action=launch-child

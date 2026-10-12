@@ -5,7 +5,8 @@ from typing_extensions import Annotated
 from dataclasses import dataclass
 import dataclasses
 from weakref import WeakValueDictionary
-
+import traceback
+from unicorn import UcError
 if _TYPE_CHECKING:
     from ...helper.emu import EMU
     from unicorn import Uc
@@ -101,6 +102,23 @@ class CRT_MemoryRegion:
         self.largest_free_region = max(
             self.largest_free_region, region_end - previous_end
         )
+    def resize(self, address, size):
+        oldSize = self.allocations.get(address)
+        if oldSize is None:
+            raise CrtParameterError('address is not an allocated CRT block: ' + hex(address))
+        size = (max(1, int(size)) + 15) & ~15
+        nextAddress = min((other for other in self.allocations if other > address), default=self.base_address + self.reserved_size)
+        if address + size > nextAddress:
+            return False
+        self.allocations[address] = size
+        self.used_size += size - oldSize
+        previousEnd = (self.base_address + 15) & ~15
+        self.largest_free_region = 0
+        for blockAddress, blockSize in sorted(self.allocations.items()):
+            self.largest_free_region = max(self.largest_free_region, blockAddress - previousEnd)
+            previousEnd = max(previousEnd, blockAddress + blockSize)
+        self.largest_free_region = max(self.largest_free_region, (self.base_address + self.reserved_size & ~15) - previousEnd)
+        return True
 
 
 class CRT:
@@ -109,72 +127,142 @@ class CRT:
     alloc_addr_to_region: dict[int, CRT_MemoryRegion]
     randstate: int
     errno: int
-
     def __init__(self, em: EMU):
         self.em = em
+        self.clockStartNs = em.currentTimeSinceBootNs()
         self.memory_regions = []
         self.alloc_addr_to_region = {}
+        self.bootstrapThreadState = CrtThreadState()
+        self.bootstrapClaimed = False
+        self.alignedAllocations = {}
+        self.invalidParameterThunk = 0
         self.errno = 0
 
         # Store the MSVC runtime random number generator state for srand and rand
         self.randstate = 1 # Starting random state is 1
+    def getStringState(self, uc):
+        from .crtCore import CrtStringState
+        state = getattr(self, 'stringState', None)
+        if state is None:
+            state = CrtStringState(uc, self.em)
+            self.stringState = state
+        return state
 
-    def malloc(self, uc: Uc, size: int, maps: MemoryMap, emuSimVals: emulationSimulationValues, label = "malloc") -> int:
-        PAGE_EXECUTE_READWRITE = 0x40
-        size = int(size)
+    def getProcessState(self, uc):
+        from .crtCore import CrtProcessState
+        state = getattr(self, 'processState', None)
+        if state is None:
+            state = CrtProcessState(uc, self.em)
+            self.processState = state
+        return state
+
+
+    def getFloatingPointState(self, uc):
+        from .crtCore import CrtFloatingPointState
+        state = getattr(self, 'floatingPointState', None)
+        if state is None:
+            state = CrtFloatingPointState(uc, self.em)
+            self.floatingPointState = state
+        state.uc = uc
+        return state
+        
+    def getMultibyteState(self, uc):
+        from .crtCore import CrtMultibyteState
+        state = getattr(self, 'multibyteState', None)
+        if state is None:
+            state = CrtMultibyteState(uc, self.em)
+            self.multibyteState = state
+        return state
+
+    def getLocaleState(self, uc):
+        from .crtCore import CrtLocaleState
+        state = getattr(self, 'localeState', None)
+        if state is None:
+            state = CrtLocaleState(uc, self.em)
+            self.localeState = state
+        return state
+
+    def getPathState(self, uc):
+        from .crtCore import CrtPathState
+        state = getattr(self, 'pathState', None)
+        if state is None:
+            state = CrtPathState(uc, self.em)
+            self.pathState = state
+        return state
+
+    def getTimeState(self, uc):
+        from .crtCore import CrtTimeState
+        state = getattr(self, 'timeState', None)
+        if state is None:
+            state = CrtTimeState(uc, self.em)
+            self.timeState = state
+        return state
+
+    def getNumericState(self, uc):
+        from .crtCore import CrtNumericState
+        state = getattr(self, 'numericState', None)
+        if state is None:
+            state = CrtNumericState(uc, self.em)
+            self.numericState = state
+        return state
+
+    def malloc(self, uc: Uc, size: int, maps: MemoryMap, emuSimVals: emulationSimulationValues, label="malloc") -> int:
+        from .handles import HandleOperationError
+        process = getattr(self.em, 'process', None)
+        if process is not None:
+            maps = process.maps
+        size = self.allocationProduct(1, size)
         if size == 0:
             size = 1
-        
-        def alignUp(value: int, alignment: int) -> int:
-            return (-(value // -alignment)) * alignment
-        
+
         # Round to fundamental alignment (16 bytes)
-        sizeFundRound = alignUp(size, 16)
-        
-        target_region = None
-        
+        sizeFundRound = maps.alignUp(size, 16)
+        targetRegion = None
         for region in reversed(self.memory_regions):
             if region.largest_free_region >= sizeFundRound:
-                target_region = region
+                targetRegion = region
                 break
-        
-        if target_region is None:
-            sizePageRound = alignUp(size, 4096)
-            allocLoc = alignUp(emuSimVals.availMem, 4096)
-            emuSimVals.availMem = allocLoc + sizePageRound
-        
-            try:
-                uc.mem_map(allocLoc, sizePageRound)
 
-            except Exception as e:
-                em.crt.errno = 12
-                print("malloc failed:", e)
+        if targetRegion is None:
+            try:
+                allocLoc, sizePageRound = maps.allocateVirtualMemory(uc, self.em, 0, sizeFundRound, 0x3000, 0x40, label)
+            except (HandleOperationError, UcError, MemoryError) as error:
+                self.errno = 12
+                print("malloc failed:", error)
                 print(traceback.format_exc())
-                raise e
-            else:
-                maps.perms.addRegion("msvcrt", allocLoc, sizePageRound, PAGE_EXECUTE_READWRITE, label=label, kind="alloc", source=label)
-                # this is not how maps work....... :-( this relates only to permission
-        
-            target_region = CRT_MemoryRegion(base_address = allocLoc, reserved_size=sizePageRound, largest_free_region=sizePageRound)
-        
-            import bisect
-            import operator
+                raise MemoryError('CRT backing allocation failed') from error
+
+            targetRegion = CRT_MemoryRegion(base_address=allocLoc, reserved_size=sizePageRound, largest_free_region=sizePageRound)
             # bisect.insort(self.memory_regions, target_region, key=operator.attrgetter("base_address"))  ### causes error - not well tested
             insertLow = 0
             insertHigh = len(self.memory_regions)
             while insertLow < insertHigh:
                 insertMiddle = (insertLow + insertHigh) // 2
-                if self.memory_regions[insertMiddle].base_address <= target_region.base_address:
+                if self.memory_regions[insertMiddle].base_address <= targetRegion.base_address:
                     insertLow = insertMiddle + 1
                 else:
                     insertHigh = insertMiddle
-            self.memory_regions.insert(insertLow, target_region)
+            self.memory_regions.insert(insertLow, targetRegion)
 
-        address = target_region.allocate(sizeFundRound)
-
-        self.alloc_addr_to_region[address] = target_region
-        
+        address = targetRegion.allocate(sizeFundRound)
+        self.alloc_addr_to_region[address] = targetRegion
         return address
+
+    def getStreamTable(self, uc):
+        from .crtCore import CrtStreamTable
+        table = getattr(self, 'streamTable', None)
+        if table is None:
+            table = CrtStreamTable(uc, self.em)
+            self.streamTable = table
+        return table
+
+    def getDescriptorTable(self, uc):
+        from .crtCore import CrtDescriptorTable
+        table = getattr(self, 'descriptorTable', None)
+        if table is None:
+            table = CrtDescriptorTable(uc, self.em)
+            self.descriptorTable = table
+        return table
 
     # def free(self, address: int):
     #     mem_region = self.alloc_addr_to_region.get(address, None)
@@ -182,6 +270,13 @@ class CRT:
     #         raise ValueError(f'address was not allocated {address:#x}')
 
     #     mem_region.free(address)
+    def getStartupState(self, uc):
+        from .crtCore import CrtStartupState
+        state = getattr(self, 'startupState', None)
+        if state is None:
+            state = CrtStartupState(uc, self.em)
+            self.startupState = state
+        return state
 
     def free(self, address: int):
         if address == 0:
@@ -267,3 +362,342 @@ class CRT:
         del self.globalAllocations[value]
         self.globalAllocations[address] = allocation
         return address        
+    def currentThreadState(self, uc=None):
+        process = getattr(self.em, 'process', None)
+        thread = None
+        if process is not None:
+            from .sim_values import emuSimVals
+            thread = getattr(process, 'threads', {}).get(getattr(emuSimVals, 'currentThread', None))
+        if thread is None:
+            state = self.bootstrapThreadState
+        else:
+            state = getattr(thread, 'crtState', None)
+            if state is None:
+                if getattr(thread, 'isInitial', False) and not self.bootstrapClaimed:
+                    state = self.bootstrapThreadState
+                    self.bootstrapClaimed = True
+                else:
+                    state = CrtThreadState()
+                thread.crtState = state
+        if uc is not None:
+            state.uc = uc
+        return state
+
+    @property
+    def errno(self):
+        return self.currentThreadState().readError('errno')
+
+    @errno.setter
+    def errno(self, value):
+        self.currentThreadState().writeError('errno', value)
+
+    def allocationProduct(self, count, size):
+        count, size = int(count), int(size)
+        maxSize = (1 << self.em.arch) - 32
+        if count < 0 or size < 0 or count > (1 << self.em.arch) - 1 or size > (1 << self.em.arch) - 1 or count and size > maxSize // count:
+            self.errno = 12
+            raise MemoryError('CRT allocation size overflows _HEAP_MAXREQ')
+        return count * size
+
+    def allocationSize(self, address):
+        region = self.alloc_addr_to_region.get(int(address))
+        if region is None:
+            raise CrtParameterError('address is not an allocated CRT block: ' + hex(int(address)))
+        return region.allocations[int(address)]
+
+    def checkMemory(self, uc, maps, address, size, access):
+        if size and maps.getVirtualAccessSize(uc, self.em, address, size, access) != size:
+            from .handles import HandleOperationError
+            raise HandleOperationError(0xC0000005, 'CRT memory buffer is not accessible')
+
+    def zeroMemory(self, uc, maps, address, size):
+        self.checkMemory(uc, maps, address, size, 2)
+        zeroChunk = bytes(min(size, 0x10000))
+        for offset in range(0, size, 0x10000):
+            uc.mem_write(address + offset, zeroChunk[:min(size - offset, 0x10000)])
+
+    def copyMemory(self, uc, maps, destination, source, size):
+        self.checkMemory(uc, maps, source, size, 1)
+        self.checkMemory(uc, maps, destination, size, 2)
+        for offset in range(0, size, 0x10000):
+            uc.mem_write(destination + offset, bytes(uc.mem_read(source + offset, min(size - offset, 0x10000))))
+
+    def calloc(self, uc, count, size, maps, emuSimVals):
+        size = self.allocationProduct(count, size)
+        maps = self.em.process.maps if self.em.process is not None else maps
+        address = self.malloc(uc, size, maps, emuSimVals, label='calloc')
+        try:
+            self.zeroMemory(uc, maps, address, self.allocationSize(address))
+        except Exception:
+            self.free(address)
+            raise
+        return address
+
+    def realloc(self, uc, address, size, maps, emuSimVals, zero=False, inPlace=False):
+        size = self.allocationProduct(1, size)
+        maps = self.em.process.maps if self.em.process is not None else maps
+        if not address and not inPlace:
+            return self.calloc(uc, 1, size, maps, emuSimVals) if zero else self.malloc(uc, size, maps, emuSimVals, label='realloc')
+        oldSize = self.allocationSize(address)
+        if not size and not inPlace:
+            self.free(address)
+            return 0
+        region = self.alloc_addr_to_region[address]
+        if region.resize(address, size):
+            try:
+                if zero and size > oldSize:
+                    self.zeroMemory(uc, maps, address + oldSize, size - oldSize)
+            except Exception:
+                region.resize(address, oldSize)
+                raise
+            return address
+        if inPlace:
+            self.errno = 12
+            raise MemoryError('CRT block cannot grow in place')
+        newAddress = self.malloc(uc, size, maps, emuSimVals, label='_recalloc' if zero else 'realloc')
+        try:
+            self.copyMemory(uc, maps, newAddress, address, min(size, oldSize))
+            if zero and size > oldSize:
+                self.zeroMemory(uc, maps, newAddress + oldSize, size - oldSize)
+        except Exception:
+            self.free(newAddress)
+            raise
+        self.free(address)
+        return newAddress
+
+    def validateAlignment(self, size, alignment, offset):
+        if alignment <= 0 or alignment & (alignment - 1) or offset < 0 or offset and offset >= size:
+            raise CrtParameterError('alignment must be a power of two and a nonzero offset must be smaller than the allocation')
+
+    def alignedMalloc(self, uc, size, alignment, offset, maps, emuSimVals):
+        if size == 0:
+            raise CrtParameterError('aligned allocation size must be nonzero')
+        self.validateAlignment(size, alignment, offset)
+        self.allocationProduct(1, size + alignment - 1)
+        baseAddress = self.malloc(uc, size + alignment - 1, maps, emuSimVals, label='_aligned_offset_malloc' if offset else '_aligned_malloc')
+        address = ((baseAddress + offset + alignment - 1) & ~(alignment - 1)) - offset
+        self.alignedAllocations[address] = CrtAlignedAllocation(baseAddress, size, alignment, offset)
+        return address
+
+    def alignedFree(self, address):
+        if not address:
+            return
+        allocation = self.alignedAllocations.get(address)
+        if allocation is None:
+            raise CrtParameterError('address is not an aligned CRT block: ' + hex(address))
+        self.free(allocation.baseAddress)
+        del self.alignedAllocations[address]
+
+    def alignedSize(self, address, alignment, offset):
+        allocation = self.alignedAllocations.get(address)
+        if allocation is None:
+            raise CrtParameterError('address is not an aligned CRT block: ' + hex(address))
+        self.validateAlignment(allocation.size, alignment, offset)
+        if alignment != allocation.alignment or offset != allocation.offset:
+            raise CrtParameterError('alignment and offset do not match the original CRT allocation')
+        return allocation.size
+
+    def alignedRealloc(self, uc, address, size, alignment, offset, maps, emuSimVals, zero=False):
+        size = self.allocationProduct(1, size)
+        maps = self.em.process.maps if self.em.process is not None else maps
+        if not address:
+            newAddress = self.alignedMalloc(uc, size, alignment, offset, maps, emuSimVals)
+            try:
+                if zero:
+                    self.zeroMemory(uc, maps, newAddress, size)
+            except Exception:
+                self.alignedFree(newAddress)
+                raise
+            return newAddress
+        if not size:
+            self.alignedFree(address)
+            return 0
+        allocation = self.alignedAllocations.get(address)
+        if allocation is None:
+            raise CrtParameterError('address is not an aligned CRT block: ' + hex(address))
+        self.validateAlignment(size, alignment, offset)
+        if alignment != allocation.alignment:
+            raise CrtParameterError('alignment does not match the original CRT allocation')
+        oldSize = allocation.size
+        if size <= oldSize and (address + offset) % alignment == 0:
+            allocation.size = size
+            allocation.offset = offset
+            return address
+        newAddress = self.alignedMalloc(uc, size, alignment, offset, maps, emuSimVals)
+        try:
+            self.copyMemory(uc, maps, newAddress, address, min(oldSize, size))
+            if zero and size > oldSize:
+                self.zeroMemory(uc, maps, newAddress + oldSize, size - oldSize)
+        except Exception:
+            self.alignedFree(newAddress)
+            raise
+        self.alignedFree(address)
+        return newAddress
+
+class CrtParameterError(ValueError):
+    pass
+
+
+class CrtThreadState:
+    def __init__(self):
+        self.values = {'errno': 0, 'doserrno': 0, 'exceptionPointers': 0, 'fpeCode': 0}
+        self.uc = None
+        self.invalidParameterHandler = 0
+        self.callbackFrames = []
+        self.runtimeFrames = []
+        self.signals = {}
+
+
+    def readError(self, field):
+        address = self.values.get(field + 'Va', 0)
+        if address and self.uc is not None:
+            self.values[field] = int.from_bytes(self.uc.mem_read(address, 4), 'little')
+        value = self.values[field] & 0xFFFFFFFF
+        return value - 0x100000000 if field == 'errno' and value & 0x80000000 else value
+
+    def writeError(self, field, value):
+        value = int(value) & 0xFFFFFFFF
+        address = self.values.get(field + 'Va', 0)
+        if address and self.uc is not None:
+            self.uc.mem_write(address, value.to_bytes(4, 'little'))
+        self.values[field] = value
+
+
+@dataclass
+class CrtAlignedAllocation:
+    baseAddress: int
+    size: int
+    alignment: int
+    offset: int
+        
+class CrtDescriptorError(CrtParameterError):
+    def __init__(self, code, message, osCode=0, invalid=False):
+        super().__init__(message)
+        self.code = code
+        self.osCode = osCode
+        self.invalid = invalid
+
+
+
+
+
+def getCrtOnExitTables(uc, em):
+    from ... import peInfo
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peInfo.peDict.get('main')
+    crtData = peInfo.getOrCreateCrtRuntimeData(info, uc, ptrSize)
+    if 'onexitTables' not in crtData:
+        crtData['onexitTables'] = {}
+    return (crtData['onexitTables'], crtData, ptrSize)
+
+
+def ensureCrtOnExitTableBacking(uc, em, table, capacity=64):
+    from ... import peInfo
+    onexitTables, crtData, ptrSize = getCrtOnExitTables(uc, em)
+    if table not in onexitTables:
+        onexitTables[table] = {'callbacks': [], 'first': 0, 'last': 0, 'end': 0, 'capacity': 0}
+    tableInfo = onexitTables[table]
+    if int(tableInfo.get('first', 0)) == 0:
+        arraySize = int(capacity) * int(ptrSize)
+        arrayVa = peInfo.storeRuntimeBlob(uc, crtData, b'\x00' * arraySize, ptrSize)
+        tableInfo['first'] = int(arrayVa)
+        tableInfo['last'] = int(arrayVa)
+        tableInfo['end'] = int(arrayVa) + int(arraySize)
+        tableInfo['capacity'] = int(capacity)
+    return (tableInfo, ptrSize)
+
+
+def getCrtAtexitCallbacks(uc, em):
+    from ... import peInfo
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peInfo.peDict.get('main')
+    crtData = peInfo.getOrCreateCrtRuntimeData(info, uc, ptrSize)
+    callbacks = list(crtData.get('atexitCallbacks', []))
+    callbacks = [int(x) for x in callbacks if int(x) != 0]
+    return (callbacks, crtData, ptrSize)
+
+
+def getCrtDllOnExitTables(uc, em):
+    from ... import peInfo
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peInfo.peDict.get('main')
+    crtData = peInfo.getOrCreateCrtRuntimeData(info, uc, ptrSize)
+    if 'dllOnExitTables' not in crtData:
+        crtData['dllOnExitTables'] = {}
+    return (crtData['dllOnExitTables'], crtData, ptrSize)
+
+
+def getCrtQuickExitCallbacks(uc, em):
+    from ... import peInfo
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peInfo.peDict.get('main')
+    crtData = peInfo.getOrCreateCrtRuntimeData(info, uc, ptrSize)
+    if 'quickExitCallbacks' not in crtData:
+        crtData['quickExitCallbacks'] = []
+    callbacks = list(crtData.get('quickExitCallbacks', []))
+    callbacks = [int(x) for x in callbacks if int(x) != 0]
+    return (callbacks, crtData, ptrSize)
+
+
+def ensureCrtArgvGlobals(uc, em):
+    return em.crt.getStartupState(uc).ensureGlobals()
+
+
+def getCrtStateForHook(uc, em):
+    from ... import peInfo
+    ptrSize = 8 if em.arch == 64 else 4
+    info = peInfo.peDict.get('main')
+    crtData = peInfo.getOrCreateCrtRuntimeData(info, uc, ptrSize)
+    return (crtData, ptrSize)
+
+
+def ensureCrtDwordVa(uc, crtData, field, defaultVal=0):
+    from ... import peInfo
+    if field not in crtData:
+        crtData[field] = int(defaultVal)
+    vaName = field + 'Va'
+    if vaName not in crtData or int(crtData.get(vaName, 0) or 0) == 0:
+        crtData[vaName] = int(peInfo.storeRuntimeBlob(uc, crtData, int(crtData[field]).to_bytes(4, 'little'), 4))
+    return int(crtData[vaName])
+
+
+def writeCrtDwordState(uc, crtData, field, value):
+    value = int(value) & 4294967295
+    crtData[field] = value
+    vaName = field + 'Va'
+    if vaName in crtData and int(crtData.get(vaName, 0) or 0) != 0:
+        try:
+            uc.mem_write(int(crtData[vaName]), int(value).to_bytes(4, 'little'))
+        except Exception as e:
+            print('[CRT STATE] failed writing', field, hex(int(crtData[vaName])), e)
+    return value
+
+
+def writeCrtPtrSlot(uc, ptrVa, value, ptrSize):
+    uc.mem_write(int(ptrVa), int(value).to_bytes(int(ptrSize), 'little'))
+
+
+
+def ensureCrtArgvEnvGlobals(uc, em):
+    return em.crt.getStartupState(uc).ensureGlobals()
+
+
+def ensureCrtCommandLineGlobals(uc, em):
+    return em.crt.getStartupState(uc).ensureGlobals()
+
+
+def readCrtDwordState(uc, crtData, field, defaultVal=0):
+    ensureCrtDwordVa(uc, crtData, field, defaultVal)
+    vaName = field + 'Va'
+    try:
+        raw = uc.mem_read(int(crtData[vaName]), 4)
+        value = int.from_bytes(bytes(raw), 'little') & 4294967295
+        crtData[field] = value
+        return value
+    except Exception:
+        return int(crtData.get(field, defaultVal) or 0) & 4294967295
+
+
+def getNarrowWinmainCommandLineVa(uc, em):
+    return em.crt.getStartupState(uc).winmainAddress(False)
+        
