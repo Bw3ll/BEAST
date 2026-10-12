@@ -34644,6 +34644,40 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
             return None, stackCleanup(uc, em, esp, len(pTypes))
+    
+    def GetSysColorBrush(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['int']
+            pNames = ['nIndex']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            nIndex = pVals[0]
+
+            # Simulated system color indices: 0 through 30
+            if 0 <= nIndex <= 30:
+                # Return a deterministic fake HBRUSH handle.
+                # The same index returns the same handle.
+                retVal = 0x10000 + (nIndex * 4)
+                retValStr = f"{hex(retVal)} (Simulated HBRUSH)"
+            else:
+                # Unsupported index
+                retVal = 0
+                retValStr = "0 (NULL - Unsupported color index)"
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("GetSysColorBrush", hex(callAddr), retValStr, 'HBRUSH',  pVals, pTypes, pNames, False)
+
+            print(retValStr)
+
+            return logged_calls, stackCleanup(
+                uc, em, esp, len(pTypes)
+            )
+
+        except Exception as e:
+            print(e, traceback.format_exc())
+            return None, stackCleanup(uc, em, esp, len(pTypes))
+        
     def CreateSemaphoreA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from beast.beast import processSync
