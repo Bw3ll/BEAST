@@ -33463,7 +33463,100 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
             return None, stackCleanup(uc, em, esp, len(pTypes))
-        
+
+    def GetThreadTimes(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = [
+                'HANDLE', 'FILETIME*', 'FILETIME*',
+                'FILETIME*', 'FILETIME*'
+            ]
+            pNames = [
+                'hThread', 'lpCreationTime', 'lpExitTime',
+                'lpKernelTime', 'lpUserTime'
+            ]
+
+            args = makeArgVals(uc, em, esp, len(pTypes))
+
+            hThread = args[0]
+            lpCreationTime = args[1]
+            lpExitTime = args[2]
+            lpKernelTime = args[3]
+            lpUserTime = args[4]
+
+            # Validate required arguments.
+            if (hThread == 0 or
+                lpCreationTime == 0 or
+                lpExitTime == 0 or
+                lpKernelTime == 0 or
+                lpUserTime == 0):
+
+                em.emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+                regWriteEax(uc, 0)
+                stackCleanup(uc, esp, len(pTypes))
+                return
+
+            def writeFileTime(ptr, value):
+                low = value & 0xFFFFFFFF
+                high = (value >> 32) & 0xFFFFFFFF
+
+                data = (
+                    low.to_bytes(4, byteorder='little') +
+                    high.to_bytes(4, byteorder='little')
+                )
+                uc.mem_write(ptr, data)
+
+            # Simulated FILETIME values (100-nanosecond units).
+            creationTime = 133800000000000000
+            exitTime = 0             # Current thread is still running.
+            kernelTime = 500000      # 50 milliseconds.
+            userTime = 1200000       # 120 milliseconds.
+
+            writeFileTime(lpCreationTime, creationTime)
+            writeFileTime(lpExitTime, exitTime)
+            writeFileTime(lpKernelTime, kernelTime)
+            writeFileTime(lpUserTime, userTime)
+
+            em.emuSimVals.setLastErrorCode(0)
+            regWriteEax(uc, 1)
+            stackCleanup(uc, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetThreadTimes error: {e}")
+            regWriteEax(uc, 0)
+            stackCleanup(uc, esp, 5)
+            
+    def GetProcessVersion(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['DWORD']
+            pNames = ['ProcessId']
+
+            ProcessId = makeArgVals(uc, em, esp, len(pTypes))[0]
+
+            if ProcessId == 0:
+                process = getattr(em, 'process', None)
+            else:
+                process = s.processes.get(ProcessId)
+
+            if process is None:
+                regWriteEax(uc, 0)
+                stackCleanup(uc, esp, len(pTypes) * 4)
+                return
+
+            info = process.peDict['main']
+            optional = info.pe.OPTIONAL_HEADER
+
+            majorVersion = optional.MajorSubsystemVersion
+            minorVersion = optional.MinorSubsystemVersion
+
+            result = (majorVersion << 16) | minorVersion
+
+            regWriteEax(uc, result)
+            stackCleanup(uc, esp, len(pTypes) * 4)
+
+        except Exception as e:
+            print(f"GetProcessVersion error: {e}")
+            regWriteEax(uc, 0)
+            stackCleanup(uc, esp, 4)
     def CreateSemaphoreA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from beast.beast import processSync
