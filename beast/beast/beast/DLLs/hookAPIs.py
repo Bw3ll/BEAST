@@ -33611,6 +33611,37 @@ class CustomWinAPIs():
             stackCleanup(uc, em, esp, len(pTypes))
             return None
 
+   
+    def ResetEvent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processSync
+            from .emu_helpers.handles import runHandleOperation
+
+            pTypes = ['HANDLE']
+            pNames = ['hEvent']
+            arg_count = len(pTypes)
+
+            pVals = makeArgVals(uc, em, esp, arg_count)
+
+            retVal = runHandleOperation(processSync.resetWin32Sync,uc, em, pVals, 'Event', True)
+
+            # HANDLE is not a string argument.
+            pTypes, pVals = findStringsParms(
+                uc, pTypes, pVals, skip=[0]
+            )
+
+            retVal = 1 if retVal else 0
+            regWriteEax(uc, retVal)
+
+            loggedCalls = ('ResetEvent',hex(callAddr),hex(retVal),'BOOL',pVals,pTypes,pNames,False)
+
+            return loggedCalls, stackCleanup(uc, em, esp, arg_count)
+
+        except Exception as e:
+            print('ResetEvent error:', e)
+            print(traceback.format_exc())
+            raise
+
 
     def CreateSemaphoreA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
