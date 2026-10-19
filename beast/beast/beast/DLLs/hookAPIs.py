@@ -33466,14 +33466,8 @@ class CustomWinAPIs():
 
     def GetThreadTimes(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            pTypes = [
-                'HANDLE', 'FILETIME*', 'FILETIME*',
-                'FILETIME*', 'FILETIME*'
-            ]
-            pNames = [
-                'hThread', 'lpCreationTime', 'lpExitTime',
-                'lpKernelTime', 'lpUserTime'
-            ]
+            pTypes = ['HANDLE', 'FILETIME*', 'FILETIME*', 'FILETIME*', 'FILETIME*']
+            pNames = ['hThread', 'lpCreationTime', 'lpExitTime', 'lpKernelTime', 'lpUserTime']
 
             args = makeArgVals(uc, em, esp, len(pTypes))
 
@@ -33484,7 +33478,7 @@ class CustomWinAPIs():
             lpUserTime = args[4]
 
             # Validate required arguments.
-            if (hThread == 0 or
+            if (hThread == 0 or # 0 means current process/thread, which is valid, so we don't check for that.
                 lpCreationTime == 0 or
                 lpExitTime == 0 or
                 lpKernelTime == 0 or
@@ -33499,10 +33493,7 @@ class CustomWinAPIs():
                 low = value & 0xFFFFFFFF
                 high = (value >> 32) & 0xFFFFFFFF
 
-                data = (
-                    low.to_bytes(4, byteorder='little') +
-                    high.to_bytes(4, byteorder='little')
-                )
+                data = (low.to_bytes(4, byteorder='little') + high.to_bytes(4, byteorder='little'))
                 uc.mem_write(ptr, data)
 
             # Simulated FILETIME values (100-nanosecond units).
@@ -33524,7 +33515,7 @@ class CustomWinAPIs():
             print(f"GetThreadTimes error: {e}")
             regWriteEax(uc, 0)
             stackCleanup(uc, esp, 5)
-            
+
     def GetProcessVersion(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['DWORD']
@@ -33557,6 +33548,101 @@ class CustomWinAPIs():
             print(f"GetProcessVersion error: {e}")
             regWriteEax(uc, 0)
             stackCleanup(uc, esp, 4)
+    def InitializeSRWLock(self, uc: Uc, eip: int, esp: int,export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PSRWLOCK']
+            pNames = ['SRWLock']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            SRWLock = pVals[0]
+
+            # SRWLOCK_INIT is zero-initialized.
+            # An SRWLOCK occupies one pointer-sized cell.
+            lock_size = em.ptrSize
+            uc.mem_write(SRWLock, bytes(lock_size))
+
+            logged_calls = ("InitializeSRWLock",hex(callAddr),"VOID","VOID",pVals,pTypes,pNames,False)
+
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"InitializeSRWLock error: {e}")
+            stackCleanup(uc, em, esp, len(pTypes))
+            return None
+
+    def OemToCharA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['LPCSTR', 'LPSTR']
+        pNames = ['pSrc', 'pDst']
+
+        try:
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pSrc, pDst = pVals
+
+            if not pSrc or not pDst:
+                regWriteEax(uc, 0)
+                logged_calls = (
+                    "OemToCharA", hex(callAddr), "0 (FALSE)",
+                    "BOOL", pVals, pTypes, pNames, False
+                )
+                return logged_calls, stackCleanup(
+                    uc, em, esp, len(pTypes)
+                )
+
+            # Read the null-terminated source string.
+            oem_string = readString(uc, pSrc, wide=False)
+
+            # Convert OEM CP437 -> Windows ANSI CP1252.
+            oem_bytes = oem_string.encode('latin-1')
+            ansi_string = oem_bytes.decode('cp437').encode(
+                'cp1252', errors='replace'
+            ).decode('latin-1')
+
+            # Write the converted string to the destination.
+            writeString(uc, pDst, ansi_string, wide=False)
+
+            regWriteEax(uc, 1)
+
+            logged_calls = ("OemToCharA", hex(callAddr), "1 (TRUE)","BOOL", pVals, pTypes, pNames, False)
+
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"OemToCharA error: {e}")
+            regWriteEax(uc, 0)
+            stackCleanup(uc, em, esp, len(pTypes))
+            return None
+
+   
+    def ResetEvent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processSync
+            from .emu_helpers.handles import runHandleOperation
+
+            pTypes = ['HANDLE']
+            pNames = ['hEvent']
+            arg_count = len(pTypes)
+
+            pVals = makeArgVals(uc, em, esp, arg_count)
+
+            retVal = runHandleOperation(processSync.resetWin32Sync,uc, em, pVals, 'Event', True)
+
+            # HANDLE is not a string argument.
+            pTypes, pVals = findStringsParms(
+                uc, pTypes, pVals, skip=[0]
+            )
+
+            retVal = 1 if retVal else 0
+            regWriteEax(uc, retVal)
+
+            loggedCalls = ('ResetEvent',hex(callAddr),hex(retVal),'BOOL',pVals,pTypes,pNames,False)
+
+            return loggedCalls, stackCleanup(uc, em, esp, arg_count)
+
+        except Exception as e:
+            print('ResetEvent error:', e)
+            print(traceback.format_exc())
+            raise
+
+
     def CreateSemaphoreA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from beast.beast import processSync
