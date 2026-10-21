@@ -100,8 +100,6 @@ import time
 import hashlib
 # from .emu_helpers.crt import crtArgvEnvDebug, crtAtexitDebug, crtCommandLineDebug, crtDllOnExitDebug, crtExitDebug, crtOnExitDebug, crtQuickExitDebug, crtStartupStateDebug, ensureCrtArgvEnvGlobals, ensureCrtArgvGlobals, ensureCrtCommandLineGlobals, ensureCrtDwordVa, ensureCrtGlobalPointerSlot, ensureCrtOnExitTableBacking, getCrtAtexitCallbacks, getCrtDllOnExitTables, getCrtOnExitTables, getCrtQuickExitCallbacks, getCrtStateForHook, getNarrowWinmainCommandLineVa, readCrtDwordState, writeCrtDwordState, writeCrtPtrSlot
 
-
-
 logAlwaysFlush = False
 logFlushBytes = 262144
 
@@ -33548,6 +33546,7 @@ class CustomWinAPIs():
             print(f"GetProcessVersion error: {e}")
             regWriteEax(uc, 0)
             stackCleanup(uc, esp, 4)
+        
     def InitializeSRWLock(self, uc: Uc, eip: int, esp: int,export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['PSRWLOCK']
@@ -33587,7 +33586,6 @@ class CustomWinAPIs():
                     uc, em, esp, len(pTypes)
                 )
 
-            # Read the null-terminated source string.
             oem_string = readString(uc, pSrc, wide=False)
 
             # Convert OEM CP437 -> Windows ANSI CP1252.
@@ -33596,7 +33594,6 @@ class CustomWinAPIs():
                 'cp1252', errors='replace'
             ).decode('latin-1')
 
-            # Write the converted string to the destination.
             writeString(uc, pDst, ansi_string, wide=False)
 
             regWriteEax(uc, 1)
@@ -33639,6 +33636,79 @@ class CustomWinAPIs():
 
         except Exception as e:
             print('ResetEvent error:', e)
+            print(traceback.format_exc())
+            raise
+
+    
+    def RtlGenRandom(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            import secrets
+            pTypes = ['PVOID', 'ULONG']
+            pNames = ['RandomBuffer', 'RandomBufferLength']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            RandomBuffer, RandomBufferLength = pVals
+ 
+            if RandomBufferLength < 0:
+                retVal = 0
+            elif RandomBufferLength == 0:
+                retVal = 1
+            elif not RandomBuffer:
+                retVal = 0
+            else:
+                random_bytes = secrets.token_bytes(RandomBufferLength)
+
+                # Write the bytes into the emulated process memory.
+                uc.mem_write(RandomBuffer, random_bytes)
+                retVal = 1
+
+            regWriteEax(uc, retVal)
+
+            loggedCalls = ("RtlGenRandom", hex(callAddr), hex(retVal), "BOOLEAN", pVals,pTypes,pNames,  False)
+
+            return loggedCalls, stackCleanup( uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("RtlGenRandom error:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, 0)
+            return None, stackCleanup( uc, em, esp, len(pTypes))
+
+    
+    def CharLowerBuffA(self, uc: Uc, eip: int, esp: int,
+                    export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PCHAR', 'DWORD']
+            pNames = ['lpsz', 'cchLength']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpsz = pVals[0]
+            cchLength = pVals[1]
+
+            if lpsz == 0:
+                retVal = 0
+            elif cchLength == 0:
+                retVal = 0
+            else: 
+                buffer = bytes(uc.mem_read(lpsz, cchLength))
+ 
+                lowered = buffer.lower() 
+
+                uc.mem_write(lpsz, lowered)
+
+                retVal = cchLength
+
+            regWriteEax(uc, retVal)
+
+            loggedCalls = ("CharLowerBuffA", hex(callAddr), hex(retVal), "DWORD", pVals, pTypes, pNames, False)
+
+            return loggedCalls, stackCleanup(
+                uc, em, esp, len(pTypes)
+            )
+
+        except Exception as e:
+            print("CharLowerBuffA error:", e)
             print(traceback.format_exc())
             raise
 
