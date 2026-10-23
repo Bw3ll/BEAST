@@ -469,7 +469,6 @@ class ProcessLoader:
                             continue
 
                         token = ((1 << (width * 8 - 1)) | int(entry.ordinal)) if entry.import_by_ordinal else int(entry.hint_name_table_rva)
-
                         unresolved = current == 0 or current == token
                         record = self.exports.get(imported.modName, {}).get(symbol) if imported is not None else None
                         if record is not None and 'forwarder' in record:
