@@ -23252,6 +23252,65 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             breakpoint()
 
+    def StrChrA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PCSTR', 'WORD']
+            pNames = ['pszStart', 'wMatch']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pszStart = pVals[0]
+            wMatch = pVals[1]
+            matchFound = False
+
+            while matchFound == False:
+                pszString = uc.mem_read(pszStart, 1)
+                pszStart += 1
+                if pszString == b'\x00':
+                    retVal = NULL
+                    break
+                elif ord(pszString) == wMatch:
+                    matchFound = True
+                    retVal = pszStart
+                    
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("StrChrA", hex(callAddr), retValStr, 'StrChrA', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
+    def CharLowerBuffA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPSTR', 'DWORD']
+            pNames = ['lpsz', 'cchLength']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            lpsz = pVals[0]
+            cchLength = pVals[1]
+
+            strAddr = lpsz
+            chrIndex = 0
+            while chrIndex < cchLength:
+                rawStr = uc.mem_read(strAddr, 1)
+                lowStr = bytes((chr(rawStr[0]).lower().encode('ascii')[0],))
+                uc.mem_write(strAddr, lowStr)
+                strAddr += 1
+                chrIndex += 1
+            retVal = cchLength
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("CharLowerBuffA", hex(callAddr), retValStr, 'LPSTR', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
+
     def DeleteFileA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes =['LPCSTR'] 
         pNames = ['lpFilename'] 
@@ -24588,6 +24647,34 @@ class CustomWinAPIs():
         logged_calls= ("SetWinEventHook", hex(callAddr), (retValStr), 'HWINEVENTHOOK', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+    def SysReAllocStringLen(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['BSTR', 'OLECHAR', 'UINT']
+            pNames = ['pbstr', 'psz', 'len']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            pbstr = pVals[0]
+            psz = pVals[1]
+            len = pVals[2]
+
+            stringCopy = uc.mem_read(psz, len)
+            stringCopy += b'\x00\x00'  # Add null terminator for BSTR
+            
+            try:
+                uc.mem_write(pbstr, stringCopy)
+                retVal = True
+            except:
+                retVal = False
+                    
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+            retValStr = hex(retVal)
+            regWriteEax(uc, em, retVal)
+            logged_calls = ("SysReAllocStringLen", hex(callAddr), retValStr, 'SysReAllocStringLen', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e)
+            print(traceback.format_exc())
+            breakpoint()
 
 
     def xxBitBlt(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
