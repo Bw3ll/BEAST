@@ -143,6 +143,8 @@ class PEInfo:
             "_winmajor": {"kind": "int", "field": "winmajor", "desc": "Windows major version"},
             "_winminor": {"kind": "int", "field": "winminor", "desc": "Windows minor version"},
             "_winver": {"kind": "int", "field": "winver", "desc": "Windows version"},
+            "_adjust_fdiv": {"kind": "int", "field": "adjustFdiv", "desc": "legacy Pentium FDIV workaround flag"},
+            
         }
 
         self.importedDataGlobals = {}         # Filled during resolveIAT when imported data exports are detected/patched.
@@ -4363,7 +4365,6 @@ def shouldResolveImportedDataTarget(info, ownerDll, importName):
     except Exception:
         pass
     return False
-
 def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa, ptrSize):
     if not funcName:
         return int(targetVa)
@@ -4400,6 +4401,14 @@ def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa,
         field = str(spec.get("field", ""))
         value = int(crtData.get(field, 0) or 0)
 
+        # A second import must not reset the guest-writable FDIV flag.
+        if field == 'adjustFdiv':
+            slots = crtData.setdefault('adjustFdivExports', {})
+            if (ownerDll, int(targetVa)) in slots:
+                return slots[(ownerDll, int(targetVa))]
+            if memoryIsMapped(mu, backingVa, 4):
+                value = int.from_bytes(bytes(mu.mem_read(backingVa, 4)), 'little')
+
         try:
             if kind == "int":
                 writeDword(mu, backingVa, value)
@@ -4417,6 +4426,9 @@ def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa,
                 writePtr(mu, backingVa, value, ptrSize)
 
             initialized = True
+
+        if field == 'adjustFdiv':
+            slots[(ownerDll, int(targetVa))] = int(backingVa)
 
     else:
         if not memoryIsMapped(mu, backingVa, max(ptrSize, 4)):

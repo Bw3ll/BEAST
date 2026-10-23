@@ -470,7 +470,7 @@ class ProcessLoader:
                         except UcError:
                             self.loaderWarning(info.modName + ': skipped unreadable import slot ' + hex(address))
                             continue
-                        token = int(entry.hint_name_table_rva) if entry.name else (1 << (width * 8 - 1)) | int(entry.ordinal)
+                        token = int(entry.hint_name_table_rva) if not entry.import_by_ordinal else (1 << (width * 8 - 1)) | int(entry.ordinal)
                         unresolved = current == 0 or current == token
                         record = self.exports.get(imported.modName, {}).get(symbol) if imported is not None else None
                         if record is not None and 'forwarder' in record:
