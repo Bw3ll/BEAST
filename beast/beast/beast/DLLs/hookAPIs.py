@@ -100,8 +100,6 @@ import time
 import hashlib
 # from .emu_helpers.crt import crtArgvEnvDebug, crtAtexitDebug, crtCommandLineDebug, crtDllOnExitDebug, crtExitDebug, crtOnExitDebug, crtQuickExitDebug, crtStartupStateDebug, ensureCrtArgvEnvGlobals, ensureCrtArgvGlobals, ensureCrtCommandLineGlobals, ensureCrtDwordVa, ensureCrtGlobalPointerSlot, ensureCrtOnExitTableBacking, getCrtAtexitCallbacks, getCrtDllOnExitTables, getCrtOnExitTables, getCrtQuickExitCallbacks, getCrtStateForHook, getNarrowWinmainCommandLineVa, readCrtDwordState, writeCrtDwordState, writeCrtPtrSlot
 
-
-
 logAlwaysFlush = False
 logFlushBytes = 262144
 
@@ -6890,6 +6888,8 @@ class CustomWinAPIs():
             pNames = ['lpBuffer']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
 
+            lpBuffer = pVals[0]
+
             other_process_usage = 4 * (1024)**3 # 4 GiB
             page_file_size = 2 * (1024)**3 # 2 GiB
 
@@ -6934,6 +6934,8 @@ class CustomWinAPIs():
                 retValStr = "TRUE"
 
             pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+
+            pVals[0] = makeStructVals(uc, memStatus, lpBuffer)
 
             regWriteEax(uc, em, retVal)
 
@@ -7310,48 +7312,6 @@ class CustomWinAPIs():
         regWriteEax(uc,em,retVal)
 
         logged_calls = ("CreateRemoteThreadEx", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def EnumServicesStatusExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name='EnumServicesStatusExA', type='API')
-        pTypes = ['SC_HANDLE', 'SC_ENUM_TYPE', 'DWORD', 'DWORD', 'LPBYTE', 'DWORD', 'LPDWORD', 'LPDWORD', 'LPDWORD', 'LPCSTR']
-        pNames = ['hSCManager', 'InfoLevel', 'dwServiceType', 'dwServiceState', 'lpServices', 'cbBufSize', 'pcbBytesNeeded', 'lpServicesReturned', 'lpResumeHandle', 'pszGroupName']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName = pVals
-        args = (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
-        ENUM_STRUCT = ENUM_SERVICE_STATUS_PROCESSA.ARCH64 if em.arch == 64 else ENUM_SERVICE_STATUS_PROCESSA.ARCH32
-        success, errorCode = False, None
-        try:
-            groupName = processTokens.tokenString(uc, em, pszGroupName, False) if pszGroupName else None
-            pVals[9] = groupName if groupName is not None else hex(pszGroupName)
-            success, errorCode = enum_services_ex(uc, ENUM_STRUCT, 'cp1252', groupName, *args)
-            if success or errorCode == 234:
-                count = processTokens.tokenNumber(uc, em, lpServicesReturned)
-                entries = []
-                for index in range(count):
-                    address = lpServices + index * sizeof(ENUM_STRUCT)
-                    info = ENUM_STRUCT.from_buffer_copy(uc.mem_read(address, sizeof(ENUM_STRUCT)))
-                    entry = makeStructVals(uc, info, address)
-                    status = makeStructVals(uc, info.ServiceStatusProcess, address + em.arch // 4)
-                    status[2][0] = getLookUpVal(info.ServiceStatusProcess.dwServiceType, ReverseLookUps.Service.TYPE, True)
-                    status[2][2] = getLookUpVal(info.ServiceStatusProcess.dwControlsAccepted, ReverseLookUps.Service.ACCEPTED_CONTROLS, True)
-                    status[2][4] = hex(info.ServiceStatusProcess.dwServiceSpecificExitCode)
-                    entry[2][2] = status
-                    entries.append(entry)
-                pVals[4] = (hex(lpServices), entries)
-        except (HandleOperationError, UcError, UnicodeError) as error:
-            success, errorCode = False, getattr(error, 'winError', 998)
-        if errorCode is not None:
-            emuSimVals.setLastErrorCode(errorCode)
-        pVals[1] = getLookUpVal(InfoLevel, {0: 'SC_ENUM_PROCESS_INFO'})
-        pVals[2] = getLookUpVal(dwServiceType, ReverseLookUps.Service.TYPE, True)
-        pVals[3] = getLookUpVal(dwServiceState, {1: 'SERVICE_ACTIVE', 2: 'SERVICE_INACTIVE', 3: 'SERVICE_STATE_ALL'})
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1, 2, 3, 4, 9])
-        retValStr = getLookUpVal(int(success), {0: 'FALSE', 1: 'TRUE'})
-        if errorCode:
-            retValStr += f' ({getLookUpVal(errorCode, ReverseLookUps.ErrorCodes)})'
-        regWriteEax(uc, em, int(success))
-        logged_calls = ('EnumServicesStatusExA', hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def EnumServicesStatusExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -27171,182 +27131,190 @@ class CustomWinAPIs():
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
     
     def MapVirtualKeyA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'MapVirtualKeyA': (2, ['UINT', 'UINT'], ['uCode', 'uMapType'], 'UINT')
-        pTypes= ['UINT', 'UINT']
-        pNames= ['uCode', 'uMapType']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        #get key from GeeksForGeeks, https://www.geeksforgeeks.org/python-get-key-from-value-in-dictionary/
-        def get_key(val):
-            for key, value in ReverseLookUps.KeyBoard.VirtualKey.items():
-                 if val == value:
-                     return key
- 
-            return 0x999
+        try:
+            #'MapVirtualKeyA': (2, ['UINT', 'UINT'], ['uCode', 'uMapType'], 'UINT')
+            pTypes= ['UINT', 'UINT']
+            pNames= ['uCode', 'uMapType']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            #get key from GeeksForGeeks, https://www.geeksforgeeks.org/python-get-key-from-value-in-dictionary/
+            def get_key(val):
+                for key, value in ReverseLookUps.KeyBoard.VirtualKey.items():
+                    if val == value:
+                        return key
+    
+                return 0x999
 
-        def checkRightCodeVK(keysVal):
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            if re.search('VK_R.+',charMapping):
-                charMapping = list(charMapping)
-                charMapping[3] = 'L'
-                charMapping = ''.join(charMapping)
+            def checkRightCodeVK(keysVal):
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                if re.search('VK_R.+',charMapping):
+                    charMapping = list(charMapping)
+                    charMapping[3] = 'L'
+                    charMapping = ''.join(charMapping)
                 return get_key(charMapping)
 
-        def checkRightCodeSC(keysVal):
-            result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
-            leftVK = checkRightCodeVK(result)
-            return ReverseLookUps.KeyBoard.VKtoSC.get(leftVK)
+            def checkRightCodeSC(keysVal):
+                result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
+                leftVK = checkRightCodeVK(result)
+                return ReverseLookUps.KeyBoard.VKtoSC.get(leftVK)
 
-        def VKtoSCretVal(keysVal):
-            result = ReverseLookUps.KeyBoard.VKtoSC.get(keysVal,0)
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            keysVal = hex(keysVal)+" ("+charMapping+")"
-            if(result == 0):
+            def VKtoSCretVal(keysVal):
+                result = ReverseLookUps.KeyBoard.VKtoSC.get(keysVal,0)
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                keysVal = hex(keysVal)+" ("+charMapping+")"
+                if(result == 0):
+                    retVal = 0x90
+                    retValStr= hex(retVal)
+                    return retVal, retValStr, keysVal
+                else:
+                    retVal = result
+                    retValStr= hex(retVal)
+                    return retVal, retValStr, keysVal
+
+            def SCtoVKretVal(keysVal):
+                result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
+                charMapping = getLookUpVal(result,ReverseLookUps.KeyBoard.VirtualKey)
+                resultStr = hex(result)+" ("+charMapping+")"
+                if(result == 0):
+                    retVal = 0x90
+                    retValStr= hex(retVal)
+                    return retVal, retValStr
+                else:
+                    retVal = result
+                    retValStr= resultStr
+                    return retVal, retValStr
+
+            mapType = pVals[1]
+            keysVal = pVals[0]
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            if(mapType == 0):
+                #print('virtual -> scan | left code return')
+                #need to check for any right codes and return the left only
+                keysVal = checkRightCodeVK(keysVal)
+                retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
+            elif(mapType == 1):
+                #print('scan -> virtual | left code return')
+                keysVal = checkRightCodeSC(keysVal)
+                #need to check for any right codes and return the left only
+                retVal,retValStr = SCtoVKretVal(keysVal)
+            elif(mapType == 2):
+                #print('virtual -> unshifted char val in lowest order word')
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                retVal = keysVal
+                retValStr = charMapping
+            elif(mapType == 3):
+                #print('scan -> virtual | left and right codes return')
+                retVal,retValStr = SCtoVKretVal(keysVal)
+            elif(mapType == 4):
+                #print('virtual -> scan | look at documentation')
+                retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
+            else:
                 retVal = 0x90
                 retValStr= hex(retVal)
-                return retVal, retValStr, keysVal
-            else:
-                retVal = result
-                retValStr= hex(retVal)
-                return retVal, retValStr, keysVal
 
-        def SCtoVKretVal(keysVal):
-            result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
-            charMapping = getLookUpVal(result,ReverseLookUps.KeyBoard.VirtualKey)
-            resultStr = hex(result)+" ("+charMapping+")"
-            if(result == 0):
-                retVal = 0x90
-                retValStr= hex(retVal)
-                return retVal, retValStr
-            else:
-                retVal = result
-                retValStr= resultStr
-                return retVal, retValStr
+            #pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.KeyBoard.MapKey_MapType_ReverseLookUp)
+            regWriteEax(uc,em,retVal)    
 
-        mapType = pVals[1]
-        keysVal = pVals[0]
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-
-        if(mapType == 0):
-            #print('virtual -> scan | left code return')
-            #need to check for any right codes and return the left only
-            keysVal = checkRightCodeVK(keysVal)
-            retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
-        elif(mapType == 1):
-            #print('scan -> virtual | left code return')
-            keysVal = checkRightCodeSC(keysVal)
-            #need to check for any right codes and return the left only
-            retVal,retValStr = SCtoVKretVal(keysVal)
-        elif(mapType == 2):
-            #print('virtual -> unshifted char val in lowest order word')
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            retVal = keysVal
-            retValStr = charMapping
-        elif(mapType == 3):
-            #print('scan -> virtual | left and right codes return')
-            retVal,retValStr = SCtoVKretVal(keysVal)
-        elif(mapType == 4):
-            #print('virtual -> scan | look at documentation')
-            retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
-        else:
-            retVal = 0x90
-            retValStr= hex(retVal)
-
-        #pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.KeyBoard.MapKey_MapType_ReverseLookUp)
-        regWriteEax(uc,em,retVal)    
-
-        logged_calls= ("MapVirtualKeyA", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls= ("MapVirtualKeyA", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+            breakpoint()
 
     def MapVirtualKeyW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        #'MapVirtualKeyW': (2, ['UINT', 'UINT'], ['uCode', 'uMapType'], 'UINT')
-        pTypes= ['UINT', 'UINT']
-        pNames= ['uCode', 'uMapType']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        
-        #get key from GeeksForGeeks, https://www.geeksforgeeks.org/python-get-key-from-value-in-dictionary/
-        def get_key(val):
-            for key, value in ReverseLookUps.KeyBoard.VirtualKey.items():
-                 if val == value:
-                     return key
- 
-            return 0x999
+        try:
+            #'MapVirtualKeyW': (2, ['UINT', 'UINT'], ['uCode', 'uMapType'], 'UINT')
+            pTypes= ['UINT', 'UINT']
+            pNames= ['uCode', 'uMapType']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            #get key from GeeksForGeeks, https://www.geeksforgeeks.org/python-get-key-from-value-in-dictionary/
+            def get_key(val):
+                for key, value in ReverseLookUps.KeyBoard.VirtualKey.items():
+                    if val == value:
+                        return key
+    
+                return 0x999
 
-        def checkRightCodeVK(keysVal):
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            if re.search('VK_R.+',charMapping):
-                charMapping = list(charMapping)
-                charMapping[3] = 'L'
-                charMapping = ''.join(charMapping)
+            def checkRightCodeVK(keysVal):
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                if re.search('VK_R.+',charMapping):
+                    charMapping = list(charMapping)
+                    charMapping[3] = 'L'
+                    charMapping = ''.join(charMapping)
                 return get_key(charMapping)
 
-        def checkRightCodeSC(keysVal):
-            result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
-            leftVK = checkRightCodeVK(result)
-            return ReverseLookUps.KeyBoard.VKtoSC.get(leftVK)
+            def checkRightCodeSC(keysVal):
+                result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
+                leftVK = checkRightCodeVK(result)
+                return ReverseLookUps.KeyBoard.VKtoSC.get(leftVK)
 
-        def VKtoSCretVal(keysVal):
-            result = ReverseLookUps.KeyBoard.VKtoSC.get(keysVal,0)
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            keysVal = hex(keysVal)+" ("+charMapping+")"
-            if(result == 0):
+            def VKtoSCretVal(keysVal):
+                result = ReverseLookUps.KeyBoard.VKtoSC.get(keysVal,0)
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                keysVal = hex(keysVal)+" ("+charMapping+")"
+                if(result == 0):
+                    retVal = 0x90
+                    retValStr= hex(retVal)
+                    return retVal, retValStr, keysVal
+                else:
+                    retVal = result
+                    retValStr= hex(retVal)
+                    return retVal, retValStr, keysVal
+
+            def SCtoVKretVal(keysVal):
+                result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
+                charMapping = getLookUpVal(result,ReverseLookUps.KeyBoard.VirtualKey)
+                resultStr = hex(result)+" ("+charMapping+")"
+                if(result == 0):
+                    retVal = 0x90
+                    retValStr= hex(retVal)
+                    return retVal, retValStr
+                else:
+                    retVal = result
+                    retValStr= resultStr
+                    return retVal, retValStr
+
+            mapType = pVals[1]
+            keysVal = pVals[0]
+            pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+
+            if(mapType == 0):
+                #print('virtual -> scan | left code return')
+                #need to check for any right codes and return the left only
+                keysVal = checkRightCodeVK(keysVal)
+                retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
+            elif(mapType == 1):
+                #print('scan -> virtual | left code return')
+                keysVal = checkRightCodeSC(keysVal)
+                #need to check for any right codes and return the left only
+                retVal,retValStr = SCtoVKretVal(keysVal)
+            elif(mapType == 2):
+                #print('virtual -> unshifted char val in lowest order word')
+                charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
+                retVal = keysVal
+                retValStr = charMapping
+            elif(mapType == 3):
+                #print('scan -> virtual | left and right codes return')
+                retVal,retValStr = SCtoVKretVal(keysVal)
+            elif(mapType == 4):
+                #print('virtual -> scan | look at documentation')
+                retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
+            else:
                 retVal = 0x90
                 retValStr= hex(retVal)
-                return retVal, retValStr, keysVal
-            else:
-                retVal = result
-                retValStr= hex(retVal)
-                return retVal, retValStr, keysVal
 
-        def SCtoVKretVal(keysVal):
-            result = ReverseLookUps.KeyBoard.SCtoVK.get(keysVal,0)
-            charMapping = getLookUpVal(result,ReverseLookUps.KeyBoard.VirtualKey)
-            resultStr = hex(result)+" ("+charMapping+")"
-            if(result == 0):
-                retVal = 0x90
-                retValStr= hex(retVal)
-                return retVal, retValStr
-            else:
-                retVal = result
-                retValStr= resultStr
-                return retVal, retValStr
+            #pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
+            pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.KeyBoard.MapKey_MapType_ReverseLookUp)
+            regWriteEax(uc,em,retVal)    
 
-        mapType = pVals[1]
-        keysVal = pVals[0]
-        pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-
-        if(mapType == 0):
-            #print('virtual -> scan | left code return')
-            #need to check for any right codes and return the left only
-            keysVal = checkRightCodeVK(keysVal)
-            retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
-        elif(mapType == 1):
-            #print('scan -> virtual | left code return')
-            keysVal = checkRightCodeSC(keysVal)
-            #need to check for any right codes and return the left only
-            retVal,retValStr = SCtoVKretVal(keysVal)
-        elif(mapType == 2):
-            #print('virtual -> unshifted char val in lowest order word')
-            charMapping = getLookUpVal(keysVal,ReverseLookUps.KeyBoard.VirtualKey)
-            retVal = keysVal
-            retValStr = charMapping
-        elif(mapType == 3):
-            #print('scan -> virtual | left and right codes return')
-            retVal,retValStr = SCtoVKretVal(keysVal)
-        elif(mapType == 4):
-            #print('virtual -> scan | look at documentation')
-            retVal,retValStr, pVals[0] = VKtoSCretVal(keysVal)
-        else:
-            retVal = 0x90
-            retValStr= hex(retVal)
-
-        #pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[1])
-        pVals[1] = getLookUpVal(pVals[1], ReverseLookUps.KeyBoard.MapKey_MapType_ReverseLookUp)
-        regWriteEax(uc,em,retVal)    
-
-        logged_calls= ("MapVirtualKeyW", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
-        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+            logged_calls= ("MapVirtualKeyW", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(e,traceback.format_exc())
+            breakpoint()
 
     def MapVirtualKeyExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'MapVirtualKeyExA': (3, ['UINT', 'UINT', 'HKL'], ['uCode', 'uMapType', 'dwhkl'], 'UINT')
@@ -27780,26 +27748,30 @@ class CustomWinAPIs():
     
     def GetStringTypeA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
-            # BOOL GetStringTypeA(
-            #   DWORD  dwInfoType,
-            #   LPCSTR lpSrcStr,
-            #   int    cchSrc,
-            #   LPWORD lpCharType
-            # );
-            pTypes = ['DWORD', 'LPSTR', 'INT', 'LPWORD']
-            pNames = ['dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
+            pTypes = ['LCID', 'DWORD', 'LPSTR', 'INT', 'LPWORD']
+            pNames = ['Locale', 'dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
             pVals  = makeArgVals(uc, em, esp, len(pTypes))
 
-            dwInfoType = int(pVals[0]) & 0xFFFFFFFF
-            lpSrcStr   = int(pVals[1])
-            cchSrc     = int(pVals[2]) & 0xFFFFFFFF
-            lpCharType = int(pVals[3])
+            Locale     = pVals[0] & 0xFFFF_FFFF
+            dwInfoType = int(pVals[1]) & 0xFFFFFFFF
+            lpSrcStr   = int(pVals[2])
+            cchSrc     = int(pVals[3]) & 0xFFFFFFFF
+            lpCharType = int(pVals[4])
+
+            from .emu_helpers.reverseLookUps import Bitfield
+
+            class InfoTypes(Bitfield):
+                CT_CTYPE1 = 0x00000001
+                CT_CTYPE2 = 0x00000002
+                CT_CTYPE3 = 0x00000004
+
+            pVals[1] = getLookUpVal(dwInfoType, InfoTypes)
 
             if lpSrcStr == 0 or lpCharType == 0:
                 retVal = 0
                 regWriteEax(uc, em, retVal)
                 retValStr = hex(retVal)
-                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
                 logged_calls = ("GetStringTypeA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -27809,13 +27781,15 @@ class CustomWinAPIs():
 
             # Get ANSI text
             if cchSrc < 0:
-                text = read_string(uc, lpSrcStr)
+                text = read_locale_string(uc, lpSrcStr, Locale)
             elif cchSrc == 0:
                 text = ""
             else:
                 try:
                     raw = uc.mem_read(lpSrcStr, cchSrc)
-                    text = raw.split(b'\x00', 1)[0].decode('latin-1', errors='ignore')
+
+                    cp = lcid_to_ansi_codepage(Locale)
+                    text = raw.decode("ansi" if cp == 0 else f"cp{str(cp)}", errors="replace")
                 except Exception:
                     text = ""
 
@@ -27831,7 +27805,7 @@ class CustomWinAPIs():
                 retVal = 1
                 regWriteEax(uc, em, retVal)
                 retValStr = hex(retVal)
-                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
                 logged_calls = ("GetStringTypeA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
                 return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
@@ -27869,13 +27843,221 @@ class CustomWinAPIs():
             regWriteEax(uc, em, retVal)
             retValStr = hex(retVal)
 
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1,3])
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
             logged_calls = ("GetStringTypeA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
             return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
         except Exception as e:
-            print("GetStringTypeA error:", e)
             print(traceback.format_exc())
+            breakpoint()
+
+    def GetStringTypeExA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LCID', 'DWORD', 'LPSTR', 'INT', 'LPWORD']
+            pNames = ['Locale', 'dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            Locale     = pVals[0] & 0xFFFF_FFFF
+            dwInfoType = int(pVals[1]) & 0xFFFFFFFF
+            lpSrcStr   = int(pVals[2])
+            cchSrc     = int(pVals[3]) & 0xFFFFFFFF
+            lpCharType = int(pVals[4])
+
+            from .emu_helpers.reverseLookUps import Bitfield
+
+            class InfoTypes(Bitfield):
+                CT_CTYPE1 = 0x00000001
+                CT_CTYPE2 = 0x00000002
+                CT_CTYPE3 = 0x00000004
+
+            pVals[1] = getLookUpVal(dwInfoType, InfoTypes)
+
+            if lpSrcStr == 0 or lpCharType == 0:
+                retVal = 0
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+                logged_calls = ("GetStringTypeExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            # signed 32-bit cchSrc
+            if cchSrc & 0x80000000:
+                cchSrc = cchSrc - 0x100000000
+
+            # Get ANSI text
+            if cchSrc < 0:
+                text = read_locale_string(uc, lpSrcStr, Locale)
+            elif cchSrc == 0:
+                text = ""
+            else:
+                try:
+                    raw = uc.mem_read(lpSrcStr, cchSrc)
+
+                    cp = lcid_to_ansi_codepage(Locale)
+                    text = raw.decode("ansi" if cp == 0 else f"cp{str(cp)}", errors="replace")
+                except Exception:
+                    text = ""
+
+            if cchSrc >= 0 and len(text) > cchSrc:
+                text = text[:cchSrc]
+
+            n = len(text)
+
+            # Only implement CTYPE1; other info types: zero output but still success
+            if dwInfoType != 1 or n == 0:
+                if n > 0:
+                    uc.mem_write(lpCharType, b'\x00\x00' * n)
+                retVal = 1
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+                logged_calls = ("GetStringTypeExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            buf = bytearray()
+            for ch in text:
+                code = ord(ch)
+                flags = 0
+
+                if 'A' <= ch <= 'Z':
+                    flags |= 0x0001 | 0x0100  # upper + alpha
+                elif 'a' <= ch <= 'z':
+                    flags |= 0x0002 | 0x0100  # lower + alpha
+
+                if '0' <= ch <= '9':
+                    flags |= 0x0004
+                    if ch in "0123456789ABCDEFabcdef":
+                        flags |= 0x0080
+
+                if ch in (' ', '\t'):
+                    flags |= 0x0008 | 0x0040
+                elif ch in '\r\n\v\f':
+                    flags |= 0x0008
+
+                if ch in '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~':
+                    flags |= 0x0010
+
+                if code < 0x20 or code == 0x7F:
+                    flags |= 0x0020
+
+                buf += struct.pack('<H', flags)
+
+            uc.mem_write(lpCharType, bytes(buf))
+
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            logged_calls = ("GetStringTypeExA", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(traceback.format_exc())
+            breakpoint()
+
+    def GetStringTypeExW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LCID', 'DWORD', 'LPCWCH', 'INT', 'LPWORD']
+            pNames = ['Locale', 'dwInfoType', 'lpSrcStr', 'cchSrc', 'lpCharType']
+            pVals  = makeArgVals(uc, em, esp, len(pTypes))
+
+            Locale     = pVals[0] & 0xFFFF_FFFF
+            dwInfoType = int(pVals[1]) & 0xFFFFFFFF
+            lpSrcStr   = int(pVals[2])
+            cchSrc     = int(pVals[3]) & 0xFFFFFFFF
+            lpCharType = int(pVals[4])
+
+            from .emu_helpers.reverseLookUps import Bitfield
+
+            class InfoTypes(Bitfield):
+                CT_CTYPE1 = 0x00000001
+                CT_CTYPE2 = 0x00000002
+                CT_CTYPE3 = 0x00000004
+
+            pVals[1] = getLookUpVal(dwInfoType, InfoTypes)
+
+            if lpSrcStr == 0 or lpCharType == 0:
+                retVal = 0
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+                logged_calls = ("GetStringTypeExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            # signed 32-bit cchSrc
+            if cchSrc & 0x80000000:
+                cchSrc = cchSrc - 0x100000000
+
+            # Get ANSI text
+            if cchSrc < 0:
+                text = read_unicode(uc, lpSrcStr, raw=True)
+            elif cchSrc == 0:
+                text = ""
+            else:
+                try:
+                    raw = uc.mem_read(lpSrcStr, cchSrc*2)
+
+                    text = raw.decode("utf-16-le", errors="replace")
+                except Exception:
+                    text = ""
+
+            if cchSrc >= 0 and len(text) > cchSrc:
+                text = text[:cchSrc]
+
+            n = len(text)
+
+            # Only implement CTYPE1; other info types: zero output but still success
+            if dwInfoType != 1 or n == 0:
+                if n > 0:
+                    uc.mem_write(lpCharType, b'\x00\x00' * n)
+                retVal = 1
+                regWriteEax(uc, em, retVal)
+                retValStr = hex(retVal)
+                pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+                logged_calls = ("GetStringTypeExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+                return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+            buf = bytearray()
+            for ch in text:
+                code = ord(ch)
+                flags = 0
+
+                if 'A' <= ch <= 'Z':
+                    flags |= 0x0001 | 0x0100  # upper + alpha
+                elif 'a' <= ch <= 'z':
+                    flags |= 0x0002 | 0x0100  # lower + alpha
+
+                if '0' <= ch <= '9':
+                    flags |= 0x0004
+                    if ch in "0123456789ABCDEFabcdef":
+                        flags |= 0x0080
+
+                if ch in (' ', '\t'):
+                    flags |= 0x0008 | 0x0040
+                elif ch in '\r\n\v\f':
+                    flags |= 0x0008
+
+                if ch in '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~':
+                    flags |= 0x0010
+
+                if code < 0x20 or code == 0x7F:
+                    flags |= 0x0020
+
+                buf += struct.pack('<H', flags)
+
+            uc.mem_write(lpCharType, bytes(buf))
+
+            retVal = 1
+            regWriteEax(uc, em, retVal)
+            retValStr = hex(retVal)
+
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
+            logged_calls = ("GetStringTypeExW", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(traceback.format_exc())
+            breakpoint()
 
     def LCMapStringEx(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['LPCWSTR', 'DWORD', 'LPCWSTR', 'int', 'LPWSTR', 'int', 'LPNLSVERSIONINFO', 'LPVOID', 'LPARAM']
@@ -33301,6 +33483,291 @@ class CustomWinAPIs():
         except Exception as e:
             print(e, traceback.format_exc())
             return None, stackCleanup(uc, em, esp, len(pTypes))
+    
+    def GetSysColorBrush(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['int']
+            pNames = ['nIndex']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            nIndex = pVals[0]
+
+            # Simulated system color indices: 0 through 30
+            if 0 <= nIndex <= 30:
+                # Return a deterministic fake HBRUSH handle.
+                # The same index returns the same handle.
+                retVal = 0x10000 + (nIndex * 4)
+                retValStr = f"{hex(retVal)} (Simulated HBRUSH)"
+            else:
+                # Unsupported index
+                retVal = 0
+                retValStr = "0 (NULL - Unsupported color index)"
+
+            regWriteEax(uc, em, retVal)
+
+            logged_calls = ("GetSysColorBrush", hex(callAddr), retValStr, 'HBRUSH',  pVals, pTypes, pNames, False)
+
+            print(retValStr)
+
+            return logged_calls, stackCleanup(
+                uc, em, esp, len(pTypes)
+            )
+
+        except Exception as e:
+            print(e, traceback.format_exc())
+            return None, stackCleanup(uc, em, esp, len(pTypes))
+
+    def GetThreadTimes(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['HANDLE', 'FILETIME*', 'FILETIME*', 'FILETIME*', 'FILETIME*']
+            pNames = ['hThread', 'lpCreationTime', 'lpExitTime', 'lpKernelTime', 'lpUserTime']
+
+            args = makeArgVals(uc, em, esp, len(pTypes))
+
+            hThread = args[0]
+            lpCreationTime = args[1]
+            lpExitTime = args[2]
+            lpKernelTime = args[3]
+            lpUserTime = args[4]
+
+            # Validate required arguments.
+            if (hThread == 0 or # 0 means current process/thread, which is valid, so we don't check for that.
+                lpCreationTime == 0 or
+                lpExitTime == 0 or
+                lpKernelTime == 0 or
+                lpUserTime == 0):
+
+                em.emuSimVals.setLastErrorCode(87)  # ERROR_INVALID_PARAMETER
+                regWriteEax(uc, 0)
+                stackCleanup(uc, esp, len(pTypes))
+                return
+
+            def writeFileTime(ptr, value):
+                low = value & 0xFFFFFFFF
+                high = (value >> 32) & 0xFFFFFFFF
+
+                data = (low.to_bytes(4, byteorder='little') + high.to_bytes(4, byteorder='little'))
+                uc.mem_write(ptr, data)
+
+            # Simulated FILETIME values (100-nanosecond units).
+            creationTime = 133800000000000000
+            exitTime = 0             # Current thread is still running.
+            kernelTime = 500000      # 50 milliseconds.
+            userTime = 1200000       # 120 milliseconds.
+
+            writeFileTime(lpCreationTime, creationTime)
+            writeFileTime(lpExitTime, exitTime)
+            writeFileTime(lpKernelTime, kernelTime)
+            writeFileTime(lpUserTime, userTime)
+
+            em.emuSimVals.setLastErrorCode(0)
+            regWriteEax(uc, 1)
+            stackCleanup(uc, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"GetThreadTimes error: {e}")
+            regWriteEax(uc, 0)
+            stackCleanup(uc, esp, 5)
+
+    def GetProcessVersion(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['DWORD']
+            pNames = ['ProcessId']
+
+            ProcessId = makeArgVals(uc, em, esp, len(pTypes))[0]
+
+            if ProcessId == 0:
+                process = getattr(em, 'process', None)
+            else:
+                process = s.processes.get(ProcessId)
+
+            if process is None:
+                regWriteEax(uc, 0)
+                stackCleanup(uc, esp, len(pTypes) * 4)
+                return
+
+            info = process.peDict['main']
+            optional = info.pe.OPTIONAL_HEADER
+
+            majorVersion = optional.MajorSubsystemVersion
+            minorVersion = optional.MinorSubsystemVersion
+
+            result = (majorVersion << 16) | minorVersion
+
+            regWriteEax(uc, result)
+            stackCleanup(uc, esp, len(pTypes) * 4)
+
+        except Exception as e:
+            print(f"GetProcessVersion error: {e}")
+            regWriteEax(uc, 0)
+            stackCleanup(uc, esp, 4)
+        
+    def InitializeSRWLock(self, uc: Uc, eip: int, esp: int,export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PSRWLOCK']
+            pNames = ['SRWLock']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            SRWLock = pVals[0]
+
+            # SRWLOCK_INIT is zero-initialized.
+            # An SRWLOCK occupies one pointer-sized cell.
+            lock_size = em.ptrSize
+            uc.mem_write(SRWLock, bytes(lock_size))
+
+            logged_calls = ("InitializeSRWLock",hex(callAddr),"VOID","VOID",pVals,pTypes,pNames,False)
+
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+        except Exception as e:
+            print(f"InitializeSRWLock error: {e}")
+            stackCleanup(uc, em, esp, len(pTypes))
+            return None
+
+    def OemToCharA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['LPCSTR', 'LPSTR']
+        pNames = ['pSrc', 'pDst']
+
+        try:
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pSrc, pDst = pVals
+
+            if not pSrc or not pDst:
+                regWriteEax(uc, 0)
+                logged_calls = (
+                    "OemToCharA", hex(callAddr), "0 (FALSE)",
+                    "BOOL", pVals, pTypes, pNames, False
+                )
+                return logged_calls, stackCleanup(
+                    uc, em, esp, len(pTypes)
+                )
+
+            oem_string = readString(uc, pSrc, wide=False)
+
+            # Convert OEM CP437 -> Windows ANSI CP1252.
+            oem_bytes = oem_string.encode('latin-1')
+            ansi_string = oem_bytes.decode('cp437').encode(
+                'cp1252', errors='replace'
+            ).decode('latin-1')
+
+            writeString(uc, pDst, ansi_string, wide=False)
+
+            regWriteEax(uc, 1)
+
+            logged_calls = ("OemToCharA", hex(callAddr), "1 (TRUE)","BOOL", pVals, pTypes, pNames, False)
+
+            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print(f"OemToCharA error: {e}")
+            regWriteEax(uc, 0)
+            stackCleanup(uc, em, esp, len(pTypes))
+            return None
+
+   
+    def ResetEvent(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processSync
+            from .emu_helpers.handles import runHandleOperation
+
+            pTypes = ['HANDLE']
+            pNames = ['hEvent']
+            arg_count = len(pTypes)
+
+            pVals = makeArgVals(uc, em, esp, arg_count)
+
+            retVal = runHandleOperation(processSync.resetWin32Sync,uc, em, pVals, 'Event', True)
+
+            # HANDLE is not a string argument.
+            pTypes, pVals = findStringsParms(
+                uc, pTypes, pVals, skip=[0]
+            )
+
+            retVal = 1 if retVal else 0
+            regWriteEax(uc, retVal)
+
+            loggedCalls = ('ResetEvent',hex(callAddr),hex(retVal),'BOOL',pVals,pTypes,pNames,False)
+
+            return loggedCalls, stackCleanup(uc, em, esp, arg_count)
+
+        except Exception as e:
+            print('ResetEvent error:', e)
+            print(traceback.format_exc())
+            raise
+
+    
+    def RtlGenRandom(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            import secrets
+            pTypes = ['PVOID', 'ULONG']
+            pNames = ['RandomBuffer', 'RandomBufferLength']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            RandomBuffer, RandomBufferLength = pVals
+ 
+            if RandomBufferLength < 0:
+                retVal = 0
+            elif RandomBufferLength == 0:
+                retVal = 1
+            elif not RandomBuffer:
+                retVal = 0
+            else:
+                random_bytes = secrets.token_bytes(RandomBufferLength)
+
+                # Write the bytes into the emulated process memory.
+                uc.mem_write(RandomBuffer, random_bytes)
+                retVal = 1
+
+            regWriteEax(uc, retVal)
+
+            loggedCalls = ("RtlGenRandom", hex(callAddr), hex(retVal), "BOOLEAN", pVals,pTypes,pNames,  False)
+
+            return loggedCalls, stackCleanup( uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("RtlGenRandom error:", e)
+            print(traceback.format_exc())
+
+            regWriteEax(uc, 0)
+            return None, stackCleanup( uc, em, esp, len(pTypes))
+
+    
+    def CharLowerBuffA(self, uc: Uc, eip: int, esp: int,
+                    export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PCHAR', 'DWORD']
+            pNames = ['lpsz', 'cchLength']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpsz = pVals[0]
+            cchLength = pVals[1]
+
+            if lpsz == 0:
+                retVal = 0
+            elif cchLength == 0:
+                retVal = 0
+            else: 
+                buffer = bytes(uc.mem_read(lpsz, cchLength))
+ 
+                lowered = buffer.lower() 
+
+                uc.mem_write(lpsz, lowered)
+
+                retVal = cchLength
+
+            regWriteEax(uc, retVal)
+
+            loggedCalls = ("CharLowerBuffA", hex(callAddr), hex(retVal), "DWORD", pVals, pTypes, pNames, False)
+
+            return loggedCalls, stackCleanup(
+                uc, em, esp, len(pTypes)
+            )
+
+        except Exception as e:
+            print("CharLowerBuffA error:", e)
+            print(traceback.format_exc())
+            raise
+
+
     def CreateSemaphoreA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             from beast.beast import processSync
@@ -36637,6 +37104,16 @@ def read_encoded_string(uc: Uc, address: int, encoding: str, maxlength: int = -1
 
     return "".join(generator())
 
+def read_locale_string(uc: Uc, address: int, lcid: int, maxlength: int = -1, include_null = False, errors="replace"):
+    cp = lcid_to_ansi_codepage(lcid)
+
+    if cp == 0:
+        encoding = "ansi"
+    else:
+        encoding = f"cp{str(cp)}"
+
+    return read_encoded_string(uc, address, encoding, maxlength, include_null, errors)
+
 def read_null_separated_string_array(uc: Uc, address: int) -> list[str]:
     '''Read a null separated string array that is terminated by a double null'''
     ret = ""
@@ -36664,6 +37141,177 @@ def read_null_separated_unicode_array(uc: Uc, address: int) -> list[str]:
         offset += 2
 
     return ret.split('\0')
+
+
+# Exact-LCID overrides where the code page differs within a primary language.
+_LCID_OVERRIDES = {
+    # Chinese: Traditional -> 950 (zh-TW, zh-HK, zh-MO, zh-Hant)
+    0x0404: 950, 0x0C04: 950, 0x1404: 950, 0x7C04: 950,
+    # Chinese: Simplified -> 936 (zh-CN, zh-SG, zh-Hans, zh)
+    0x0004: 936, 0x0804: 936, 0x1004: 936, 0x7804: 936,
+    # Serbian / Bosnian / Croatian written in Cyrillic -> 1251
+    0x0C1A: 1251, 0x1C1A: 1251, 0x201A: 1251, 0x281A: 1251,
+    0x301A: 1251, 0x6C1A: 1251, 0x7C1A: 1251,
+    # Azeri / Uzbek Cyrillic -> 1251 (Latin variants default to 1254)
+    0x082C: 1251, 0x742C: 1251, 0x0843: 1251, 0x7843: 1251,
+    # Mongolian traditional script -> Unicode only
+    0x0850: 0, 0x7C50: 0,
+    # Inuktitut syllabics -> Unicode only
+    0x045D: 0, 0x785D: 0,
+}
+ 
+# Default ANSI code page by primary language ID (LCID & 0x3FF).
+# 0 means the language has no ANSI code page (Unicode only).
+_PRIMARY_LANG_CP = {
+    0x00: 1252, 0x7F: 1252,  # Neutral, Invariant
+    0x01: 1256,  # Arabic
+    0x02: 1251,  # Bulgarian
+    0x03: 1252,  # Catalan
+    0x04: 936,   # Chinese (Traditional handled in overrides)
+    0x05: 1250,  # Czech
+    0x06: 1252,  # Danish
+    0x07: 1252,  # German
+    0x08: 1253,  # Greek
+    0x09: 1252,  # English
+    0x0A: 1252,  # Spanish
+    0x0B: 1252,  # Finnish
+    0x0C: 1252,  # French
+    0x0D: 1255,  # Hebrew
+    0x0E: 1250,  # Hungarian
+    0x0F: 1252,  # Icelandic
+    0x10: 1252,  # Italian
+    0x11: 932,   # Japanese
+    0x12: 949,   # Korean
+    0x13: 1252,  # Dutch
+    0x14: 1252,  # Norwegian
+    0x15: 1250,  # Polish
+    0x16: 1252,  # Portuguese
+    0x17: 1252,  # Romansh
+    0x18: 1250,  # Romanian
+    0x19: 1251,  # Russian
+    0x1A: 1250,  # Croatian / Serbian / Bosnian (Latin default)
+    0x1B: 1250,  # Slovak
+    0x1C: 1250,  # Albanian
+    0x1D: 1252,  # Swedish
+    0x1E: 874,   # Thai
+    0x1F: 1254,  # Turkish
+    0x20: 1256,  # Urdu
+    0x21: 1252,  # Indonesian
+    0x22: 1251,  # Ukrainian
+    0x23: 1251,  # Belarusian
+    0x24: 1250,  # Slovenian
+    0x25: 1257,  # Estonian
+    0x26: 1257,  # Latvian
+    0x27: 1257,  # Lithuanian
+    0x28: 1251,  # Tajik
+    0x29: 1256,  # Persian
+    0x2A: 1258,  # Vietnamese
+    0x2B: 0,     # Armenian
+    0x2C: 1254,  # Azeri (Latin default)
+    0x2D: 1252,  # Basque
+    0x2E: 1252,  # Sorbian
+    0x2F: 1251,  # Macedonian
+    0x30: 1252,  # Sesotho
+    0x32: 1252,  # Setswana
+    0x34: 1252,  # isiXhosa
+    0x35: 1252,  # isiZulu
+    0x36: 1252,  # Afrikaans
+    0x37: 0,     # Georgian
+    0x38: 1252,  # Faroese
+    0x39: 0,     # Hindi
+    0x3A: 1252,  # Maltese
+    0x3B: 1252,  # Sami
+    0x3C: 1252,  # Irish
+    0x3E: 1252,  # Malay
+    0x3F: 1251,  # Kazakh
+    0x40: 1251,  # Kyrgyz
+    0x41: 1252,  # Swahili
+    0x42: 1250,  # Turkmen
+    0x43: 1254,  # Uzbek (Latin default)
+    0x44: 1251,  # Tatar
+    0x45: 0, 0x46: 0, 0x47: 0, 0x48: 0, 0x49: 0, 0x4A: 0,  # Bengali..Telugu
+    0x4B: 0, 0x4C: 0, 0x4D: 0, 0x4E: 0, 0x4F: 0,           # Kannada..Sanskrit
+    0x50: 1251,  # Mongolian (Cyrillic default)
+    0x51: 0,     # Tibetan
+    0x52: 1252,  # Welsh
+    0x53: 0, 0x54: 0, 0x55: 0,  # Khmer, Lao, Burmese
+    0x56: 1252,  # Galician
+    0x57: 0, 0x58: 0, 0x59: 0, 0x5A: 0, 0x5B: 0,  # Konkani..Sinhala
+    0x5D: 1252,  # Inuktitut (Latin default)
+    0x5E: 0,     # Amharic
+    0x5F: 1252,  # Tamazight
+    0x60: 0,     # Kashmiri
+    0x61: 0,     # Nepali
+    0x62: 1252,  # Frisian
+    0x63: 1256,  # Pashto
+    0x64: 1252,  # Filipino
+    0x65: 0,     # Divehi
+    0x68: 1252,  # Hausa
+    0x6A: 1252,  # Yoruba
+    0x6B: 1252,  # Quechua
+    0x6C: 1252,  # Sesotho sa Leboa
+    0x6D: 1251,  # Bashkir
+    0x6E: 1252,  # Luxembourgish
+    0x6F: 1252,  # Greenlandic
+    0x70: 1252,  # Igbo
+    0x78: 936,   # Yi
+    0x7A: 1252,  # Mapudungun
+    0x7C: 1252,  # Mohawk
+    0x7E: 1252,  # Breton
+    0x80: 1256,  # Uyghur
+    0x81: 1252,  # Maori
+    0x82: 1252,  # Occitan
+    0x83: 1252,  # Corsican
+    0x84: 1252,  # Alsatian
+    0x85: 1251,  # Sakha
+    0x86: 1252,  # K'iche
+    0x87: 1252,  # Kinyarwanda
+    0x88: 1252,  # Wolof
+    0x8C: 1256,  # Dari
+    0x91: 1252,  # Scottish Gaelic
+    0x92: 1256,  # Central Kurdish
+}
+ 
+# Meta-LCIDs that mean "user/system default" and can't be resolved statically.
+_META_LCIDS = {0x0400, 0x0800, 0x0C00}
+ 
+ 
+def lcid_to_ansi_codepage(lcid: int) -> int:
+    """Return the default ANSI Windows code page for an LCID.
+ 
+    Args:
+        lcid: A Windows locale identifier, e.g. 0x0409 (1033) for en-US.
+ 
+    Returns:
+        The ANSI code page number (e.g. 1252, 932, 1251). Returns 0 for
+        languages that are Unicode-only on Windows (e.g. Hindi, Georgian),
+        matching what GetLocaleInfo(LOCALE_IDEFAULTANSICODEPAGE) reports.
+ 
+    Raises:
+        TypeError: if lcid is not an int.
+        ValueError: if lcid is out of range, is a meta-LCID (user/system
+            default), or belongs to an unknown language.
+    """
+    if not isinstance(lcid, int) or isinstance(lcid, bool):
+        raise TypeError(f"lcid must be int, got {type(lcid).__name__}")
+    if not 0 <= lcid <= 0xFFFFF:
+        raise ValueError(f"LCID out of range: {lcid}")
+ 
+    lang_id = lcid & 0xFFFF  # strip the sort ID (bits 16-19)
+    if lang_id in _META_LCIDS:
+        raise ValueError(
+            f"LCID {lcid:#06x} is a user/system default placeholder and "
+            "can't be resolved without querying the OS"
+        )
+ 
+    if lang_id in _LCID_OVERRIDES:
+        return _LCID_OVERRIDES[lang_id]
+ 
+    primary = lang_id & 0x3FF
+    try:
+        return _PRIMARY_LANG_CP[primary]
+    except KeyError:
+        raise ValueError(f"Unknown LCID: {lcid:#06x}") from None
 
 def resolveModuleHandle(uc, em, allDllsDict, name):
     nameL = name.lower()
