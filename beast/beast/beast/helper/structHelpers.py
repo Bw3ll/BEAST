@@ -560,7 +560,7 @@ class ptr(Generic[_CData]):
             self.uc.mem_write(self.address, bytes(self.value))
 
 # Helpers
-def read_string(uc: Uc, address: int, raw=False):
+def read_string(uc: Uc, address: int, raw = False):
     ret = ""
     c = uc.mem_read(address, 1)[0]
     read_bytes = 1
@@ -574,20 +574,14 @@ def read_string(uc: Uc, address: int, raw=False):
         read_bytes += 1
     return ret
 
-def read_unicode(uc: Uc, address: int):
-    ret = ""
-    c = uc.mem_read(address, 1)[0]
-    read_bytes = 0
-
-    if c == 0x0: ret = "[NULL]"  # Option for NULL String
-
-    while c != 0x0:
-        c = uc.mem_read(address + read_bytes, 1)[0]
-        ret += chr(c)
-        read_bytes += 2
-
-    ret = ret.rstrip('\x00')
-    return ret
+def read_unicode(uc: Uc, address: int, raw = False):
+    data = bytearray()
+    while True:
+        value = bytes(uc.mem_read(address + len(data), 2))
+        if value == b"\x00\x00":
+            break
+        data.extend(value)
+    return data.decode("utf-16le", errors="replace") if data else ("" if raw else "[NULL]")
 
 def buildPtrString(pointer, val):
     return hex(pointer) + " -> " + hex(val)
