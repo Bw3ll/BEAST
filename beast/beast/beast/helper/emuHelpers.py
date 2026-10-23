@@ -270,16 +270,43 @@ apiHookAliases = {
     '__stdio_common_vfwprintf': '_stdio_common_vfwprintf',
 }
 
-
-
+apiHookArchAliases = {}
 def add_alias(alias: str):
     """Adds an alias to apiHookAliases"""
     def alias_wrapper(func: Callable):
         global apiHookAliases
+        if alias in apiHookArchAliases:
+            raise ValueError('duplicate API alias: ' + alias)
         apiHookAliases[alias] = func.__name__
         return func
     return alias_wrapper
 
+
+class ArchAliasRegistration:
+    def __init__(self, names, x86, x64):
+        if not names or len(set(names)) != len(names):
+            raise ValueError('architecture aliases must have unique names')
+        if any(not isinstance(name, str) or not name for name in names):
+            raise ValueError('architecture alias names must be nonempty strings')
+        if not isinstance(x86, str) or not x86 or not isinstance(x64, str) or not x64:
+            raise ValueError('architecture alias targets must be method names')
+        self.names = names
+        self.targets = (x86, x64)
+
+    def __call__(self, func):
+        if func.__name__ not in self.targets:
+            raise ValueError('architecture alias must decorate one of its target methods')
+        for name in self.names:
+            if name in apiHookAliases or name in apiHookArchAliases:
+                raise ValueError('duplicate API alias: ' + name)
+        for name in self.names:
+            apiHookArchAliases[name] = self.targets
+        return func
+
+
+def add_alias_arch(*names, x86, x64):
+    return ArchAliasRegistration(names, x86, x64)
+    
 class timelessD:
     def __init__(self, pc):
         # self.esp=0

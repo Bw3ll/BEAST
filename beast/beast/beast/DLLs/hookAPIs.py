@@ -227,7 +227,6 @@ simulatedSocketHeaderLimit = 1024 * 1024
 simulatedSocketQueueLimit = 128
 simulatedHttpMethods = (b"GET ", b"HEAD ", b"POST ", b"PUT ", b"PATCH ", b"DELETE ", b"OPTIONS ", b"TRACE ", b"CONNECT ")
 
-
 simulatedFilesRoot = r"C:\beast\beast\beast\simulatedFiles"
 simulatedFileAliases = {".jpeg": ".jpg", ".jpe": ".jpg", ".htm": ".html", ".tiff": ".tif", ".text": ".txt", ".tgz": ".tar.gz"}
 simulatedFileTypes = {".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff", ".webp": "image/webp", ".ico": "image/vnd.microsoft.icon", ".svg": "image/svg+xml", ".pdf": "application/pdf", ".txt": "text/plain", ".html": "text/html", ".xml": "application/xml", ".json": "application/json", ".csv": "text/csv", ".css": "text/css", ".rtf": "application/rtf", ".zip": "application/zip", ".gz": "application/gzip", ".tar.gz": "application/gzip", ".tar": "application/x-tar", ".wav": "audio/wav", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
@@ -26032,15 +26031,17 @@ class CustomWinAPIs():
         logged_calls= ("AllocConsole", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
     def FreeLibrary(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['HMODULE']
         pNames = ['hLibModule']
         arguments = makeArgVals(uc, em, esp, len(pTypes))
         pVals = [hex(value) for value in arguments]
+        crtUnload = (getattr(em, 'activeApiExport', None) or {}).get('apiName') in ('_unloaddll', '__unloaddll')
         try:
             operation = processLoader.beginProcessModuleUnload(uc, em, arguments[0])
             if operation is not None:
-                operation.update(native=False, paramCount=len(pTypes))
+                operation.update(native=False, paramCount=0 if crtUnload else len(pTypes), crtUnload=crtUnload)
                 loggedCalls = ['FreeLibrary', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
                 startNativeLibraryInitialization(uc, em, operation, 0, loggedCalls)
                 return loggedCalls, None
@@ -26051,7 +26052,9 @@ class CustomWinAPIs():
             emuSimVals.setLastErrorCode(error.winError if isinstance(error, HandleOperationError) else 998)
         loggedCalls = ('FreeLibrary', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
         regWriteEax(uc, em, retVal)
-        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        return loggedCalls, 0 if crtUnload else stackCleanup(uc, em, esp, len(pTypes))
+
+
     def LdrGetDllHandle(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['PWSTR', 'PULONG', 'PUNICODE_STRING', 'PVOID *']
         pNames = ['DllPath', 'DllCharacteristics', 'DllName', 'DllHandle']
@@ -30134,30 +30137,82 @@ class CustomWinAPIs():
         handle = pVals[0]
         lpMode = pVals[1]
 
-        if(handle not in HandlesDict):
-            handle = lookupHandle(-10) # STDOUT
-        else:
-            handle = HandlesDict.get(handle)
-
-        defaultOutputMode = OutputMode.ENABLE_PROCESSED_OUTPUT | OutputMode.ENABLE_WRAP_AT_EOL_OUTPUT | OutputMode.ENABLE_VIRTUAL_TERMINAL_PROCESSING | OutputMode.DISABLE_NEWLINE_AUTO_RETURN | OutputMode.ENABLE_LVB_GRID_WORLDWIDE
-        defaultInputMode = (InputMode.ENABLE_VIRTUAL_TERMINAL_INPUT - 1) & ~InputMode.ENABLE_WINDOW_INPUT
-
-        if handle.name == "CONOUT$":
-            uc.mem_write(lpMode, bytes(DWORD(defaultOutputMode)))
-            pVals[1] = getLookUpVal(defaultOutputMode, OutputMode)
-        elif handle.name == "CONIN$":
-            uc.mem_write(lpMode, bytes(DWORD(defaultInputMode)))
-            pVals[1] = getLookUpVal(defaultInputMode, InputMode)
+        retVal = sharem_filesystem.runFileOperation(sharem_filesystem.consoleInputOperation, uc, em, 'getMode', pVals)
+        if retVal:
+            handle, device = sharem_filesystem.getSimIoHandle(handle)
+            mode = int.from_bytes(uc.mem_read(lpMode, 4), 'little')
+            pVals[1] = hex(lpMode) + ' -> ' + getLookUpVal(mode, InputMode if device == 'CONIN$' else OutputMode)
 
         #print(handle.name, ":", pVals[1])
 
-        retVal = 1
 
         regWriteEax(uc, em, retVal)
-        retValStr = "TRUE"
+        retValStr = "TRUE" if retVal else "FALSE"
 
         logged_calls = ("GetConsoleMode", hex(callAddr), retValStr, 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def WriteConsoleInputW(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'const INPUT_RECORD *', 'DWORD', 'LPDWORD']
+        pNames = ['hConsoleInput', 'lpBuffer', 'nLength', 'lpNumberOfEventsWritten']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind == 'DWORD' else value for kind, value in zip(pTypes, pVals)]
+        result = sharem_filesystem.runFileOperation(sharem_filesystem.consoleInputOperation, uc, em, 'write', pVals + [True])
+        values = [hex(value) for value in pVals]
+        if result and pVals[2]:
+            fields = [('WORD', 'EventType', 0, 2, {1: 'KEY_EVENT', 2: 'MOUSE_EVENT', 4: 'WINDOW_BUFFER_SIZE_EVENT', 8: 'MENU_EVENT', 16: 'FOCUS_EVENT'}), ('BOOL', 'bKeyDown', 4, 4, 'boolean'), ('WORD', 'wRepeatCount', 8, 2, None), ('WORD', 'wVirtualKeyCode', 10, 2, None), ('WORD', 'wVirtualScanCode', 12, 2, None), ('WCHAR', 'UnicodeChar', 14, 2, None), ('DWORD', 'dwControlKeyState', 16, 4, None)]
+            values[1] = sharem_filesystem.fileLogFields(uc, pVals[1], [(kind, 'record[' + str(index) + '].' + name, index * 20 + offset, size, encoding) for index in range(min(pVals[2], 8)) for kind, name, offset, size, encoding in fields])
+        if result:
+            values[3] += ' -> ' + str(int.from_bytes(uc.mem_read(pVals[3], 4), 'little'))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'WriteConsoleInputW', pTypes, pNames, values, result, "BOOL", False)
+
+    def WriteConsoleInputA(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'const INPUT_RECORD *', 'DWORD', 'LPDWORD']
+        pNames = ['hConsoleInput', 'lpBuffer', 'nLength', 'lpNumberOfEventsWritten']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind == 'DWORD' else value for kind, value in zip(pTypes, pVals)]
+        result = sharem_filesystem.runFileOperation(sharem_filesystem.consoleInputOperation, uc, em, 'write', pVals + [False])
+        values = [hex(value) for value in pVals]
+        if result and pVals[2]:
+            fields = [('WORD', 'EventType', 0, 2, {1: 'KEY_EVENT', 2: 'MOUSE_EVENT', 4: 'WINDOW_BUFFER_SIZE_EVENT', 8: 'MENU_EVENT', 16: 'FOCUS_EVENT'}), ('BOOL', 'bKeyDown', 4, 4, 'boolean'), ('WORD', 'wRepeatCount', 8, 2, None), ('WORD', 'wVirtualKeyCode', 10, 2, None), ('WORD', 'wVirtualScanCode', 12, 2, None), ('WCHAR', 'UnicodeChar', 14, 2, None), ('DWORD', 'dwControlKeyState', 16, 4, None)]
+            values[1] = sharem_filesystem.fileLogFields(uc, pVals[1], [(kind, 'record[' + str(index) + '].' + name, index * 20 + offset, size, encoding) for index in range(min(pVals[2], 8)) for kind, name, offset, size, encoding in fields])
+        if result:
+            values[3] += ' -> ' + str(int.from_bytes(uc.mem_read(pVals[3], 4), 'little'))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'WriteConsoleInputA', pTypes, pNames, values, result, "BOOL", False)
+
+    def FlushConsoleInputBuffer(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE']
+        pNames = ['hConsoleInput']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind == 'DWORD' else value for kind, value in zip(pTypes, pVals)]
+        result = sharem_filesystem.runFileOperation(sharem_filesystem.consoleInputOperation, uc, em, 'flush', pVals)
+        values = [hex(value) for value in pVals]
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'FlushConsoleInputBuffer', pTypes, pNames, values, result, "BOOL", False)
+
+    def GetNumberOfConsoleInputEvents(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'LPDWORD']
+        pNames = ['hConsoleInput', 'lpNumberOfEvents']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind == 'DWORD' else value for kind, value in zip(pTypes, pVals)]
+        result = sharem_filesystem.runFileOperation(sharem_filesystem.consoleInputOperation, uc, em, 'count', pVals)
+        values = [hex(value) for value in pVals]
+        if result:
+            values[1] += ' -> ' + str(int.from_bytes(uc.mem_read(pVals[1], 4), 'little'))
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'GetNumberOfConsoleInputEvents', pTypes, pNames, values, result, "BOOL", False)
+
+    def SetConsoleMode(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'DWORD']
+        pNames = ['hConsoleHandle', 'dwMode']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [value & 0xFFFFFFFF if kind == 'DWORD' else value for kind, value in zip(pTypes, pVals)]
+        result = sharem_filesystem.runFileOperation(sharem_filesystem.consoleInputOperation, uc, em, 'setMode', pVals)
+        values = [hex(value) for value in pVals]
+        return processThreads.finishThreadApiCall(uc, em, esp, callAddr, 'SetConsoleMode', pTypes, pNames, values, result, "BOOL", False)
 
     def GetWindowTextLengthA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ["HWND"]
@@ -38040,7 +38095,6 @@ def convertWindowsText(codePage, flags, data, wide=False, defaultChar=None):
 @functools.lru_cache(maxsize=1)
 def getWindowsNlsLibrary():
     return ctypes.WinDLL('kernel32', use_last_error=True)
-
 def mapWindowsText(locale, flags, data, extended=False, version=None):
     if flags & 0x20040000:
         raise HandleOperationError(0xC00000BB, 'NLS sort handles and hashes are not modeled', 50)
@@ -38070,7 +38124,7 @@ def mapWindowsText(locale, flags, data, extended=False, version=None):
     if not flags & 0xB00:
         raise HandleOperationError(0xC000000D, 'a string mapping operation is required', 1004)
     value = data.decode('utf-16-le', errors='surrogatepass')
-    if locale in (0x41F, 0x42C) or isinstance(locale, str) and locale.lower().startswith(('tr-', 'az-')):
+    if flags & 0x01000000 and (locale in (0x41F, 0x42C) or isinstance(locale, str) and locale.lower().startswith(('tr-', 'az-'))):
         value = value.replace('I', 'ı').replace('İ', 'i') if flags & 0x300 == 0x100 else value.replace('i', 'İ').replace('ı', 'I') if flags & 0x200 else value
     if flags & 0x300 == 0x300:
         value = value.title()
@@ -38374,7 +38428,14 @@ def finishNativeLibraryInitialization(uc, address, size, operation):
     result = status if native else 0 if status else 1 if operation['mode'] == 'unload' else operation['module'].emBase
     if status and not native:
         emuSimVals.setLastErrorCode({0xC0000142: 1114, 0xC0000005: 998, 0xC0000135: 126}.get(status, 1))
+    if operation.get('crtUnload'):
+        result = int(emuSimVals.lastErrorCode) if status else 0
     operation['log'][2] = getLookUpVal(status, ReverseLookUps.NTSTATUS) if native else ('TRUE' if result else 'FALSE') if operation['log'][3] == 'BOOL' else hex(result)
+    if operation.get('crtUnload'):
+        operation['log'][0] = '_unloaddll'
+        operation['log'][2] = str(result)
+        operation['log'][3] = 'int'
+
     uc.context_restore(operation['context'])
     uc.reg_write(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP, operation['stack'] + em.arch // 8 + (operation['paramCount'] * 4 if em.arch == 32 else 0))
     regWriteEax(uc, em, result)

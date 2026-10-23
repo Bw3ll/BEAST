@@ -16,6 +16,8 @@ from . import state as st
 from . import exceptions as exp
 from . import processProvenance
 from .DLLs.emu_helpers import sectionHelpers
+from .dllResolver import getDllResolver
+
 platformType = platform.uname()[0]
 
 peDict={}
@@ -958,7 +960,7 @@ def findApi(apiName):
 
 
 def addImgsToEmulation(peDict, mu, zero_fill=True):
-    print (red,"addImgsToEmulation", res)
+    # print (red,"addImgsToEmulation", res)
     global forwardedExports
     """
     Map & write ALL sections for each PEInfo in peDict into Unicorn memory.
@@ -971,7 +973,7 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
     - Only non-system modules (not info.systemWin) get relocations / IAT resolution.
     """
 
-    print("addImgsToEmulation")
+    # print("addImgsToEmulation")
     global saveForLater
     saveForLater = ""
     PAGE = 0x1000
@@ -1290,19 +1292,19 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
                 # auditIATPointers(info, mu, reverseExports, 1000)
                 # print (res)
                 # print ("tls",gre)
-                info.showTLS()
-                print ("setupTLSRuntime",mag)
+                # info.showTLS()
+                # print ("setupTLSRuntime",mag)
                 setupTLSRuntime(info, mu, maps, threadId=0)
 
                 # auditIATvsILT(info, mu, reverseExports, forwardedExports, limit=200)
 
                 
-                print (red, "End initializing for ", info.peName, info.modName)
-                print (cya)
+                # print (red, "End initializing for ", info.peName, info.modName)
+                # print (cya)
                 # printTLSRuntimeAudit(info, mu, maps)
 
 
-                print (res)
+                # print (res)
             # Do NOT re-add to maps here; we either used an existing entry
             # or added exactly once above when it was truly needed.
 
@@ -3950,7 +3952,7 @@ def resolveForwards(info, mu, reverseExports, forwardedExports, peDict, show_fir
 
                     if shown < show_first:
                         # print(f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} (base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})")
-                        print(f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} (lookup={forwardOwnerDll} base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})")
+                        # print(f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} (lookup={forwardOwnerDll} base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})")
                         shown += 1
                 except Exception as ex:
                     missing += 1
@@ -3967,7 +3969,7 @@ def resolveForwards(info, mu, reverseExports, forwardedExports, peDict, show_fir
         for line in missing_lines:
             print(line)
 
-    print(gre,f"[IAT-FWD] {modName}: wrote={written} missing={missing}",res)
+    # print(gre,f"[IAT-FWD] {modName}: wrote={written} missing={missing}",res)
 
     return (written, missing)
 
@@ -4076,13 +4078,13 @@ def resolveForwardsOld(info, mu, reverseExports, forwardedExports, peDict, show_
                 try:
                     mu.mem_write(iatVa, struct.pack(pack, targetVa))
                     written += 1
-                    if shown < show_first:
-                        print(
-                            f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  "
-                            f"slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} "
-                            f"(base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})"
-                        )
-                        shown += 1
+                    # if shown < show_first:
+                    #     print(
+                    #         f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  "
+                    #         f"slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} "
+                    #         f"(base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})"
+                        # )
+                    shown += 1
                 except Exception as ex:
                     missing += 1
                     missing_lines.append(
@@ -4094,7 +4096,7 @@ def resolveForwardsOld(info, mu, reverseExports, forwardedExports, peDict, show_
         for line in missing_lines:
             print(line)
 
-    print(f"[IAT-FWD] {modName}: wrote={written} missing={missing}")
+    # print(f"[IAT-FWD] {modName}: wrote={written} missing={missing}")
     return (written, missing)
 
 
@@ -4481,7 +4483,7 @@ def resolveImportOwnerDll(dllLower):
     return dllLower
 
 def resolveIAT(info, mu, reverseExports):
-    print("* resolveIAT()!!!!!!!\n\n")
+    # print("* resolveIAT()\n\n")
     import struct
 
     try:
@@ -4495,9 +4497,9 @@ def resolveIAT(info, mu, reverseExports):
 
         emBase = int(getattr(info, "emBase", 0) or 0)
         if not emBase:
-            print(f"[{getattr(info,'modName',info.peName)}] resolveIAT: no emBase; skipping")
+            # print(f"[{getattr(info,'modName',info.peName)}] resolveIAT: no emBase; skipping")
             return 0
-        print(f"[IAT] module={getattr(info,'modName',info.peName)} arch={'x64' if is64 else 'x86'} ptr={ptr_sz}B")
+        # print(f"[IAT] module={getattr(info,'modName',info.peName)} arch={'x64' if is64 else 'x86'} ptr={ptr_sz}B")
 
         count = 0
         missing = 0
@@ -4518,7 +4520,7 @@ def resolveIAT(info, mu, reverseExports):
             except Exception as e:
                 print ("problem", e,traceback.format_exc())
             # print ("imp",imp)
-            print ("dllLower", dllLower)
+            # print ("dllLower", dllLower)
             baseFirstThunk = int(getattr(imp, "struct", None).FirstThunk if getattr(imp, "struct", None) else 0)
             if baseFirstThunk == 0:
                 # nothing to patch for this descriptor
@@ -4626,7 +4628,7 @@ def resolveIAT(info, mu, reverseExports):
             print(f"[{getattr(info,'modName',info.peName)}] IAT resolved {count} (all)")
         # print("end resolveIAT()")
 
-        dumpImportedDataGlobals(peDict["main"])
+        # dumpImportedDataGlobals(peDict["main"])
 
 
         return count
@@ -5018,7 +5020,7 @@ def auditIATPointers(info, mu, reverseExports, limit=100):
     return sumd
 
 def resolveDelayIAT(info, mu, reverseExports):
-    print (mag,"resolveDelayIAT",res)
+    # print (mag,"resolveDelayIAT",res)
     try:
         """
         Eagerly resolve delay-load imports.
@@ -5407,65 +5409,72 @@ _APISET_EXACT = {}
 def isApiSetContract(nameLower):
     return nameLower.startswith("api-ms-") or nameLower.startswith("ext-ms-")
 
-def resolveApiSetViaLoader(dllName):
-    """
-    Return host DLL BASENAME (e.g. 'kernelbase.dll') for an api-set/ext-ms contract,
-    or None if not resolved. Uses the live Windows loader, but returns only basename
-    so findDllOnDisk can still choose System32/SysWOW64 for the emulated target bitness.
-    """
-    if platformType != "Windows":
-        return None
 
-    name = normalizeDllName(dllName)
-    lower = name.lower()
 
-    if not isApiSetContract(lower):
-        return None
 
-    hit = _APISET_EXACT.get(lower)
-    if hit:
-        return hit
+def resolveApiSetViaLoader(dllName, importerName='', is64Target=None):
+    return getDllResolver().resolveApiSet(dllName, importerName, is64Target)
 
-    k32 = ctypes.windll.kernel32
 
-    LoadLibraryExW = k32.LoadLibraryExW
-    LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
-    LoadLibraryExW.restype = ctypes.c_void_p
+# def resolveApiSetViaLoader(dllName):
+#     """
+#     Return host DLL BASENAME (e.g. 'kernelbase.dll') for an api-set/ext-ms contract,
+#     or None if not resolved. Uses the live Windows loader, but returns only basename
+#     so findDllOnDisk can still choose System32/SysWOW64 for the emulated target bitness.
+#     """
+#     if platformType != "Windows":
+#         return None
 
-    GetModuleFileNameW = k32.GetModuleFileNameW
-    GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32]
-    GetModuleFileNameW.restype = ctypes.c_uint32
+#     name = normalizeDllName(dllName)
+#     lower = name.lower()
 
-    FreeLibrary = k32.FreeLibrary
-    FreeLibrary.argtypes = [ctypes.c_void_p]
-    FreeLibrary.restype = ctypes.c_int
+#     if not isApiSetContract(lower):
+#         return None
 
-    hmod = None
-    try:
-        with disable_file_system_redirection():
-            hmod = LoadLibraryExW(name, None, 0)
+#     hit = _APISET_EXACT.get(lower)
+#     if hit:
+#         return hit
 
-        if not hmod:
-            return None
+#     k32 = ctypes.windll.kernel32
 
-        buf = ctypes.create_unicode_buffer(32768)
-        n = GetModuleFileNameW(hmod, buf, len(buf))
-        if not n:
-            return None
+#     LoadLibraryExW = k32.LoadLibraryExW
+#     LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
+#     LoadLibraryExW.restype = ctypes.c_void_p
 
-        hostBase = os.path.basename(buf.value).lower()
-        if hostBase:
-            _APISET_EXACT[lower] = hostBase
-            return hostBase
+#     GetModuleFileNameW = k32.GetModuleFileNameW
+#     GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32]
+#     GetModuleFileNameW.restype = ctypes.c_uint32
 
-        return None
+#     FreeLibrary = k32.FreeLibrary
+#     FreeLibrary.argtypes = [ctypes.c_void_p]
+#     FreeLibrary.restype = ctypes.c_int
 
-    finally:
-        if hmod:
-            try:
-                FreeLibrary(hmod)
-            except Exception:
-                pass
+#     hmod = None
+#     try:
+#         with disable_file_system_redirection():
+#             hmod = LoadLibraryExW(name, None, 0)
+
+#         if not hmod:
+#             return None
+
+#         buf = ctypes.create_unicode_buffer(32768)
+#         n = GetModuleFileNameW(hmod, buf, len(buf))
+#         if not n:
+#             return None
+
+#         hostBase = os.path.basename(buf.value).lower()
+#         if hostBase:
+#             _APISET_EXACT[lower] = hostBase
+#             return hostBase
+
+#         return None
+
+#     finally:
+#         if hmod:
+#             try:
+#                 FreeLibrary(hmod)
+#             except Exception:
+#                 pass
 def normalizeDllName(dllName):
     name = dllName.strip()
     if not name.lower().endswith(".dll"):
@@ -5481,102 +5490,109 @@ def aliasApiSet(nameLower):
             return 'kernelbase.dll'
     return None
 
+
 def findDllOnDisk(dllName, importerInfo, sourcePath, savePath, is64Target):
     print ("findDllOnDisk",dllName)
-    """
-    Return absolute path to dllName if found, else None.
-    - importerInfo: a PEInfo for the importing module; we use importerInfo.path if you recorded it
-    - is64Target: bitness of the target being emulated (True=x64, False=x86) for System32/SysWOW64 choice
-    - Uses disable_file_system_redirection() on Windows for path checks
-    """
-    name = normalizeDllName(dllName)
-    lower = name.lower()
+    importerPath = getattr(importerInfo, 'path', '') or ''
+    return getDllResolver().findDll(dllName, importer=importerPath,
+                                   searchDirectories=(sourcePath, savePath), is64=is64Target)
 
-    # 0) If caller handed an absolute/relative path, honor it
-    if os.path.isabs(name) or ("\\" in name) or ("/" in name):
-        if platformType == "Windows":
-            with disable_file_system_redirection():
-                return name if os.path.exists(name) else None
-        return name if os.path.exists(name) else None
+# def findDllOnDisk(dllName, importerInfo, sourcePath, savePath, is64Target):
+#     print ("findDllOnDisk",dllName)
+#     """
+#     Return absolute path to dllName if found, else None.
+#     - importerInfo: a PEInfo for the importing module; we use importerInfo.path if you recorded it
+#     - is64Target: bitness of the target being emulated (True=x64, False=x86) for System32/SysWOW64 choice
+#     - Uses disable_file_system_redirection() on Windows for path checks
+#     """
+#     name = normalizeDllName(dllName)
+#     lower = name.lower()
 
-    # 1) API set aliasing → try a concrete DLL name
+#     # 0) If caller handed an absolute/relative path, honor it
+#     if os.path.isabs(name) or ("\\" in name) or ("/" in name):
+#         if platformType == "Windows":
+#             with disable_file_system_redirection():
+#                 return name if os.path.exists(name) else None
+#         return name if os.path.exists(name) else None
+
+#     # 1) API set aliasing → try a concrete DLL name
     
-    # 1) API set exact resolution via live loader first
-    exactAlias = resolveApiSetViaLoader(lower)
-    if exactAlias:
-        name = exactAlias
-        lower = exactAlias.lower()
-    else:
-        # fallback to your coarse prefix hints
-        alias = aliasApiSet(lower)
-        if alias:
-            name = alias
-            lower = alias.lower()
-    alias = aliasApiSet(lower)
-    if alias:
-        name, lower = alias, alias
+#     # 1) API set exact resolution via live loader first
+#     exactAlias = resolveApiSetViaLoader(lower)
+#     if exactAlias:
+#         name = exactAlias
+#         lower = exactAlias.lower()
+#     else:
+#         # fallback to your coarse prefix hints
+#         alias = aliasApiSet(lower)
+#         if alias:
+#             name = alias
+#             lower = alias.lower()
+#     alias = aliasApiSet(lower)
+#     if alias:
+#         name, lower = alias, alias
 
-    candidates = []
+#     candidates = []
 
-    # 2) Importer directory (if you saved it on PEInfo.path)
-    try:
-        if importerInfo and getattr(importerInfo, "path", None):
-            appDir = os.path.dirname(importerInfo.path)
-            if appDir:
-                candidates.append(os.path.join(appDir, name))
-    except Exception:
-        pass
+#     # 2) Importer directory (if you saved it on PEInfo.path)
+#     try:
+#         if importerInfo and getattr(importerInfo, "path", None):
+#             appDir = os.path.dirname(importerInfo.path)
+#             if appDir:
+#                 candidates.append(os.path.join(appDir, name))
+#     except Exception:
+#         pass
 
-    # 3) Your corpus dirs
-    candidates.append(os.path.join(sourcePath, name))
-    candidates.append(os.path.join(savePath,  name))
+#     # 3) Your corpus dirs
+#     candidates.append(os.path.join(sourcePath, name))
+#     candidates.append(os.path.join(savePath,  name))
 
-    # 4) System directories
-    winDir = os.environ.get("WINDIR", r"C:\Windows")
-    sys32  = os.path.join(winDir, "System32",  name)
-    syswow = os.path.join(winDir, "SysWOW64", name)
-    if is64Target:
-        candidates.append(sys32)
-    else:
-        # 32-bit target prefers SysWOW64 on WoW64 systems
-        candidates.append(syswow)
-        candidates.append(sys32)  # also check System32 in case of 32-bit OS
+#     # 4) System directories
+#     winDir = os.environ.get("WINDIR", r"C:\Windows")
+#     sys32  = os.path.join(winDir, "System32",  name)
+#     syswow = os.path.join(winDir, "SysWOW64", name)
+#     if is64Target:
+#         candidates.append(sys32)
+#     else:
+#         # 32-bit target prefers SysWOW64 on WoW64 systems
+#         candidates.append(syswow)
+#         candidates.append(sys32)  # also check System32 in case of 32-bit OS
 
-    # 5) Windows dir
-    candidates.append(os.path.join(winDir, name))
+#     # 5) Windows dir
+#     candidates.append(os.path.join(winDir, name))
 
-    # 6) PATH
-    for p in os.environ.get("PATH", "").split(os.pathsep):
-        if p:
-            candidates.append(os.path.join(p, name))
+#     # 6) PATH
+#     for p in os.environ.get("PATH", "").split(os.pathsep):
+#         if p:
+#             candidates.append(os.path.join(p, name))
 
-    def _exists(p):
-        if platformType == "Windows":
-            with disable_file_system_redirection():
-                return os.path.exists(p)
-        return os.path.exists(p)
+#     def _exists(p):
+#         if platformType == "Windows":
+#             with disable_file_system_redirection():
+#                 return os.path.exists(p)
+#         return os.path.exists(p)
 
-    for p in candidates:
-        try:
-            if _exists(p):
-                return p
-        except Exception:
-            continue
+#     for p in candidates:
+#         try:
+#             if _exists(p):
+#                 return p
+#         except Exception:
+#             continue
 
-    # 7) Optional: WinSxS basename scan (slow; comment out if not needed)
-    winsxs = os.path.join(winDir, "WinSxS")
-    try:
-        if platformType == "Windows":
-            with disable_file_system_redirection():
-                if os.path.isdir(winsxs):
-                    for d in os.listdir(winsxs):
-                        p = os.path.join(winsxs, d, normalizeDllName(dllName))
-                        if os.path.exists(p):
-                            return p
-    except Exception:
-        pass
+#     # 7) Optional: WinSxS basename scan (slow; comment out if not needed)
+#     winsxs = os.path.join(winDir, "WinSxS")
+#     try:
+#         if platformType == "Windows":
+#             with disable_file_system_redirection():
+#                 if os.path.isdir(winsxs):
+#                     for d in os.listdir(winsxs):
+#                         p = os.path.join(winsxs, d, normalizeDllName(dllName))
+#                         if os.path.exists(p):
+#                             return p
+#     except Exception:
+#         pass
 
-    return None
+#     return None
 # --- TLS runtime prep (no tlsState, no new allocators) -----------------------
 # Call this in addImgsToEmulation() AFTER resolveIAT/resolveDelayIAT/resolveForwards,
 # only for non-system modules.
