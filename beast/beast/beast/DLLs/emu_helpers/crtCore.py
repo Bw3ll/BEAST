@@ -78,6 +78,138 @@ class CrtStringReader:
 
 class CrtCore:
     errorMessages = {0: 'No error', 1: 'Operation not permitted', 2: 'No such file or directory', 3: 'No such process', 4: 'Interrupted function call', 5: 'Input/output error', 6: 'No such device or address', 7: 'Arg list too long', 8: 'Exec format error', 9: 'Bad file descriptor', 10: 'No child processes', 11: 'Resource temporarily unavailable', 12: 'Not enough space', 13: 'Permission denied', 14: 'Bad address', 16: 'Resource device', 17: 'File exists', 18: 'Improper link', 19: 'No such device', 20: 'Not a directory', 21: 'Is a directory', 22: 'Invalid argument', 23: 'Too many open files in system', 24: 'Too many open files', 25: 'Inappropriate I/O control operation', 27: 'File too large', 28: 'No space left on device', 29: 'Invalid seek', 30: 'Read-only file system', 31: 'Too many links', 32: 'Broken pipe', 33: 'Domain error', 34: 'Result too large', 36: 'Resource deadlock avoided', 38: 'Filename too long', 39: 'No locks available', 40: 'Function not implemented', 41: 'Directory not empty', 42: 'Illegal byte sequence', 100: 'address in use', 101: 'address not available', 102: 'address family not supported', 103: 'connection already in progress', 104: 'bad message', 105: 'operation canceled', 106: 'connection aborted', 107: 'connection refused', 108: 'connection reset', 109: 'destination address required', 110: 'host unreachable', 111: 'identifier removed', 112: 'operation in progress', 113: 'already connected', 114: 'too many symbolic link levels', 115: 'message size', 116: 'network down', 117: 'network reset', 118: 'network unreachable', 119: 'no buffer space', 120: 'no message available', 121: 'no link', 122: 'no message', 123: 'no protocol option', 124: 'no stream resources', 125: 'not a stream', 126: 'not connected', 127: 'state not recoverable', 128: 'not a socket', 129: 'not supported', 130: 'operation not supported', 132: 'value too large', 133: 'owner dead', 134: 'protocol error', 135: 'protocol not supported', 136: 'wrong protocol type', 137: 'stream timeout', 138: 'timed out', 139: 'text file busy', 140: 'operation would block'}
+
+
+    def runtimeCheckOperation(self, uc, em, name, arguments, failure=0):
+        self.threadState(uc, em)
+        state = em.crt.getRuntimeCheckState(uc)
+        try:
+            return getattr(state, name)(*arguments)
+        except (CrtDescriptorError, HandleOperationError, UcError, MemoryError) as error:
+            em.crt.errno = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 14
+            print('[CRT RUNTIME CHECK]', error)
+            return failure
+
+    def debugReportOperation(self, uc, em, name, arguments, failure=-1):
+        self.threadState(uc, em)
+        state = em.crt.getDebugReportState(uc)
+        try:
+            result = getattr(state, name)(*arguments)
+            if isinstance(result, CrtLifecycleFrame):
+                try:
+                    self.beginLifecycle(uc, em, result)
+                except BaseException:
+                    if isinstance(result, CrtDebugReportFrame):
+                        result.dispose()
+                    raise
+                return result.result
+            return result
+        except (CrtDescriptorError, CrtStdioError, CrtParameterError, HandleOperationError, UcError, UnicodeError, MemoryError) as error:
+            code = error.code if isinstance(error, (CrtDescriptorError, CrtStdioError)) else 12 if isinstance(error, MemoryError) else 42 if isinstance(error, UnicodeError) else 22 if isinstance(error, CrtParameterError) else 14
+            em.crt.errno = code
+            print('[CRT DEBUG REPORT]', error)
+            if isinstance(error, CrtParameterError) or isinstance(error, CrtDescriptorError) and error.invalid:
+                self.beginInvalidParameter(uc, em, result=failure, errnoValue=code)
+            return failure
+
+    def attachDebugReportLog(self, uc, em, record):
+        frames = self.threadState(uc, em).runtimeFrames
+        if frames and isinstance(frames[-1], CrtDebugReportFrame) and frames[-1].record is None:
+            record = list(record)
+            record[2] = 'PENDING'
+            frames[-1].record = record
+        return record
+
+    def debugBreakThunk(self, uc, em):
+        data, width = crt.getCrtStateForHook(uc, em)
+        address = data.get('debugBreakThunkVa', 0)
+        if not address:
+            maps = em.process.maps if em.process is not None else peInfo.maps
+            address, size = maps.allocateVirtualMemory(uc, em, 0, 0x1000, 0x3000, 0x40, 'CRT debug breakpoint')
+            uc.mem_write(address, b'\xCC\xC3')
+            data['debugBreakThunkVa'] = address
+        return address
+
+    def fillDebugBuffer(self, uc, em, address, capacity, used, wide=False):
+        if capacity is None or not address or used >= capacity:
+            return
+        entry = getattr(em, 'activeApiExport', None) or {}
+        name = str(entry.get('dllName', '')).lower().removesuffix('.dll')
+        if name != 'ucrtbased' and not (name.startswith('msvcr') and name.endswith('d')):
+            return
+        em.crt.getDebugReportState(uc).fillBuffer(address, capacity, used, wide)
+
+
+    def debugHeapOperation(self, uc, em, name, arguments, failure=0):
+        self.threadState(uc, em)
+        heap = em.crt.getDebugHeapState(uc)
+        try:
+            result = heap.prepare(name, arguments) if name.endswith('_dbg') or name in self.debugAllocationSignatures else getattr(heap, name)(*arguments)
+            if isinstance(result, CrtDebugAllocationRequest):
+                frame = CrtDebugAllocationFrame(uc, em, result)
+                self.beginLifecycle(uc, em, frame)
+                return frame.result
+            if isinstance(result, CrtDebugVisitFrame):
+                self.beginLifecycle(uc, em, result)
+                return result.result
+            reportState = getattr(em.crt, 'debugReportState', None)
+            if reportState is not None and reportState.pending():
+                self.beginLifecycle(uc, em, CrtLifecycleFrame(uc, em, result))
+            return result
+        except (CrtDescriptorError, CrtParameterError, HandleOperationError, UcError, MemoryError) as error:
+            code = error.code if isinstance(error, CrtDescriptorError) else 22 if isinstance(error, CrtParameterError) else 12 if isinstance(error, MemoryError) else 14
+            em.crt.errno = code
+            print('[CRT DEBUG HEAP]', error)
+            if name == 'flags':
+                failure = heap.flags()
+            if isinstance(error, CrtParameterError) or isinstance(error, CrtDescriptorError) and error.invalid:
+                self.beginInvalidParameter(uc, em, result=failure, errnoValue=code)
+            return failure
+    debugAllocationSignatures = {
+        'malloc': (['size_t'], ['size']),
+        'calloc': (['size_t', 'size_t'], ['count', 'size']),
+        'realloc': (['void *', 'size_t'], ['memblock', 'size']),
+        '_recalloc': (['void *', 'size_t', 'size_t'], ['memblock', 'count', 'size']),
+        '_expand': (['void *', 'size_t'], ['memblock', 'size']),
+        'free': (['void *'], ['memblock']),
+        '_free_dbg': (['void *', 'int'], ['memblock', 'blockType']),
+        '_msize': (['void *'], ['memblock']),
+        '_aligned_malloc': (['size_t', 'size_t'], ['size', 'alignment']),
+        '_aligned_offset_malloc': (['size_t', 'size_t', 'size_t'], ['size', 'alignment', 'offset']),
+        '_aligned_realloc': (['void *', 'size_t', 'size_t'], ['memblock', 'size', 'alignment']),
+        '_aligned_offset_realloc': (['void *', 'size_t', 'size_t', 'size_t'], ['memblock', 'size', 'alignment', 'offset']),
+        '_aligned_recalloc': (['void *', 'size_t', 'size_t', 'size_t'], ['memblock', 'count', 'size', 'alignment']),
+        '_aligned_offset_recalloc': (['void *', 'size_t', 'size_t', 'size_t', 'size_t'], ['memblock', 'count', 'size', 'alignment', 'offset']),
+        '_aligned_free': (['void *'], ['memblock']),
+        '_aligned_msize': (['void *', 'size_t', 'size_t'], ['memblock', 'alignment', 'offset']),
+    }
+
+    def routeDebugAllocation(self, uc, em, stack, callAddr, name):
+        entry = getattr(em, 'activeApiExport', None) or {}
+        if entry.get('apiName', '').endswith('_base'):
+            return None
+        dll = entry.get('dllName', '').lower().removesuffix('.dll')
+        debugRuntime = dll == 'ucrtbased' or dll.startswith('msvcr') and dll.endswith('d')
+        heap = getattr(em.crt, 'debugHeapState', None)
+        pTypes, pNames = self.debugAllocationSignatures[name]
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else stack
+        pVals = emuHelpers.makeArgVals(uc, em, stack, len(pTypes))
+        pointerOperation = pNames[0] == 'memblock'
+        record = heap.lookup(pVals[0]) if heap is not None and pointerOperation else None
+        if not debugRuntime and record is None:
+            return None
+        # Allow a debug DLL to release an existing ordinary BEAST allocation.
+        if pointerOperation and pVals[0] and record is None:
+            return None
+        arguments = list(pVals)
+        failure = -1 if name in ('_msize', '_aligned_msize') else 0
+        result = self.debugHeapOperation(uc, em, name, arguments, failure)
+        if not getattr(em, 'api_control_transferred', False):
+            emuHelpers.regWriteEax(uc, em, result & ((1 << em.arch) - 1))
+        resultType = 'void' if name in ('free', '_aligned_free', '_free_dbg') else 'size_t' if failure else 'void *'
+        record = (name, hex(callAddr), hex(result & ((1 << em.arch) - 1)), resultType, pVals, pTypes, pNames, False)
+        return self.attachAllocationLog(uc, em, record), 0
+
     def processOperation(self, uc, em, name, arguments, stack):
         state = em.crt.getProcessState(uc)
         state.display = {}
@@ -88,6 +220,52 @@ class CrtCore:
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=(1 << em.arch) - 1, errnoValue=code)
             return -1, dict(state.display)
+
+    def setReportFile(self, uc, em, reportType, reportFile):
+        reportType &= 0xFFFFFFFF
+        mask = (1 << em.arch) - 1
+        if reportType not in (0, 1, 2):
+            em.crt.errno = 22
+            self.beginInvalidParameter(uc, em, result=mask - 1, errnoValue=22)
+            return mask - 1  # _CRTDBG_HFILE_ERROR
+        files = getattr(em.crt, 'reportFiles', None)
+        if files is None:
+            files = em.crt.reportFiles = {0: mask, 1: mask, 2: mask}
+        previous = files[reportType]
+        reportFile &= mask
+        if reportFile != mask - 5:  # _CRTDBG_REPORT_FILE queries without changing it.
+            files[reportType] = reportFile
+        return previous
+    def freeMarkedAllocation(self, uc, em, address):
+        if not address:
+            return 0, {}
+        try:
+            base = address - (16 if em.arch == 64 else 8)
+            emuHelpers.checkVirtualBuffer(uc, em, base, 4, access=1)
+            marker = int.from_bytes(uc.mem_read(base, 4), 'little')
+            if marker == 0xDDDD:
+                em.crt.free(base)
+            # 0xCCCC denotes stack storage; release CRTs ignore other markers.
+        except (UcError, HandleOperationError, ValueError) as error:
+            em.crt.errno = 14
+            print('[CRT FREEA]', error)
+        return 0, {}
+
+    def runtimeErrorExit(self, uc, em, number):
+        number = ctypes.c_int32(number).value
+        messages = {2: 'floating point support not loaded', 8: 'not enough space for arguments', 9: 'not enough space for environment', 10: 'abort() has been called', 16: 'not enough space for thread data', 17: 'unexpected multithread lock error', 18: 'unexpected heap error', 19: 'unable to open console device', 25: 'pure virtual function call', 26: 'not enough space for stdio initialization', 27: 'not enough space for lowio initialization', 28: 'unable to initialize heap', 30: 'CRT not initialized', 31: 'Attempt to initialize the CRT more than once', 34: 'An application has made an attempt to load the C runtime library incorrectly.'}
+        message = ('Runtime Error!\r\n\r\nR' + str(6000 + number) + '\r\n' + messages.get(number, 'C runtime error') + '\r\n').encode('ascii', errors='replace')
+        try:
+            table = em.crt.getStreamTable(uc)
+            address = table.standard(2)
+            table.writeFormatted(address, message)
+            table.flush(address)
+        except (CrtDescriptorError, HandleOperationError, sharem_filesystem.FileOperationError, UcError):
+            em.conout += message
+        em.exitStatus = 255
+        em.api_control_transferred = True
+        processExecution.terminateCurrentProcess(uc, em, 255)
+        return 0, {}
 
     def readMixedNumericArguments(self, uc, em, stack, count, floating):
         if em.arch == 32:
@@ -424,11 +602,19 @@ class CrtCore:
         finally:
             if acquired:
                 table.releaseLock(lock)
-
     def localeOperation(self, uc, em, name, arguments, failure=0):
         state = em.crt.getLocaleState(uc)
         state.display = {}
+        lock = None
+        acquired = False
         try:
+            if name == 'setLocale':
+                table = em.crt.getStreamTable(uc)
+                lock = table.lockHandle(19)
+                acquired = table.acquireLock(lock)
+                if not acquired:
+                    operation = CrtLockOperation(table, lock, self.localeOperation, (uc, em, name, arguments, failure), tupleResult=True)
+                    return processThreads.beginFileReadWait(uc, em, operation), {}
             return getattr(state, name)(*arguments), dict(state.display)
         except (CrtDescriptorError, HandleOperationError, UcError, UnicodeError, MemoryError) as error:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 42 if isinstance(error, UnicodeError) else 14
@@ -437,6 +623,10 @@ class CrtCore:
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=failure, errnoValue=code)
             return failure, dict(state.display)
+        finally:
+            if acquired:
+                table.releaseLock(lock)
+
 
     def multibyteOperation(self, uc, em, name, arguments, secure=False, failure=-1):
         state = em.crt.getMultibyteState(uc)
@@ -496,8 +686,26 @@ class CrtCore:
     def numericOperation(self, uc, em, name, arguments, secure=False, floatBits=0):
         state = em.crt.getNumericState(uc)
         state.display = {}
+        state.mathFailure = None
+        previousErrno = em.crt.errno
         try:
-            return getattr(state, name)(*arguments), dict(state.display)
+            result = getattr(state, name)(*arguments)
+            failure = state.mathFailure
+            data, width = crt.getCrtStateForHook(uc, em)
+            handler = data.get('userMathErrorHandler', 0)
+            if failure and handler and floatBits and name in ('floatingMath', 'extendedMath'):
+                operation, values = arguments[:2]
+                emuHelpers.checkVirtualBuffer(uc, em, handler, 1, access=4)
+                frame = CrtMathErrorFrame(uc, em, handler, operation, values, floatBits, result, failure, previousErrno)
+                try:
+                    em.crt.errno = previousErrno
+                    self.beginLifecycle(uc, em, frame)
+                except Exception:
+                    if frame.storage:
+                        em.crt.free(frame.storage)
+                        frame.storage = 0
+                    raise
+            return result, dict(state.display)
         except (CrtDescriptorError, HandleOperationError, UcError, UnicodeError, MemoryError) as error:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 42 if isinstance(error, UnicodeError) else 14
             em.crt.errno = code
@@ -509,6 +717,7 @@ class CrtCore:
                     self.writeNumericFloatReturn(uc, em, 0, floatBits)
                 self.beginInvalidParameter(uc, em, result=result, errnoValue=code)
             return result, display
+
 
     def writeNumericFloatReturn(self, uc, em, value, bits):
         if em.arch == 64:
@@ -840,9 +1049,30 @@ class CrtCore:
     def writeThreadValue(self, uc, em, field, value):
         width = em.arch // 8 if field == 'exceptionPointers' else 4
         uc.mem_write(self.threadValuePointer(uc, em, field), (value & ((1 << (width * 8)) - 1)).to_bytes(width, 'little'))
-
     def dispatchLifecycle(self, uc, em, frame):
-        if frame.callbacks:
+        if frame.runAtexit and not frame.callbacks and not getattr(frame, 'debugHeapReported', False):
+            data, width = crt.getCrtStateForHook(uc, em)
+            if not any(data.get('atexitCallbacks', [])):
+                frame.debugHeapReported = True
+                heap = getattr(em.crt, 'debugHeapState', None)
+                if heap is not None:
+                    frame.callbacks.extend(heap.exitCallbacks())
+        reportState = getattr(em.crt, 'debugReportState', None)
+        while reportState is not None and reportState.pending() and not getattr(frame, 'debugReport', None) and not getattr(frame, 'debugReportBreakPending', False):
+            reportType, message = reportState.pending().pop(0)
+            report = CrtDebugReportFrame(uc, em, reportState, reportType, message)
+            if report.callbacks:
+                frame.debugReport = report
+            else:
+                report.dispose()
+        activeReport = getattr(frame, 'debugReport', None)
+        if getattr(frame, 'debugReportBreakPending', False):
+            frame.debugReportBreakPending = False
+            frame.debugReportBreaking = True
+            callback, arguments, calleeCleanup = self.debugBreakThunk(uc, em), [], False
+        elif activeReport is not None:
+            callback, arguments, calleeCleanup = activeReport.callbacks.pop(0)
+        elif frame.callbacks:
             callback, arguments, calleeCleanup = frame.callbacks.pop(0)
         elif frame.runAtexit:
             crtData, width = crt.getCrtStateForHook(uc, em)
@@ -900,33 +1130,52 @@ class CrtCore:
         stack = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
         if stack != frame.expectedSp:
             raise RuntimeError('CRT callback stack mismatch: expected ' + hex(frame.expectedSp) + ', got ' + hex(stack))
+        activeReport = getattr(frame, 'debugReport', None)
+        if getattr(frame, 'debugReportBreaking', False):
+            frame.debugReportBreaking = False
+            uc.context_restore(frame.context)
+            if self.dispatchLifecycle(uc, em, frame):
+                return
+            state.runtimeFrames.pop()
+            self.finishLifecycle(uc, em, frame, True)
+            return
+        if activeReport is not None:
+            activeReport.advance(uc.reg_read(UC_X86_REG_EAX))
+            if not activeReport.callbacks:
+                if activeReport.result == 1:
+                    frame.debugReportBreakPending = True
+                activeReport.dispose()
+                frame.debugReport = None
+            uc.context_restore(frame.context)
+            if self.dispatchLifecycle(uc, em, frame):
+                return
+            state.runtimeFrames.pop()
+            self.finishLifecycle(uc, em, frame, True)
+            return
+        if isinstance(frame, CrtDebugReportFrame):
+            frame.advance(uc.reg_read(UC_X86_REG_EAX))
+        if isinstance(frame, CrtMathErrorFrame):
+            frame.accept(uc, em)
         if isinstance(frame, CrtCompareFrame):
             result = uc.reg_read(UC_X86_REG_EAX)
             frame.advance(result - 0x100000000 if result & 0x80000000 else result)
             if not frame.callbacks and frame.record is not None:
                 frame.record[2] = hex(frame.result) if frame.searching else ''
+        elif isinstance(frame, CrtDebugVisitFrame):
+            frame.advance()
+        elif isinstance(frame, CrtLocaleEnumFrame):
+            frame.advance(uc.reg_read(UC_X86_REG_EAX))            
         elif isinstance(frame, CrtNewHandlerFrame):
             frame.advance(uc.reg_read(UC_X86_REG_EAX))
         uc.context_restore(frame.context)
         if self.dispatchLifecycle(uc, em, frame):
             return
         state.runtimeFrames.pop()
-        self.finishLifecycle(uc, em, frame, True)
-
-    def finishLifecycle(self, uc, em, frame, returning):
-        for field, value in frame.restoreValues.items():
-            self.writeThreadValue(uc, em, field, value)
-        if frame.action == 'abort':
-            self.finishAbort(uc, em)
-        elif frame.action == 'exit':
-            em.exitStatus = frame.exitCode
-            em.api_control_transferred = True
-            processExecution.terminateCurrentProcess(uc, em, frame.exitCode)
+        if isinstance(frame, CrtMathErrorFrame):
+            frame.finish(self, uc, em, True)
         else:
-            emuHelpers.regWriteEax(uc, em, frame.result & ((1 << em.arch) - 1))
-            if returning:
-                uc.reg_write(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP, frame.apiSp + em.arch // 8)
-                emuHelpers.regWriteIP(uc, em, frame.returnAddress)
+            self.finishLifecycle(uc, em, frame, True)
+
 
     def signalActions(self, uc, em, signal):
         if signal in (4, 8, 11):
@@ -1093,11 +1342,15 @@ class CrtCore:
             sink = CrtFormatBuffer(uc, em, address, limit, wide, options, secure)
             data, count, formatText = formatCrtStdio(uc, em, formatAddress, arguments, wide, options, sink, locale, positional)
             result = sink.finish(count)
+            if secure and result >= 0:
+                self.fillDebugBuffer(uc, em, address, capacity, min(sink.unitsWritten, capacity - 1) + 1, wide)
             if secure and result < 0:
                 truncate = maxCount is not None and (capacity > maxCount or maxCount == (1 << em.arch) - 1)
                 if result == -2 and truncate:
+                    self.fillDebugBuffer(uc, em, address, capacity, min(sink.unitsWritten, sink.capacity - 1) + 1, wide)
                     return -1, formatText, None
                 sink.terminate(0)
+                self.fillDebugBuffer(uc, em, address, capacity, 1, wide)
                 if result == -2:
                     failure = (34, 'printf output exceeds the buffer capacity')
             return (-1 if secure and result < 0 else result), formatText, failure
@@ -1121,6 +1374,8 @@ class CrtCore:
             em.crt.errno = 12
             print('[CRT FORMAT ALLOCATION]', error)
         return -1, formatText, failure
+
+
 
     
     def descriptorOperation(self, uc, em, name, arguments, secure=False, failure=-1):
@@ -1175,6 +1430,8 @@ class CrtCore:
                 table.releaseLock(lock)
 
     def finishLifecycle(self, uc, em, frame, returning):
+        if isinstance(frame, (CrtMathErrorFrame, CrtDebugReportFrame)):
+            return frame.finish(self, uc, em, returning)
         for field, value in frame.restoreValues.items():
             self.writeThreadValue(uc, em, field, value)
         if frame.runAtexit:
@@ -1336,7 +1593,7 @@ class CrtStartupState:
         self.environmentDisplay[1] = hex(buffer) + ' -> ' + repr(data)
         return 0
 
-    def duplicateEnvironment(self, output, required, name, wide=False):
+    def duplicateEnvironment(self, output, required, name, wide=False, debug=None):
         state = self.em.crt.getPathState(self.uc)
         if not output:
             raise CrtDescriptorError(22, 'null environment pointer output', invalid=True)
@@ -1351,6 +1608,8 @@ class CrtStartupState:
             return 0
         data = state.stringBytes(pointer, wide) + bytes(2 if wide else 1)
         allocation = state.allocateBytes(data)
+        if debug is not None:
+            self.em.crt.recordDebugAllocation(allocation, *debug)
         state.writeSize(output, allocation)
         if required:
             state.writeSize(required, len(data) // (2 if wide else 1))
@@ -3113,6 +3372,39 @@ class CrtStreamTable:
                 raise
         return self.consoleStreams[key]
 
+    def synchronizeMacroCursor(self, address, writing=False):
+        stream = self.get(address)
+        if not stream.bufferAddress:
+            return stream
+        width = self.em.arch // 8
+        pointer = int.from_bytes(self.uc.mem_read(address, width), 'little')
+        count = int.from_bytes(self.uc.mem_read(address + width, 4), 'little', signed=True)
+        offset = pointer - stream.bufferAddress
+        # getc/putc macros predecrement _cnt before entering _filbuf/_flsbuf.
+        limit = stream.bufferSize if writing else stream.readCount
+        if stream.direction == ('write' if writing else 'read') and count == -1 and offset == limit:
+            if writing:
+                stream.writeCount = offset
+            else:
+                stream.readIndex = offset
+            stream.publish()
+        else:
+            stream.acceptGuestCursor()
+        return stream
+
+    def fillBuffer(self, address):
+        stream = self.synchronizeMacroCursor(address)
+        stream.prepareRead()
+        stream.discardInput()
+        return self.readCharacter(address)
+
+    def flushBuffer(self, value, address):
+        stream = self.synchronizeMacroCursor(address, True)
+        stream.prepareWrite()
+        stream.flushOutput()
+        return self.writeCharacter(value, address)
+
+
     def consoleCharacter(self, wide=False, echo=False):
         stream = self.get(self.consoleStream())
         operation = CrtAdditionalReadOperation(self, stream, 0, 0, 'consoleCharacter', wide, echo=echo)
@@ -3425,7 +3717,7 @@ class CrtStreamTable:
             return self.lockHandle(self.consoleStream() if len(arguments) > 3 and arguments[3] else self.standard(0), True)
         if name == 'writeStandardWideLine':
             return self.lockHandle(self.standard(1), True)
-        indices = {'readWord': 0, 'writeWord': 1, 'bufferPointers': 0, 'descriptorNumber': 0, 'close': 0, 'closeProcess': 0, 'reopen': 2, 'read': 3, 'readSecure': 4, 'readLine': 2, 'readCharacter': 0, 'write': 3, 'writeCharacter': 1, 'writeWideString': 1, 'writeFormatted': 0, 'flush': 0, 'tell': 0, 'seek': 0, 'rewind': 0, 'clear': 0, 'status': 0, 'pushCharacter': 1, 'setBuffer': 0, 'setSimpleBuffer': 0, 'writeString': 1, 'getPosition': 0, 'setPosition': 0, 'reopenSecure': 3}
+        indices = {'fillBuffer': 0, 'flushBuffer': 1,'readWord': 0, 'writeWord': 1, 'bufferPointers': 0, 'descriptorNumber': 0, 'close': 0, 'closeProcess': 0, 'reopen': 2, 'read': 3, 'readSecure': 4, 'readLine': 2, 'readCharacter': 0, 'write': 3, 'writeCharacter': 1, 'writeWideString': 1, 'writeFormatted': 0, 'flush': 0, 'tell': 0, 'seek': 0, 'rewind': 0, 'clear': 0, 'status': 0, 'pushCharacter': 1, 'setBuffer': 0, 'setSimpleBuffer': 0, 'writeString': 1, 'getPosition': 0, 'setPosition': 0, 'reopenSecure': 3}
         if name in ('readStandard', 'writeStandard'):
             address = self.standard(0 if name == 'readStandard' else 1)
         elif name in indices:
@@ -3932,6 +4224,48 @@ class CrtTimeState:
         self.display[0] = value
         return base
 
+    def zoneGlobalPointer(self, field):
+        self.ensureZone()
+        if not hasattr(self, 'zoneGlobalCells'):
+            self.zoneGlobalCells = {}
+            self.zoneGlobalValues = {}
+        if field not in self.zoneGlobalCells:
+            width = 2 * (self.em.arch // 8) if field == 'names' else 4
+            self.zoneGlobalCells[field] = self.em.crt.getLocaleState(self.uc).allocateLocaleResult(bytes(width), 'CRT timezone global ' + field)
+            self.syncZoneGlobals(publish=True)
+        return self.zoneGlobalCells[field]
+
+    def syncZoneGlobals(self, publish=False):
+        cells = getattr(self, 'zoneGlobalCells', {})
+        for field, address in cells.items():
+            value = getattr(self, field)
+            previous = self.zoneGlobalValues.get(field)
+            if publish or previous is None or value != previous:
+                if field == 'names':
+                    width = self.em.arch // 8
+                    localeState = self.em.crt.getLocaleState(self.uc)
+                    pointers = [localeState.blob(('zone-name', name), name.encode('cp1252', errors='replace') + b'\0') for name in value]
+                    raw = b''.join(pointer.to_bytes(width, 'little') for pointer in pointers)
+                else:
+                    raw = (int(value) & 0xFFFFFFFF).to_bytes(4, 'little')
+                emuHelpers.checkVirtualBuffer(self.uc, self.em, address, len(raw), access=2)
+                self.uc.mem_write(address, raw)
+            elif field == 'names':
+                width = self.em.arch // 8
+                values = []
+                for index in range(2):
+                    pointer = int.from_bytes(self.uc.mem_read(address + index * width, width), 'little')
+                    values.append(readCrtStdioString(self.uc, self.em, pointer, False).decode('cp1252', errors='replace') if pointer else '')
+                value = tuple(values)
+                self.names = value
+            else:
+                value = int.from_bytes(self.uc.mem_read(address, 4), 'little', signed=True)
+                if value != previous and field in ('timezone', 'daylight', 'dstbias'):
+                    # A guest override uses the existing explicit-offset conversion path.
+                    self.systemZone = False
+                setattr(self, field, value)
+            self.zoneGlobalValues[field] = value
+
     def systemTime(self, address, milliseconds=None):
         if milliseconds is not None and not address:
             return 87
@@ -4099,6 +4433,8 @@ class CrtTimeState:
         if not self.ready:
             self.tzset()
         self.acceptZone()
+        self.syncZoneGlobals()
+
 
     def transition(self, year, month, occurrence):
         first = datetime.datetime(year, month, 1, 2)
@@ -4176,6 +4512,7 @@ class CrtTimeState:
             self.names = (standard, daylight or '')
             self.systemZone = False
         self.ready = True
+        self.syncZoneGlobals(publish=True)
         self.publishZone()
         return 0
 
@@ -4322,14 +4659,15 @@ class CrtTimeState:
             position += 1
         return ''.join(result)
 
-    def format(self, output, capacity, formatAddress, timeAddress, wide=False, localeAddress=0):
+    def format(self, output, capacity, formatAddress, timeAddress, wide=False, localeAddress=0, timeData=0):
         if not output or not capacity:
             raise CrtDescriptorError(22, 'invalid strftime output buffer', invalid=True)
         self.store(output, bytes(2 if wide else 1))
         pattern = self.text(formatAddress, wide, 2, localeAddress)
         fields = self.readTm(timeAddress)
         self.display[3] = CrtTm.from_buffer_copy(pack('<9i', *fields))
-        text = self.formatText(pattern, fields, localeAddress)
+        text = (CrtTimeLocaleView(self, timeData).formatText(pattern, fields)
+        if timeData else self.formatText(pattern, fields, localeAddress))
         codePage = self.em.crt.getLocaleState(self.uc).resolve(localeAddress).categories[5][1] or 1252
         data = text.encode('utf-16-le', errors='surrogatepass') if wide else convertWindowsText(codePage, 0, text.encode('utf-16-le'), wide=True)[0]
         width = 2 if wide else 1
@@ -4474,6 +4812,39 @@ class CrtNumericState:
             return (self.mathPi() / 2).copy_sign(y)
         angle = self.mathAtan(y / x)
         return angle + self.mathPi().copy_sign(y) if x < 0 else angle
+    def sseMath(self, operation, values, bits):
+        previous = getattr(self, 'compilerSse', False)
+        self.compilerSse = True
+        try:
+            return self.floatingMath(operation, values, bits)
+        finally:
+            self.compilerSse = previous
+
+    def complexNorm(self, values, bits):
+        state = self.em.crt.getFloatingPointState(self.uc)
+        sign = 1 << (bits - 1)
+        infinity = 0x7FF0000000000000 if bits == 64 else 0x7F800000
+        if any(state.isNan(value, bits) for value in values):
+            return self.mathNan('norm', values, bits)
+        if any(value & (sign - 1) == infinity for value in values):
+            return infinity
+        squares = []
+        for value in values:
+            if self.mathUsesSse('norm') and self.uc.reg_read(UC_X86_REG_MXCSR) & 0x40:
+                if 0 < (value & (sign - 1)) < (1 << (52 if bits == 64 else 23)):
+                    value &= sign
+            numerator, denominator = self.mathRatio(value, bits)
+            squares.append(self.mathResult('norm', numerator * numerator, denominator * denominator, bits))
+        if infinity in squares:
+            return infinity
+        a, b = self.mathRatio(squares[0], bits)
+        c, d = self.mathRatio(squares[1], bits)
+        return self.mathResult('norm', a * d + b * c, b * d, bits)
+
+    def setMathErrorHandler(self, address):
+        data, width = crt.getCrtStateForHook(self.uc, self.em)
+        data['userMathErrorHandler'] = int(address) & ((1 << self.em.arch) - 1)
+        return 0
 
     def numericClass(self, value, bits):
         fraction = 52 if bits == 64 else 23
@@ -5680,6 +6051,8 @@ class CrtNumericState:
         return abs(value) & (limit - 1)
 
     def mathUsesSse(self, operation):
+        if getattr(self, 'compilerSse', False):
+            return True
         if getattr(self, 'compilerX87', False):
             return False
         if self.em.arch == 64:
@@ -5691,6 +6064,7 @@ class CrtNumericState:
     def mathFlags(self, operation, flags, error=0):
         if error:
             self.em.crt.errno = error
+            self.mathFailure = (operation, flags, error)
         self.em.crt.getFloatingPointState(self.uc).recordExceptions(flags, sse=self.mathUsesSse(operation))
 
     def mathRatio(self, value, bits):
@@ -6332,6 +6706,7 @@ class CrtNumericState:
         self.writeBytes(address, bytes(unitSize))
         radix = ctypes.c_int32(radix).value
         if not 2 <= radix <= 36:
+            CrtCore().fillDebugBuffer(self.uc, self.em, address, capacity, 1, wide)
             raise CrtDescriptorError(22, 'invalid numeric output radix', invalid=True)
         value &= (1 << bits) - 1
         negative = signed and radix == 10 and bool(value & (1 << (bits - 1)))
@@ -6346,8 +6721,10 @@ class CrtNumericState:
         text = ('-' if negative else '') + ''.join(reversed(digits))
         if secure and len(text) + 1 > capacity:
             self.display[1] = hex(address) + " -> ''"
+            CrtCore().fillDebugBuffer(self.uc, self.em, address, capacity, 1, wide)
             raise CrtDescriptorError(34, 'numeric output buffer is too small', invalid=True)
         self.writeBytes(address, (text + '\0').encode('utf-16-le' if wide else 'ascii'))
+        CrtCore().fillDebugBuffer(self.uc, self.em, address, capacity, len(text) + 1, wide)
         self.display[1] = hex(address) + ' -> ' + repr(text)
         return 0 if secure else address
 
@@ -6365,6 +6742,12 @@ class CrtPathState:
             if code in (2, 3):
                 return False
             raise
+
+    def debugPath(self, operation, arguments, output, blockType, filename, line):
+        address = getattr(self, operation)(*arguments)
+        if address and not output:
+            self.em.crt.recordDebugAllocation(address, blockType, filename, line)
+        return address
 
     def temporaryDirectory(self, path):
         if not path:
@@ -6802,6 +7185,168 @@ class CrtLocaleState:
     def symbolCharacter(self, value, first=False, wide=False, localeAddress=0):
         value = value & 0xFFFF if wide else ctypes.c_int32(value).value
         return int(value == 95 or bool(self.classify(value, 0x103 if first else 0x107, wide, localeAddress)))
+    def initializeUnsignedConvention(self):
+        self.runtimeData()['unsignedCharConvention'] = True
+        runtime = self.runtimeName()
+        for key, address in getattr(self, 'buffers', {}).items():
+            if key[0] == runtime and key[1][0] == 'lconv' and not key[1][2][0]:
+                offset = address + 10 * (self.em.arch // 8)
+                emuHelpers.checkVirtualBuffer(self.uc, self.em, offset, 8, access=2)
+                self.uc.mem_write(offset, b'\xff' * 8)
+        self.convention()
+        return 0
+    def allocateLocaleResult(self, data, label):
+        maps = self.em.process.maps if self.em.process is not None else peInfo.maps
+        address = self.em.crt.malloc(self.uc, len(data), maps, emuSimVals, label=label)
+        try:
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, address, len(data), access=2)
+            self.uc.mem_write(address, bytes(data))
+        except Exception:
+            self.em.crt.free(address)
+            raise
+        return address
+
+    def localeCodePage(self, collate=False):
+        return self.current().categories[1 if collate else 2][1]
+
+    def maximumCharacterBytes(self, localeAddress=0):
+        codePage = self.resolve(localeAddress).categories[2][1]
+        return 4 if codePage == 65001 else 2 if codePage in (932, 936, 949, 950, 1361) else 1
+
+    def localeNamePointers(self):
+        width = self.em.arch // 8
+        names = [item[0] for item in self.current().categories]
+        pointers = [self.blob(('locale-wide-name', name), (name + '\0').encode('utf-16-le')) if name else 0 for name in names]
+        return self.blob(('locale-name-array', tuple(names)), b''.join(value.to_bytes(width, 'little') for value in pointers))
+
+    def runtimeGlobalPointer(self, field, initial=0, width=4):
+        cells = self.runtimeData().setdefault('globalCells', {})
+        if field not in cells:
+            mask = (1 << (width * 8)) - 1
+            cells[field] = self.allocateLocaleResult((initial & mask).to_bytes(width, 'little'), 'CRT global ' + field)
+        return cells[field]
+
+    def localeGlobalPointer(self, field):
+        # These legacy globals describe the process locale, not a private thread locale.
+        data = self.runtimeData()
+        cells = data.setdefault('globalCells', {})
+        if field not in cells:
+            cells[field] = self.allocateLocaleResult(bytes(self.em.arch // 8 if field in ('pctype', 'pwctype') else 4), 'CRT global ' + field)
+            self.refreshLocaleGlobals()
+        return cells[field]
+
+    def refreshLocaleGlobals(self):
+        data = self.runtimeData()
+        cells = data.get('globalCells', {})
+        if not any(field in cells for field in ('mbCurMax', 'pctype', 'pwctype')):
+            return
+        selected = data['locale']
+        codePage = selected.categories[2][1]
+        for field in ('mbCurMax', 'pctype', 'pwctype'):
+            if field not in cells:
+                continue
+            width = 4
+            if field == 'mbCurMax':
+                value = 4 if codePage == 65001 else 2 if codePage in (932, 936, 949, 950, 1361) else 1
+            else:
+                wide = field == 'pwctype'
+                types = [selected.typeFlags(index, wide) for index in range(256)]
+                prefix = [0] if wide else types[128:255] + [0]
+                raw = b''.join(value.to_bytes(2, 'little') for value in prefix + types)
+                value = self.blob(('types', wide, () if wide else selected.categories[2]), raw) + len(prefix) * 2
+                width = self.em.arch // 8
+            self.uc.mem_write(cells[field], value.to_bytes(width, 'little'))
+
+    def legacyLocaleActive(self):
+        address = self.runtimeGlobalPointer('setlcActive')
+        return int.from_bytes(self.uc.mem_read(address, 4), 'little', signed=True)
+
+    def mallocMaximumWait(self, value):
+        # Keep the CRT preference; allocation remains in the existing emulated heap.
+        data = self.runtimeData()
+        previous = data.get('mallocCrtMaxWait', 0)
+        data['mallocCrtMaxWait'] = value & 0xFFFFFFFF
+        return previous
+
+    def calendarNames(self, months=False, wide=False):
+        state = self.em.crt.getTimeState(self.uc)
+        names = []
+        for index in range(12 if months else 7):
+            fields = (0, 0, 12, 1, index if months else 0, 124, 0 if months else index, 0, 0)
+            for code in ('bB' if months else 'aA'):
+                names.append(state.formatPart(code, fields, False))
+        text = ':' + ':'.join(names)
+        codePage = self.current().categories[5][1] or 1252
+        raw = text.encode('utf-16-le') if wide else convertWindowsText(codePage, 0, text.encode('utf-16-le'), wide=True)[0]
+        return self.allocateLocaleResult(raw + bytes(2 if wide else 1), 'CRT calendar names')
+
+    def calendarSnapshot(self):
+        # A single caller-owned __crt_lc_time_data allocation, including its strings.
+        state = self.em.crt.getTimeState(self.uc)
+        selected = self.current()
+        texts = []
+        for code, count in (('a', 7), ('A', 7), ('b', 12), ('B', 12), ('p', 2)):
+            for index in range(count):
+                fields = (0, 0, index * 12 if code == 'p' else 12, 1, index if code in 'bB' else 0, 124, index if code in 'aA' else 0, 0, 0)
+                texts.append(state.formatPart(code, fields, False))
+        name, codePage = selected.categories[5]
+        defaults = ('dd.MM.yyyy', 'dddd, d. MMMM yyyy', 'HH:mm:ss') if name.startswith('de-') else ('MM/dd/yy', 'dddd, MMMM dd, yyyy', 'HH:mm:ss')
+        texts.extend((selected.information(5, flag) if name else '') or default for flag, default in zip((0x1F, 0x20, 0x1003), defaults))
+        width = self.em.arch // 8
+        wideOffset = 43 * width + 8
+        raw = bytearray(87 * width + 8)
+        locations = []
+        for wide, values in ((False, texts), (True, texts + [name])):
+            for index, text in enumerate(values):
+                if wide and len(raw) & 1:
+                    raw.append(0)
+                slot = wideOffset + index * width if wide else index * width
+                locations.append((slot, len(raw)))
+                encoded = text.encode('utf-16-le') if wide else convertWindowsText(codePage or 1252, 0, text.encode('utf-16-le'), wide=True)[0]
+                raw.extend(encoded + bytes(2 if wide else 1))
+        raw[43 * width:43 * width + 4] = (1).to_bytes(4, 'little')
+        address = self.allocateLocaleResult(raw, 'CRT calendar snapshot')
+        for slot, offset in locations:
+            self.uc.mem_write(address + slot, (address + offset).to_bytes(width, 'little'))
+        return address
+
+    def multibyteTables(self, caseMap=False):
+        data = self.runtimeData()
+        if 'multibyteTables' not in data:
+            types = self.blob(('mbctype-global',), bytes(257))
+            cases = self.blob(('mbcasemap-global',), bytes(256))
+            data['multibyteTables'] = (types, cases)
+            self.refreshMultibyteTables()
+        return data['multibyteTables'][int(caseMap)]
+
+    def refreshMultibyteTables(self):
+        data = self.runtimeData()
+        if 'multibyteTables' not in data:
+            return
+        codePage = data['mbCodePage']
+        types = bytearray(257)
+        cases = bytearray(256)
+        for value in range(256):
+            lead = CrtLocale.leadByte(value, codePage)
+            trail = (0x40 <= value <= 0x7E or 0x80 <= value <= 0xFC) if codePage == 932 else (0x40 <= value <= 0xFE) if codePage == 936 else (0x41 <= value <= 0xFE) if codePage == 949 else (0x40 <= value <= 0x7E or 0xA1 <= value <= 0xFE) if codePage == 950 else (0x31 <= value <= 0x7E or 0x81 <= value <= 0xFE) if codePage == 1361 else False
+            flags = int(lead) * 4 | int(trail) * 8
+            if codePage == 932 and 0xA1 <= value <= 0xDF:
+                flags |= 2 if value <= 0xA5 else 1
+            if not lead and (codePage not in (0, 65001) or value < 128):
+                try:
+                    converted, replaced = convertWindowsText(codePage or 1252, 8, bytes([value]))
+                    text = converted.decode('utf-16-le')
+                    mapped = text.lower() if text.isupper() else text.upper() if text.islower() else ''
+                    raw, replaced = convertWindowsText(codePage or 1252, 0, mapped.encode('utf-16-le'), wide=True)
+                    if not replaced and len(raw) == 1 and raw[0] != value:
+                        flags |= 0x10 if text.isupper() else 0x20
+                        cases[value] = raw[0]
+                except (UnicodeError, LookupError, HandleOperationError):
+                    pass
+            types[value + 1] = flags
+        for address, raw in zip(data['multibyteTables'], (types, cases)):
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, address, len(raw), access=2)
+            self.uc.mem_write(address, bytes(raw))
 
     def multibyteSelection(self, localeAddress=0):
         selected = self.resolve(localeAddress)
@@ -6876,15 +7421,14 @@ class CrtLocaleState:
         if len(set(names)) == 1:
             return names[0]
         return ';'.join(key + '=' + name for key, name in zip(('LC_COLLATE', 'LC_CTYPE', 'LC_MONETARY', 'LC_NUMERIC', 'LC_TIME'), names))
-
-    def setLocale(self, category, address):
+    def setLocale(self, category, address, wide=False):
         category = ctypes.c_int32(category).value
         if not 0 <= category <= 5:
             raise CrtDescriptorError(22, 'invalid locale category')
         current = self.current()
         if address:
-            reader = CrtStringReader(self.uc, self.em, address, maxUnits=4096)
-            text = bytes(CrtCore().readStringBytes(reader)).decode('ascii')
+            reader = CrtStringReader(self.uc, self.em, address, wide=wide, maxUnits=4096)
+            text = bytes(CrtCore().readStringBytes(reader)).decode('utf-16-le' if wide else 'ascii')
             self.display[1] = hex(address) + ' -> ' + repr(text)
             if not reader.terminated:
                 raise CrtDescriptorError(22, 'locale name is not terminated')
@@ -6906,8 +7450,11 @@ class CrtLocaleState:
             data['locale'] = current
             if category in (0, 2):
                 data['mbCodePage'] = current.categories[2][1]
+                if data is self.runtimeData():
+                    self.refreshMultibyteTables()
+                    self.refreshLocaleGlobals()
         text = self.names(current, category)
-        return self.blob(('name', text), text.encode('ascii') + b'\0')
+        return self.blob(('wide-name' if wide else 'name', text), (text + '\0').encode('utf-16-le' if wide else 'ascii'))
 
     def blob(self, key, data):
         if not hasattr(self, 'buffers'):
@@ -6988,6 +7535,8 @@ class CrtLocaleState:
                 raise CrtDescriptorError(22, 'unknown multibyte code page') from error
         data = self.threadData() if self.threadData()['mode'] == 1 else self.runtimeData()
         data['mbCodePage'] = codePage
+        if data is self.runtimeData():
+            self.refreshMultibyteTables()
         return 0
 
     def getCodePage(self):
@@ -7012,7 +7561,7 @@ class CrtLocaleState:
             address = self.blob(('lconv-narrow', index, value, codePage), data + b'\0')
             raw.extend(address.to_bytes(ptrSize, 'little'))
         for flag in (26, 25, 84, 85, 86, 87, 82, 83):
-            raw.append(int(selected.information(3, flag)) & 255 if monetary[0] else 127)
+            raw.append(int(selected.information(3, flag)) & 255 if monetary[0] else 255 if self.runtimeData().get('unsignedCharConvention', False) else 127)
         for index in (0, 1, 3, 4, 5, 6, 8, 9):
             address = self.blob(('lconv-wide', texts[index]), (texts[index] + '\0').encode('utf-16-le'))
             raw.extend(address.to_bytes(ptrSize, 'little'))
@@ -7115,12 +7664,12 @@ class CrtLocaleState:
         data = self.threadData() if self.threadData()['mode'] == 1 else self.runtimeData()
         return self.store(self.current(), data['mbCodePage'])
 
-    def create(self, category, source):
+    def create(self, category, source, wide=False):
         category = ctypes.c_int32(category).value
         if not 0 <= category <= 5 or not source:
             raise CrtDescriptorError(22, 'invalid CRT locale category or name')
-        reader = CrtStringReader(self.uc, self.em, source, maxUnits=512)
-        text = bytes(CrtCore().readStringBytes(reader)).decode('ascii')
+        reader = CrtStringReader(self.uc, self.em, source, wide=wide, maxUnits=512)
+        text = bytes(CrtCore().readStringBytes(reader)).decode('utf-16-le' if wide else 'ascii')
         self.display[1] = hex(source) + ' -> ' + repr(text)
         if not reader.terminated:
             raise CrtDescriptorError(22, 'CRT locale name is too long')
@@ -7129,6 +7678,7 @@ class CrtLocaleState:
         for index in (range(1, 6) if category == 0 else [category]):
             categories[index] = selected
         return self.store(CrtLocale(categories))
+
 
     def release(self, address):
         if address:
@@ -7145,6 +7695,63 @@ class CrtStringState:
         self.em = em
         self.core = CrtCore()
         self.display = {}
+    def boundedLength(self, source, count, wide=False):
+        if not source or not count:
+            return 0
+        reader = self.core.makeReader(self.uc, self.em, source, wide, count)
+        result = self.core.getLength(reader)
+        self.showReader(0, reader)
+        return result
+
+    def advanceUnit(self, source, count=1, wide=False):
+        return (source + count * (2 if wide else 1)) & ((1 << self.em.arch) - 1) if source else 0
+
+    def previousUnit(self, start, current, wide=False):
+        return current - (2 if wide else 1) if start and current > start else 0
+
+    def nextUnit(self, source, wide=False):
+        reader = self.core.makeBufferReader(self.uc, self.em, source, 1, wide)
+        result = next(reader.readUnits())[1]
+        self.showReader(0, reader)
+        return result
+
+    def skipSet(self, source, control, wide=False):
+        if not source:
+            return 0
+        reader = self.core.makeReader(self.uc, self.em, source, wide)
+        delimiters = self.core.makeReader(self.uc, self.em, control, wide)
+        length, result = self.core.scanSet(reader, delimiters, True)
+        self.showReader(0, reader)
+        self.showReader(1, delimiters)
+        return result
+
+    def wideMemory(self, first, second, count, operation):
+        if count > ((1 << self.em.arch) - 1) // 2:
+            raise CrtDescriptorError(34, 'wide memory size overflows size_t')
+        if operation in ('copy', 'move'):
+            self.copyWideMemorySecure(first, count, second, count, operation == 'move')
+            return first
+        if operation == 'fill':
+            if count:
+                emuHelpers.checkVirtualBuffer(self.uc, self.em, first, count * 2, access=2)
+            writer = self.core.makeWriter(self.uc, self.em, first, True)
+            writer.writeRepeatedUnits(second, count)
+            self.showWriter(0, writer)
+            return first
+        reader = self.core.makeBufferReader(self.uc, self.em, first, count, True)
+        if operation == 'find':
+            result = self.core.findCharacter(reader, second)
+        else:
+            other = self.core.makeBufferReader(self.uc, self.em, second, count, True)
+            result = 0
+            for left, right in zip(reader.readUnits(), other.readUnits()):
+                if left[1] != right[1]:
+                    result = 1 if left[1] > right[1] else -1
+                    break
+            self.showReader(1, other)
+        self.showReader(0, reader)
+        return result
+
     def fillSecure(self, output, capacity, character, count=None, wide=False):
         if count == 0 and not output and not capacity:
             return 0
@@ -7154,7 +7761,7 @@ class CrtStringState:
         length = self.core.getLength(reader)
         self.showReader(0, reader)
         if not reader.terminated:
-            self.reset(output, wide, 22, 'secure fill string is not terminated within its capacity')
+            self.reset(output, wide, 22, 'secure fill string is not terminated within its capacity', capacity)
         changed = length if count is None else min(length, count)
         writer = self.core.makeWriter(self.uc, self.em, output, wide)
         width = 2 if wide else 1
@@ -7164,6 +7771,7 @@ class CrtStringState:
             writer.writeBytes(unit * block)
             changed -= block
         self.showWriter(0, writer)
+        self.core.fillDebugBuffer(self.uc, self.em, output, capacity, length + 1, wide)
         return 0
 
     def copyWideMemorySecure(self, output, capacity, source, count, moving=False):
@@ -7250,9 +7858,10 @@ class CrtStringState:
     def showWriter(self, index, writer):
         self.display[index] = hex(writer.address) + ' -> ' + repr(writer.previewValue()) + (' [preview]' if writer.unitsWritten > writer.previewUnits else '')
 
-    def reset(self, address, wide, code, message):
+    def reset(self, address, wide, code, message, capacity=None):
         writer = self.core.makeWriter(self.uc, self.em, address, wide)
         writer.writeZeroUnits(1)
+        self.core.fillDebugBuffer(self.uc, self.em, address, capacity, 1, wide)
         self.display[0] = hex(address) + ' -> ' + repr('' if wide else b'')
         raise CrtDescriptorError(code, message, invalid=True)
 
@@ -7262,7 +7871,7 @@ class CrtStringState:
         if not output or not capacity:
             raise CrtDescriptorError(22, 'invalid secure string destination or capacity', invalid=True)
         if count != 0 and not source:
-            self.reset(output, wide, 22, 'null secure string source')
+            self.reset(output, wide, 22, 'null secure string source', capacity)
         unitSize = 2 if wide else 1
         prefix = 0
         if append:
@@ -7270,7 +7879,7 @@ class CrtStringState:
             prefix = self.core.getLength(reader)
             self.showReader(0, reader)
             if not reader.terminated:
-                self.reset(output, wide, 22, 'destination is not terminated within its capacity')
+                self.reset(output, wide, 22, 'destination is not terminated within its capacity', capacity)
         available = capacity - prefix
         truncating = count == (1 << self.em.arch) - 1
         limit = available if count is None or truncating else min(available, count)
@@ -7281,7 +7890,7 @@ class CrtStringState:
         result = 0
         if len(data) // unitSize >= available:
             if not truncating:
-                self.reset(output, wide, 34, 'secure string destination is too small')
+                self.reset(output, wide, 34, 'secure string destination is too small', capacity)
             data = data[:(available - 1) * unitSize]
             result = 80
         writer = self.core.makeWriter(self.uc, self.em, output + prefix * unitSize, wide)
@@ -7291,8 +7900,8 @@ class CrtStringState:
             self.display[0] += ' + ' + repr(writer.previewValue())
         else:
             self.showWriter(0, writer)
+        self.core.fillDebugBuffer(self.uc, self.em, output, capacity, prefix + len(data) // unitSize + 1, wide)
         return result
-
     def compare(self, first, second, count=None, wide=False, memory=False, localeAddress=0):
         if memory and count == 0:
             return 0
@@ -7312,24 +7921,25 @@ class CrtStringState:
         self.showReader(1, readers[1])
         return result
 
-    def caseString(self, output, capacity=None, wide=False, upper=False, localeAddress=0):
+    def caseString(self, output, capacity=None, wide=False, upper=False):
         if not output:
             raise CrtDescriptorError(22, 'null case conversion string', invalid=True)
         reader = self.core.makeReader(self.uc, self.em, output, wide, capacity)
         data = self.core.readStringBytes(reader)
         self.showReader(0, reader)
         if not reader.terminated:
-            self.reset(output, wide, 22, 'case conversion string is not terminated within its capacity')
-        selected = self.em.crt.getLocaleState(self.uc).resolve(localeAddress)
-        result = selected.changeCase(bytes(data), wide, upper, linguistic=False)
+            self.reset(output, wide, 22, 'case conversion string is not terminated within its capacity', capacity)
+        selected = self.em.crt.getLocaleState(self.uc).current()
+        result = selected.changeCase(bytes(data), wide, upper)
         unitSize = 2 if wide else 1
         actualCapacity = capacity if capacity is not None else len(data) // unitSize + 1
         if len(result) // unitSize >= actualCapacity:
-            self.reset(output, wide, 34, 'case conversion destination is too small')
+            self.reset(output, wide, 34, 'case conversion destination is too small', capacity)
         writer = self.core.makeWriter(self.uc, self.em, output, wide)
         writer.writeBytes(result)
         writer.writeZeroUnits(1)
         self.showWriter(0, writer)
+        self.core.fillDebugBuffer(self.uc, self.em, output, capacity, len(result) // unitSize + 1, wide)
         return 0 if capacity is not None else output
 
     def token(self, source, delimiters, context=0, wide=False, secure=True):
@@ -7468,6 +8078,44 @@ class CrtMultibyteState:
         self.uc = uc
         self.em = em
         self.display = {}
+    def stateInitial(self, address):
+        return int(not address or not any(self.read(address, 4)))
+
+    def toUtf32Character(self, output, source, count, state=0):
+        kind = 'mbrtoc32'
+        pending = self.stateBytes(state, kind)
+        if not source:
+            if pending:
+                self.storeState(state, kind)
+                raise CrtDescriptorError(42, 'null byte interrupts an incomplete UTF-8 character')
+            self.storeState(state, kind)
+            return 0
+        try:
+            data, used, remaining = self.decodeOne(source, min(count, 4), pending, codePage=65001)
+        except CrtDescriptorError:
+            self.storeState(state, kind)
+            raise
+        self.storeState(state, kind, remaining)
+        if data is None:
+            return -2
+        value = ord(data.decode('utf-16-le'))
+        if output:
+            self.write(output, value.to_bytes(4, 'little'))
+        if used:
+            self.display[1] = hex(source) + ' -> ' + repr(self.read(source, used))
+        return used if value else 0
+
+    def fromUtf32Character(self, output, value, state=0):
+        value = (value & 0xFFFFFFFF) if output else 0
+        if value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
+            self.storeState(state, 'c32rtomb')
+            raise CrtDescriptorError(42, 'invalid UTF-32 scalar value')
+        data = chr(value).encode('utf-8')
+        if output:
+            self.write(output, data)
+            self.display[0] = hex(output) + ' -> ' + repr(data)
+        self.storeState(state, 'c32rtomb')
+        return len(data)
 
     def mbClassify(self, value, kind, byteOnly=False, localeAddress=0):
         value &= 0xFFFFFFFF
@@ -7691,6 +8339,7 @@ class CrtMultibyteState:
     def mbReset(self, output, capacity, code, message, invalid=True):
         if output and capacity:
             self.write(output, b'\0')
+            CrtCore().fillDebugBuffer(self.uc, self.em, output, capacity, 1)
             self.display[0] = hex(output) + " -> b''"
         raise CrtDescriptorError(code, message, invalid=invalid)
 
@@ -7735,6 +8384,7 @@ class CrtMultibyteState:
             # each unused character; the byte-counted routine pads bytes.
             padding = max(0, count - (len(data) if byteCount else reader.charactersRead))
             writer.writeZeroUnits(padding * (2 if reader.codePage and not byteCount else 1))
+        CrtCore().fillDebugBuffer(self.uc, self.em, output, capacity, len(prefix) + len(data) + 1)
         self.display[0] = hex(output) + ' -> ' + repr((prefix + data)[:64])
         if secure and (orphanDestination or reader.incomplete and reader.terminated):
             raise CrtDescriptorError(42, 'incomplete multibyte character removed')
@@ -7813,6 +8463,7 @@ class CrtMultibyteState:
         if len(result) >= (capacity if capacity is not None else len(raw) + 1):
             self.mbReset(output, capacity, 34, 'multibyte case result exceeds capacity')
         self.write(output, result + b'\0')
+        CrtCore().fillDebugBuffer(self.uc, self.em, output, capacity, len(result) + 1)
         self.display[0] = hex(output) + ' -> ' + repr(result[:64])
         return 0 if capacity is not None else output
 
@@ -7842,6 +8493,7 @@ class CrtMultibyteState:
         if length % len(rawCharacter):
             data += b' '
         self.write(output, data)
+        CrtCore().fillDebugBuffer(self.uc, self.em, output, capacity, len(raw) + 1)
         self.display[0] = hex(output) + ' -> ' + repr((data + raw[length:])[:64])
         return 0 if secure else output
 
@@ -8077,11 +8729,8 @@ class CrtMultibyteState:
             self.write(address, raw)
         else:
             self.em.crt.getLocaleState(self.uc).runtimeData()['mbstate:' + kind] = raw
-
-    def decodeOne(self, address, count, pending=b'', utf8=False):
-        name, codePage = self.locale().categories[2]
-        if utf8:
-            name, codePage = 'UTF-8', 65001
+    def decodeOne(self, address, count, pending=b'', codePage=None):
+        name, codePage = self.locale().categories[2] if codePage is None else ('UTF-8', codePage)
         data = bytearray(pending)
         used = 0
         if not data:
@@ -8902,6 +9551,43 @@ class CrtFloatingPointState:
         self.uc = uc
         self.em = em
         self.display = {}
+    def updateEnvironment(self, address):
+        # Use the same fenv_t representation and live CPU state as Batch Y.
+        pending = self.status() & 0x1F
+        result = self.restoreEnvironment(address)
+        if result:
+            return result
+        if self.em.arch == 32:
+            self.recordExceptions(pending)
+        self.recordExceptions(pending, sse=True)
+        return 0
+
+    def legacyEnvironment(self):
+        entry = getattr(self.em, 'activeApiExport', None) or {}
+        return str(entry.get('dllName', '')).lower().startswith('msvcr')
+
+    def restoreLegacyEnvironment(self, control, status):
+        # MSVCR120 stores public control/status flags, unlike the UCRT's
+        # separate encoded x87/SSE fields. Keep the same live CPU backend.
+        self.writeControl(control, 0x31F, x87=self.em.arch == 32)
+        self.clear()
+        status = (status & ~0x20) | (0x80000 if status & 0x20 else 0)
+        if self.em.arch == 32:
+            self.recordExceptions(status)
+        self.recordExceptions(status, sse=True)
+        self.publishControl()
+        return 0
+
+    def floatRounds(self):
+        return {0x300: 0, 0: 1, 0x200: 2, 0x100: 3}[self.currentControl() & self.roundingMask]
+
+    def fmaEnable(self, enabled=None):
+        # The existing BEAST Haswell/CPUID profile advertises FMA3. This is
+        # a CRT preference over that profile, not a new CPU feature model.
+        data, width = crt.getCrtStateForHook(self.uc, self.em)
+        if enabled is not None:
+            data['fma3MathEnabled'] = bool(enabled & 0xFFFFFFFF) and self.em.arch == 64
+        return int(data.get('fma3MathEnabled', self.em.arch == 64))
 
     def compactExceptions(self, value):
         return (value & 0x1F) | (0x20 if value & 0x80000 else 0)
@@ -8910,6 +9596,9 @@ class CrtFloatingPointState:
         return (value & 0x1F) | (0x80000 if value & 0x20 else 0)
 
     def environmentWords(self):
+        if self.legacyEnvironment():
+            return self.currentControl() & 0x31F, self.status()
+
         x87, sse = self.controls()
         x87Status, sseStatus = self.statusUnits()
         sseByte = self.compactExceptions(sse) | ((sse & 0x300) >> 2)
@@ -8924,6 +9613,10 @@ class CrtFloatingPointState:
         return control, status
 
     def restoreEnvironmentWords(self, control, status):
+        if not control and not status:
+            return self.reset()
+        if self.legacyEnvironment():
+            return self.restoreLegacyEnvironment(control, status)        
         if self.em.arch == 32:
             encoded = (control >> 16) & 0xFF
             value = self.expandExceptions(encoded) | ((encoded & 0xC0) << 2) | ((control & 0x7000) << 4)
@@ -8961,9 +9654,12 @@ class CrtFloatingPointState:
         mask &= 0x1F
         if not mask and restore:
             return 0
-        expanded = mask | (mask << 24)
-        if self.em.arch == 32:
-            expanded |= mask << 16
+       
+        expanded = mask
+        if not self.legacyEnvironment():
+            expanded |= mask << 24
+            if self.em.arch == 32:
+                expanded |= mask << 16       
         control, status = self.environmentWords()
         if not restore:
             self.writeWord(address, status & expanded)
@@ -10173,3 +10869,1342 @@ class CrtTimespec64(ctypes.LittleEndianStructure):
     types = ['__time64_t', 'long']
     names = ['tv_sec', 'tv_nsec']
     lookUps = {}
+
+class CrtTimeLocaleView:
+    def __init__(self, state, address):
+        self.state = state
+        self.address = address
+        self.width = state.em.arch // 8
+        emuHelpers.checkVirtualBuffer(state.uc, state.em, address, 87 * self.width + 8, access=1)
+
+    def name(self, index):
+        slot = self.address + 43 * self.width + 8 + index * self.width
+        pointer = int.from_bytes(self.state.uc.mem_read(slot, self.width), 'little')
+        if not pointer:
+            raise CrtDescriptorError(22, 'null string in CRT time locale', invalid=True)
+        return readCrtStdioString(self.state.uc, self.state.em, pointer, True).decode('utf-16-le', errors='surrogatepass')
+
+    def formatText(self, pattern, fields):
+        return CrtTimeState.formatText(self, pattern, fields)
+
+    def formatPart(self, code, fields, alternate, localeAddress=0):
+        second, minute, hour, day, month, year, weekday, yearday, dst = fields
+        if code in 'aA':
+            if not 0 <= weekday <= 6:
+                raise CrtDescriptorError(22, 'invalid snapshot weekday', invalid=True)
+            return self.name(weekday + (7 if code == 'A' else 0))
+        if code in 'bBh':
+            if not 0 <= month <= 11:
+                raise CrtDescriptorError(22, 'invalid snapshot month', invalid=True)
+            return self.name(month + (26 if code == 'B' else 14))
+        if code == 'p':
+            if not 0 <= hour <= 23:
+                raise CrtDescriptorError(22, 'invalid snapshot hour', invalid=True)
+            return self.name(38 + int(hour >= 12))
+        if code in 'cxX':
+            date = self.windowsPattern(self.name(41 if alternate else 40), fields) if code != 'X' else ''
+            clock = self.windowsPattern(self.name(42), fields) if code != 'x' else ''
+            return date + ' ' + clock if code == 'c' else date if code == 'x' else clock
+        if code == 'r':
+            return self.formatText('%I:%M:%S %p', fields)
+        return self.state.formatPart(code, fields, alternate, localeAddress)
+
+    def windowsPattern(self, pattern, fields):
+        # Windows LC_TIME uses date/time picture tokens rather than percent escapes.
+        second, minute, hour, day, month, year, weekday, yearday, dst = fields
+        result = []
+        position = 0
+        quoted = False
+        while position < len(pattern):
+            token = pattern[position]
+            position += 1
+            if token == "'":
+                if position < len(pattern) and pattern[position] == "'":
+                    result.append("'")
+                    position += 1
+                else:
+                    quoted = not quoted
+                continue
+            if quoted or token not in 'dMyhHmstg':
+                result.append(token)
+                continue
+            count = 1
+            while position < len(pattern) and pattern[position] == token:
+                position += 1
+                count += 1
+            if token == 'd' and count >= 3:
+                result.append(self.formatPart('a' if count == 3 else 'A', fields, False))
+            elif token == 'M' and count >= 3:
+                result.append(self.formatPart('b' if count == 3 else 'B', fields, False))
+            elif token == 't':
+                text = self.formatPart('p', fields, False)
+                result.append(text[:1] if count == 1 else text)
+            elif token == 'g':
+                result.append('A.D.')
+            else:
+                code = {'d': 'd', 'M': 'm', 'y': 'Y' if count >= 3 else 'y', 'h': 'I', 'H': 'H', 'm': 'M', 's': 'S'}[token]
+                text = self.state.formatPart(code, fields, count == 1)
+                result.append(text.zfill(count) if token == 'y' and count >= 3 else text)
+        return ''.join(result)
+
+class CrtMathErrorFrame(CrtLifecycleFrame):
+    def __init__(self, uc, em, handler, operation, values, bits, result, error, previousErrno):
+        super().__init__(uc, em, result)
+        self.bits = bits
+        self.previousErrno = previousErrno
+        self.error = error[2]
+        self.handled = False
+        self.storage = 0
+        arguments = []
+        for value in values[:2]:
+            if bits == 32:
+                value = int.from_bytes(pack('<d', unpack('<f', int(value).to_bytes(4, 'little'))[0]), 'little')
+            arguments.append(value)
+        arguments += [0] * (2 - len(arguments))
+        converted = result if bits == 64 else int.from_bytes(pack('<d', unpack('<f', int(result).to_bytes(4, 'little'))[0]), 'little')
+        name = (operation + ('f' if bits == 32 else '')).encode('ascii') + b'\0'
+        width = em.arch // 8
+        nameOffset = 8 if width == 8 else 4
+        valuesOffset = nameOffset + width
+        self.valueOffset = valuesOffset + 16
+        structureSize = valuesOffset + 24
+        self.storage = em.crt.malloc(uc, structureSize + len(name), em.process.maps, emuSimVals, label='CRT math error callback')
+        try:
+            kind = 1 if error[1] & 0x10 else 2 if error[1] & 8 else 3 if error[1] & 4 else 4
+            data = bytearray(structureSize + len(name))
+            data[:4] = kind.to_bytes(4, 'little')
+            data[nameOffset:nameOffset + width] = (self.storage + structureSize).to_bytes(width, 'little')
+            data[valuesOffset:structureSize] = b''.join(int(value).to_bytes(8, 'little') for value in arguments + [converted])
+            data[structureSize:] = name
+            uc.mem_write(self.storage, bytes(data))
+        except Exception:
+            em.crt.free(self.storage)
+            self.storage = 0
+            raise
+        self.callbacks.append((handler, [self.storage], False))
+
+    def accept(self, uc, em):
+        self.handled = bool(uc.reg_read(UC_X86_REG_EAX))
+        value = int.from_bytes(uc.mem_read(self.storage + self.valueOffset, 8), 'little')
+        if self.bits == 64:
+            self.result = value
+        else:
+            state = em.crt.getNumericState(uc)
+            floating = em.crt.getFloatingPointState(uc)
+            kind = floating.classify(value, 64)
+            if kind in (1, 2):
+                self.result = (value >> 32 & 0x80000000) | 0x7FC00000
+            elif kind in (4, 0x200):
+                self.result = (value >> 32 & 0x80000000) | 0x7F800000
+            else:
+                numerator, denominator = state.mathRatio(value, 64)
+                rounding = floating.controls()[1 if state.mathUsesSse('matherr') else 0] & 0x300
+                self.result = state.floatBits(abs(numerator), denominator, 32, bool(value >> 63), rounding=rounding)
+
+    def finish(self, core, uc, em, returning):
+        try:
+            if not self.handled:
+                em.crt.errno = self.error
+            core.writeNumericFloatReturn(uc, em, self.result, self.bits)
+            if returning:
+                uc.reg_write(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP, self.apiSp + em.arch // 8)
+                emuHelpers.regWriteIP(uc, em, self.returnAddress)
+        finally:
+            if self.storage:
+                em.crt.free(self.storage)
+                self.storage = 0
+
+class CrtDebugHeapState:
+    # Debug bookkeeping belongs to the existing CRT regions and memory maps.
+    def __init__(self, uc, em):
+        self.uc, self.em = uc, em
+        self.allocator = em.crt
+        self.width = em.arch // 8
+        self.mask = (1 << em.arch) - 1
+        self.headerSize = 48 if self.width == 8 else 32
+        self.flagAddress = em.crt.getLocaleState(uc).runtimeGlobalPointer('crtDbgFlag', 1)
+        self.sequence = 0
+        self.totalBytes = 0
+        self.highWater = 0
+        self.operationCount = 0
+        self.allocHook = 0
+        self.dumpClient = 0
+        self.adoptLegacy()
+    def setBlockType(self, address, blockType):
+        self.adoptLegacy()
+        record = self.lookup(address)
+        if record is None or record['released'] or record['base'] not in self.allocator.alloc_addr_to_region:
+            return 0
+        blockType &= 0xFFFFFFFF
+        if record['header']:
+            self.uc.mem_write(record['header'] + 3 * self.width + 4, blockType.to_bytes(4, 'little'))
+        previous = record['blockType']
+        record['blockType'] = blockType
+        if (previous & 0xFFFF == 3) != (blockType & 0xFFFF == 3):
+            self.updateLinks()
+        return 0
+    def records(self):
+        return [record for region in self.allocator.memory_regions
+                for record in getattr(region, 'debugAllocations', {}).values()]
+
+    def adoptLegacy(self):
+        for region in self.allocator.memory_regions:
+            for address, record in getattr(region, 'debugAllocations', {}).items():
+                if 'address' not in record:
+                    self.sequence += 1
+                    record.update(address=address, base=address, header=0, size=record.get('size', region.allocations[address]),
+                                  request=self.sequence, alignment=0, offset=0, released=False)
+                    if record['blockType'] & 0xFFFF != 3:
+                        self.totalBytes += record['size']
+        self.highWater = max(self.highWater, sum(r['size'] for r in self.records() if not r['released'] and r['blockType'] & 0xFFFF != 3))
+
+    def lookup(self, address):
+        for region in self.allocator.memory_regions:
+            record = getattr(region, 'debugAllocations', {}).get(address)
+            if record is not None:
+                return record
+        return None
+
+    def flags(self, value=None):
+        old = int.from_bytes(self.uc.mem_read(self.flagAddress, 4), 'little')
+        if value is not None and value & 0xFFFFFFFF != 0xFFFFFFFF:
+            value &= 0xFFFFFFFF
+            if value & 0xFFFF & ~0x37:
+                raise CrtDescriptorError(22, 'invalid debug heap flags', invalid=True)
+            self.uc.mem_write(self.flagAddress, value.to_bytes(4, 'little'))
+            self.operationCount = 0
+        return old
+
+    def callback(self, field, value=None):
+        old = getattr(self, field)
+        if value is not None:
+            setattr(self, field, value & self.mask)
+        return old
+
+    def emit(self, message):
+        self.em.crt.getDebugReportState(self.uc).queue(message.rstrip('\n') + '\n')
+
+
+    def fill(self, address, size, byte):
+        block = bytes([byte]) * min(size, 0x10000)
+        for offset in range(0, size, 0x10000):
+            self.uc.mem_write(address + offset, block[:min(size - offset, 0x10000)])
+
+    def headerData(self, record, nextAddress=0, previousAddress=0):
+        values = [(nextAddress, self.width), (previousAddress, self.width),
+                  (record['filename'], self.width), (record['line'], 4),
+                  (record['blockType'], 4), (record['size'], self.width), (record['request'], 4)]
+        return b''.join((value & ((1 << (width * 8)) - 1)).to_bytes(width, 'little') for value, width in values) + b'\xfd' * 4
+
+    def updateLinks(self):
+        records = sorted((r for r in self.records() if r['header'] and r['blockType'] & 0xFFFF != 3), key=lambda r: r['request'], reverse=True)
+        for index, record in enumerate(records):
+            after = records[index + 1]['header'] if index + 1 < len(records) else 0
+            before = records[index - 1]['header'] if index else 0
+            self.uc.mem_write(record['header'], after.to_bytes(self.width, 'little') + before.to_bytes(self.width, 'little'))
+
+    def validRecord(self, record, links=False):
+        region = self.allocator.alloc_addr_to_region.get(record['base'])
+        if record['blockType'] & 0xFFFF not in (0, 1, 2, 3, 4):
+            return False
+        if region is None or record['base'] not in region.allocations:
+            return False
+        if not record['header']:
+            return record['size'] <= region.allocations[record['base']]
+        end = record['base'] + region.allocations[record['base']]
+        if record['header'] < record['base'] or record['address'] + record['size'] + 4 > end:
+            return False
+        try:
+            header = bytes(self.uc.mem_read(record['header'], self.headerSize))
+            expected = self.headerData(record)
+            if header[2 * self.width:] != expected[2 * self.width:]:
+                return False
+            if bytes(self.uc.mem_read(record['address'] + record['size'], 4)) != b'\xfd' * 4:
+                return False
+            if record['released']:
+                for offset in range(0, record['size'], 0x10000):
+                    size = min(record['size'] - offset, 0x10000)
+                    if bytes(self.uc.mem_read(record['address'] + offset, size)) != b'\xdd' * size:
+                        return False
+            if links:
+                records = sorted((r for r in self.records() if r['header'] and r['blockType'] & 0xFFFF != 3), key=lambda r: r['request'], reverse=True)
+                index = records.index(record)
+                after = records[index + 1]['header'] if index + 1 < len(records) else 0
+                before = records[index - 1]['header'] if index else 0
+                return header[:2 * self.width] == after.to_bytes(self.width, 'little') + before.to_bytes(self.width, 'little')
+            return True
+        except UcError:
+            return False
+
+    def check(self):
+        self.adoptLegacy()
+        if not self.flags() & 1:
+            return 1
+        good = CrtHeapState(self.uc, self.em).check() == -2
+        for record in self.records():
+            if record['blockType'] & 0xFFFF == 3:
+                continue
+            if not self.validRecord(record, True):
+                self.emit('Corrupt debug block #' + str(record['request']) + ' at ' + hex(record['address']))
+                good = False
+        return int(good)
+
+    def beforeOperation(self):
+        flags = self.flags()
+        self.operationCount += 1
+        frequency = flags >> 16
+        if flags & 4 or frequency and self.operationCount >= frequency:
+            self.operationCount = 0
+            self.check()
+
+    def requireRecord(self, address, aligned=False, checkGuards=True):
+        self.adoptLegacy()
+        record = self.lookup(address)
+        if record is None or record['released'] or bool(record['alignment']) != aligned:
+            raise CrtDescriptorError(22, 'pointer is not a live matching debug allocation', invalid=True)
+        if checkGuards and not self.validRecord(record):
+            self.emit('Corrupt debug block at ' + hex(address))
+        return record
+
+    def prepare(self, name, arguments):
+        name = name.lstrip('_')
+        debug = name.endswith('_dbg')
+        name = name[:-4] if debug else name
+        args = list(arguments)
+        aligned = name.startswith('aligned_')
+        operation = name[len('aligned_'):] if aligned else name
+        offsetMode = operation.startswith('offset_')
+        operation = operation[len('offset_'):] if offsetMode else operation
+        address, size, alignment, offset, blockType, filename, line = 0, 0, 0, 0, 1, 0, 0
+        zero = operation in ('calloc', 'recalloc')
+        if operation in ('free', 'msize', 'realloc', 'recalloc', 'expand'):
+            address = args.pop(0)
+        if operation in ('calloc', 'recalloc'):
+            size = self.allocator.allocationProduct(args.pop(0), args.pop(0))
+        elif operation in ('malloc', 'realloc', 'expand'):
+            try:
+                size = self.allocator.allocationProduct(1, args.pop(0))
+            except MemoryError:
+                if operation == 'expand':
+                    raise CrtDescriptorError(22, 'debug expand size exceeds _HEAP_MAXREQ', invalid=True)
+                raise
+        elif operation in ('strdup', 'wcsdup'):
+            source = args.pop(0)
+            if not source:
+                raise CrtDescriptorError(22, 'null debug string source', invalid=True)
+            wide = operation == 'wcsdup'
+            reader = CrtStringReader(self.uc, self.em, source, wide)
+            payload = bytes(CrtCore().readStringBytes(reader)) + bytes(2 if wide else 1)
+            size = len(payload)
+        if aligned and operation != 'free':
+            alignment = args.pop(0)
+            if offsetMode or operation == 'msize':
+                offset = args.pop(0)
+        if debug and not aligned:
+            blockType = args.pop(0)
+        if debug and operation not in ('free', 'msize'):
+            filename, line = args
+        blockType &= 0xFFFFFFFF
+        if blockType & 0xFFFF not in (1, 2, 4):
+            raise CrtDescriptorError(22, 'invalid debug allocation block type', invalid=True)
+        record = self.requireRecord(address, aligned, operation != 'msize') if address else None
+        if record is not None and not debug and not aligned:
+            blockType = record['blockType'] if record['blockType'] & 0xFFFF != 3 else 1
+        if record is not None and not aligned and record['blockType'] & 0xFFFF not in (3, blockType & 0xFFFF) and not (record['blockType'] & 0xFFFF == 2 and blockType & 0xFFFF == 1):
+            raise CrtDescriptorError(22, 'debug block type does not match allocation', invalid=True)
+        if operation == 'msize':
+            if record is None:
+                raise CrtDescriptorError(22, 'null debug size pointer', invalid=True)
+            if aligned and (alignment, offset) != (record['alignment'], record['offset']):
+                raise CrtDescriptorError(22, 'alignment or offset does not match allocation', invalid=True)
+            self.beforeOperation()
+            return record['size']
+        if operation == 'expand' and record is None:
+            raise CrtDescriptorError(22, 'null debug expand pointer', invalid=True)
+        if operation == 'free' and record is None:
+            return 0
+        if aligned and operation != 'free' and size:
+            self.allocator.validateAlignment(size, alignment, offset)
+            if record is not None and alignment != record['alignment']:
+                raise CrtDescriptorError(22, 'alignment does not match original allocation', invalid=True)
+        elif aligned and operation == 'malloc':
+            raise CrtDescriptorError(22, 'zero aligned debug allocation', invalid=True)
+        if operation not in ('free', 'msize'):
+            self.allocator.allocationProduct(1, size + self.headerSize + 4 + (alignment - 1 if aligned else 0))
+        self.beforeOperation()
+        freeing = operation == 'free' or operation in ('realloc', 'recalloc') and address and not size
+        request = CrtDebugAllocationRequest(self, operation, record, size, blockType, filename, line,
+                                            alignment, offset, zero, self.sequence + 1, freeing)
+        if operation in ('strdup', 'wcsdup'):
+            request.payload = payload
+        return request
+
+    def allocate(self, request):
+        maps = self.em.process.maps if self.em.process is not None else peInfo.maps
+        total = self.headerSize + request.size + 4
+        if request.alignment:
+            header = self.allocator.alignedMalloc(self.uc, total, request.alignment, request.offset + self.headerSize, maps, emuSimVals)
+            base = self.allocator.alignedAllocations[header].baseAddress
+        else:
+            header = self.allocator.malloc(self.uc, total, maps, emuSimVals, label='CRT debug ' + request.operation)
+            base = header
+        address = header + self.headerSize
+        blockType = request.record['blockType'] if request.record is not None else request.blockType if self.flags() & 1 or request.blockType & 0xFFFF == 2 else 3
+        record = dict(address=address, base=base, header=header, size=request.size, blockType=blockType,
+                      filename=request.filename, line=request.line & 0xFFFFFFFF, request=request.number,
+                      alignment=request.alignment, offset=request.offset, released=False)
+        region = self.allocator.alloc_addr_to_region[base]
+        if not hasattr(region, 'debugAllocations'):
+            region.debugAllocations = {}
+        region.debugAllocations[address] = record
+        try:
+            self.fill(address, request.size, 0 if request.zero else 0xCD)
+            self.uc.mem_write(header, self.headerData(record))
+            self.uc.mem_write(address + request.size, b'\xfd' * 4)
+        except BaseException:
+            del region.debugAllocations[address]
+            if request.alignment:
+                self.allocator.alignedFree(header)
+            else:
+                self.allocator.free(base)
+            raise
+        self.sequence += 1
+        if blockType & 0xFFFF != 3:
+            self.totalBytes += request.size
+        self.highWater = max(self.highWater, sum(r['size'] for r in self.records() if not r['released'] and r['blockType'] & 0xFFFF != 3))
+        self.updateLinks()
+        return record
+
+    def resize(self, request):
+        old = request.record
+        maps = self.em.process.maps if self.em.process is not None else peInfo.maps
+        # Legacy debug path allocations have no header; migrate on a moving resize.
+        if not old['alignment'] and old['header']:
+            try:
+                self.allocator.realloc(self.uc, old['header'], self.headerSize + request.size + 4, maps, emuSimVals, inPlace=True)
+            except MemoryError:
+                if request.operation == 'expand':
+                    raise
+            else:
+                self.sequence += 1
+                previous = old['size']
+                if request.size > previous:
+                    self.fill(old['address'] + previous, request.size - previous, 0 if request.zero else 0xCD)
+                old.update(size=request.size, filename=request.filename, line=request.line & 0xFFFFFFFF, request=request.number)
+                self.uc.mem_write(old['header'], self.headerData(old))
+                self.uc.mem_write(old['address'] + request.size, b'\xfd' * 4)
+                if old['blockType'] & 0xFFFF != 3:
+                    self.totalBytes += request.size - previous
+                self.highWater = max(self.highWater, sum(r['size'] for r in self.records() if not r['released'] and r['blockType'] & 0xFFFF != 3))
+                self.updateLinks()
+                return old['address']
+        if request.operation == 'expand':
+            self.allocator.realloc(self.uc, old['base'], request.size, maps, emuSimVals, inPlace=True)
+            self.sequence += 1
+            previous = old['size']
+            old.update(size=request.size, filename=request.filename, line=request.line & 0xFFFFFFFF, request=request.number)
+            if old['blockType'] & 0xFFFF != 3:
+                self.totalBytes += request.size - previous
+            return old['address']
+        previousHighWater = self.highWater
+        new = self.allocate(request)
+        try:
+            self.allocator.copyMemory(self.uc, maps, new['address'], old['address'], min(request.size, old['size']))
+        except BaseException:
+            self.release(new['address'], force=True)
+            raise
+        self.release(old['address'])
+        if old['blockType'] & 0xFFFF != 3:
+            self.totalBytes -= old['size']
+        self.highWater = max(previousHighWater, sum(r['size'] for r in self.records() if not r['released'] and r['blockType'] & 0xFFFF != 3))
+        return new['address']
+
+    def release(self, address, force=False):
+        record = self.lookup(address)
+        if record is None or record['released']:
+            raise CrtParameterError('invalid debug free: ' + hex(address))
+        if not force and not self.validRecord(record):
+            self.emit('Corrupt block freed at ' + hex(address))
+        self.fill(address, record['size'], 0xDD)
+        if not force and self.flags() & 2 and record['blockType'] & 0xFFFF != 3:
+            record.update(blockType=0, released=True)
+            if record['header']:
+                self.uc.mem_write(record['header'], self.headerData(record))
+        else:
+            region = self.allocator.alloc_addr_to_region[record['base']]
+            del region.debugAllocations[address]
+            if record['alignment']:
+                self.allocator.alignedFree(record['header'])
+            else:
+                self.allocator.free(record['base'])
+        self.updateLinks()
+        return 0
+
+    def validHeapPointer(self, address):
+        self.adoptLegacy()
+        record = self.lookup(address)
+        if record is not None:
+            return int(record['base'] in self.allocator.alloc_addr_to_region)
+        return int(address in self.allocator.alloc_addr_to_region or address in self.allocator.alignedAllocations)
+
+    def validPointer(self, address, size, access):
+        # VS2010+ explicitly ignores size and access; this is not a page probe.
+        return int(bool(address))
+
+    def memoryBlock(self, address, size, requestOutput, filenameOutput, lineOutput):
+        outputs = [(requestOutput, 4), (filenameOutput, self.width), (lineOutput, 4)]
+        for output, width in outputs:
+            if output:
+                emuHelpers.checkVirtualBuffer(self.uc, self.em, output, width, access=2)
+        self.adoptLegacy()
+        record = self.lookup(address)
+        valid = bool(record and not record['released'] and record['size'] == (size & 0xFFFFFFFF)
+                     and record['blockType'] & 0xFFFF in (1, 2, 3, 4)
+                     and record['base'] in self.allocator.alloc_addr_to_region)
+        values = [record['request'], record['filename'], record['line']] if valid else [0, 0, 0]
+        for (output, width), value in zip(outputs, values):
+            if output:
+                self.uc.mem_write(output, (value & ((1 << (width * 8)) - 1)).to_bytes(width, 'little'))
+        return int(valid)
+
+    def blockType(self, address):
+        self.adoptLegacy()
+        record = self.lookup(address)
+        return record['blockType'] if record is not None else -1
+
+    def checkpoint(self, output):
+        if not output:
+            raise CrtDescriptorError(22, 'null debug checkpoint', invalid=True)
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, output, self.width * 13, access=2)
+        self.adoptLegacy()
+        records = [r for r in self.records() if r['blockType'] & 0xFFFF != 3]
+        counts, sizes = [0] * 5, [0] * 5
+        for record in records:
+            kind = record['blockType'] & 0xFFFF
+            if 0 <= kind < 5:
+                counts[kind] += 1
+                sizes[kind] += record['size']
+        newest = max(records, key=lambda r: r['request'], default=None)
+        values = [newest['header'] or newest['address'] if newest else 0] + counts + sizes + [self.highWater, self.totalBytes]
+        self.uc.mem_write(output, b''.join((v & self.mask).to_bytes(self.width, 'little') for v in values))
+        return 0
+
+    def readCheckpoint(self, address):
+        if not address:
+            raise CrtDescriptorError(22, 'null debug checkpoint', invalid=True)
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, address, self.width * 13, access=1)
+        raw = bytes(self.uc.mem_read(address, self.width * 13))
+        return [int.from_bytes(raw[i:i + self.width], 'little') for i in range(0, len(raw), self.width)]
+
+    def difference(self, output, old, new):
+        if not output:
+            raise CrtDescriptorError(22, 'null debug difference output', invalid=True)
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, output, self.width * 13, access=2)
+        before, after = self.readCheckpoint(old), self.readCheckpoint(new)
+        diff = [0] + [(b - a) & self.mask for a, b in zip(before[1:], after[1:])]
+        self.uc.mem_write(output, b''.join(v.to_bytes(self.width, 'little') for v in diff))
+        included = (1, 2, 3, 4) if self.flags() & 0x10 else (1, 3, 4)
+        return int(any(diff[1 + kind] or diff[6 + kind] for kind in included))
+
+    def dumpStatistics(self, address):
+        values = self.readCheckpoint(address)
+        for kind, label in enumerate(('Free', 'Normal', 'CRT', 'Ignore', 'Client')):
+            self.emit(str(values[6 + kind]) + ' bytes in ' + str(values[1 + kind]) + ' ' + label + ' blocks.')
+        self.emit('Largest usage: ' + str(values[11]) + ' bytes. Total allocations: ' + str(values[12]) + ' bytes.')
+        return 0
+
+    def dumpRecords(self, checkpoint=0):
+        self.adoptLegacy()
+        cutoff = self.readCheckpoint(checkpoint)[0] if checkpoint else 0
+        result = []
+        for record in sorted((r for r in self.records() if r['blockType'] & 0xFFFF != 3), key=lambda r: r['request'], reverse=True):
+            if cutoff and cutoff == (record['header'] or record['address']):
+                break
+            kind = record['blockType'] & 0xFFFF
+            if kind in (1, 4) or kind == 2 and self.flags() & 0x10:
+                result.append(record)
+        return result
+
+    def describe(self, record):
+        filename = hex(record['filename'])
+        if record['filename']:
+            try:
+                filename = self.allocator.getPathState(self.uc).stringBytes(record['filename'], False).decode('cp1252', errors='replace')
+            except (CrtDescriptorError, HandleOperationError, UcError):
+                pass
+        line = record['line'] & 0xFFFFFFFF
+        line -= 0x100000000 if line & 0x80000000 else 0
+        self.emit('{' + str(record['request']) + '} block type ' + str(record['blockType']) + ' at ' + hex(record['address']) + ', ' + str(record['size']) + ' bytes, source ' + filename + ':' + str(line) + '.')
+
+    def dump(self, checkpoint=0, leaks=False):
+        records = self.dumpRecords(checkpoint)
+        if leaks and records:
+            self.emit('Detected memory leaks!')
+        return CrtDebugVisitFrame(self.uc, self.em, self, records, self.dumpClient, None, int(bool(records)) if leaks else 0)
+
+    def visitClients(self, callback, context):
+        if not callback:
+            raise CrtDescriptorError(22, 'null client-object callback', invalid=True)
+        self.adoptLegacy()
+        records = [r for r in self.records() if r['blockType'] & 0xFFFF == 4] if self.flags() & 1 else []
+        return CrtDebugVisitFrame(self.uc, self.em, self, records, callback, context, 0)
+
+    def exitCallbacks(self):
+        if not self.flags() & 0x20:
+            return []
+        records = self.dumpRecords()
+        if records:
+            self.emit('Detected memory leaks at CRT exit!')
+        callbacks = []
+        for record in records:
+            self.describe(record)
+            if self.dumpClient and record['blockType'] & 0xFFFF == 4:
+                callbacks.append((self.dumpClient, [record['address'], record['size']], False))
+        return callbacks
+
+
+class CrtDebugAllocationRequest:
+    def __init__(self, heap, operation, record, size, blockType, filename, line, alignment, offset, zero, number, freeing):
+        self.heap, self.operation, self.record, self.size = heap, operation, record, size
+        self.blockType, self.filename, self.line = blockType, filename, line
+        self.alignment, self.offset, self.zero = alignment, offset, zero
+        self.number, self.freeing = number, freeing
+        self.payload = None
+
+    def hookArguments(self):
+        if self.freeing:
+            return [3, self.record['address'], 0, self.blockType, 0, 0, 0]
+        kind = 2 if self.record is not None else 1
+        return [kind, self.record['address'] if self.record else 0, self.size, self.blockType,
+                self.number & 0xFFFFFFFF, self.filename, self.line & 0xFFFFFFFF]
+
+    def execute(self):
+        if self.freeing:
+            return self.heap.release(self.record['address'])
+        if self.record is not None:
+            return self.heap.resize(self)
+        record = self.heap.allocate(self)
+        if self.payload is not None:
+            self.heap.uc.mem_write(record['address'], self.payload)
+        return record['address']
+
+
+class CrtDebugAllocationFrame(CrtNewHandlerFrame):
+    # Reuse N's handler selection and the existing lifecycle stack/calling ABI.
+    def __init__(self, uc, em, request):
+        CrtLifecycleFrame.__init__(self, uc, em)
+        self.uc, self.em, self.request = uc, em, request
+        self.size, self.operation = request.size, request.execute
+        self.record = None
+        self.stage = 'allocation'
+        self.start()
+
+    def start(self):
+        self.request.number = self.request.heap.sequence + 1
+        report = self.em.crt.getDebugReportState(self.uc)
+        if not self.request.freeing and not getattr(self, 'breakHandled', False) and report.matchesAllocation(self.request.number):
+            self.breakHandled = True
+            self.stage = 'debugBreak'
+            self.callbacks.append((CrtCore().debugBreakThunk(self.uc, self.em), [], False))
+            return
+        handler = self.request.heap.allocHook
+        self.stage = 'allocation'
+        if handler:
+            self.callbacks.append((handler, self.request.hookArguments(), False))
+        else:
+            self.perform()
+
+    def perform(self):
+        try:
+            self.result = self.request.execute()
+        except MemoryError:
+            self.em.crt.errno = 12
+            self.result = 0
+            if not self.request.freeing and self.request.operation != 'expand':
+                self.stage = 'newHandler'
+                self.queueHandler()
+        if self.record is not None and not self.callbacks:
+            self.record[2] = hex(self.result)
+
+    def advance(self, result):
+        if self.stage == 'debugBreak':
+            self.start()
+        elif not result:
+            self.result = 0
+            if not self.request.freeing:
+                self.em.crt.errno = 12
+        elif self.stage == 'allocation':
+            self.perform()
+        else:
+            self.start()
+        if self.record is not None and not self.callbacks:
+            self.record[2] = hex(self.result)
+
+
+
+class CrtDebugVisitFrame(CrtLifecycleFrame):
+    def __init__(self, uc, em, heap, records, callback, context, result):
+        super().__init__(uc, em)
+        self.heap, self.callback, self.clientContext = heap, callback, context
+        self.pending = [(r['address'], r['request']) for r in records]
+        self.result = result
+        self.advance()
+
+    def advance(self):
+        while self.pending:
+            address, number = self.pending.pop(0)
+            record = self.heap.lookup(address)
+            if record is None or record['released'] or record['request'] != number:
+                continue
+            if self.clientContext is None:
+                self.heap.describe(record)
+            callback = self.heap.dumpClient if self.clientContext is None else self.callback
+            if callback and record['blockType'] & 0xFFFF == 4:
+                self.callbacks.append((callback, [address, record['size'] if self.clientContext is None else self.clientContext], False))
+                return
+
+class CrtDebugReportState:
+    # Report callbacks use the existing lifecycle continuation and guest allocator.
+    def __init__(self, uc, em):
+        self.uc, self.em = uc, em
+        self.mask = (1 << em.arch) - 1
+        self.reportModes = {0: 2, 1: 4, 2: 4}
+        self.reportHook = 0
+        self.reportHooks = [[], []]
+        self.fillThreshold = self.mask
+
+    def mode(self, reportType, value):
+        reportType &= 0xFFFFFFFF
+        value &= 0xFFFFFFFF
+        if reportType not in self.reportModes or value != 0xFFFFFFFF and value & ~7:
+            raise CrtDescriptorError(22, 'invalid debug report type or mode', invalid=True)
+        previous = self.reportModes[reportType]
+        if value != 0xFFFFFFFF:
+            self.reportModes[reportType] = value
+        return previous
+
+    def legacyHook(self, value=None):
+        previous = self.reportHook
+        if value is not None:
+            self.reportHook = value & self.mask
+        return previous
+
+    def hookList(self, mode, address, wide=False):
+        mode = ctypes.c_int32(mode).value
+        address &= self.mask
+        if mode not in (-1, 1) or not address:
+            raise CrtDescriptorError(22, 'invalid report hook registration', invalid=True)
+        entries = self.reportHooks[int(wide)]
+        existing = next((entry for entry in entries if entry[0] == address), None)
+        if mode == -1:
+            if existing is None:
+                raise CrtDescriptorError(22, 'report hook is not installed')
+            existing[1] -= 1
+            if not existing[1]:
+                entries.remove(existing)
+            return existing[1]
+        if existing is None:
+            existing = [address, 1]
+        else:
+            entries.remove(existing)
+            existing[1] += 1
+        entries.insert(0, existing)
+        return existing[1]
+
+    def breakAllocation(self, value):
+        address = self.em.crt.getLocaleState(self.uc).runtimeGlobalPointer('crtBreakAlloc', -1)
+        previous = int.from_bytes(self.uc.mem_read(address, 4), 'little', signed=True)
+        self.uc.mem_write(address, (value & 0xFFFFFFFF).to_bytes(4, 'little'))
+        return previous
+
+    def matchesAllocation(self, number):
+        address = self.em.crt.getLocaleState(self.uc).runtimeGlobalPointer('crtBreakAlloc', -1)
+        return int.from_bytes(self.uc.mem_read(address, 4), 'little', signed=True) == number
+
+    def breakpoint(self):
+        frame = CrtLifecycleFrame(self.uc, self.em)
+        frame.callbacks.append((CrtCore().debugBreakThunk(self.uc, self.em), [], False))
+        return frame
+
+    def threshold(self, value):
+        previous = self.fillThreshold
+        self.fillThreshold = value & self.mask
+        return previous
+
+    def checkCount(self, value=None):
+        # Retired secure-buffer count flag in the inspected Microsoft legacy CRT.
+        # These compatibility exports do not control _CrtSetDbgFlag heap checks.
+        return 0
+
+    def fillBuffer(self, address, capacity, used, wide=False):
+        unit = 2 if wide else 1
+        if capacity <= used or not self.fillThreshold or capacity in (self.mask, 0x7FFFFFFF):
+            return
+        start, count = address + used * unit, min(capacity - used, self.fillThreshold) * unit
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, start, count, access=2)
+        block = b'\xFE' * min(count, 0x10000)
+        for offset in range(0, count, len(block)):
+            self.uc.mem_write(start + offset, block[:min(count - offset, len(block))])
+
+    def text(self, address, wide):
+        if not address:
+            return ''
+        return readCrtStdioString(self.uc, self.em, address, wide).decode('utf-16-le' if wide else 'latin-1', errors='surrogatepass')
+
+    def encoding(self):
+        selected = self.em.crt.getLocaleState(self.uc).current().categories[2]
+        return codecs.lookup('cp' + str(selected[1])).name if selected[0] else 'latin-1'
+
+    def report(self, reportType, filename, line, moduleName, formatAddress, arguments, wide=False):
+        reportType &= 0xFFFFFFFF
+        if reportType not in self.reportModes:
+            raise CrtDescriptorError(22, 'invalid debug report type')
+        data = formatCrtStdio(self.uc, self.em, formatAddress, arguments, wide, 4)[0] if formatAddress else b''
+        text = data.decode('utf-16-le' if wide else 'latin-1', errors='surrogatepass')
+        if len(data) // (2 if wide else 1) > 4076:
+            text = '_CrtDbgReport: String too long or IO Error'
+        text = text.split('\0', 1)[0]
+        if reportType == 2:
+            text = ('Assertion failed: ' if formatAddress else 'Assertion failed!') + text
+            text += '\r\n' if self.reportModes[reportType] & 1 else '\n'
+        if filename:
+            text = self.text(filename, wide) + '(' + str(ctypes.c_int32(line).value) + ') : ' + text
+        if len(text.encode('utf-16-le' if wide else 'latin-1', errors='replace')) // (2 if wide else 1) >= 4096:
+            text = '_CrtDbgReport: String too long or IO Error'
+        return CrtDebugReportFrame(self.uc, self.em, self, reportType, text, wide, self.text(moduleName, wide))
+
+    def pending(self):
+        thread = self.em.crt.currentThreadState(self.uc)
+        return thread.values.setdefault('debugPendingReports', [])
+
+    def queue(self, message, reportType=0):
+        self.pending().append((reportType, message))
+
+    def output(self, reportType, narrow, wide, nativeWide, moduleName=''):
+        mode = self.reportModes[reportType]
+        if mode & 1:
+            payload = narrow
+            if nativeWide:
+                try:
+                    payload = wide.decode('utf-16-le', errors='surrogatepass').encode(self.encoding())
+                except UnicodeError:
+                    payload = wide
+            target = getattr(self.em.crt, 'reportFiles', {}).get(reportType, self.mask)
+            if target not in (self.mask, self.mask - 1):
+                try:
+                    if target in (self.mask - 3, self.mask - 4):
+                        target = handles.get_std_handle_value(-11 if target == self.mask - 3 else -12)
+                    if nativeWide and sharem_filesystem.getSimIoHandle(target)[1] == 'CONOUT$':
+                        payload = wide.decode('utf-16-le', errors='replace').encode('utf-8')
+                    sharem_filesystem.writeSimFileBytes(self.em, target, payload)
+                except (CrtDescriptorError, HandleOperationError, sharem_filesystem.FileOperationError, UcError):
+                    # Microsoft reporting ignores WriteFile failure; it isn't fprintf.
+                    pass
+        text = wide.decode('utf-16-le', errors='replace') if nativeWide else narrow.decode(self.encoding(), errors='replace')
+        if mode & 2:
+            print('[CRT DEBUG REPORT]', text, end='' if text.endswith('\n') else '\n')
+        if mode & 4:
+            # BEAST's MessageBox Abort/Retry/Ignore policy already chooses Ignore.
+            print('[CRT DEBUG WINDOW / IGNORE]', moduleName, text, end='' if text.endswith('\n') else '\n')
+        return 0
+
+
+class CrtDebugReportFrame(CrtLifecycleFrame):
+    def __init__(self, uc, em, state, reportType, text, wide=False, moduleName=''):
+        super().__init__(uc, em)
+        self.uc, self.em, self.state = uc, em, state
+        self.reportType, self.nativeWide, self.moduleName = reportType, wide, moduleName
+        self.storage = 0
+        self.record = None
+        self.busyAddress = 0
+        self.nestedAssertion = False
+        try:
+            self.prepare(uc, em, state, reportType, text, wide)
+        except BaseException:
+            self.dispose()
+            raise
+
+    def prepare(self, uc, em, state, reportType, text, wide):
+        if reportType == 2:
+            self.busyAddress = em.crt.getLocaleState(uc).runtimeGlobalPointer('crtAssertBusy', -1)
+            busy = int.from_bytes(uc.mem_read(self.busyAddress, 4), 'little', signed=True) + 1
+            uc.mem_write(self.busyAddress, (busy & 0xFFFFFFFF).to_bytes(4, 'little'))
+            if busy > 0:
+                self.nestedAssertion = True
+                self.result = -1
+                print('[CRT DEBUG REPORT] Second Chance Assertion Failed:', text)
+                self.callbacks.append((CrtCore().debugBreakThunk(uc, em), [], False))
+                return
+        encoding = state.encoding()
+        self.narrow = b'' if wide else text.encode('latin-1')
+        self.wide = text.encode('utf-16-le', errors='surrogatepass') if wide else b''
+        try:
+            if wide:
+                self.narrow = text.encode(encoding)[:4095].decode(encoding, errors='ignore').encode(encoding)
+            else:
+                self.wide = self.narrow.decode(encoding).encode('utf-16-le')
+        except UnicodeError:
+            message = '_CrtDbgReport: String too long or Invalid characters in String'
+            if wide:
+                self.narrow = message.encode('ascii')
+            else:
+                self.wide = message.encode('utf-16-le')
+        self.candidates = [(entry[0], False, False) for entry in state.reportHooks[0]]
+        self.candidates += [(entry[0], True, False) for entry in state.reportHooks[1]]
+        if state.reportHook:
+            self.candidates.append((state.reportHook, False, True))
+        if self.candidates:
+            size = 4 + 4096 + 8192
+            self.storage = em.crt.malloc(uc, size, em.process.maps, emuSimVals, label='CRT report callback buffers')
+            if not self.storage:
+                raise MemoryError('debug report callback storage')
+            try:
+                uc.mem_write(self.storage, bytes(size))
+                uc.mem_write(self.storage + 4, self.narrow[:4095] + b'\0')
+                uc.mem_write(self.storage + 4100, self.wide[:8190] + b'\0\0')
+            except BaseException:
+                self.dispose()
+                raise
+        try:
+            self.advance()
+        except BaseException:
+            self.dispose()
+            raise
+
+    def advance(self, handled=None):
+        if self.nestedAssertion:
+            return
+        if handled:
+            self.result = int.from_bytes(self.uc.mem_read(self.storage, 4), 'little', signed=True)
+            self.candidates.clear()
+            return
+        while self.candidates:
+            address, wide, legacy = self.candidates.pop(0)
+            installed = self.state.reportHook == address if legacy else any(item[0] == address for item in self.state.reportHooks[int(wide)])
+            if not installed:
+                continue
+            self.uc.mem_write(self.storage, bytes(4))
+            self.callbacks.append((address, [self.reportType, self.storage + (4100 if wide else 4), self.storage], False))
+            return
+        if self.storage:
+            self.narrow = readCrtStdioString(self.uc, self.em, self.storage + 4, False, 4095)
+            self.wide = readCrtStdioString(self.uc, self.em, self.storage + 4100, True, 4095)
+        self.result = self.state.output(self.reportType, self.narrow, self.wide, self.nativeWide, self.moduleName)
+
+    def dispose(self):
+        if self.storage:
+            self.em.crt.free(self.storage)
+            self.storage = 0
+        if self.busyAddress:
+            busy = int.from_bytes(self.uc.mem_read(self.busyAddress, 4), 'little') - 1
+            self.uc.mem_write(self.busyAddress, (busy & 0xFFFFFFFF).to_bytes(4, 'little'))
+            self.busyAddress = 0
+
+    def finish(self, core, uc, em, returning):
+        try:
+            if self.record is not None:
+                self.record[2] = hex(self.result & ((1 << em.arch) - 1))
+            emuHelpers.regWriteEax(uc, em, self.result & ((1 << em.arch) - 1))
+            if returning:
+                uc.reg_write(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP, self.apiSp + em.arch // 8)
+                emuHelpers.regWriteIP(uc, em, self.returnAddress)
+        finally:
+            self.dispose()
+
+class CrtRuntimeCheckState:
+    errorDescriptions = (
+        'The value of ESP was not properly saved across a function call.',
+        'A cast to a smaller data type has caused a loss of data.',
+        'Stack memory was corrupted.',
+        'A variable was used without being initialized.',
+        'Stack memory allocated by _alloca was corrupted.',
+    )
+
+    def __init__(self, uc, em):
+        self.uc, self.em = uc, em
+        self.errorTypes = [1] * len(self.errorDescriptions)
+        self.errorCallbacks = [0, 0]
+        self.descriptionAddresses = {}
+
+    def count(self):
+        return len(self.errorDescriptions)
+
+    def description(self, errorNumber):
+        errorNumber = ctypes.c_int32(errorNumber).value
+        if not 0 <= errorNumber < self.count():
+            return 0
+        if errorNumber not in self.descriptionAddresses:
+            data, width = crt.getCrtStateForHook(self.uc, self.em)
+            text = self.errorDescriptions[errorNumber].encode('ascii') + b'\0'
+            self.descriptionAddresses[errorNumber] = int(peInfo.storeRuntimeBlob(self.uc, data, text, 1))
+        return self.descriptionAddresses[errorNumber]
+
+    def errorType(self, errorNumber, errorType):
+        errorNumber = ctypes.c_int32(errorNumber).value
+        if not 0 <= errorNumber < self.count():
+            return -1
+        previous = self.errorTypes[errorNumber]
+        if ctypes.c_int32(errorType).value != -2:
+            self.errorTypes[errorNumber] = ctypes.c_int32(errorType).value
+        return previous
+
+    def errorCallback(self, address, wide=False):
+        index = int(wide)
+        previous = self.errorCallbacks[index]
+        self.errorCallbacks[index] = address & ((1 << self.em.arch) - 1)
+        self.errorCallbacks[1 - index] = 0
+        return previous
+
+class CrtLocaleEnumFrame(CrtLifecycleFrame):
+    def __init__(self, uc, em, callback, flags, context):
+        super().__init__(uc, em, 1)
+        self.callback = callback
+        self.contextValue = context
+        self.pending = []
+        selected = em.crt.getLocaleState(uc)
+        names = sorted({value.replace('_', '-') for value in locale.windows_locale.values()})
+        specific = flags == 0 or bool(flags & 0x21)
+        neutral = flags == 0 or bool(flags & 0x10)
+        if specific:
+            self.pending.extend((name, 1) for name in names)
+        if neutral:
+            self.pending.extend((name, 0x10) for name in sorted({name.split('-')[0] for name in names}))
+        self.localeState = selected
+        self.advance(None)
+
+    def advance(self, returned):
+        if returned is not None and not returned:
+            self.pending.clear()
+        if self.pending:
+            name, flags = self.pending.pop(0)
+            pointer = self.localeState.blob(('enum-system-name', name), (name + '\0').encode('utf-16-le'))
+            self.callbacks.append((self.callback, [pointer, flags, self.contextValue], True))
+
+class CrtInternalState:
+    def __init__(self, uc, em):
+        self.uc = uc
+        self.em = em
+
+    def runtime(self):
+        return crt.getCrtStateForHook(self.uc, self.em)
+
+    def dosMapError(self, code):
+        code = int(code) & 0xFFFFFFFF
+        mapping = {
+            2: 2, 3: 2, 4: 24, 5: 13, 6: 9, 8: 12, 11: 8,
+            14: 12, 15: 2, 16: 13, 17: 18, 18: 2, 19: 13,
+            20: 13, 21: 13, 32: 13, 33: 13, 39: 28, 80: 17,
+            87: 22, 109: 32, 112: 28, 123: 2, 145: 41,
+            183: 17, 206: 38, 267: 20, 998: 14, 1113: 42,
+        }
+        errnoValue = 0 if not code else mapping.get(code, 22)
+        state = self.em.crt.currentThreadState(self.uc)
+        state.writeError('doserrno', code)
+        state.writeError('errno', errnoValue)
+        return errnoValue
+
+    def standardArray(self):
+        return self.em.crt.getStreamTable(self.uc).standard(0)
+
+    def classifyByte(self, value, mask, localeAddress=0):
+        value = ctypes.c_int32(value).value
+        if not -1 <= value <= 255:
+            return 0
+        state = self.em.crt.getLocaleState(self.uc)
+        if localeAddress:
+            selected = state.resolve(localeAddress)
+            return selected.typeFlags(value, False) & mask
+        return state.classify(value, mask)
+
+    def validLocaleName(self, nameAddress):
+        if not nameAddress:
+            return 0
+        text = ''.join(chr(value) for _, value in CrtStringReader(
+            self.uc, self.em, nameAddress, True, 128).readUnits() if value)
+        if not text:
+            return 0
+        try:
+            self.em.crt.getLocaleState(self.uc).parseName(text)
+        except (CrtDescriptorError, UnicodeError, ValueError):
+            return 0
+        return 1
+
+    def showWindowMode(self):
+        startup = getattr(getattr(self.em, 'process', None), 'startup', {}) or {}
+        return int(startup.get('showWindow', 0)) if startup.get('flags', 0) & 1 else 10
+
+    def tlsIndex(self):
+        data, width = self.runtime()
+        if 'internalTlsIndex' not in data:
+            from ...modules import TlsAllocHelper
+            data['internalTlsIndex'] = int(TlsAllocHelper(self.uc, self.em.arch))
+        return data['internalTlsIndex']
+
+    def flsIndex(self):
+        data, width = self.runtime()
+        if 'internalFlsIndex' not in data:
+            from .fibers import doFlsAlloc
+            data['internalFlsIndex'] = int(doFlsAlloc(0))
+        return data['internalFlsIndex']
+
+    def threadData(self):
+        state = self.em.crt.currentThreadState(self.uc)
+        address = getattr(state, 'internalThreadData', 0)
+        if not address:
+            maps = self.em.process.maps if self.em.process is not None else peInfo.maps
+            address = self.em.crt.malloc(self.uc, 0x200, maps, emuSimVals, label='CRT thread data')
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, address, 0x200, access=2)
+            self.uc.mem_write(address, bytes(0x200))
+            state.internalThreadData = address
+        return address
+
+    def releaseThreadData(self, address):
+        state = self.em.crt.currentThreadState(self.uc)
+        if not address or int(address) != getattr(state, 'internalThreadData', 0):
+            return
+        self.em.crt.free(int(address))
+        state.internalThreadData = 0
+
+    def stackGuarantee(self, sizeAddress):
+        if not sizeAddress:
+            return 0
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, sizeAddress, 4, access=2)
+        requested = int.from_bytes(self.uc.mem_read(sizeAddress, 4), 'little')
+        state = self.em.crt.currentThreadState(self.uc)
+        current = int(getattr(state, 'stackGuarantee', 0x1000))
+        if requested:
+            state.stackGuarantee = (requested + 0xFFF) & ~0xFFF
+        self.uc.mem_write(sizeAddress, current.to_bytes(4, 'little'))
+        return 1
+
+    def probeStack(self, stack):
+        bits = self.em.arch
+        amount = self.uc.reg_read(UC_X86_REG_RAX if bits == 64 else UC_X86_REG_EAX)
+        pointerSize = bits // 8
+        target = stack + pointerSize - amount
+        if target < 0 or target >= 1 << bits:
+            raise CrtDescriptorError(12, 'stack allocation exceeds guest address space')
+        for address in range(stack + pointerSize - 0x1000, target, -0x1000):
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, address, 1, access=1)
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, target if bits == 64 else target - 4, 1 if bits == 64 else 4, access=1 if bits == 64 else 2)
+        if bits == 32:
+            returnAddress = bytes(self.uc.mem_read(stack, 4))
+            self.uc.mem_write(target - 4, returnAddress)
+            self.uc.reg_write(UC_X86_REG_ESP, target - 4)
+
+    def validateMemory(self, address, size, access):
+        try:
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, address, size, access=access)
+            return 1
+        except (HandleOperationError, UcError, ValueError):
+            return 0
+
+class CrtSymbolState:
+    primitiveTypes = {
+        'X': 'void', 'D': 'char', 'E': 'unsigned char', 'F': 'short',
+        'G': 'unsigned short', 'H': 'int', 'I': 'unsigned int',
+        'J': 'long', 'K': 'unsigned long', 'M': 'float', 'N': 'double',
+    }
+
+    def __init__(self, uc, em):
+        self.uc = uc
+        self.em = em
+        self.cachedNames = {}
+
+    def typeName(self, decorated):
+        if decorated.startswith('.?A') and decorated.endswith('@@'):
+            kind = decorated[3:4]
+            if kind not in ('V', 'U', 'T'):
+                return None
+            names = decorated[4:-2].split('@')
+            if not names or any(not name or not name.replace('_', '').isalnum() for name in names):
+                return None
+            prefix = {'V': 'class ', 'U': 'struct ', 'T': 'union '}[kind]
+            return prefix + '::'.join(reversed(names))
+        return None
+
+    def undecorate(self, decorated, flags=0):
+        result = self.typeName(decorated)
+        if result is not None:
+            return result.removeprefix('class ').removeprefix('struct ').removeprefix('union ') if flags & 0x8000 else result
+        if not decorated.startswith('?') or '@@Y' not in decorated:
+            return None
+        prefix, signature = decorated[1:].split('@@Y', 1)
+        components = prefix.split('@')
+        if not components or any(not part or not part.replace('_', '').isalnum() for part in components):
+            return None
+        name = '::'.join(reversed(components))
+        if flags & 0x1000:
+            return name
+        if len(signature) < 4 or signature[0] != 'A' or not signature.endswith('Z'):
+            return None
+        resultType = self.primitiveTypes.get(signature[1])
+        if resultType is None:
+            return None
+        args = signature[2:-2] if signature.endswith('@Z') else signature[2:-1]
+        if args == 'X':
+            argumentTypes = 'void'
+        elif args and all(value in self.primitiveTypes and value != 'X' for value in args):
+            argumentTypes = ', '.join(self.primitiveTypes[value] for value in args)
+        else:
+            return None
+        return resultType + ' __cdecl ' + name + '(' + argumentTypes + ')'
+
+    def fromGuest(self, address):
+        if not address:
+            return ''
+        return bytes(value for _, value in CrtStringReader(
+            self.uc, self.em, address, False, 512).readUnits() if value).decode('ascii', errors='strict')
+
+    def write(self, output, capacity, text, allocator=0):
+        if text is None:
+            return 0
+        data = text.encode('ascii', errors='replace') + b'\x00'
+        if output:
+            if capacity <= 0 or len(data) > capacity:
+                return 0
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, output, len(data), access=2)
+            self.uc.mem_write(output, data)
+            return output
+        if allocator:
+            return 0
+        maps = self.em.process.maps if self.em.process is not None else peInfo.maps
+        address = self.em.crt.malloc(self.uc, len(data), maps, emuSimVals, label='CRT undecorated name')
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, address, len(data), access=2)
+        self.uc.mem_write(address, data)
+        return address
+
+    def typeInfoName(self, dataAddress, rootAddress=0):
+        if not dataAddress:
+            return 0
+        width = self.em.arch // 8
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, dataAddress, width + 1, access=1)
+        cached = int.from_bytes(self.uc.mem_read(dataAddress, width), 'little')
+        if cached:
+            return cached
+        decorated = self.fromGuest(dataAddress + width)
+        result = self.undecorate(decorated, 0x2800)
+        if result is None:
+            return 0
+        address = self.write(0, 0, result)
+        self.cachedNames[dataAddress] = (address, rootAddress)
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, dataAddress, width, access=2)
+        self.uc.mem_write(dataAddress, address.to_bytes(width, 'little'))
+        return address
+
+    def clean(self, rootAddress=0):
+        width = self.em.arch // 8
+        for dataAddress, (nameAddress, owner) in tuple(self.cachedNames.items()):
+            if rootAddress and owner != rootAddress:
+                continue
+            try:
+                if int.from_bytes(self.uc.mem_read(dataAddress, width), 'little') == nameAddress:
+                    self.uc.mem_write(dataAddress, bytes(width))
+                self.em.crt.free(nameAddress)
+            except (UcError, ValueError):
+                pass
+            self.cachedNames.pop(dataAddress, None)
+
+class CrtLongDoubleState:
+    def __init__(self, uc, em):
+        self.uc = uc
+        self.em = em
+
+    def pack(self, numerator, denominator, negative):
+        sign = 0x8000 if negative else 0
+        if not numerator:
+            return (0).to_bytes(8, 'little') + sign.to_bytes(2, 'little'), 0
+        exponent = numerator.bit_length() - denominator.bit_length()
+        if exponent >= 0:
+            exponent -= numerator < denominator << exponent
+        else:
+            exponent -= numerator << -exponent < denominator
+        if exponent > 16383:
+            return (1 << 63).to_bytes(8, 'little') + (sign | 0x7FFF).to_bytes(2, 'little'), 2
+        shift = 63 - max(exponent, -16382)
+        top = numerator << shift if shift >= 0 else numerator
+        bottom = denominator if shift >= 0 else denominator << -shift
+        mantissa, remainder = divmod(top, bottom)
+        rounding = self.em.crt.getFloatingPointState(self.uc).currentControl() & 0x300
+        if rounding == 0:
+            rounded = remainder * 2 > bottom or remainder * 2 == bottom and bool(mantissa & 1)
+        else:
+            rounded = bool(remainder) and (rounding == 0x100 and negative or rounding == 0x200 and not negative)
+        mantissa += bool(rounded)
+        if mantissa >= 1 << 64:
+            mantissa >>= 1
+            exponent += 1
+        if exponent > 16383:
+            return (1 << 63).to_bytes(8, 'little') + (sign | 0x7FFF).to_bytes(2, 'little'), 2
+        status = 0
+        biased = max(0, exponent + 16383)
+        return mantissa.to_bytes(8, 'little') + (sign | biased).to_bytes(2, 'little'), status
+
+    def convert(self, output, end, address, flags=0, localeAddress=0):
+        numeric = self.em.crt.getNumericState(self.uc)
+        numeric.endPointer(end, address)
+        if not address or not output:
+            raise CrtDescriptorError(22, 'invalid long double pointer', invalid=True)
+        selected = self.em.crt.getLocaleState(self.uc).resolve(localeAddress)
+        decimalUnit = selected.decimalBytes(False)[0]
+        reader = CrtNumericReader(self.uc, self.em, address)
+        negative = numeric.prefix(reader)
+        radix = 10
+        if reader.matches('0x'):
+            offset = 3 if reader.peek(2) == decimalUnit else 2
+            if numeric.digit(reader.peek(offset), False) < 16:
+                radix = 16
+                reader.advance(2)
+        value = digits = fractional = dropped = kept = 0
+        decimalPoint = sticky = False
+        while True:
+            digit = numeric.digit(reader.peek(), False)
+            if digit < radix:
+                digits += 1
+                fractional += decimalPoint
+                if kept or digit:
+                    if kept < 1200:
+                        value = value * radix + digit
+                        kept += 1
+                    else:
+                        dropped += 1
+                        sticky |= bool(digit)
+                reader.advance()
+            elif reader.peek() == decimalUnit and not decimalPoint:
+                decimalPoint = True
+                reader.advance()
+            else:
+                break
+        if not digits:
+            numeric.finish(reader, end, 0)
+            result, status = self.pack(0, 1, False)
+            status = 4
+        else:
+            exponent = 0
+            marker = (80, 112) if radix == 16 else (69, 101, 68, 100)
+            if reader.peek() in marker:
+                offset = 2 if reader.peek(1) in (43, 45) else 1
+                if numeric.digit(reader.peek(offset), False) < 10:
+                    exponentNegative = reader.peek(1) == 45
+                    reader.advance(offset)
+                    while numeric.digit(reader.peek(), False) < 10:
+                        exponent = min(1000000, exponent * 10 + numeric.digit(reader.peek(), False))
+                        reader.advance()
+                    if exponentNegative:
+                        exponent = -exponent
+            numeric.finish(reader, end, reader.position)
+            exponent += (dropped - fractional) * (4 if radix == 16 else 1)
+            magnitude = exponent + (value.bit_length() if radix == 16 else kept)
+            if value and magnitude > 5000:
+                result, status = (1 << 63).to_bytes(8, 'little') + (0xFFFF if negative else 0x7FFF).to_bytes(2, 'little'), 2
+            elif value and magnitude < -5000:
+                result, status = self.pack(0, 1, negative)
+                status = 1
+            else:
+                power = 2 if radix == 16 else 10
+                numerator = value * power ** exponent if exponent >= 0 else value
+                denominator = power ** -exponent if exponent < 0 else 1
+                result, status = self.pack(numerator, denominator, negative)
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, output, 10, access=2)
+        self.uc.mem_write(output, result)
+        return status

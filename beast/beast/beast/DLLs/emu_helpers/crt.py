@@ -140,6 +140,46 @@ class CRT:
 
         # Store the MSVC runtime random number generator state for srand and rand
         self.randstate = 1 # Starting random state is 1
+    def getInternalState(self, uc):
+        from .crtCore import CrtInternalState
+        state = getattr(self, 'internalState', None)
+        if state is None:
+            state = CrtInternalState(uc, self.em)
+            self.internalState = state
+        state.uc = uc
+        return state
+
+    def getSymbolState(self, uc):
+        from .crtCore import CrtSymbolState
+        state = getattr(self, 'symbolState', None)
+        if state is None:
+            state = CrtSymbolState(uc, self.em)
+            self.symbolState = state
+        state.uc = uc
+        return state
+
+    def getLongDoubleState(self, uc):
+        from .crtCore import CrtLongDoubleState
+        state = getattr(self, 'longDoubleState', None)
+        if state is None:
+            state = CrtLongDoubleState(uc, self.em)
+            self.longDoubleState = state
+        state.uc = uc
+        return state
+        
+    def getRuntimeCheckState(self, uc):
+        from .crtCore import CrtRuntimeCheckState
+        entry = getattr(self.em, 'activeApiExport', None) or {}
+        component = str(entry.get('dllName', '')).replace('\\', '/').rsplit('/', 1)[-1].casefold()
+        states = getattr(self, 'runtimeCheckStates', None)
+        if states is None:
+            states = self.runtimeCheckStates = {}
+        state = states.get(component)
+        if state is None:
+            state = states[component] = CrtRuntimeCheckState(uc, self.em)
+        state.uc = uc
+        return state
+
     def getStringState(self, uc):
         from .crtCore import CrtStringState
         state = getattr(self, 'stringState', None)
@@ -147,6 +187,38 @@ class CRT:
             state = CrtStringState(uc, self.em)
             self.stringState = state
         return state
+    def getDebugReportState(self, uc):
+        from .crtCore import CrtDebugReportState
+        state = getattr(self, 'debugReportState', None)
+        if state is None:
+            state = CrtDebugReportState(uc, self.em)
+            self.debugReportState = state
+        state.uc = uc
+        return state
+
+
+    def getDebugHeapState(self, uc):
+        from .crtCore import CrtDebugHeapState
+        state = getattr(self, 'debugHeapState', None)
+        if state is None:
+            state = CrtDebugHeapState(uc, self.em)
+            self.debugHeapState = state
+        state.uc = uc
+        return state
+        
+    def recordDebugAllocation(self, address, blockType, filename, line):
+        region = self.alloc_addr_to_region[address]
+        metadata = getattr(region, 'debugAllocations', None)
+        if metadata is None:
+            metadata = region.debugAllocations = {}
+        line &= 0xFFFFFFFF
+        metadata[address] = {'blockType': blockType & 0xFFFFFFFF,
+                             'filename': filename,
+                             'line': line - 0x100000000 if line & 0x80000000 else line}
+        debugHeap = getattr(self, 'debugHeapState', None)
+        if debugHeap is not None:
+            debugHeap.adoptLegacy()
+
 
     def getProcessState(self, uc):
         from .crtCore import CrtProcessState
@@ -282,12 +354,17 @@ class CRT:
         if address == 0:
             return
 
+        debugHeap = getattr(self, 'debugHeapState', None)
+        if debugHeap is not None and debugHeap.lookup(address) is not None:
+            return debugHeap.release(address)
+
         mem_region = self.alloc_addr_to_region.get(address)
         if mem_region is None:
             raise ValueError(f"address was not allocated {address:#x}")
 
         mem_region.free(address)
         del self.alloc_addr_to_region[address]        
+        getattr(mem_region, 'debugAllocations', {}).pop(address, None)
 
     def globalAllocate(self, uc, em, flags, size, label='GlobalAlloc'):
         from .handles import Handle, HandleType, HandleOperationError

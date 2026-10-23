@@ -229,7 +229,6 @@ simulatedSocketHeaderLimit = 1024 * 1024
 simulatedSocketQueueLimit = 128
 simulatedHttpMethods = (b"GET ", b"HEAD ", b"POST ", b"PUT ", b"PATCH ", b"DELETE ", b"OPTIONS ", b"TRACE ", b"CONNECT ")
 
-
 simulatedFilesRoot = r"C:\beast\beast\beast\simulatedFiles"
 simulatedFileAliases = {".jpeg": ".jpg", ".jpe": ".jpg", ".htm": ".html", ".tiff": ".tif", ".text": ".txt", ".tgz": ".tar.gz"}
 simulatedFileTypes = {".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff", ".webp": "image/webp", ".ico": "image/vnd.microsoft.icon", ".svg": "image/svg+xml", ".pdf": "application/pdf", ".txt": "text/plain", ".html": "text/html", ".xml": "application/xml", ".json": "application/json", ".csv": "text/csv", ".css": "text/css", ".rtf": "application/rtf", ".zip": "application/zip", ".gz": "application/gzip", ".tar.gz": "application/gzip", ".tar": "application/x-tar", ".wav": "audio/wav", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
@@ -26072,15 +26071,17 @@ class CustomWinAPIs():
         logged_calls= ("AllocConsole", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
+
     def FreeLibrary(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['HMODULE']
         pNames = ['hLibModule']
         arguments = makeArgVals(uc, em, esp, len(pTypes))
         pVals = [hex(value) for value in arguments]
+        crtUnload = (getattr(em, 'activeApiExport', None) or {}).get('apiName') in ('_unloaddll', '__unloaddll')
         try:
             operation = processLoader.beginProcessModuleUnload(uc, em, arguments[0])
             if operation is not None:
-                operation.update(native=False, paramCount=len(pTypes))
+                operation.update(native=False, paramCount=0 if crtUnload else len(pTypes), crtUnload=crtUnload)
                 loggedCalls = ['FreeLibrary', hex(callAddr), 'PENDING', 'BOOL', pVals, pTypes, pNames, False]
                 startNativeLibraryInitialization(uc, em, operation, 0, loggedCalls)
                 return loggedCalls, None
@@ -26091,7 +26092,9 @@ class CustomWinAPIs():
             emuSimVals.setLastErrorCode(error.winError if isinstance(error, HandleOperationError) else 998)
         loggedCalls = ('FreeLibrary', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
         regWriteEax(uc, em, retVal)
-        return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        return loggedCalls, 0 if crtUnload else stackCleanup(uc, em, esp, len(pTypes))
+
+
     def LdrGetDllHandle(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['PWSTR', 'PULONG', 'PUNICODE_STRING', 'PVOID *']
         pNames = ['DllPath', 'DllCharacteristics', 'DllName', 'DllHandle']
@@ -37777,7 +37780,14 @@ def finishNativeLibraryInitialization(uc, address, size, operation):
     result = status if native else 0 if status else 1 if operation['mode'] == 'unload' else operation['module'].emBase
     if status and not native:
         emuSimVals.setLastErrorCode({0xC0000142: 1114, 0xC0000005: 998, 0xC0000135: 126}.get(status, 1))
+    if operation.get('crtUnload'):
+        result = int(emuSimVals.lastErrorCode) if status else 0
     operation['log'][2] = getLookUpVal(status, ReverseLookUps.NTSTATUS) if native else ('TRUE' if result else 'FALSE') if operation['log'][3] == 'BOOL' else hex(result)
+    if operation.get('crtUnload'):
+        operation['log'][0] = '_unloaddll'
+        operation['log'][2] = str(result)
+        operation['log'][3] = 'int'
+
     uc.context_restore(operation['context'])
     uc.reg_write(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP, operation['stack'] + em.arch // 8 + (operation['paramCount'] * 4 if em.arch == 32 else 0))
     regWriteEax(uc, em, result)

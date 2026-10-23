@@ -459,7 +459,7 @@ class ProcessLoader:
                     imported = self.process.peDict.get(self.resolveModuleName(dll, info))
                     self.recordDependency(info, dll)
                     for entry in descriptor.imports:
-                        symbol = entry.name.decode('latin-1') if entry.name else int(entry.ordinal)
+                        symbol = int(entry.ordinal) if entry.import_by_ordinal else entry.name.decode('ascii')
                         offset = int(entry.address) - imageBase
                         address = info.emBase + offset
                         try:
@@ -467,7 +467,8 @@ class ProcessLoader:
                         except UcError:
                             self.loaderWarning(info.modName + ': skipped unreadable import slot ' + hex(address))
                             continue
-                        token = int(entry.hint_name_table_rva) if entry.name else (1 << (width * 8 - 1)) | int(entry.ordinal)
+
+                        token = ((1 << (width * 8 - 1)) | int(entry.ordinal)) if entry.import_by_ordinal else int(entry.hint_name_table_rva)
                         unresolved = current == 0 or current == token
                         record = self.exports.get(imported.modName, {}).get(symbol) if imported is not None else None
                         if record is not None and 'forwarder' in record:

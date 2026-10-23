@@ -2077,7 +2077,7 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
 
     # print (gre)
     # showMemStuff()
-    print (red, "return iter_and_dump_dlls2_threaded",res)
+    # print (red, "return iter_and_dump_dlls2_threaded",res)
     return reverseExports, forwarders, mods, 0
 
 def forwardChase(reverseExports, forwardedExports, dllLower, funcKey, maxDepth=4):
@@ -2359,7 +2359,7 @@ def findDllInWinSxS(dllName, is64Target=None):
 
 def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPath, PE_path):  #new
     # print ("export_dict size2", len(export_dict))
-    print ("initMods2")
+    # print ("initMods2")
 
     global allDlls, peDict,peName, liveExportDict
     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
@@ -2399,10 +2399,10 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
         st.globalMods=mods
         t1 = time.perf_counter()
 
-        print("threaded time:", t1 - t0, "s")
+        # print("threaded time:", t1 - t0, "s")
 
         buildModsExportDict(reverseExports)
-        print (len(liveExportDict))
+        # print (len(liveExportDict))
         # print ("st.globalMods",len(st.globalMods))
         # for kv in st.globalMods:
         #     print (kv)

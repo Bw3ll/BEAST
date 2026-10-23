@@ -960,7 +960,7 @@ def findApi(apiName):
 
 
 def addImgsToEmulation(peDict, mu, zero_fill=True):
-    print (red,"addImgsToEmulation", res)
+    # print (red,"addImgsToEmulation", res)
     global forwardedExports
     """
     Map & write ALL sections for each PEInfo in peDict into Unicorn memory.
@@ -973,7 +973,7 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
     - Only non-system modules (not info.systemWin) get relocations / IAT resolution.
     """
 
-    print("addImgsToEmulation")
+    # print("addImgsToEmulation")
     global saveForLater
     saveForLater = ""
     PAGE = 0x1000
@@ -1292,19 +1292,19 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
                 # auditIATPointers(info, mu, reverseExports, 1000)
                 # print (res)
                 # print ("tls",gre)
-                info.showTLS()
-                print ("setupTLSRuntime",mag)
+                # info.showTLS()
+                # print ("setupTLSRuntime",mag)
                 setupTLSRuntime(info, mu, maps, threadId=0)
 
                 # auditIATvsILT(info, mu, reverseExports, forwardedExports, limit=200)
 
                 
-                print (red, "End initializing for ", info.peName, info.modName)
-                print (cya)
+                # print (red, "End initializing for ", info.peName, info.modName)
+                # print (cya)
                 # printTLSRuntimeAudit(info, mu, maps)
 
 
-                print (res)
+                # print (res)
             # Do NOT re-add to maps here; we either used an existing entry
             # or added exactly once above when it was truly needed.
 
@@ -3952,7 +3952,7 @@ def resolveForwards(info, mu, reverseExports, forwardedExports, peDict, show_fir
 
                     if shown < show_first:
                         # print(f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} (base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})")
-                        print(f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} (lookup={forwardOwnerDll} base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})")
+                        # print(f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} (lookup={forwardOwnerDll} base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})")
                         shown += 1
                 except Exception as ex:
                     missing += 1
@@ -3969,7 +3969,7 @@ def resolveForwards(info, mu, reverseExports, forwardedExports, peDict, show_fir
         for line in missing_lines:
             print(line)
 
-    print(gre,f"[IAT-FWD] {modName}: wrote={written} missing={missing}",res)
+    # print(gre,f"[IAT-FWD] {modName}: wrote={written} missing={missing}",res)
 
     return (written, missing)
 
@@ -4078,13 +4078,13 @@ def resolveForwardsOld(info, mu, reverseExports, forwardedExports, peDict, show_
                 try:
                     mu.mem_write(iatVa, struct.pack(pack, targetVa))
                     written += 1
-                    if shown < show_first:
-                        print(
-                            f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  "
-                            f"slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} "
-                            f"(base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})"
-                        )
-                        shown += 1
+                    # if shown < show_first:
+                    #     print(
+                    #         f"  [IAT-FWD] {modName}: {dllLower}!{funcKey}  "
+                    #         f"slot=0x{iatVa:0{hexw}X} -> 0x{targetVa:0{hexw}X} "
+                    #         f"(base=0x{tgtBase:0{hexw}X} rva=0x{int(fe.resolvedRva):X} dll={tgtDllLower})"
+                        # )
+                    shown += 1
                 except Exception as ex:
                     missing += 1
                     missing_lines.append(
@@ -4096,7 +4096,7 @@ def resolveForwardsOld(info, mu, reverseExports, forwardedExports, peDict, show_
         for line in missing_lines:
             print(line)
 
-    print(f"[IAT-FWD] {modName}: wrote={written} missing={missing}")
+    # print(f"[IAT-FWD] {modName}: wrote={written} missing={missing}")
     return (written, missing)
 
 
@@ -4483,7 +4483,7 @@ def resolveImportOwnerDll(dllLower):
     return dllLower
 
 def resolveIAT(info, mu, reverseExports):
-    print("* resolveIAT()!!!!!!!\n\n")
+    # print("* resolveIAT()\n\n")
     import struct
 
     try:
@@ -4497,9 +4497,9 @@ def resolveIAT(info, mu, reverseExports):
 
         emBase = int(getattr(info, "emBase", 0) or 0)
         if not emBase:
-            print(f"[{getattr(info,'modName',info.peName)}] resolveIAT: no emBase; skipping")
+            # print(f"[{getattr(info,'modName',info.peName)}] resolveIAT: no emBase; skipping")
             return 0
-        print(f"[IAT] module={getattr(info,'modName',info.peName)} arch={'x64' if is64 else 'x86'} ptr={ptr_sz}B")
+        # print(f"[IAT] module={getattr(info,'modName',info.peName)} arch={'x64' if is64 else 'x86'} ptr={ptr_sz}B")
 
         count = 0
         missing = 0
@@ -4520,7 +4520,7 @@ def resolveIAT(info, mu, reverseExports):
             except Exception as e:
                 print ("problem", e,traceback.format_exc())
             # print ("imp",imp)
-            print ("dllLower", dllLower)
+            # print ("dllLower", dllLower)
             baseFirstThunk = int(getattr(imp, "struct", None).FirstThunk if getattr(imp, "struct", None) else 0)
             if baseFirstThunk == 0:
                 # nothing to patch for this descriptor
@@ -4628,7 +4628,7 @@ def resolveIAT(info, mu, reverseExports):
             print(f"[{getattr(info,'modName',info.peName)}] IAT resolved {count} (all)")
         # print("end resolveIAT()")
 
-        dumpImportedDataGlobals(peDict["main"])
+        # dumpImportedDataGlobals(peDict["main"])
 
 
         return count
@@ -5020,7 +5020,7 @@ def auditIATPointers(info, mu, reverseExports, limit=100):
     return sumd
 
 def resolveDelayIAT(info, mu, reverseExports):
-    print (mag,"resolveDelayIAT",res)
+    # print (mag,"resolveDelayIAT",res)
     try:
         """
         Eagerly resolve delay-load imports.
