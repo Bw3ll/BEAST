@@ -33547,9 +33547,9 @@ class CustomWinAPIs():
 
             # Simulated FILETIME values (100-nanosecond units).
             creationTime = 133800000000000000
-            exitTime = 0             # Current thread is still running.
-            kernelTime = 500000      # 50 milliseconds.
-            userTime = 1200000       # 120 milliseconds.
+            exitTime = 0
+            kernelTime = 500000
+            userTime = 1200000
 
             writeFileTime(lpCreationTime, creationTime)
             writeFileTime(lpExitTime, exitTime)
