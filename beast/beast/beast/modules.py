@@ -17,6 +17,7 @@ from .peInfo import *
 import threading
 from . import state
 from collections import defaultdict
+from .dllResolver import getDllResolver, isApiContract
 
 from typing import overload, Literal, Union
 
@@ -744,13 +745,13 @@ mapsLock   = threading.Lock()
 peDictLock = threading.Lock()
 forwardedLock = threading.Lock()
 
-def parseForwarderString(fwd):
+def parseForwarderString(fwd, importerName=''):
     """
     'KERNELBASE.CreateFileW'   -> ('kernelbase.dll', 'CreateFileW')
     'NTDLL.#123'               -> ('ntdll.dll', 'ord_123')
     """
     try:
-        left, right = fwd.split(".", 1)
+        left, right = fwd.rsplit(".", 1)
     except Exception:
         return (None, None)
 
@@ -768,7 +769,7 @@ def parseForwarderString(fwd):
         tFunc = right                        # PRESERVE CASE
 
     # Optional API-set aliasing (by DLL only)
-    alias = aliasApiSet(tDllLower)
+    alias = resolveApiSetViaLoader(tDllLower, importerName)
     if alias:
         tDllLower = alias
 
@@ -778,6 +779,7 @@ forwardResolutionPendingByTargetDll = defaultdict(set)
 forwardHelperSlotByKey = {}
 forwardHelperNextIndex = 0
 forwardHelperCapacity = 0
+
 def harvestForwardersFromPe(pe, origDllLower, addedKeys=None):
     cnt = 0
 
@@ -802,7 +804,7 @@ def harvestForwardersFromPe(pe, origDllLower, addedKeys=None):
         except Exception:
             fwdStr = str(fwd)
 
-        tDllLower, tFuncExact = parseForwarderString(fwdStr)
+        tDllLower, tFuncExact = parseForwarderString(fwdStr, origDllLower)
         if not tDllLower or not tFuncExact:
             continue
 
@@ -1291,21 +1293,11 @@ def _parseOneDll(dllName, sourcePath, savePath,mods):
     dllFile  = dllFileName(dllName)
     key      = dllFile.lower()
 
-    def pickPath():
-        if platformType == "Windows":
-            with disable_file_system_redirection():
-                sp = os.path.join(sourcePath, dllFile)
-                dp = os.path.join(savePath,  dllFile)
-                if os.path.exists(sp): return sp
-                if os.path.exists(dp): return dp
-        else:
-            sp = os.path.join(sourcePath, dllFile)
-            dp = os.path.join(savePath,  dllFile)
-            if os.path.exists(sp): return sp
-            if os.path.exists(dp): return dp
-        return None
-
-    path = pickPath()
+    resolver = getDllResolver()
+    path = getattr(mods.get(dllName), 'absPath', None)
+    is64Target = em.arch == 64
+    if not resolver.matches(path, is64Target):
+        path = resolver.findDll(dllFile, searchDirectories=(sourcePath, savePath), is64=is64Target)
     if not path:
         print (cya,"return not path",res, dllName)
         print (sourcePath,savePath)
@@ -1313,13 +1305,8 @@ def _parseOneDll(dllName, sourcePath, savePath,mods):
         return (key, {}, {},mods)
 
     try:
-        if platformType == "Windows":
-            with disable_file_system_redirection():
-                pe = pefile.PE(path, fast_load=True)
-                pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
-        else:
-            pe = pefile.PE(path, fast_load=True)
-            pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
+        pe = pefile.PE(path, fast_load=True)
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
     except Exception as e:
         # print (cya,"return exception",e,res)
         return (key, {}, {},mods)
@@ -1381,77 +1368,6 @@ def is_x64(path_to_binary: str) -> bool:
         return False
 
 def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
-    # --- helpers -------------------------------------------------------------
-    def _detect_target_is64(mods_dict):
-        # Prefer an .exe entry if present; otherwise first module with a d64 flag
-        exe_guess = None
-        for k, m in mods_dict.items():
-            try:
-                if str(k).lower().endswith(".exe"):
-                    if hasattr(m, "d64"):
-                        return bool(m.d64)
-                    exe_guess = m  # remember in case we need a second chance
-            except Exception as e:
-                print (e, traceback.format_exc())
-        if exe_guess is not None and hasattr(exe_guess, "d64"):
-            return bool(exe_guess.d64)
-        # If nothing explicit is available, default to 32-bit to be safe for WoW32 tests
-        return False
-
-    def _open_pe(p):
-        if platformType == "Windows":
-            with disable_file_system_redirection():
-                return pefile.PE(p, fast_load=True)
-        return pefile.PE(p, fast_load=True)
-
-    def _system_probe_by_bitness(name):
-        """
-        Return (path, pe) for the system DLL 'name' matching want64 bitness, or raise.
-        We probe both SysWOW64 and System32 and pick the one with matching magic.
-        """
-        winDir = os.environ.get("WINDIR", r"C:\Windows")
-        sys32  = os.path.join(winDir, "System32",  name)
-        syswow = os.path.join(winDir, "SysWOW64", name)
-
-        if em.arch==64:
-            want64=True
-        else:
-            want64=False
-        cands = []
-        # Probe order: if we want x64 -> System32 first, else SysWOW64 first
-        if em.arch==64:
-            cands = [sys32, syswow]
-        else:
-            cands = [syswow, sys32]
-
-        best_path = None
-        best_pe   = None
-        for cand in cands:
-            try:
-                if platformType == "Windows":
-                    with disable_file_system_redirection():
-                        if not os.path.exists(cand):
-                            continue
-                else:
-                    if not os.path.exists(cand):
-                        continue
-                tmp = _open_pe(cand)
-                is64 = (getattr(tmp.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
-                if is64 == want64:
-                    return (cand, tmp)  # exact match
-                # remember one as fallback, but keep scanning
-                if best_path is None:
-                    best_path, best_pe = cand, tmp
-            except Exception as e:
-                print (red,e, traceback.format_exc(),res)
-                continue
-
-        if best_path and best_pe:
-            # No exact match found (unusual), but at least we can return something
-            return (best_path, best_pe)
-
-        raise RuntimeError(f"_buildPeInfoWorker: system DLL not found/openable: {name}")
-
     # --- worker body ---------------------------------------------------------
     dllFile = dllFileName(dllName)
     key     = dllFile.lower()
@@ -1460,37 +1376,16 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
     info.setPeName(dllFile)
     info.setModName(dllFile)
 
-    # 0) process-wide target bitness (do NOT rely on per-DLL flags)
-    is64Target = _detect_target_is64(mods)
-
-    # 1) classify
-    isSystem, why, resolvedPath = classifyImportDll(dllFile, sourcePath or "", savePath or "")
+    resolver = getDllResolver()
+    is64Target = em.arch == 64
+    path = getattr(mods.get(dllName), 'absPath', None)
+    if not resolver.matches(path, is64Target):
+        path = resolver.findDll(dllFile, searchDirectories=(sourcePath, savePath), is64=is64Target)
+    if not path:
+        raise FileNotFoundError(f'_buildPeInfoWorker: no matching architecture for {dllFile}')
+    isSystem = resolver.isSystemPath(path)
     info.setSystem(isSystem)
-
-    # 2) resolve a concrete path + open correct-bitness PE
-    pe   = None
-    path = None
-
-    if isSystem:
-        # Ignore classifyImportDll's early path preference for System32;
-        # we always pick by PE Magic to match the target bitness.
-        path, pe = _system_probe_by_bitness(dllFile)
-
-        # print ("path", path)
-    else:
-        # Non-system: use your resolver with target bitness
-        path = resolvedPath
-        if not path:
-            path = findDllOnDisk(dllFile, importerInfo=None,
-                                 sourcePath=sourcePath or "", savePath=savePath or "",
-                                 is64Target=is64Target) \
-                   or findDllOnDisk(dllFile, importerInfo=None,
-                                    sourcePath=sourcePath or "", savePath=savePath or "",
-                                    is64Target=not is64Target)
-        if not path:
-            raise RuntimeError(f"_buildPeInfoWorker: unable to locate on disk: {dllFile} (system={isSystem}, bitness={'x64' if is64Target else 'x86'})")
-        pe = _open_pe(path)
-
+    pe = pefile.PE(path, fast_load=True)
     info.setPath(path)
 
 
@@ -1779,50 +1674,20 @@ def beastLoadDll(name, genPeInfo1, mu ):
         if not dllFile.lower().endswith(".dll"):
             dllFile = dllFile + ".dll"
 
-        hasApiMs=False
-        if "api-ms" in dllFile:
-            exactAlias = resolveApiSetViaLoader(dllFile)
-            hasApiMs=True
-            name=exactAlias
-            dllFile=exactAlias
-        if not name.lower().endswith(".dll"):
-            name = name + ".dll"
-        # ---- resolve path (recursive under System32/SysWOW64) ----
-        path = None
-        if path is None and not os.path.isabs(name) and "\\" not in name and "/" not in name:
-            process = getattr(genPeInfo1, "process", None)
-            main = process.peDict.get("main") if process is not None else peDict.get("main")
-            imagePath = getattr(getattr(process, "loader", None), "imagePath", "") or (process.processInfo.getPath() if process is not None else "") or getattr(state, "fullPath", "")
-            imageDir = Path(imagePath).parent if imagePath else Path(getattr(main, "path", "") or "")
-            candidate = imageDir / name
-            if candidate.is_file():
-                path = str(candidate)
-        if platformType == "Windows":
-            systemRoot = os.environ.get("SystemRoot", r"C:\Windows")
-            sysDir = os.path.join(systemRoot, "System32") if bits == 64 else os.path.join(systemRoot, "SysWOW64")
-            with disable_file_system_redirection():
-                # direct path-like? honor if exists
-                if (os.path.isabs(name) or ("\\" in name) or ("/" in name)) and os.path.exists(name):
-                    path = name
-                # try root of the system dir
-                if path is None:
-                    cand = os.path.join(sysDir, name)
-                    if os.path.exists(cand):
-                        path = cand
-                # recurse (e.g., ...\downlevel\)
-                if path is None:
-                    targetLower = name.lower()
-                    for root, dirs, files in os.walk(sysDir):
-                        for f in files:
-                            if f.lower() == targetLower:
-                                path = os.path.join(root, f)
-                                break
-                        if path:
-                            break
-        else:
-            # minimal non-Windows fallback
-            if os.path.isabs(name) and os.path.exists(name):
-                path = name
+        resolver = getDllResolver()
+        process = getattr(genPeInfo1, 'process', None)
+        imagePath = getattr(getattr(process, 'loader', None), 'imagePath', '') or getattr(state, 'fullPath', '')
+        importerPath = getattr(genPeInfo1, 'path', '') or ''
+        hasApiMs = isApiContract(dllFile)
+        if hasApiMs:
+            exactAlias = resolver.resolveApiSet(dllFile, importerPath, bits == 64)
+            if not exactAlias:
+                raise FileNotFoundError('Unresolved API-set contract: ' + dllFile)
+            name = exactAlias
+            dllFile = exactAlias
+            key = dllFile.lower()
+        path = resolver.findDll(name, importer=importerPath, is64=bits == 64,
+                                primaryPath=imagePath or None)
 
         if not path:
             raise FileNotFoundError(f"DLL not found for bitness {bits}: {dllFile}")
@@ -1830,9 +1695,8 @@ def beastLoadDll(name, genPeInfo1, mu ):
         # mods[dllName] = WinDLL(name, path, path)
 
         # ---- parse PE (disable redirection while opening) ----
-        with disable_file_system_redirection():
-            pe = pefile.PE(path, fast_load=True)
-            pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
+        pe = pefile.PE(path, fast_load=True)
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
 
                 
         # ---- fill PEInfo (only existing methods/fields) ----
@@ -1849,7 +1713,7 @@ def beastLoadDll(name, genPeInfo1, mu ):
         info.setVSize(info.sizeOfImage)
         info.setMachine(int(pe.FILE_HEADER.Machine))
         info.setMagic(int(pe.OPTIONAL_HEADER.Magic))
-        info.setSystem(True)
+        info.setSystem(resolver.isSystemPath(path))
 
         for s in pe.sections:
             secName = (s.Name or b"").split(b"\x00", 1)[0].decode(errors="ignore")
@@ -2113,41 +1977,43 @@ def iter_and_dump_dlls(mu, em, export_dict, source_path, save_path, mods):
 
     mod_high_val = base
     return export_dict, mods, mod_high_val
+def buildDllAndExportMaps(dllName, sourcePath, savePath, mods):
+    key, mods = _buildPeInfoWorker(dllName, sourcePath, savePath, mods)
+    pe = peDict[key].pe
+    localReverse, localForward = {}, {}
+    exports = getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None)
+    if exports is None:
+        return localReverse, localForward
+    for export in exports.symbols:
+        funcKey = export.name.decode(errors='ignore') if export.name else f'ord_{export.ordinal}'
+        if getattr(export, 'forwarder', None):
+            try:
+                value = export.forwarder.decode(errors='ignore')
+            except Exception:
+                value = str(export.forwarder)
+            localForward[(key, funcKey)] = value
+        else:
+            try:
+                value = int(export.address or 0)
+            except Exception:
+                value = 0
+            localReverse[(key, funcKey)] = value
+    return localReverse, localForward
 
 
 def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path, save_path, mods, maxWorkers=None):
     global forwardedExports
     
     if not maxWorkers:
-        cpus = os.cpu_count() or 4
-        maxWorkers = min(32, cpus * 4)
-
-    # submit both tasks per DLL, but merge results in the main thread
-    parseFuts = {}
+        maxWorkers = min(4, os.cpu_count() or 1)
     buildFuts = {}
-
-    with ThreadPoolExecutor(max_workers=maxWorkers) as ex:
+    with ThreadPoolExecutor(max_workers=maxWorkers) as executor:
         for dllName in mods:
-            source_path2=source_path
-            try:
-                if mods[dllName].absPath!=None:
-                    source_path2=mods[dllName].absPath
-            except:
-                pass
-            parseFuts[ex.submit(_parseOneDll, dllName, source_path2, save_path,mods)] = dllName
-            buildFuts[ex.submit(_buildPeInfoWorker, dllName, source_path2, save_path,mods)] = dllName
-
-        # merge export/forwarder maps (main thread)
-        for fut in as_completed(parseFuts):
-            _key, locRev, locFwd,mods = fut.result()
-            if locRev:
-                reverseExports.update(locRev)
-            if locFwd:
-                forwarders.update(locFwd)
-
-        # ensure all PEInfos/bases are built before we return
-        for fut in as_completed(buildFuts):
-            _key, mods = fut.result()  # maps updated inside (chooseBase/add) under mapsLock
+            buildFuts[executor.submit(buildDllAndExportMaps, dllName, source_path, save_path, mods)] = dllName
+        for future in as_completed(buildFuts):
+            localReverse, localForward = future.result()
+            reverseExports.update(localReverse)
+            forwarders.update(localForward)
 
     # print ("we is done")
 
@@ -2211,7 +2077,7 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
 
     # print (gre)
     # showMemStuff()
-    print (red, "return iter_and_dump_dlls2_threaded",res)
+    # print (red, "return iter_and_dump_dlls2_threaded",res)
     return reverseExports, forwarders, mods, 0
 
 def forwardChase(reverseExports, forwardedExports, dllLower, funcKey, maxDepth=4):
@@ -2449,27 +2315,16 @@ def buildModsExportDict2(reverseExports):
 
     return modsExportDict
 
-def findDllInWinSxS(dllName):
-    root = r"C:\Windows\WinSxS"
-    dllName = os.path.basename(str(dllName))
 
-    if not dllName.lower().endswith(".dll"):
-        dllName = dllName + ".dll"
-
-    dllNameLower = dllName.lower()
-
-    if not os.path.isdir(root):
+def findDllInWinSxS(dllName, is64Target=None):
+    resolver = getDllResolver()
+    if not resolver.windowsRoot:
         return None
+    is64Target = em.arch == 64 if is64Target is None else bool(is64Target)
+    paths = resolver.findInTree(dllName, os.path.join(resolver.windowsRoot, 'WinSxS'), is64Target)
+    return paths[0] if paths else None
 
-    try:
-        for curRoot, dirs, files in os.walk(root):
-            for f in files:
-                if f.lower() == dllNameLower:
-                    return os.path.join(curRoot, f)
-    except Exception as e:
-        print("WinSxS search failed for", dllName, e)
 
-    return None
 # def initMods(uc, em, export_dict, source_path, save_path):
 #     # print ("export_dict size2", len(export_dict))
 
@@ -2504,7 +2359,7 @@ def findDllInWinSxS(dllName):
 
 def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPath, PE_path):  #new
     # print ("export_dict size2", len(export_dict))
-    print ("initMods2")
+    # print ("initMods2")
 
     global allDlls, peDict,peName, liveExportDict
     allDlls = ["ntdll", "kernel32", "KernelBase", "advapi32", "comctl32", "comdlg32", "gdi32", "gdiplus", "imm32",
@@ -2513,136 +2368,41 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
                "netutils", "samcli", "secur32", "wkscli", "wtsapi32", "cabinet","cfgmgr32","clfsw32","combase","dhcpsapi","gdiplus","httpapi","imm32","iphlpapi","iscsidsc","mprapi","msi","odbc32","pdh","powrprof","rasapi32","rpcrt4","shell32","usp10","virtdisk","websocket","winbio","winhttp","winspool","wlanapi","wldap32","dbghelp","winspool","pdh","clfsw32","powrprof","mprapi","winbio","authz","cryptnet","psapi","sechost", 'mswsock', 'netjoin', 'schedcli', 'shcore', 'shunimpl', 'srvcli', 'win32u','WUDFPlatform','SSPICLI']
 
 
+    resolver = getDllResolver()
+    resolver.configure(primaryPath=fullPath, searchDirectories=(source_path, save_path, PE_path), is64=em.arch == 64)
+    mods = {}
+    mod_high_val = 0
     try:
-        ourImports=[]
-        for d in peDict["main"].IAT:
-            dT=d.replace(".dll","")
-            dT0=dT
-            if "api-ms" in dT:
-                # print (1,dT)
-                exactAlias = resolveApiSetViaLoader(dT)
-                dT=exactAlias
-                dT=dT.replace(".dll","")
-                st.modsAlias[dT0]=dT
-                # print (2, "alias",dT)
-            ourImports.append(dT)
-
-
-        new = list(set(ourImports)-(set(allDlls)))
-        newL=[]
-        newOrg=[]
-        for d in new:
-            if d.lower() not in allDlls:
-                newL.append(d.lower())
-                newOrg.append(d)
-        # print (new)
-        # print("\n", newL)
-
-        # t=0
-        # print ("\n\n")
-        # for d in newL:
-        #     print ("should be the same:", d, newOrg[t])
-        #     t=t+1
-
-        path32 = 'C:\\Windows\\SysWOW64\\'
-        path64 = 'C:\\Windows\\System32\\'
-
-        source32Downlevel = 'C:\\Windows\\SysWOW64\\downlevel\\'
-        source64Downlevel = 'C:\\Windows\\System32\\downlevel\\'
-        # allDlls=["kernel32"]
-
-        source_dirs32=[path32, source32Downlevel]
-        source_dirs64=[path64,source64Downlevel]
-
-        if em.arch==32:
-            source_dirs=source_dirs32
-        else:
-            source_dirs=source_dirs64
-        missing=peDict["main"].IAT-set(allDlls)
-        # print ("missing",missing)
-        subMissing=set()
-        for each in missing:
-            eachL=each.lower()
-            if eachL in allDlls or eachL[:4]:
-                subMissing.add(each)
-        missing=missing-subMissing
-        # print ("missing2",missing)
-        # allDlls = ["ntdll", "kernel32"]
-        
-        mods = {}
-        not_found = []
-        not_foundImports = []
-
-        #these are our default ones we always load
-        for dll_name in allDlls:
-                with disable_file_system_redirection():
-                    foundS=False
-                    for source in source_dirs:
-                        if os.path.exists(source + dll_name + ".dll"):
-                            mods[dll_name] = WinDLL(dll_name, path32+dll_name, path64+dll_name)
-                            foundS=True
-                            # print ("breaking", dll_name)
-                            break
-                    if not foundS:                    
-                        not_found.append(dll_name)
-
-        for n in not_found:
-            allDlls.remove(n)
-
-        t=0
-        #these are ones from the DLL imports not in our default loads - we need to laod these too.
-        # print ("newL", newL)
-
-        for dll_name in newL:
-                with disable_file_system_redirection(): 
-                    foundS=False
-                    for source in source_dirs:
-                        if os.path.exists(source + dll_name + ".dll"):
-                            mods[dll_name] = WinDLL(dll_name, path32+dll_name, path64+dll_name)
-                            foundS=True
-                            # print ("breaking", dll_name)
-                            break
-                        else:
-                            if os.path.exists(source_path + newOrg[t] + ".dll"):
-                                mods[dll_name] = WinDLL(dll_name, path32+dll_name, path64+dll_name)
-                    if not foundS:
-                        winSxSPath = findDllInWinSxS(dll_name)
-                        if winSxSPath is not None:
-                            winSxSPathNoExt = winSxSPath[:-4] if winSxSPath.lower().endswith(".dll") else winSxSPath
-                            mods[dll_name] = WinDLL(dll_name, winSxSPathNoExt, winSxSPathNoExt)
-                            foundS = True
-                    if not foundS:                    
-                        not_foundImports.append(dll_name)
-
-        for n in not_foundImports:
-            newL.remove(n)        
-
-        # for m in mods:
-        #     print (m)
-
-        # print ("not_found", not_found)
-        # print ("not_foundImports", not_foundImports)
-
+        ourImports = []
+        for importedName in peDict['main'].IAT:
+            dllName = importedName.decode('utf-8') if isinstance(importedName, bytes) else importedName
+            dllName = dllName.lower()
+            if isApiContract(dllName):
+                targetName = resolver.resolveApiSet(dllName, fullPath, em.arch == 64)
+                if not targetName:
+                    continue
+                st.modsAlias[dllName.removesuffix('.dll')] = targetName.removesuffix('.dll')
+                dllName = targetName
+            ourImports.append(dllName.removesuffix('.dll'))
+        importedNames = set(ourImports)
+        requestedNames = list(dict.fromkeys(name.lower() for name in (*allDlls, *ourImports)))
+        for dllName in requestedNames:
+            path = resolver.findDll(dllName, is64=em.arch == 64, recursive=dllName in importedNames)
+            if path:
+                mods[dllName] = WinDLL(dllName, path[:-4] if path.lower().endswith('.dll') else path,
+                                       path[:-4] if path.lower().endswith('.dll') else path)
+                mods[dllName].absPath = path
+        allDlls = list(mods)
         t0 = time.perf_counter()
 
-        # NEW: resolve non-system DLLs from the primary image's IAT into 'mods'
-        
-        for dllName in missing:
-            absPath2=findDllNearPrimaryNoCorpus(dllName, fullPath, PE_path, mods, maxDepth=2)
-            if absPath2 !=None:
-                # print ("got it", dllName,absPath)
-                mods[dllName] = WinDLL(dllName, absPath2, absPath2)
-                mods[dllName].absPath=absPath2
-
-        # print (mods)
         reverseExports, forwarders, mods, mod_high_val = iter_and_dump_dlls2_threaded(uc, em, reverseExports, forwarders, source_path, save_path, mods)
         st.globalMods=mods
         t1 = time.perf_counter()
 
-        print("threaded time:", t1 - t0, "s")
+        # print("threaded time:", t1 - t0, "s")
 
         buildModsExportDict(reverseExports)
-        print (len(liveExportDict))
+        # print (len(liveExportDict))
         # print ("st.globalMods",len(st.globalMods))
         # for kv in st.globalMods:
         #     print (kv)
@@ -2650,7 +2410,6 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
     except Exception as e:
         print (e, traceback.format_exc())
     return mods, reverseExports, forwarders, mod_high_val
-
 
 vars = Variables()
 em = vars.emu

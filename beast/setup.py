@@ -18,7 +18,7 @@ REQUIREMENTS = [
     "psutil>=5.8.0",
     "pypiwin32>=223 ; platform_system=='Windows'",
     "toml>=0.9.6",
-    "unicorn>=1.0.2",
+    "unicorn>=3.0.0",
     "textwrap3>=0.9.2",
     "dnspython>=2.6.1",
     # "mini-racer>=0.14.1",   #### need version of python for this....

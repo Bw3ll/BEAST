@@ -2550,154 +2550,17 @@ def ObtainAndExtractSections():
 	# o = 0
 	t=0
 	# modName = peName
+
 def extractDLLNew(dllName):
-	# print ("extractDLLNew", dllName)
-	global o
-	global index
-	global  newpath
-	global ans
-	global PE_Protect
-	global PE_path
-
-
-		# A very small portin of this loadlibrary comes from: https://www.programcreek.com/python/example/53932/ctypes.wintypes.HANDLE
-		# All of the elaborate loading through alternate means is entirely original
-	#index = 0
-	# print dllName
-#remove if could not be found
-	# print("INDEX = " + str(index))
-	try:
-		dllName = dllName.decode()
-	except:
-		pass
-
-	# print ("try1")
-	newpath = _win32sysloader.GetModuleFilename(dllName) or _win32sysloader.LoadModule(dllName)
-	ans=newpath
-	# print ("Success", ans)
-
-	if ans==None:
-		try:
-			# print ("1")
-			dllHandle = win32api.LoadLibraryEx(dllName, 0, win32con.LOAD_LIBRARY_AS_DATAFILE)
-			windll.kernel32.GetModuleHandleW.restype = wintypes.HMODULE
-			windll.kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
-			windll.kernel32.GetModuleFileNameW.restype = wintypes.DWORD
-			windll.kernel32.GetModuleFileNameW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD]
-			h_module_base = windll.kernel32.GetModuleHandleW(dllName)
-			module_path = ctypes.create_unicode_buffer(255)
-			windll.kernel32.GetModuleFileNameW(h_module_base, module_path, 255)
-			pe = pefile.PE(module_path.value)
-			win32api.FreeLibrary(dllHandle)
-			# print ("2")
-
-			if h_module_base is None:
-				directory = PE_path
-				# print ("directory", directory)
-				newpath = os.path.abspath(os.path.join(directory, dllName))
-				if os.path.exists(newpath):
-					module_path.value = newpath
-					ans = newpath
-				else:
-					if bit32:
-						directory = r'C:\Windows\SysWOW64'
-						newpath = os.path.abspath(os.path.join(directory, dllName))
-						if os.path.exists(newpath):
-							module_path.value = newpath
-							ans = newpath
-						else:
-							print ("\t\tNote: " + dllName + " will be excluded. Please scan this manually if needed.")
-							Remove.append(dllName)
-					if not bit32:
-						directory = r'C:\Windows\System32'
-						newpath = os.path.abspath(os.path.join(directory, dllName))
-						if os.path.exists(newpath):
-							module_path.value = newpath
-							ans = newpath
-						else:
-							# print "\t\tNote: " + dllName + " will be excluded. Please scan this manually if needed."
-							Remove.append(dllName)
-			head, tail = os.path.split(module_path.value)
-			
-			if tail != dllName:
-				# print ("4")
-
-				# print "\tNote: " + str(tail) + " is being searched instead of " + dllName + "."
-				PE_DLLS[index] = tail
-				Remove.append(dllName)
-			ans = module_path.value
-
-			m[o].protect = str(dllName) + "\t"
-			m[o].depStatus = str(dep())
-			m[o].aslrStatus =  str(aslr())
-			m[o].sehSTATUS = str(seh())
-			m[o].CFGstatus =  str(CFG())
-			m[o].protect = m[o].protect + m[o].depStatus + m[o].aslrStatus + m[o].sehSTATUS + m[o].CFGstatus
-			DLL_Protect.append(m[o].protect)
-			PE_Protect = PE_Protect + str(m[o].protect)
-		# print m[o].protect
-
-			index += 1
-		except Exception as e:
-			# print (e)
-			# print(traceback.format_exc())
-
-
-			# print ("a1")
-			
-			directory = PE_path
-			# print ("directory", directory)
-			newpath = os.path.abspath(os.path.join(directory, dllName))
-			if os.path.exists(newpath):
-				ans = os.path.abspath(os.path.join(directory, dllName))
-
-			else:
-				if bit32:
-					directory = r'C:\Windows\SysWOW64'
-					newpath = os.path.abspath(os.path.join(directory, dllName))
-					if os.path.exists(newpath):
-						ans = os.path.abspath(os.path.join(directory, dllName))
-					else:
-						# print "\t\tNote: " + dllName + " will be excluded. Please scan this manually if needed."
-						Remove.append(dllName)
-				if not bit32:
-					directory = r'C:\Windows\System32'
-					newpath = os.path.abspath(os.path.join(directory, dllName))
-					if os.path.exists(newpath):
-						ans = os.path.abspath(os.path.join(directory, dllName))
-					else:
-						# print "\t\tNote: " + dllName + " will be excluded. Please scan this manually if needed."
-						Remove.append(dllName)
-
-			m[o].protect = dllName + "\t"
-			m[o].depStatus = str(dep())
-			m[o].aslrStatus =  str(aslr())
-			m[o].sehSTATUS =  str(seh())
-			m[o].CFGstatus =  str(CFG())
-			m[o].protect = m[o].protect + m[o].depStatus + m[o].aslrStatus + m[o].sehSTATUS + m[o].CFGstatus
-			DLL_Protect.append(m[o].protect)
-			PE_Protect = PE_Protect + str(m[o].protect)
-			# print m[o].protect
-
-			index += 1
-				# print(e)
-				# input("EXCEPTED NEWDLL")
-				# pass
-
-			# print  "\t* " + str(ans)
-			# print(type(dllName))
-			# print("CALLED")
-	try:
-		ans = ans.decode()
-	except:
-		pass
-	try:
-		# print ("[*] Found ", dllName, " at ",  newpath)
-		# print ("ans", ans,"\n")
-		return ans
-	except:
-		print ("Error:", dllName, "was not found. ")
-		return ""
+    from beast.beast.dllResolver import getDllResolver
+    global newpath, ans
+    if isinstance(dllName, bytes):
+        dllName = dllName.decode('utf-8', 'strict')
+    resolver = getDllResolver()
+    newpath = resolver.findDll(dllName, searchDirectories=(PE_path,),
+                               is64=not bit32, primaryPath=globals().get('fullPath') or None)
+    ans = newpath or ''
+    return ans
 
 def extractDLL_MinNew(dll):
 	print ("NEW: extracting enter ", dll)

@@ -7,18 +7,20 @@ crtCleanupConflicts = []
 crtStats = {'conflicts': 0, 'cppCdecl': 16154, 'cppDecorated': 30645, 'cppUnknown': 14491, 'dbghelpUndecorated': 30645, 'decoratedBytes': 91, 'dllNameEntries': 45392, 'nameEntries': 11547, 'plainCdecl': 30101, 'totalExportsSeen': 60837}
 
 def adjustStackCleanBytes(funcName, cleanBytes, dllName=None):
-	funcName = str(funcName or '')
-	cleanBytes = int(cleanBytes or 0)
-	if funcName and not funcName.startswith('?') and '@' in funcName:
-		suf = funcName.rsplit('@', 1)[1]
-		if suf.isdigit():
-			return int(suf)
-	if dllName:
-		key = (str(dllName), funcName)
-		if key in crtCleanupByDllAndName:
-			val = crtCleanupByDllAndName[key]
-			return cleanBytes if val is None else int(val)
-	if funcName in crtCleanupByName:
-		val = crtCleanupByName[funcName]
-		return cleanBytes if val is None else int(val)
-	return cleanBytes
+    funcName = str(funcName or '')
+    cleanBytes = int(cleanBytes or 0)
+    if funcName in ('_freefls', '__freefls'):
+        return cleanBytes
+    if funcName and not funcName.startswith('?') and '@' in funcName:
+        suf = funcName.rsplit('@', 1)[1]
+        if suf.isdigit():
+            return int(suf)
+    if dllName:
+        key = (str(dllName), funcName)
+        if key in crtCleanupByDllAndName:
+            val = crtCleanupByDllAndName[key]
+            return cleanBytes if val is None else int(val)
+    if funcName in crtCleanupByName:
+        val = crtCleanupByName[funcName]
+        return cleanBytes if val is None else int(val)
+    return cleanBytes

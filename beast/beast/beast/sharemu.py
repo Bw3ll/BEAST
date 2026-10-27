@@ -424,7 +424,7 @@ missingFile=open(os.path.join(os.path.dirname(__file__), 'missingLog.txt'), 'w')
 stackFile = open(os.path.join(os.path.dirname(__file__), 'stackLog.txt'), 'w')
 
 def loadDlls(mu,fullPath=None, PE_path=None):
-    print (red,"loadDlls",res)
+    # print (red,"loadDlls",res)
     global reverseExports
     global forwarders
     global export_dict
@@ -1101,8 +1101,16 @@ def isApiHookTarget(address):
         return bool(getattr(info, "systemWin", False))
     return True
 
-def getApiHookName(funcName):
+def getApiHookName(funcName, arch=None):
     global apiHookAliases
+
+    archTargets = apiHookArchAliases.get(funcName)
+    if archTargets is not None:
+        if arch == 32:
+            return archTargets[0]
+        if arch == 64:
+            return archTargets[1]
+        raise ValueError('unsupported emulated architecture: ' + str(arch))
 
     if funcName in apiHookAliases:
         return apiHookAliases[funcName]
@@ -1188,7 +1196,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
 
     try:
         # print ("we are trying addr", hex(addr))
-        hookName = getApiHookName(funcName)
+        hookName = getApiHookName(funcName, em.arch)
 
         if hookName != funcName:
             print("[API ALIAS]", funcName, "->", hookName)
@@ -1196,6 +1204,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         if cleanBytes is not None:
             cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
         logName = hookName if funcName.startswith("Zw") and hookName.startswith("Nt") else funcName
+        if funcName in apiHookArchAliases:
+            funcInfo = (funcName,) + funcInfo[1:]
         logCall(logName, funcInfo)
         if getattr(em, "api_control_transferred", False):
             em.api_control_transferred = False
@@ -1224,12 +1234,14 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             if foundNTtZw:
                 print ("we are trying funcName2", funcName2)
     
-            hookName = getApiHookName(funcName2)
+            hookName = getApiHookName(funcName2,em.arch)
             if hookName != funcName2:
                 print("[API ALIAS]", funcName2, "->", hookName)
             funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
             if cleanBytes is not None:
                 cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
+            if funcName2 in apiHookArchAliases:
+                funcInfo = (funcName2,) + funcInfo[1:]                
             logCall(funcName2, funcInfo)
             if getattr(em, "api_control_transferred", False):
                 em.api_control_transferred = False
@@ -3556,7 +3568,7 @@ def registerPrimaryProcess(uc, em):
 
 
 def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
-    print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
+    # print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
 
     assert (em.arch in [32,64]), "Invalid system architecture size"
 
@@ -3765,7 +3777,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         print(traceback.format_exc())
 
     initCount = initializeMainLoadConfigSlots(mu, peDict["main"], maps,em)
-    print("[LOADCFG INIT]", peDict["main"].peName, "initialized slots:", initCount)
+    # print("[LOADCFG INIT]", peDict["main"].peName, "initialized slots:", initCount)
     # print (peDict["main"].runtimePointers)
     count = buildRuntimePointerTargets(mu, peDict["main"], maps, em)
     registerPrimaryProcess(mu, em) 
@@ -3786,17 +3798,17 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
 
     # text = disasmToText(mu, 0x401662, end_va=0x4016ca, is64=False)
     # print(text)
-    if mode == UC_MODE_32:
-        disasmInteractive(mu, ourEntryPoint, False,30,100)
-    elif mode == UC_MODE_64:
-        disasmInteractive(mu, ourEntryPoint, True,30,100)
+    # if mode == UC_MODE_32:
+    #     disasmInteractive(mu, ourEntryPoint, False,30,100)
+    # elif mode == UC_MODE_64:
+    #     disasmInteractive(mu, ourEntryPoint, True,30,100)
 
     # --- Emulation loop with SEH dispatch ---
     # Start the emulation
     # mu.emu_start(startLoc, (CODE_ADDR + em.entryOffset) + len(code))
 
     #CHANGE IF YOU WANT TO START SOMEWHERE ELSE
-    print(hex(ourEntryPoint))
+    # print(hex(ourEntryPoint))
     currentStart = ourEntryPoint
     em.stack_overflow = False
     em.unhandled_terminate = False
@@ -3815,13 +3827,13 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                 if mode == UC_MODE_32:
                     eip = mu.reg_read(UC_X86_REG_EIP)
                     readable = bytes(mu.mem_read(eip, 4))
-                    print(readable)
+                    # print(readable)
                 else:
                     rip = mu.reg_read(UC_X86_REG_RIP)
                     currentStart = rip
                     print(f"[RESTART64] starting from RIP=0x{rip:016X}")
                     readable = bytes(mu.mem_read(rip, 8))
-                    print(readable)
+                    # print(readable)
                 # mu.emu_start(currentStart, CODE_ADDR + len(code))
                 runProcessEmulation(mu, em, currentStart, CODE_ADDR + len(code))
 
@@ -5537,7 +5549,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     name="api-ms-win-core-synch-l1-2-0"
 
     applyLoadConfigPolicies(peDict["main"], em)
-    ourEntryPoint=findEmuStart(genPeInfo, peDict)
+    ourEntryPoint=findEmuStart(genPeInfo, peDict,False)
     if em.arch == 32:
         mu = test_i386PE(UC_MODE_32, data,fullPath, PE_path,ourEntryPoint,em)
     elif em.arch == 64:
