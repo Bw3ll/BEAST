@@ -1200,6 +1200,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
 
         if hookName != funcName:
             print("[API ALIAS]", funcName, "->", hookName)
+        # print("HOOK CHECK:", hookName, hasattr(WinAPI, hookName), type(WinAPI).__name__)            
         funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
         if cleanBytes is not None:
             cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
@@ -1216,8 +1217,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     except BdbQuit as e: # allow breakpoints to quit for debugging reasons
         raise e
     except:
-        print('[HOOK FIRST FAILURE]', funcName, '->', hookName, 'method:', getattr(WinAPI, hookName, None))
-        print(traceback.format_exc())
+       
 
         try:
             funcName2 = funcName
@@ -3543,6 +3543,8 @@ def buildIdtGateDescriptor(offset: int, selector: int = 0x33, ist: int = 0,
 
 
 def registerPrimaryProcess(uc, em):
+    from .DLLs.emu_helpers import handles
+
     processProvenance.resetProvenance()
     maps.apiExcludedPages.clear()
     maps.apiWriteTracking = False
@@ -3551,6 +3553,10 @@ def registerPrimaryProcess(uc, em):
     if processInfo is None:
         raise ValueError('primary process is missing from the process registry')
     processState = st.registerProcessState(processInfo, em, maps, peDict, uc)
+    processState.primaryMalArg = getattr(st, 'malArg', '')
+    handles._CMDLINE_TEXT = None
+    handles._CMDLINE_A_ADDR = 0
+    handles._CMDLINE_W_ADDR = 0
     processState.liveExportDict = st.liveExportDict
     processState.reverseExportsByName = st.reverseExportsByName
     processState.reverseExports = reverseExports

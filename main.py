@@ -73,7 +73,7 @@ Additional information:
 
         parser.add_argument('-p', type=str, required=False, help="ZIP password for -z.")
         parser.add_argument('-c', type=str, required=False, help="Read config file from a given path.")
-
+        parser.add_argument('--malArg', default='', metavar='WINDOWS_ARGUMENT_TEXT', help='Raw command-line arguments passed to the emulated PE.')
 
         # parser.add_argument('-c', type=str, required=False, help="Read config file from a given path.")
 
