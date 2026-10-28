@@ -33984,12 +33984,14 @@ class CustomWinAPIs():
         cchData = pVals[3] & 0xFFFFFFFF
         if cchData & 0x80000000:
             cchData -= 0x100000000
+
         if lcid in (0, 0x400, 0xC00, 0x1400):
             lcid = processResources.ResourceLanguages.userLocale(em)
         elif lcid == 0x800:
             lcid = processResources.ResourceLanguages.systemLocale(em)
         if lcid == 9:
             lcid = 0x409
+
         localeFlags = lcType & 0xFFFF0000
         lcType &= 0xFFFF
 
@@ -33997,11 +33999,10 @@ class CustomWinAPIs():
         ERROR_INVALID_PARAMETER = 87
         ERROR_INVALID_FLAGS = 1004
 
-        LOCALE_EN_US = 0x0409 # 0x0409 is the LCID for English (United States)
-        LOCALE_SLANGUAGE = 0x00000002 # 0x00000002 is the LCType for the language name
-        LOCALE_SNATIVELANGNAME = 0x00000004 # 0x00000004 is the LCType for the native language name
-        LOCALE_SDECIMAL = 0x0000000E # 0x0000000E is the LCType for the decimal separator
-
+        LOCALE_EN_US = 0x0409
+        LOCALE_SLANGUAGE = 0x00000002
+        LOCALE_SNATIVELANGNAME = 0x00000004
+        LOCALE_SDECIMAL = 0x0000000E
         LOCALE_SABBREVLANGNAME = 0x00000003
 
         locale_info_map = {
@@ -34009,38 +34010,35 @@ class CustomWinAPIs():
                 LOCALE_SDECIMAL: ".",
                 LOCALE_SLANGUAGE: "English",
                 LOCALE_SNATIVELANGNAME: "English",
-                LOCALE_SABBREVLANGNAME: "ENU"
+                LOCALE_SABBREVLANGNAME: "ENU",
             }
         }
 
         if cchData < 0:
             emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
             retVal = 0
-            retValStr = '0 (FALSE - ERROR_INVALID_PARAMETER)'
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
         elif localeFlags & ~0xC0000000:
             emuSimVals.setLastErrorCode(ERROR_INVALID_FLAGS)
             retVal = 0
-            retValStr = '0 (FALSE - ERROR_INVALID_FLAGS)'
+            retValStr = "0 (FALSE - ERROR_INVALID_FLAGS)"
         elif lcid not in locale_info_map:
             emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
-
             retVal = 0
             retValStr = "0 (FALSE - Unsupported LCID)"
-
         else:
             info_map = locale_info_map[lcid]
-
             if lcType not in info_map:
                 emuSimVals.setLastErrorCode(ERROR_INVALID_FLAGS)
-
                 retVal = 0
                 retValStr = "0 (FALSE - Unsupported LCType)"
-
             else:
                 locale_info = info_map[lcType]
-                locale_bytes = (locale_info + "\x00").encode("utf-16-le")
+                wide_bytes = (locale_info + "\x00").encode("utf-16-le")
                 codePage = 0 if localeFlags & 0x40000000 else lcid_to_ansi_codepage(lcid)
-                locale_bytes, unusedDefault = convertWindowsText(codePage, 0, locale_bytes, wide=True)
+                locale_bytes, unusedDefault = convertWindowsText(
+                    codePage, 0, wide_bytes, wide=True
+                )
                 req_chars = len(locale_bytes)
 
                 if cchData == 0:
@@ -34052,7 +34050,9 @@ class CustomWinAPIs():
                     retValStr = "0 (FALSE - ERROR_INSUFFICIENT_BUFFER)"
                 else:
                     try:
-                        checkVirtualBuffer(uc, em, lpLCData, len(locale_bytes), access=2)
+                        checkVirtualBuffer(
+                            uc, em, lpLCData, len(locale_bytes), access=2
+                        )
                         uc.mem_write(lpLCData, locale_bytes)
                         retVal = req_chars
                         retValStr = f"{retVal} (Success: '{locale_info}')"
@@ -34062,7 +34062,10 @@ class CustomWinAPIs():
                         retValStr = "0 (FALSE - Memory Write Fault)"
 
         regWriteEax(uc, em, retVal)
-        logged_calls = ("GetLocaleInfoA", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        logged_calls = (
+            "GetLocaleInfoA", hex(callAddr), retValStr,
+            "int", pVals, pTypes, pNames, False
+        )
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def GetLocaleInfoW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -34076,12 +34079,14 @@ class CustomWinAPIs():
         cchData = pVals[3] & 0xFFFFFFFF
         if cchData & 0x80000000:
             cchData -= 0x100000000
+
         if lcid in (0, 0x400, 0xC00, 0x1400):
             lcid = processResources.ResourceLanguages.userLocale(em)
         elif lcid == 0x800:
             lcid = processResources.ResourceLanguages.systemLocale(em)
         if lcid == 9:
             lcid = 0x409
+
         localeFlags = lcType & 0xFFFF0000
         lcType &= 0xFFFF
 
@@ -34089,11 +34094,10 @@ class CustomWinAPIs():
         ERROR_INVALID_PARAMETER = 87
         ERROR_INVALID_FLAGS = 1004
 
-        LOCALE_EN_US = 0x0409 # 0x0409 is the LCID for English (United States)
-        LOCALE_SLANGUAGE = 0x00000002 # 0x00000002 is the LCType for the language name
-        LOCALE_SNATIVELANGNAME = 0x00000004 # 0x00000004 is the LCType for the native language name
-        LOCALE_SDECIMAL = 0x0000000E # 0x0000000E is the LCType for the decimal separator
-
+        LOCALE_EN_US = 0x0409
+        LOCALE_SLANGUAGE = 0x00000002
+        LOCALE_SNATIVELANGNAME = 0x00000004
+        LOCALE_SDECIMAL = 0x0000000E
         LOCALE_SABBREVLANGNAME = 0x00000003
 
         locale_info_map = {
@@ -34101,33 +34105,28 @@ class CustomWinAPIs():
                 LOCALE_SDECIMAL: ".",
                 LOCALE_SLANGUAGE: "English",
                 LOCALE_SNATIVELANGNAME: "English",
-                LOCALE_SABBREVLANGNAME: "ENU"
+                LOCALE_SABBREVLANGNAME: "ENU",
             }
         }
 
         if cchData < 0:
             emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
             retVal = 0
-            retValStr = '0 (FALSE - ERROR_INVALID_PARAMETER)'
+            retValStr = "0 (FALSE - ERROR_INVALID_PARAMETER)"
         elif localeFlags & ~0xC0000000:
             emuSimVals.setLastErrorCode(ERROR_INVALID_FLAGS)
             retVal = 0
-            retValStr = '0 (FALSE - ERROR_INVALID_FLAGS)'
+            retValStr = "0 (FALSE - ERROR_INVALID_FLAGS)"
         elif lcid not in locale_info_map:
             emuSimVals.setLastErrorCode(ERROR_INVALID_PARAMETER)
-
             retVal = 0
             retValStr = "0 (FALSE - Unsupported LCID)"
-
         else:
             info_map = locale_info_map[lcid]
-
             if lcType not in info_map:
                 emuSimVals.setLastErrorCode(ERROR_INVALID_FLAGS)
-
                 retVal = 0
                 retValStr = "0 (FALSE - Unsupported LCType)"
-
             else:
                 locale_info = info_map[lcType]
                 locale_bytes = (locale_info + "\x00").encode("utf-16-le")
@@ -34142,7 +34141,9 @@ class CustomWinAPIs():
                     retValStr = "0 (FALSE - ERROR_INSUFFICIENT_BUFFER)"
                 else:
                     try:
-                        checkVirtualBuffer(uc, em, lpLCData, len(locale_bytes), access=2)
+                        checkVirtualBuffer(
+                            uc, em, lpLCData, len(locale_bytes), access=2
+                        )
                         uc.mem_write(lpLCData, locale_bytes)
                         retVal = req_chars
                         retValStr = f"{retVal} (Success: '{locale_info}')"
@@ -34152,9 +34153,11 @@ class CustomWinAPIs():
                         retValStr = "0 (FALSE - Memory Write Fault)"
 
         regWriteEax(uc, em, retVal)
-        logged_calls = ("GetLocaleInfoW", hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        logged_calls = (
+            "GetLocaleInfoW", hex(callAddr), retValStr,
+            "int", pVals, pTypes, pNames, False
+        )
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
 
     def GetSystemDefaultLangID(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -34286,9 +34289,9 @@ class CustomWinAPIs():
 
             # Simulated FILETIME values (100-nanosecond units).
             creationTime = 133800000000000000
-            exitTime = 0             # Current thread is still running.
-            kernelTime = 500000      # 50 milliseconds.
-            userTime = 1200000       # 120 milliseconds.
+            exitTime = 0
+            kernelTime = 500000
+            userTime = 1200000
 
             writeFileTime(lpCreationTime, creationTime)
             writeFileTime(lpExitTime, exitTime)
@@ -34466,8 +34469,7 @@ class CustomWinAPIs():
             return None, stackCleanup( uc, em, esp, len(pTypes))
 
     
-    def CharLowerBuffA(self, uc: Uc, eip: int, esp: int,
-                    export_dict: dict, callAddr: int, em: EMU):
+    def CharLowerBuffA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['PCHAR', 'DWORD']
             pNames = ['lpsz', 'cchLength']
@@ -34502,6 +34504,109 @@ class CustomWinAPIs():
             print(traceback.format_exc())
             raise
 
+    def CharLowerBuffW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PWCHAR', 'DWORD']
+            pNames = ['lpsz', 'cchLength']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            lpsz = pVals[0]
+            cchLength = pVals[1]
+
+            if lpsz == 0:
+                retVal = 0
+            elif cchLength == 0:
+                retVal = 0
+            else:
+                buffer = bytes(uc.mem_read(lpsz, cchLength))
+                lowered = buffer.lower()
+                uc.mem_write(lpsz, lowered)
+                retVal = cchLength
+
+            regWriteEax(uc, retVal)
+
+            loggedCalls = ("CharLowerBuffW", hex(callAddr), hex(retVal), "DWORD", pVals, pTypes, pNames, False)
+
+            return loggedCalls, stackCleanup(
+                uc, em, esp, len(pTypes)
+            )
+
+        except Exception as e:
+            print("CharLowerBuffW error:", e)
+            print(traceback.format_exc())
+            raise
+
+    
+    def EqualSid(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['PSID', 'PSID']
+            pNames = ['pSid1', 'pSid2']
+
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            pSid1, pSid2 = pVals
+
+            retVal = 0
+
+            if pSid1 and pSid2:
+                try: 
+                    sid1Header = bytes(uc.mem_read(pSid1, 8))
+                    sid2Header = bytes(uc.mem_read(pSid2, 8))
+
+                    revision1 = sid1Header[0]
+                    revision2 = sid2Header[0]
+                    subCount1 = sid1Header[1]
+                    subCount2 = sid2Header[1]
+
+                    # A SID supports at most 15 sub-authorities.
+                    if (revision1 == revision2 and
+                        0 < revision1 <= 255 and
+                        subCount1 <= 15 and
+                        subCount2 <= 15):
+
+                        sid1Length = 8 + (subCount1 * 4)
+                        sid2Length = 8 + (subCount2 * 4)
+
+                        if sid1Length == sid2Length:
+                            sid1Data = bytes(uc.mem_read(pSid1, sid1Length))
+                            sid2Data = bytes(uc.mem_read(pSid2, sid2Length))
+
+                            retVal = int(sid1Data == sid2Data)
+
+                except Exception:
+                    retVal = 0
+
+            regWriteEax(uc, retVal)
+
+            loggedCalls = ("EqualSid", hex(callAddr), hex(retVal),"BOOL", pVals, pTypes, pNames, False)
+
+            return loggedCalls, stackCleanup( uc, em, esp, len(pTypes))
+
+        except Exception as e:
+            print("EqualSid error:", e)
+            print(traceback.format_exc())
+            raise
+
+    def RegisterEventSourceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            from beast.beast import processSync
+            from .emu_helpers.handles import runHandleOperation
+            
+            pTypes = ['LPCWSTR', 'LPCWSTR']
+            pNames = ['UNCServerName', 'SourceName']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+
+            retVal = runHandleOperation(processSync.registerEventSource, uc, em, pVals, 'EventSource', False)
+            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0, 1] if retVal else list(range(len(pTypes))))
+            regWriteEax(uc, em, retVal)
+
+            loggedCalls = ('RegisterEventSourceW', hex(callAddr), hex(retVal), 'HANDLE', pVals, pTypes, pNames, False)
+            
+            return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
+        
+        except Exception as e:
+            print('RegisterEventSourceW error:', e)
+            print(traceback.format_exc())
+            raise
 
     def CreateSemaphoreA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
