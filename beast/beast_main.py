@@ -25680,6 +25680,7 @@ def BeastMain(parserNamespace: Namespace):
 	global sh
 	global IATs
 
+	st.malArg = getattr(parserNamespace, 'malArg', '')
 	CliParser(parserNamespace)
 	
 	init2(filename)

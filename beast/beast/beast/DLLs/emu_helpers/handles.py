@@ -117,6 +117,7 @@ class HandleType(Enum):
     VectoredContinueHandler = auto()
     HDEVINFO = auto()
     HBRUSH = auto()
+    HIMAGELIST = auto()
 
     Semaphore = auto()
     MemoryReserve = auto()
@@ -1069,11 +1070,19 @@ def build_process_cmdline(uc):
                 exe_full = "unknown.exe"
 
         # Quote if there are spaces and it isn't already quoted
-        if " " in exe_full and not (exe_full.startswith('"') and exe_full.endswith('"')):
-            exe_full = '"' + exe_full + '"'
-
-        cmd_text = exe_full  # what Windows would treat as the command line here
-
+        process = getattr(uc, 'beastProcess', None)
+        startup = getattr(process, 'startup', {}) if process is not None else {}
+        if 'commandLine' in startup:
+            cmd_text = startup['commandLine']
+        else:
+            if '::' in exe_full:
+                exe_full = os.path.join(dir_full, exe_name) if dir_full and exe_name else exe_name
+            if not (exe_full.startswith('"') and exe_full.endswith('"')):
+                exe_full = '"' + exe_full + '"'
+            arguments = getattr(process, 'primaryMalArg', '') if process is not None else ''
+            cmd_text = exe_full + (' ' + arguments if arguments else '')
+            if arguments and process is not None:
+                process.startup = {**startup, 'commandLine': cmd_text}
         # ---------- 2) Make ANSI + UTF-16LE versions with terminators ----------
 
         ansi_bytes = cmd_text.encode("ascii", errors="replace") + b"\x00"
