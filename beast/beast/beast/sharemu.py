@@ -3843,6 +3843,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                 runProcessEmulation(mu, em, currentStart, CODE_ADDR + len(code))
 
                 if em.unhandled_terminate:
+                    print("[SEH] unhandled terminate occurred. Exception Info:", e)
                     break
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
                 continue
@@ -3856,6 +3857,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             # mu.emu_start(currentStart, 0)
             runProcessEmulation(mu, em, currentStart, 0)
 
+            print("[Process] Process exited normally")
+
             break  # completed normally
 
         except UcError as e:
@@ -3863,7 +3866,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                 if mode == UC_MODE_32:
                     eip = mu.reg_read(UC_X86_REG_EIP)
                     except_address = eip
-                    print(f"[SEH] UC_ERR_EXCEPTION at 0x{eip:x} - attempting dispatch")
+                    msg = f'WindowsException[0x{e.errno:x}]' if isinstance(e, exp.WindowsException) else 'UC_ERR_EXCEPTION'
+                    print(f"[SEH] {msg} at 0x{eip:x} - attempting dispatch")
                     try:
                         instr = bytes(mu.mem_read(eip, 1))
                     except:
@@ -3883,6 +3887,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                         except_address=except_address
                     )
                     if em.unhandled_terminate:
+                        print("[SEH] unhandled terminate occurred. Exception Info:", e)
                         break
                     if handled:
                         currentStart = mu.reg_read(UC_X86_REG_EIP)
@@ -3897,7 +3902,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                 else:
                     rip = mu.reg_read(UC_X86_REG_RIP)
                     except_address = rip
-                    print(f"[SEH64] UC_ERR_EXCEPTION at 0x{rip:x} - attempting dispatch")
+                    msg = f'WindowsException[0x{e.errno:x}]' if isinstance(e, exp.WindowsException) else 'UC_ERR_EXCEPTION'
+                    print(f"[SEH] {msg} at 0x{rip:x} - attempting dispatch")
                     try:
                         instr = bytes(mu.mem_read(rip, 1))
                     except:
@@ -3918,6 +3924,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                         exception_information = exc_info,
                     )
                     if em.unhandled_terminate:
+                        print("[SEH] unhandled terminate occurred. Exception Info:", e)
                         break
                     if handled:
                         currentStart = mu.reg_read(UC_X86_REG_RIP)
@@ -3949,6 +3956,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                                       exception_information=[1 if is_write else 0, fault_addr],
                                       resume_eip=instr)
                 if em.unhandled_terminate:
+                    print("[SEH] unhandled terminate occurred. Exception Info:", e)
                     break
 
                 if handled:
