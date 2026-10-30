@@ -34318,8 +34318,9 @@ class CustomWinAPIs():
         try:
             pTypes = ['DWORD']
             pNames = ['ProcessId']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            ProcessId = makeArgVals(uc, em, esp, len(pTypes))[0]
+            ProcessId = pVals[0]
 
             if ProcessId == 0:
                 process = getattr(em, 'process', None)
@@ -34327,25 +34328,27 @@ class CustomWinAPIs():
                 process = s.processes.get(ProcessId)
 
             if process is None:
-                regWriteEax(uc, 0)
-                stackCleanup(uc, esp, len(pTypes) * 4)
-                return
+                retVal = 0
+            else:
+                info = process.peDict['main']
+                optional = info.pe.OPTIONAL_HEADER
 
-            info = process.peDict['main']
-            optional = info.pe.OPTIONAL_HEADER
+                majorVersion = optional.MajorSubsystemVersion
+                minorVersion = optional.MinorSubsystemVersion
 
-            majorVersion = optional.MajorSubsystemVersion
-            minorVersion = optional.MinorSubsystemVersion
+                retVal = (majorVersion << 16) | minorVersion
 
-            result = (majorVersion << 16) | minorVersion
+            regWriteEax(uc, em, retVal)
 
-            regWriteEax(uc, result)
-            stackCleanup(uc, esp, len(pTypes) * 4)
+            loggedCalls = ("GetProcessVersion", hex(callAddr), hex(retVal), "DWORD", pVals,pTypes,pNames,  False)
+            
+            return loggedCalls, stackCleanup( uc, em, esp, len(pTypes))
 
         except Exception as e:
             print(f"GetProcessVersion error: {e}")
-            regWriteEax(uc, 0)
-            stackCleanup(uc, esp, 4)
+            regWriteEax(uc, em, 0)
+            stackCleanup(uc, em, esp, 4)
+            
         
     def InitializeSRWLock(self, uc: Uc, eip: int, esp: int,export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -34548,8 +34551,8 @@ class CustomWinAPIs():
         try:
             pTypes = ['PSID', 'PSID']
             pNames = ['pSid1', 'pSid2']
-
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
             pSid1, pSid2 = pVals
 
             retVal = 0
@@ -34590,7 +34593,8 @@ class CustomWinAPIs():
 
         except Exception as e:
             print("EqualSid error:", e)
-            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            stackCleanup(uc, em, esp, 4)
             raise
 
     def RegisterEventSourceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
