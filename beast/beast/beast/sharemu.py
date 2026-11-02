@@ -3843,7 +3843,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                 runProcessEmulation(mu, em, currentStart, CODE_ADDR + len(code))
 
                 if em.unhandled_terminate:
-                    print("[SEH] unhandled terminate occurred. Exception Info:", e)
+                    print("[SEH] unhandled terminate occurred.")
                     break
                 print(f"[SEH] resuming emulation from 0x{currentStart:x}")
                 continue

@@ -1809,6 +1809,7 @@ def dispatchUnhandled(uc, em) -> bool:
         uc.mem_write(rsp, SEH_RETURN_ADDR_64.to_bytes(8, 'little'))
         uc.reg_write(UC_X86_REG_RSP, rsp)
         uc.reg_write(UC_X86_REG_RCX, info.p_ptrs)
+        info.redirect_eip = em.unhandled_exception_filter
         uc.reg_write(UC_X86_REG_RIP, em.unhandled_exception_filter)
     else:
         esp = info.saved_esp
@@ -1819,6 +1820,7 @@ def dispatchUnhandled(uc, em) -> bool:
         push(info.p_ptrs)
         push(SEH_RETURN_ADDR)
         uc.reg_write(UC_X86_REG_ESP, esp)
+        info.redirect_eip = em.unhandled_exception_filter
         uc.reg_write(UC_X86_REG_EIP, em.unhandled_exception_filter)
     return True
 
