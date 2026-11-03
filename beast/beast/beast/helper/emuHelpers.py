@@ -82,11 +82,17 @@ def ensureCrtGlobalPointerSlot(uc, crtData, slotName, value, ptrSize):
         except Exception as e:
             print("[CRT ARGV/ENV] failed writing", key, hex(int(crtData[key])), e)
     return int(crtData[key])
+
 def checkVirtualBuffer(uc, em, address, size, access=2):
-    processMaps = em.process.maps if em.process is not None else maps
+    from ..DLLs.emu_helpers.handles import HandleOperationError
+    if getattr(em, 'process', None) is not None:
+        processMaps = em.process.maps
+    else:
+        from ..peInfo import maps
+        processMaps = maps
     if size < 0 or processMaps.getVirtualAccessSize(uc, em, address, size, access) != size:
         raise HandleOperationError(0xC0000005, 'memory buffer is not accessible')
-
+       
 def regWriteEax(uc, em, value):
     """
     Write a return value into the appropriate  register (32 vs 64).

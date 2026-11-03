@@ -484,6 +484,8 @@ class Configuration(metaclass=Singleton):
 		em.maxCounter = self.emulation_max_num_of_instr
 		em.maxLoop = self.emulation_iterations_before_break
 		em.breakOutOfLoops = self.emulation_break_infinite_loops
+		em.loopBreakHotkey = conr.getboolean('beast EMULATION', 'loop_break_hotkey', fallback=False)
+		em.resetLoopBreakHotkey()
 		em.codeCoverage = self.emulation_complete_code_coverage
 		em.winVersion = self.emulation_windows_version
 		em.winSP = self.emulation_windows_release_osbuild
@@ -494,7 +496,7 @@ class Configuration(metaclass=Singleton):
 		#set misc
 		var = Variables()
 		var.emulation_multiline = self.emulation_multiline
-		
+
 	def emulationSimValueConf(self,conr):
 
 		self.simulatedValues_current_user = conr['beast EMULATION SIMULATED VALUES']['current_user']

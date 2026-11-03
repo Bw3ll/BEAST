@@ -483,10 +483,25 @@ class WindowSimulation:
         return cls.instance
 
     def setForegroundWindow(self, hwndVal):
-        if hasattr(hwndVal, "value"):
+        if hasattr(hwndVal, 'value'):
             hwndVal = hwndVal.value
         self.foregroundWindow = hwndVal
-        return
+        if not self.openWindows:
+            return
+        window = self.getWindowData(hwndVal)
+        if window is None:
+            return
+        window['lastActivePopup'] = hwndVal
+        visited = {hwndVal}
+        owner = window.get('owner', 0)
+        while owner and owner not in visited:
+            visited.add(owner)
+            window = self.getWindowData(owner)
+            if window is None:
+                break
+            window['lastActivePopup'] = hwndVal
+            owner = window.get('owner', 0)
+
 
     def allWindowData(self):
         result = []

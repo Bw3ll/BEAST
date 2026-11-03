@@ -18,6 +18,9 @@ class EmulationState:
         self.maxLoop = 500000
         self.useBreakLoop2 = False
         self.loopStates = {}
+        self.loopBreakHotkey = False
+        self.loopBreakInput = {}
+        self.resetLoopBreakHotkey()
         self.stagnantLoopLimit = 5000
         self.useBreakOutLifetimeLimit = True
         self.breakLoopLifetimeLimit = 10000
@@ -91,6 +94,102 @@ class EmulationState:
             "adapterLuidHigh": 0,
             "flags": 0
         }
+
+    def resetLoopBreakHotkey(self):
+        import os
+        import time
+
+        self.loopBreakInput.clear()
+        self.loopBreakInput.update({
+            'nextPoll': 0.0,
+            'clock': time.monotonic,
+            'console': None,
+            'unavailable': os.name != 'nt'
+        })
+
+    def pollLoopBreakHotkey(self):
+        if not self.loopBreakHotkey:
+            return False
+        state = self.loopBreakInput
+        if state['unavailable']:
+            return False
+        now = state['clock']()
+        if now < state['nextPoll']:
+            return False
+        state['nextPoll'] = now + 1.0
+        if state['console'] is None:
+            try:
+                state['console'] = self.openLoopBreakConsole()
+            except (AttributeError, OSError):
+                state['unavailable'] = True
+                return False
+        try:
+            return self.pollLoopBreakConsole(state['console'])
+        except OSError:
+            state['unavailable'] = True
+            return False
+
+    def openLoopBreakConsole(self):
+        import ctypes as c
+
+        class KeyEvent(c.Structure):
+            _fields_ = [('down', c.c_int32), ('repeat', c.c_uint16),
+                        ('key', c.c_uint16), ('scan', c.c_uint16),
+                        ('char', c.c_uint16), ('modifiers', c.c_uint32)]
+
+        class EventData(c.Union):
+            _fields_ = [('key', KeyEvent), ('padding', c.c_ubyte * 16)]
+
+        class InputRecord(c.Structure):
+            _fields_ = [('kind', c.c_uint16), ('event', EventData)]
+
+        api = c.WinDLL('kernel32', use_last_error=True)
+        api.GetStdHandle.argtypes = [c.c_uint32]
+        api.GetStdHandle.restype = c.c_void_p
+        api.GetConsoleMode.argtypes = [c.c_void_p, c.POINTER(c.c_uint32)]
+        api.GetConsoleMode.restype = c.c_int32
+        for name in ('PeekConsoleInputW', 'ReadConsoleInputW'):
+            method = getattr(api, name)
+            method.argtypes = [c.c_void_p, c.POINTER(InputRecord), c.c_uint32, c.POINTER(c.c_uint32)]
+            method.restype = c.c_int32
+        handle = api.GetStdHandle(0xfffffff6)
+        mode = c.c_uint32()
+        if not api.GetConsoleMode(handle, c.byref(mode)):
+            raise OSError('loop hotkey requires a Windows console input handle')
+        return {'ctypes': c, 'api': api, 'handle': handle,
+                'record': InputRecord(), 'count': c.c_uint32(), 'held': False}
+
+    def pollLoopBreakConsole(self, console):
+        def read(consume=False):
+            api = console['api']
+            method = api.ReadConsoleInputW if consume else api.PeekConsoleInputW
+            c = console['ctypes']
+            if not method(console['handle'], c.byref(console['record']), 1, c.byref(console['count'])):
+                raise OSError('cannot read console input events')
+            if not console['count'].value:
+                return None
+            key = console['record'].event.key
+            return console['record'].kind, bool(key.down), key.key, key.char, key.modifiers
+
+        pressed = False
+        for _ in range(32):
+            event = read()
+            if event is None:
+                break
+            kind, down, key, char, modifiers = event
+            if kind == 1:
+                isBreak = char == 2 or (key == 0x42 and modifiers & 0x0c)
+                if isBreak or (key == 0x42 and console['held'] and not down):
+                    read(True)
+                    pressed = pressed or (down and not console['held'])
+                    console['held'] = down
+                elif not down or (key in (0x10, 0x11, 0x12, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5) and char == 0):
+                    read(True)
+                else:
+                    break
+            else:
+                read(True)
+        return pressed
 
     @property
     def programCounter(self):
@@ -175,7 +274,6 @@ class EMU(EmulationState, metaclass=Singleton):
 
 
 class ProcessEMU(EmulationState):
-
     def __init__(self, settings=None):
         clockState = getattr(getattr(settings, 'timer', None), 'clockState', None)
         super().__init__(clockState)
@@ -184,17 +282,21 @@ class ProcessEMU(EmulationState):
             for name in (
                 'arch', 'maxCounter', 'debug', 'breakOutOfLoops', 'maxLoop',
                 'useBreakLoop2', 'stagnantLoopLimit', 'useBreakOutLifetimeLimit',
+                'loopBreakHotkey',
                 'breakLoopLifetimeLimit', 'maxMultiplier', 'verbose',
                 'timelessDebugging', 'timeless_debugging_stack', 'winVersion',
                 'winSP', 'clock_speed', 'dxgiProfile'
             ):
                 if hasattr(settings, name):
                     setattr(self, name, copy.deepcopy(getattr(settings, name)))
+            if hasattr(settings, 'loopBreakInput'):
+                self.loopBreakInput = settings.loopBreakInput
 
         self.pid = 0
         self.codeCoverage = False
         self.runSigsBefore = False
         self.runSigsAfter = False
+
 class emulationOptions(metaclass=Singleton):
     def __init__(self):
         self.verbose = False
