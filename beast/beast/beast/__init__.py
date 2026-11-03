@@ -24,3 +24,5 @@ from . import processSync
 from . import processThreads
 from . import processThreadState
 from . import processTokens
+
+from . import exceptions

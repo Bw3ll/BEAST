@@ -27372,24 +27372,28 @@ class CustomWinAPIs():
             pVals[1] = display[0]
             return finishWinsockHook(uc, em, esp, callAddr, "accept", pTypes, pNames, pVals, retVal, [1, 2], "SOCKET")
         except Exception as e:
-            print(e, traceback.format_exc())         
+            print(e, traceback.format_exc())
+
     def GetSystemDirectoryA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         #'GetSystemDirectoryA': (2, ['LPSTR', 'UINT'], ['lpBuffer', 'uSize'], 'UINT')
         pTypes= ['LPSTR', 'UINT']
         pNames= ['lpBuffer', 'uSize']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        systemDir = 'C:\Windows\System32'
+        systemDir = r'C:\Windows\System32'
 
-        path = systemDir.encode('ascii')
-        if (len(path)+2) <= pVals[1]:
-            uc.mem_write(pVals[0], pack(f'<{len(path) + 2}s', path))
+        path = (systemDir + "\0").encode('ascii')
+
+        if pVals[1] >= len(systemDir) + 1: # uSize is in TCHARs
+            uc.mem_write(pVals[0], path)
+            retVal = len(systemDir)
+        else:
+            retVal = len(systemDir) + 1
 
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
 
-        retVal = len(systemDir)
         retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
+        regWriteEax(uc,em,retVal)
 
         logged_calls= ("GetSystemDirectoryA", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -27400,17 +27404,20 @@ class CustomWinAPIs():
         pNames= ['lpBuffer', 'uSize']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-        systemDir = 'C:\Windows\System32'
-        print(f"[GetSystemDirectoryW] lpBuffer=0x{pVals[0]:x} uSize={pVals[1]}")
-        path = systemDir.encode('utf-16')[2:]
-        if (len(path)+2) <= pVals[1]:
-            uc.mem_write(pVals[0], pack(f'<{len(path) + 2}s', path))
-
+        systemDir = r'C:\Windows\System32'
+        
+        path = (systemDir + "\0").encode('utf-16-le')
+        
+        if pVals[1] >= len(systemDir) + 1: # uSize is in TCHARs
+            uc.mem_write(pVals[0], path)
+            retVal = len(systemDir)
+        else:
+            retVal = len(systemDir) + 1
+        
         pTypes,pVals= findStringsParms(uc, pTypes,pVals, skip=[])
-
-        retVal = len(systemDir)
+        
         retValStr= hex(retVal)
-        regWriteEax(uc,em,retVal)     
+        regWriteEax(uc,em,retVal)
 
         logged_calls= ("GetSystemDirectoryW", hex(callAddr), (retValStr), 'UINT', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
@@ -34696,8 +34703,9 @@ class CustomWinAPIs():
         try:
             pTypes = ['DWORD']
             pNames = ['ProcessId']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
 
-            ProcessId = makeArgVals(uc, em, esp, len(pTypes))[0]
+            ProcessId = pVals[0]
 
             if ProcessId == 0:
                 process = getattr(em, 'process', None)
@@ -34705,25 +34713,27 @@ class CustomWinAPIs():
                 process = s.processes.get(ProcessId)
 
             if process is None:
-                regWriteEax(uc, 0)
-                stackCleanup(uc, esp, len(pTypes) * 4)
-                return
+                retVal = 0
+            else:
+                info = process.peDict['main']
+                optional = info.pe.OPTIONAL_HEADER
 
-            info = process.peDict['main']
-            optional = info.pe.OPTIONAL_HEADER
+                majorVersion = optional.MajorSubsystemVersion
+                minorVersion = optional.MinorSubsystemVersion
 
-            majorVersion = optional.MajorSubsystemVersion
-            minorVersion = optional.MinorSubsystemVersion
+                retVal = (majorVersion << 16) | minorVersion
 
-            result = (majorVersion << 16) | minorVersion
+            regWriteEax(uc, em, retVal)
 
-            regWriteEax(uc, result)
-            stackCleanup(uc, esp, len(pTypes) * 4)
+            loggedCalls = ("GetProcessVersion", hex(callAddr), hex(retVal), "DWORD", pVals,pTypes,pNames,  False)
+            
+            return loggedCalls, stackCleanup( uc, em, esp, len(pTypes))
 
         except Exception as e:
             print(f"GetProcessVersion error: {e}")
-            regWriteEax(uc, 0)
-            stackCleanup(uc, esp, 4)
+            regWriteEax(uc, em, 0)
+            stackCleanup(uc, em, esp, 4)
+            
         
     def InitializeSRWLock(self, uc: Uc, eip: int, esp: int,export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -34926,8 +34936,8 @@ class CustomWinAPIs():
         try:
             pTypes = ['PSID', 'PSID']
             pNames = ['pSid1', 'pSid2']
-
             pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
             pSid1, pSid2 = pVals
 
             retVal = 0
@@ -34968,7 +34978,8 @@ class CustomWinAPIs():
 
         except Exception as e:
             print("EqualSid error:", e)
-            print(traceback.format_exc())
+            regWriteEax(uc, em, 0)
+            stackCleanup(uc, em, esp, 4)
             raise
 
     def RegisterEventSourceW(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):

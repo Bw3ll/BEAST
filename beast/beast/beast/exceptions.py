@@ -413,6 +413,7 @@ def vehCallNext(uc, em):
         esp -= 4;  uc.mem_write(esp, VEH_RETURN_ADDR.to_bytes(4, 'little'))
         uc.reg_write(UC_X86_REG_ESP, esp)
         uc.reg_write(UC_X86_REG_EIP, handler_va)
+        info.redirect_eip = handler_va
         log(f"[VEH]   EIP set to 0x{handler_va:08X}  ESP set to 0x{esp:08X}")
 
     info.run_VEH.add(hv)
@@ -524,6 +525,7 @@ def vchCallNext(uc, em):
         esp -= 4;  uc.mem_write(esp, VCH_RETURN_ADDR.to_bytes(4, 'little'))
         uc.reg_write(UC_X86_REG_ESP, esp)
         uc.reg_write(UC_X86_REG_EIP, handler_va)
+        info.redirect_eip = handler_va
         log(f"[VCH]   EIP=0x{handler_va:08X}  ESP=0x{esp:08X}")
 
 
@@ -1780,6 +1782,7 @@ def callSEHHandler(uc, em, handler: int):
     push(info.p_record)
     push(SEH_RETURN_ADDR)
     uc.reg_write(UC_X86_REG_ESP, esp)
+    info.redirect_eip = handler
     uc.reg_write(UC_X86_REG_EIP, handler)
     uc.reg_write(UC_X86_REG_EBX, 0xFFFFFFFF)
     em.handling_exception = True
@@ -1819,6 +1822,7 @@ def dispatchUnhandled(uc, em) -> bool:
         push(info.p_ptrs)
         push(SEH_RETURN_ADDR)
         uc.reg_write(UC_X86_REG_ESP, esp)
+        info.redirect_eip = em.unhandled_exception_filter
         uc.reg_write(UC_X86_REG_EIP, em.unhandled_exception_filter)
     return True
 
@@ -1957,6 +1961,7 @@ def eh3AcceptHandler(uc, em, entry):
         uc.mem_write(frame + 0x0C, enclosing_level.to_bytes(4, 'little'))
         uc.reg_write(UC_X86_REG_EBP, saved_ebp)
         uc.reg_write(UC_X86_REG_ESP, stored_esp)
+        info.redirect_eip = handler_addr
         uc.reg_write(UC_X86_REG_EIP, handler_addr)
         from .sharemu import resetStackCleanup
         resetStackCleanup()
