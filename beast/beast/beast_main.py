@@ -337,14 +337,14 @@ def isPE(file_path):
         return True
     else:
         return False
+	
 def readZippedPeBytes(archivePath, password=None):
-    archivePath = os.path.normpath(os.path.abspath(archivePath))
-    ext = os.path.splitext(archivePath)[1].lower()
+	archivePath = os.path.normpath(os.path.abspath(archivePath))
 
-    if ext == ".zip":
+    if zipfile.is_zipfile(archivePath):
         return readZipBytes(archivePath, password)
 
-    if ext == ".rar":
+    if rarfile and rarfile.is_rarfile(archivePath):
         return readRarBytes(archivePath, password)
 
     raise RuntimeError("-z only supports .zip and .rar")
@@ -3801,7 +3801,7 @@ def disHerePEB(mode, address, NumOpsDis, secNum, data): ############ AUSTIN ####
         # val3.append(add2)
 
 
-        loadPEB = re.match("^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?d?word ptr fs:\[((((e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?)?0x30)|(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))))\]", val, re.IGNORECASE)
+		loadPEB = re.match(r"^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?d?word ptr fs:\[((((e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?)?0x30)|(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))))\]", val, re.IGNORECASE)
 
         # if(movLoadPEB or addLoadPEB or adcLoadPEB or xorLoadPEB or orLoadPEB or xchgLoadPEB or pushLoadPEB and foundPEB):
         if(loadPEB):
@@ -3812,12 +3812,12 @@ def disHerePEB(mode, address, NumOpsDis, secNum, data): ############ AUSTIN ####
             return
 
 
-        loadLDR = re.match("^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?(0x0?c)\])", val, re.IGNORECASE)
+		loadLDR = re.match(r"^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?(0x0?c)\])", val, re.IGNORECASE)
 
         # if(movLoadLDR or addLoadLDR or adcLoadLDR or xorLoadLDR or orLoadLDR or xchgLoadLDR):
 
-        if(foundLDR):
-            loadInLoadOrder = re.match("^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?(0x0?c)\])", val, re.IGNORECASE)
+		if(foundLDR):
+			loadInLoadOrder = re.match(r"^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?(0x0?c)\])", val, re.IGNORECASE)
 
             # if(movLoadLDR or addLoadLDR or adcLoadLDR or xorLoadLDR or orLoadLDR or xchgLoadLDR):
             if(loadInLoadOrder):
@@ -3831,7 +3831,7 @@ def disHerePEB(mode, address, NumOpsDis, secNum, data): ############ AUSTIN ####
             foundLDR = True
 
 
-        loadInMemOrder = re.match("^((mov)|(add)|(adc)|(xor)|(or)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?((0x14))\])", val, re.IGNORECASE)
+		loadInMemOrder = re.match(r"^((mov)|(add)|(adc)|(xor)|(or)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?((0x14))\])", val, re.IGNORECASE)
 
         # if(movLoadInMemOrder or addLoadInMemOrder or adcLoadInMemOrder or xorLoadInMemOrder or orLoadInMemOrder or xchgLoadInMemOrder):
         if(loadInMemOrder):
@@ -3842,7 +3842,7 @@ def disHerePEB(mode, address, NumOpsDis, secNum, data): ############ AUSTIN ####
 
 
 
-        loadInInitOrder = re.match("^((mov)|(add)|(adc)|(xor)|(or)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?((0x1c))\])", val, re.IGNORECASE)
+		loadInInitOrder = re.match(r"^((mov)|(add)|(adc)|(xor)|(or)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))) ?\+ ?((0x1c))\])", val, re.IGNORECASE)
 
         if(loadInInitOrder):
         # if(movLoadInInitOrder or addLoadInInitOrder or adcLoadInInitOrder or xorLoadInInitOrder or orLoadInInitOrder or xchgLoadInInitOrder):
@@ -3853,7 +3853,7 @@ def disHerePEB(mode, address, NumOpsDis, secNum, data): ############ AUSTIN ####
 
 
 
-        dereference = re.match("^((mov)|(add)|(adc)|(xor)|(or)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l)))\])", val, re.IGNORECASE)
+		dereference = re.match(r"^((mov)|(add)|(adc)|(xor)|(or)|(xchg)) (e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l))), ?(d?word ptr ?(ds:)?\[(e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l)))\])", val, re.IGNORECASE)
 
         # if(movDereference or addDereference or adcDereference or orDereference or xorDereference or xchgDereference):
         if(dereference):
@@ -3996,7 +3996,7 @@ def disHerePEB_64(address, NumOpsDis, secNum, data): ############## AUSTIN #####
     for line in disString:
         ##############################################
 
-        loadPEB = re.match("^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
+		loadPEB = re.match(r"^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
 
 
         # if movLoadPEB:
@@ -4012,28 +4012,28 @@ def disHerePEB_64(address, NumOpsDis, secNum, data): ############## AUSTIN #####
         ##############################################
 
 
-        loadLDR = re.match("^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
+		loadLDR = re.match(r"^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
 
-        if(loadLDR):
-            loadLDR_offset = addb
-            points += 1
-            foundLDR = True
-    
-        loadInLoadOrder = re.match("^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
+		if(loadLDR):
+			loadLDR_offset = addb
+			points += 1
+			foundLDR = True
+	
+		loadInLoadOrder = re.match(r"^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
 
         if(loadInLoadOrder):
             loadModList_offset = addb
             points += 1
             listEntryText = "LIST_ENTRY InLoadOrderModuleList"
 
-        loadInMemOrder = re.match("^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
+		loadInMemOrder = re.match(r"^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
 
         if(loadInMemOrder):
             loadModList_offset = addb
             points += 1
             listEntryText = "LIST_ENTRY InMemoryOrderModuleList"
 
-        loadInInitOrder = re.match("^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
+		loadInInitOrder = re.match(r"^((mov)|(add)|(xor)|(or)|(adc)|(xchg)) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
 
         if(loadInInitOrder):
             loadModList_offset = addb
@@ -4043,7 +4043,7 @@ def disHerePEB_64(address, NumOpsDis, secNum, data): ############## AUSTIN #####
 
         ###############################################    
 
-        dereference = re.match("^((mov)|(add)|(xor)|(or)|(adc)|(xchg))  ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
+		dereference = re.match(r"^((mov)|(add)|(xor)|(or)|(adc)|(xchg))  ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
 
 
         if(dereference):
@@ -4180,13 +4180,13 @@ def disHerePEB_64_old(address, NumOpsDis, secNum, data): ############## AUSTIN #
         # print("line", line)
         ##############################################
 
-        movLoadPEB = re.match("^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
-        addLoadPEB = re.match("^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
-        adcLoadPEB = re.match("^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
-        xorLoadPEB = re.match("^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
-        orLoadPEB = re.match("^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
-        xchgLoadPEB = re.match("^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
-        pushLoadPEB = re.match("^(push) ((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))))) ?(\+ ?0x60)?\]", line, re.IGNORECASE)
+		movLoadPEB = re.match(r"^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
+		addLoadPEB = re.match(r"^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
+		adcLoadPEB = re.match(r"^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
+		xorLoadPEB = re.match(r"^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
+		orLoadPEB = re.match(r"^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
+		xchgLoadPEB = re.match(r"^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?)?0x60)\]", line, re.IGNORECASE)
+		pushLoadPEB = re.match(r"^(push) ((q|d)?word ptr gs:\[(((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))))) ?(\+ ?0x60)?\]", line, re.IGNORECASE)
 
 
         # if movLoadPEB:
@@ -4199,27 +4199,27 @@ def disHerePEB_64_old(address, NumOpsDis, secNum, data): ############## AUSTIN #
         ##############################################
 
 
-        movLoadLDR = re.match("^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
-        addLoadLDR = re.match("^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
-        adcLoadLDR = re.match("^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
-        xorLoadLDR = re.match("^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
-        orLoadLDR = re.match("^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
-        xchgLoadLDR = re.match("^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
-        
-        if(movLoadLDR or addLoadLDR or adcLoadLDR or xorLoadLDR or orLoadLDR or xchgLoadLDR):
-            points += 1
+		movLoadLDR = re.match(r"^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
+		addLoadLDR = re.match(r"^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
+		adcLoadLDR = re.match(r"^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
+		xorLoadLDR = re.match(r"^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
+		orLoadLDR = re.match(r"^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
+		xchgLoadLDR = re.match(r"^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x18)\])", line, re.IGNORECASE)
+		
+		if(movLoadLDR or addLoadLDR or adcLoadLDR or xorLoadLDR or orLoadLDR or xchgLoadLDR):
+			points += 1
 
 
         ###############################################
 
         #offsets from https://www.tophertimzen.com/blog/windowsx64Shellcode/
 
-        movLoadInMemOrder = re.match("^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
-        addLoadInMemOrder = re.match("^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
-        adcLoadInMemOrder = re.match("^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
-        xorLoadInMemOrder = re.match("^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
-        orLoadInMemOrder = re.match("^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
-        xchgLoadInMemOrder = re.match("^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
+		movLoadInMemOrder = re.match(r"^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
+		addLoadInMemOrder = re.match(r"^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
+		adcLoadInMemOrder = re.match(r"^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
+		xorLoadInMemOrder = re.match(r"^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
+		orLoadInMemOrder = re.match(r"^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
+		xchgLoadInMemOrder = re.match(r"^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x20)\])", line, re.IGNORECASE)
 
         if(movLoadInMemOrder or addLoadInMemOrder or adcLoadInMemOrder or xorLoadInMemOrder or orLoadInMemOrder or xchgLoadInMemOrder):
             points += 1
@@ -4228,36 +4228,36 @@ def disHerePEB_64_old(address, NumOpsDis, secNum, data): ############## AUSTIN #
 
         ###############################################
 
-        movLoadInLoadOrder = re.match("^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
-        addLoadInLoadOrder = re.match("^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
-        adcLoadInLoadOrder = re.match("^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
-        xorLoadInLoadOrder = re.match("^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
-        orLoadInLoadOrder = re.match("^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
-        xchgLoadInLoadOrder = re.match("^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
+		movLoadInLoadOrder = re.match(r"^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
+		addLoadInLoadOrder = re.match(r"^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
+		adcLoadInLoadOrder = re.match(r"^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
+		xorLoadInLoadOrder = re.match(r"^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
+		orLoadInLoadOrder = re.match(r"^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
+		xchgLoadInLoadOrder = re.match(r"^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x10)\])", line, re.IGNORECASE)
 
         if(movLoadInLoadOrder or addLoadInLoadOrder or adcLoadInLoadOrder or xorLoadInLoadOrder or orLoadInLoadOrder or xchgLoadInLoadOrder):
             points += 1
         ###############################################
 
 
-        movLoadInInitOrder = re.match("^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
-        addLoadInInitOrder = re.match("^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
-        adcLoadInInitOrder = re.match("^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
-        xorLoadInInitOrder = re.match("^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
-        orLoadInInitOrder = re.match("^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
-        xchgLoadInInitOrder = re.match("^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
+		movLoadInInitOrder = re.match(r"^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
+		addLoadInInitOrder = re.match(r"^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
+		adcLoadInInitOrder = re.match(r"^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
+		xorLoadInInitOrder = re.match(r"^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
+		orLoadInInitOrder = re.match(r"^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
+		xchgLoadInInitOrder = re.match(r"^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((q|d)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))) ?\+ ?(0x30)\])", line, re.IGNORECASE)
 
         if(movLoadInInitOrder or addLoadInInitOrder or adcLoadInInitOrder or xorLoadInInitOrder or orLoadInInitOrder or xchgLoadInInitOrder):
             points += 1
 
         ###############################################    
 
-        movDereference = re.match("^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
-        addDereference = re.match("^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
-        adcDereference = re.match("^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
-        orDereference = re.match("^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
-        xorDereference = re.match("^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
-        xchgDereference = re.match("^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
+		movDereference = re.match(r"^(mov) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
+		addDereference = re.match(r"^(add) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
+		adcDereference = re.match(r"^(adc) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
+		orDereference = re.match(r"^(or) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
+		xorDereference = re.match(r"^(xor) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
+		xchgDereference = re.match(r"^(xchg) ((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15)))), ?((d|q)word ptr ?(ds:)?\[((e|r)((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|(r((9)|(10)|(11)|(12)|(13)|(14)|(15))))\])", line, re.IGNORECASE)
 
         if(movDereference or addDereference or adcDereference or orDereference or xorDereference or xchgDereference):
             points += 1
@@ -8055,22 +8055,22 @@ def disHereSyscall(address, NumOpsDis, NumOpsBack, secNum, data): ############ A
             #check for dword ptr fs:[reg] and verify value of register
 
 
-        for line in disString:
-            # if(re.match("(fs:\[0xc0\])|(fs:\[(((e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l)))))( ?\+ ?(0x)?[0-9a-f]+)?\])", line, re.IGNORECASE)):
-            if(re.match("^((call)|(jump)) dword ptr fs:\[((((e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l)))))( ?\+ ?(0x)?[0-9a-f]+)?|(0xc0))\]", line, re.IGNORECASE) or re.match("^(syscall)", line, re.IGNORECASE) or re.match("^(int 0x2e)", line, re.IGNORECASE)):
-                c0_match = True
-                c0_offset = line.split()[-1]
-                c0_offset = c0_offset[:-1]
+		for line in disString:
+			# if(re.match("(fs:\[0xc0\])|(fs:\[(((e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l)))))( ?\+ ?(0x)?[0-9a-f]+)?\])", line, re.IGNORECASE)):
+			if(re.match(r"^((call)|(jump)) dword ptr fs:\[((((e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l)))))( ?\+ ?(0x)?[0-9a-f]+)?|(0xc0))\]", line, re.IGNORECASE) or re.match("^(syscall)", line, re.IGNORECASE) or re.match("^(int 0x2e)", line, re.IGNORECASE)):
+				c0_match = True
+				c0_offset = line.split()[-1]
+				c0_offset = c0_offset[:-1]
 
-            byte = re.search("byte ptr", line, re.IGNORECASE)
-            insd = re.search("insd", line, re.IGNORECASE)
-            outsd = re.search("outsd", line, re.IGNORECASE)
-            # longNum = re.search("(0x)([0-9a-f]){6,}", line, re.IGNORECASE)
-            longNum = re.search("\[?(0x)([0-9a-f]){6,}\]", line, re.IGNORECASE)
-            badInstruction = re.search("bad instruction", line, re.IGNORECASE)
-            #adc eax, dword[0xe0ff42]
-            #dword ptr [eax + 0xe0ff4212]
-            #dword ptr [0xe0ff4212]
+			byte = re.search("byte ptr", line, re.IGNORECASE)
+			insd = re.search("insd", line, re.IGNORECASE)
+			outsd = re.search("outsd", line, re.IGNORECASE)
+			# longNum = re.search("(0x)([0-9a-f]){6,}", line, re.IGNORECASE)
+			longNum = re.search(r"\[?(0x)([0-9a-f]){6,}\]", line, re.IGNORECASE)
+			badInstruction = re.search("bad instruction", line, re.IGNORECASE)
+			#adc eax, dword[0xe0ff42]
+			#dword ptr [eax + 0xe0ff4212]
+			#dword ptr [0xe0ff4212]
 
             if(badInstruction):
                 unlikely = 999
@@ -8143,21 +8143,21 @@ def getSyscallRawHex(address, linesBack, secNum, data):
                 dprint2 (str(hex(orgListOffset[t])) + "\t" + e)
 
 
-                # dprint2("TESTING HERE")
-                # dprint2(e, hex(orgListOffset[t]))
-                # isEgg = re.search("fs:(\[0xc0\])?", e, re.IGNORECASE)
-                isEgg = re.search("^((call)|(jump)) dword ptr fs:\[((((e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l)))))( ?\+ ?(0x)?[0-9a-f]+)?|(0xc0))\]", e, re.IGNORECASE)
-                eggNew = re.search("^((int 0x2e)|(syscall))", e, re.IGNORECASE)
-                if(isEgg or eggNew):
-                    c0_offset = hex(orgListOffset[t])
-                    address = int(orgListOffset[t])
-                    # dprint2("EGGHUNT HERE")
-                    # t_temp = 0
-                    startChunk = t-linesBack
-                    if(startChunk < 0):
-                        startChunk = 0
-                    chunk = orgListDisassembly[startChunk:t+1]
-                    chunkOffsets = orgListOffset[startChunk:t+1]
+				# dprint2("TESTING HERE")
+				# dprint2(e, hex(orgListOffset[t]))
+				# isEgg = re.search("fs:(\[0xc0\])?", e, re.IGNORECASE)
+				isEgg = re.search(r"^((call)|(jump)) dword ptr fs:\[((((e?((ax)|(bx)|(cx)|(dx)|(di)|(si)|(bp))|((a|b|c|d)(h|l)))))( ?\+ ?(0x)?[0-9a-f]+)?|(0xc0))\]", e, re.IGNORECASE)
+				eggNew = re.search("^((int 0x2e)|(syscall))", e, re.IGNORECASE)
+				if(isEgg or eggNew):
+					c0_offset = hex(orgListOffset[t])
+					address = int(orgListOffset[t])
+					# dprint2("EGGHUNT HERE")
+					# t_temp = 0
+					startChunk = t-linesBack
+					if(startChunk < 0):
+						startChunk = 0
+					chunk = orgListDisassembly[startChunk:t+1]
+					chunkOffsets = orgListOffset[startChunk:t+1]
 
                     # dprint2("\n\n\n CHUNK HERE")
                     # for item in chunk:
@@ -8331,11 +8331,11 @@ def disHereHeavenPE_old(address, NumOpsDis, NumOpsBack, secNum, data): #########
                 push_offset = offsets[t]
                 # print("SAVED PUSH OFFSET: ", push_offset)
 
-            byte = re.search("byte ptr", line, re.IGNORECASE)
-            insd = re.search("insd", line, re.IGNORECASE)
-            outsd = re.search("outsd", line, re.IGNORECASE)
-            # longNum = re.search("(0x)([0-9a-f]){6,}", line, re.IGNORECASE)
-            longNum = re.search("\[?(0x)([0-9a-f]){6,}\]", line, re.IGNORECASE)
+			byte = re.search("byte ptr", line, re.IGNORECASE)
+			insd = re.search("insd", line, re.IGNORECASE)
+			outsd = re.search("outsd", line, re.IGNORECASE)
+			# longNum = re.search("(0x)([0-9a-f]){6,}", line, re.IGNORECASE)
+			longNum = re.search(r"\[?(0x)([0-9a-f]){6,}\]", line, re.IGNORECASE)
 
             #adc eax, dword[0xe0ff42]
             #dword ptr [eax + 0xe0ff4212]
@@ -8939,12 +8939,12 @@ def disHereHeavenPE(address, NumOpsDis, NumOpsBack, secNum, data): ############ 
                 push_offset = offsets[t]
                 # dprint2("SAVED PUSH OFFSET: ", push_offset)
 
-            byte = re.search("byte ptr", line, re.IGNORECASE)
-            insd = re.search("insd", line, re.IGNORECASE)
-            outsd = re.search("outsd", line, re.IGNORECASE)
-            # longNum = re.search("(0x)([0-9a-f]){6,}", line, re.IGNORECASE)
-            longNum = re.search("\[?(0x)([0-9a-f]){6,}\]", line, re.IGNORECASE)
-            badInstr = re.search("bad instruction" ,line, re.IGNORECASE)
+			byte = re.search("byte ptr", line, re.IGNORECASE)
+			insd = re.search("insd", line, re.IGNORECASE)
+			outsd = re.search("outsd", line, re.IGNORECASE)
+			# longNum = re.search("(0x)([0-9a-f]){6,}", line, re.IGNORECASE)
+			longNum = re.search(r"\[?(0x)([0-9a-f]){6,}\]", line, re.IGNORECASE)
+			badInstr = re.search("bad instruction" ,line, re.IGNORECASE)
 
             #adc eax, dword[0xe0ff42]
             #dword ptr [eax + 0xe0ff4212]
@@ -13046,17 +13046,17 @@ def clearTempDis():
 
 
 def checkForBad00(data, offset, end):
-    global sBy
-    dprint2("checkForBad00")
-    
-    
-    # dprint2 (len(sBy.shAddresses), len(sBy.shDisassemblyLine))
-    sample="add byte ptr \[eax], al"
-    ans=[]
-    for x in range(4):
-        if str(hex(offset)) in sBy.shAddresses:
-            # print("FOUND candidate", str(hex(offset)))
-            index=sBy.shAddresses.index(str(hex(offset)))
+	global sBy
+	dprint2("checkForBad00")
+	
+	
+	# dprint2 (len(sBy.shAddresses), len(sBy.shDisassemblyLine))
+	sample=r"add byte ptr \[eax], al"
+	ans=[]
+	for x in range(4):
+		if str(hex(offset)) in sBy.shAddresses:
+			# print("FOUND candidate", str(hex(offset)))
+			index=sBy.shAddresses.index(str(hex(offset)))
 
             print (index, len(sBy.shDisassemblyLine), len(sBy.shAddresses))
             dprint2 (index, sBy.shDisassemblyLine[index], sBy.shAddresses[index])
@@ -15914,25 +15914,25 @@ def takeBytes(shellBytes,startingAddress, silent=None, decoder=False):
 
 def findPattern():
 
-    asci = ''
-    uni = ''
-    maxPattLen = 10
-    count ={''}
-    # regExp = '(Lu2)|(Ku2)'
-    # regExp = '(Ku2|Nu2|Ju2|Gu|Ku1|Nu1|Mu1|([a-zA-Z]?:?\\.*\\?)|intel)'
-    regExp1 = '([a-z]?[A-Z][a-zA-Z0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)' # weird pattern Ku2.5.29.5,  Mu1.2.840.113549.3.7 
-    regExp2 = '([a-zA-Z]?:?[a-zA-Z0-9]+?\\.*\\?)' # win path --> C:\Users\win7\AppData, C:\Program Files\Python36-32
-    regExp3 = '([a-zA-Z0-9_\*\-\+]+=[a-zA-Z0-9]+)' # assignments PATHEXT=COM;EXE;BAT, CommonProgramFiles=C:\Program
-    regExp4 = '([a-z]{2}\-[A-Z]{2})'    # en-UK, ro-RO
+	asci = ''
+	uni = ''
+	maxPattLen = 10
+	count ={''}
+	# regExp = '(Lu2)|(Ku2)'
+	# regExp = '(Ku2|Nu2|Ju2|Gu|Ku1|Nu1|Mu1|([a-zA-Z]?:?\\.*\\?)|intel)'
+	regExp1 = r'([a-z]?[A-Z][a-zA-Z0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)' # weird pattern Ku2.5.29.5,  Mu1.2.840.113549.3.7 
+	regExp2 = r'([a-zA-Z]?:?[a-zA-Z0-9]+?\\.*\\?)' # win path --> C:\Users\win7\AppData, C:\Program Files\Python36-32
+	regExp3 = r'([a-zA-Z0-9_\*\-\+]+=[a-zA-Z0-9]+)' # assignments PATHEXT=COM;EXE;BAT, CommonProgramFiles=C:\Program
+	regExp4 = r'([a-z]{2}\-[A-Z]{2})'	# en-UK, ro-RO
 
 
-    allRegEx = '([a-z]?[A-Z][a-zA-Z0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)|([a-zA-Z]?:?[a-zA-Z0-9]+?\\.*\\?)|([a-zA-Z0-9_\*\-\+]+=[a-zA-Z0-9]+)|([a-z]{2}\-[A-Z]{2})'
-    dottedRe = 0
-    pathRe = 0 
-    assignRe = 0 
-    lanRe = 0
-    for x, y, z in stringsTemp:
-        if re.match(allRegEx, x, re.IGNORECASE):
+	allRegEx = r'([a-z]?[A-Z][a-zA-Z0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)|([a-zA-Z]?:?[a-zA-Z0-9]+?\\.*\\?)|([a-zA-Z0-9_\*\-\+]+=[a-zA-Z0-9]+)|([a-z]{2}\-[A-Z]{2})'
+	dottedRe = 0
+	pathRe = 0 
+	assignRe = 0 
+	lanRe = 0
+	for x, y, z in stringsTemp:
+		if re.match(allRegEx, x, re.IGNORECASE):
 
             if re.match(regExp1, x, re.IGNORECASE):
 
@@ -18229,19 +18229,19 @@ def decryptShellcode(encodedShell, operations,  findAll = False, fastMode = Fals
         originalEncoded = encodedShell
         encodedShell = encodedShell[:40] #opt ion for distance
 
-    if(distributed and not (mode == "stub")):
-            nodeIPs = []
-            with open(nodesFile, 'r') as f:
-                for row in f:
-                    isIP = re.search("^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$", row, re.IGNORECASE)
-                    if(isIP):
-                        nodeIPs.append(row.rstrip('\n'))
-                    else:
-                        print("WARNING - Invalid node IP: ", row)
-            # print("NODES HERE", nodeIPs)
-            
-            # decodeOps_aus = [strXor, strAdd, strSub]
-            # decodeOps = [strXor, strXor, strSub]
+	if(distributed and not (mode == "stub")):
+			nodeIPs = []
+			with open(nodesFile, 'r') as f:
+				for row in f:
+					isIP = re.search(r"^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$", row, re.IGNORECASE)
+					if(isIP):
+						nodeIPs.append(row.rstrip('\n'))
+					else:
+						print("WARNING - Invalid node IP: ", row)
+			# print("NODES HERE", nodeIPs)
+			
+			# decodeOps_aus = [strXor, strAdd, strSub]
+			# decodeOps = [strXor, strXor, strSub]
 
             # run decoding func
             numNodes = len(nodeIPs)
@@ -18397,37 +18397,37 @@ def decryptShellcode(encodedShell, operations,  findAll = False, fastMode = Fals
                         print(item[0])
                     i = 1
 
-                    # decodeValues = re.match("^a[0-9]+b[0-9]+c[0-9]+(d[0-9]+)?(e[0-9]+)?", item[1], re.IGNORECASE)
-                    # if(decodeValues):
-                        # decodeValues = decodeValues.group()
-                        # print("DECODE VALUES: ", decodeValues)
-                    decodeValues = item[1].splitlines()
-                    decodeValues = decodeValues[-1]
-                    # print("Decoding Values: ", decodeValues)
-                    print("Decoding Values: ")
-                    # decodeValues = re.split("\d+", decodeValues)
-                    decodeValues = re.findall('(\d+|[A-Za-z]+)', decodeValues)
-                    isNum = False
-                    for item2 in decodeValues:
-                        if(not isNum):
-                            print(item2, "= ", end="")
-                        else:
-                            print(item2)
-                        isNum = not isNum
-                        # print(item2)
-                    operationOrder = item[3]
-                    print("\nOperations: ")
-                    for item2 in operationOrder:
-                        print(item2, end="")
-                    # for x in item[1:]:
-                    #     print("item[",i,"]")
-                    #     print(x)
-                    #     i +=1
-                    print("\n\n")
-    else:
-        if(opsLen >= 1 and opsLen <= 5):
-            outputs,earlyFinish,startVals = austinDecode(decodeOps, encodedShell, findAll = findAll, cpuCount = cpuCount, successPoints = successPoints)
-            decodeInfo = outputs
+					# decodeValues = re.match("^a[0-9]+b[0-9]+c[0-9]+(d[0-9]+)?(e[0-9]+)?", item[1], re.IGNORECASE)
+					# if(decodeValues):
+						# decodeValues = decodeValues.group()
+						# print("DECODE VALUES: ", decodeValues)
+					decodeValues = item[1].splitlines()
+					decodeValues = decodeValues[-1]
+					# print("Decoding Values: ", decodeValues)
+					print("Decoding Values: ")
+					# decodeValues = re.split("\d+", decodeValues)
+					decodeValues = re.findall(r'(\d+|[A-Za-z]+)', decodeValues)
+					isNum = False
+					for item2 in decodeValues:
+						if(not isNum):
+							print(item2, "= ", end="")
+						else:
+							print(item2)
+						isNum = not isNum
+						# print(item2)
+					operationOrder = item[3]
+					print("\nOperations: ")
+					for item2 in operationOrder:
+						print(item2, end="")
+					# for x in item[1:]:
+					# 	print("item[",i,"]")
+					# 	print(x)
+					# 	i +=1
+					print("\n\n")
+	else:
+		if(opsLen >= 1 and opsLen <= 5):
+			outputs,earlyFinish,startVals = austinDecode(decodeOps, encodedShell, findAll = findAll, cpuCount = cpuCount, successPoints = successPoints)
+			decodeInfo = outputs
 
             # print("DECODEINFO MANUAL ATTEMPT")
             # print("STARTVALS: ",decodeInfo[0][2])
@@ -18466,34 +18466,34 @@ def decryptShellcode(encodedShell, operations,  findAll = False, fastMode = Fals
                         print(item[0])
                     i = 1
 
-                    # decodeValues = re.match("^a[0-9]+b[0-9]+c[0-9]+(d[0-9]+)?(e[0-9]+)?", item[1], re.IGNORECASE)
-                    # if(decodeValues):
-                        # decodeValues = decodeValues.group()
-                        # print("DECODE VALUES: ", decodeValues)
-                    decodeValues = item[1].splitlines()
-                    decodeValues = decodeValues[-1]
-                    # print("Decoding Values: ", decodeValues)
-                    print("Decoding Values: ")
-                    # decodeValues = re.split("\d+", decodeValues)
-                    decodeValues = re.findall('(\d+|[A-Za-z]+)', decodeValues)
-                    isNum = False
-                    for item2 in decodeValues:
-                        if(not isNum):
-                            print(item2, "= ", end="")
-                        else:
-                            print(item2)
-                        isNum = not isNum
-                        # print(item2)
-                    operationOrder = item[3]
-                    print("\nOperations: ")
-                    for item2 in operationOrder:
-                        print(item2, end="")
-                    # for x in item[1:]:
-                    #     print("item[",i,"]")
-                    #     print(x)
-                    #     i +=1
-                    print("\n\n")
-            # return            
+					# decodeValues = re.match("^a[0-9]+b[0-9]+c[0-9]+(d[0-9]+)?(e[0-9]+)?", item[1], re.IGNORECASE)
+					# if(decodeValues):
+						# decodeValues = decodeValues.group()
+						# print("DECODE VALUES: ", decodeValues)
+					decodeValues = item[1].splitlines()
+					decodeValues = decodeValues[-1]
+					# print("Decoding Values: ", decodeValues)
+					print("Decoding Values: ")
+					# decodeValues = re.split("\d+", decodeValues)
+					decodeValues = re.findall(r'(\d+|[A-Za-z]+)', decodeValues)
+					isNum = False
+					for item2 in decodeValues:
+						if(not isNum):
+							print(item2, "= ", end="")
+						else:
+							print(item2)
+						isNum = not isNum
+						# print(item2)
+					operationOrder = item[3]
+					print("\nOperations: ")
+					for item2 in operationOrder:
+						print(item2, end="")
+					# for x in item[1:]:
+					# 	print("item[",i,"]")
+					# 	print(x)
+					# 	i +=1
+					print("\n\n")
+			# return			
 
     
 
