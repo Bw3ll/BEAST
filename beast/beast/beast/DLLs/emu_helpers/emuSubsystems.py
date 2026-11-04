@@ -488,6 +488,21 @@ class CommandLine:
 class PathHelpers:
     def __init__(self, em):
         self.em = em
+    def systemDirectory(self, uc, output, capacity, wide, wow64=False):
+        fs = fileSystemFor(self.em)
+        path = ntpath.join(fs.rootDir.name.rstrip('\\') + '\\', 'Windows', 'SysWOW64' if wow64 else 'System32')
+        encoding = 'utf-16-le' if wide else 'cp' + str(getattr(self.em, 'ansiCodePage', 1252) or 1252)
+        raw = path.encode(encoding)
+        length = len(raw) // (2 if wide else 1)
+        if (capacity & 0xFFFFFFFF) <= length:
+            return length + 1
+        if not output:
+            raise HandleOperationError(0xC000000D, 'missing system directory buffer', 87)
+        data = raw + (b'\0\0' if wide else b'\0')
+        checkVirtualBuffer(uc, self.em, output, len(data), access=2)
+        uc.mem_write(output, data)
+        return length
+
 
     def read(self, uc, address, wide, encoding='cp1252'):
         if not address:
@@ -548,6 +563,40 @@ class PathHelpers:
 class WindowAccess:
     def __init__(self, em):
         self.em = em
+    def themeActive(self, uc):
+        return 1
+
+    def lastActivePopup(self, uc, hwnd):
+        if not hwnd:
+            return 0
+        desktop = self.desktop(uc)
+        window = windowMessages.requireWindow(desktop, hwnd)
+        if self.parentHandle(desktop, window) or window.get('owner', 0):
+            return hwnd
+        candidate = desktop.getWindowData(window.get('lastActivePopup', desktop.getForegroundWindow()))
+        if candidate is None or candidate.get('destroyed'):
+            return hwnd
+        result = self.handle(candidate)
+        visited = {result}
+        owner = candidate.get('owner', 0)
+        while owner and owner not in visited:
+            if owner == hwnd:
+                return result
+            visited.add(owner)
+            candidate = desktop.getWindowData(owner)
+            if candidate is None:
+                break
+            owner = candidate.get('owner', 0)
+        return hwnd
+
+    def themeProperties(self):
+        return int(getattr(self.em, 'themeAppProperties', 7))
+
+    def setThemeProperties(self, flags):
+        self.em.themeAppProperties = flags & 7
+
+    def appThemed(self, uc):
+        return int(bool(self.themeActive(uc) and self.themeProperties() & 3))
 
     def desktop(self, uc):
         return windowMessages.getWindowDesktop(uc, self.em)
@@ -852,3 +901,258 @@ class LocalMemory:
             HandlesDict.pop(value, None)
         del self.blocks[value]
         return 0
+class Wow64Redirection:
+    """Simulate control calls without changing BEAST's filesystem paths."""
+
+    def __init__(self, em):
+        self.em = em
+
+    def disable(self, uc, output):
+        if self.em.arch != 32:
+            raise HandleOperationError(0xC0000002, 'process is not running under WOW64', 1)
+        if not output:
+            raise HandleOperationError(0xC000000D, 'missing redirection output', 87)
+        checkVirtualBuffer(uc, self.em, output, self.em.arch // 8, access=2)
+        uc.mem_write(output, (1).to_bytes(self.em.arch // 8, 'little'))
+        return 1
+
+    def revert(self, token):
+        if self.em.arch != 32:
+            raise HandleOperationError(0xC0000002, 'process is not running under WOW64', 1)
+        return 1
+
+    def enable(self, enabled):
+        if self.em.arch != 32:
+            raise HandleOperationError(0xC0000002, 'process is not running under WOW64', 1)
+        return 1
+
+class MemoryStream:
+    iid = '0000000c-0000-0000-c000-000000000046'
+    sequentialIid = '0c733a30-2a1c-11ce-ade5-00aa0044773d'
+
+    def __init__(self, storage, position=0):
+        self.storage = storage
+        self.position = position
+
+    @staticmethod
+    def dispatch(operation, urlHandler, runtime, objectState, args):
+        if not isinstance(objectState['data'], MemoryStream):
+            return urlHandler(runtime, objectState, args)
+        args = list(args)
+        if runtime.arch == 32:
+            if operation in ('seek', 'setSize'):
+                args[:2] = [(args[0] & 0xFFFFFFFF) | ((args[1] & 0xFFFFFFFF) << 32)]
+            elif operation == 'copyTo':
+                args[1:3] = [(args[1] & 0xFFFFFFFF) | ((args[2] & 0xFFFFFFFF) << 32)]
+            elif operation == 'lockRegion':
+                args[:4] = [(args[0] & 0xFFFFFFFF) | ((args[1] & 0xFFFFFFFF) << 32),
+                            (args[2] & 0xFFFFFFFF) | ((args[3] & 0xFFFFFFFF) << 32)]
+        return MemoryStream.invoke(operation, runtime, objectState, args)
+
+    @classmethod
+    def create(cls, runtime, handle=0, delete=True, expose=True):
+        created = not handle
+        if created:
+            handle = runtime.em.crt.globalAllocate(runtime.uc, runtime.em, 0x42, 0, label='IStream')
+        try:
+            block = runtime.em.crt.globalLookup(handle)
+            storage = {'handle': handle, 'size': block['size'], 'users': 0,
+                       'delete': bool(delete), 'expose': bool(expose), 'readOnly': False}
+            return cls.createView(runtime, storage, 0)
+        except BaseException:
+            if created:
+                runtime.em.crt.globalRelease(handle)
+            raise
+
+    @classmethod
+    def fromBytes(cls, runtime, data, readOnly=False):
+        pointer = cls.create(runtime, expose=False)
+        try:
+            stream = runtime.getObject(pointer)['data']
+            if data:
+                stream.resize(runtime, len(data))
+                runtime.writeMemory(stream.block(runtime)['address'], data)
+            stream.storage['readOnly'] = bool(readOnly)
+            return pointer
+        except BaseException:
+            runtime.release(runtime.getObject(pointer), [])
+            raise
+
+    @classmethod
+    def createView(cls, runtime, storage, position):
+        pointer = runtime.createObject(cls.iid, onDestroy=cls.destroy)
+        runtime.getObject(pointer)['data'] = cls(storage, position)
+        storage['users'] += 1
+        return pointer
+
+    @staticmethod
+    def destroy(runtime, objectState):
+        storage = objectState['data'].storage
+        storage['users'] -= 1
+        if not storage['users'] and storage['delete']:
+            runtime.em.crt.globalRelease(storage['handle'])
+
+    @staticmethod
+    def invoke(operation, runtime, objectState, args):
+        from .comHelper import ComMemoryError
+        from unicorn import UcError
+        stream = objectState['data']
+        if not isinstance(stream, MemoryStream):
+            return 0x80004002
+        try:
+            return getattr(stream, operation)(runtime, *args)
+        except ComMemoryError:
+            return 0x80030009
+        except (MemoryError, OverflowError):
+            return 0x8007000E
+        except HandleOperationError as error:
+            return 0x8007000E if error.winError in (8, 14) else 0x80030006
+        except UcError:
+            return 0x80030009
+
+    def block(self, runtime):
+        return runtime.em.crt.globalLookup(self.storage['handle'])
+
+    def resize(self, runtime, size):
+        if size > 0x20000000:
+            raise MemoryError('stream exceeds the existing global allocation limit')
+        if size != self.storage['size']:
+            handle = runtime.em.crt.globalResize(runtime.uc, runtime.em, self.storage['handle'], size, 0x42)
+            self.storage['handle'] = handle
+            self.storage['size'] = size
+
+    def read(self, runtime, output, count, readOutput):
+        count &= 0xFFFFFFFF
+        available = min(count, max(0, self.storage['size'] - self.position))
+        if readOutput:
+            runtime.checkMemory(readOutput, 4, 2)
+        if count and not output:
+            return 0x80030009
+        if available:
+            runtime.checkMemory(output, available, 2)
+        if available:
+            raw = runtime.readMemory(self.block(runtime)['address'] + self.position, available)
+            runtime.writeMemory(output, raw)
+        if readOutput:
+            runtime.writeMemory(readOutput, pack('<I', available))
+        self.position += available
+        return 0 if self.storage['expose'] or available == count else 1
+
+    def write(self, runtime, source, count, writtenOutput):
+        count &= 0xFFFFFFFF
+        if writtenOutput:
+            runtime.writeMemory(writtenOutput, pack('<I', 0))
+        if self.storage['readOnly']:
+            return 0x80030005
+        raw = runtime.readMemory(source, count) if count else b''
+        if count:
+            self.resize(runtime, max(self.storage['size'], self.position + count))
+            runtime.writeMemory(self.block(runtime)['address'] + self.position, raw)
+            self.position += count
+        if writtenOutput:
+            runtime.writeMemory(writtenOutput, pack('<I', count))
+        return 0
+
+    def seek(self, runtime, distance, origin, output):
+        distance &= 0xFFFFFFFFFFFFFFFF
+        if distance & (1 << 63):
+            distance -= 1 << 64
+        if origin not in (0, 1, 2):
+            return 0x80030001
+        position = (0 if origin == 0 else self.position if origin == 1 else self.storage['size']) + distance
+        if not 0 <= position <= 0xFFFFFFFFFFFFFFFF:
+            return 0x80030001
+        if output:
+            runtime.writeMemory(output, pack('<Q', position))
+        self.position = position
+        return 0
+
+    def setSize(self, runtime, size):
+        if self.storage['readOnly']:
+            return 0x80030005
+        self.resize(runtime, size & 0xFFFFFFFFFFFFFFFF)
+        return 0
+
+    def copyTo(self, runtime, destination, count, readOutput, writtenOutput):
+        from .comHelper import ComMemoryError
+        for output in (readOutput, writtenOutput):
+            if output:
+                runtime.writeMemory(output, pack('<Q', 0))
+        try:
+            target = runtime.getObject(destination)['data']
+        except ComMemoryError:
+            return 0x80004001
+        if not isinstance(target, MemoryStream):
+            return 0x80004001
+        if target.storage['readOnly']:
+            return 0x80030005
+        count = min(count & 0xFFFFFFFFFFFFFFFF, max(0, self.storage['size'] - self.position))
+        if count:
+            raw = runtime.readMemory(self.block(runtime)['address'] + self.position, count)
+            target.resize(runtime, max(target.storage['size'], target.position + count))
+            runtime.writeMemory(target.block(runtime)['address'] + target.position, raw)
+            self.position += count
+            target.position += count
+        if readOutput:
+            runtime.writeMemory(readOutput, pack('<Q', count))
+        if writtenOutput:
+            runtime.writeMemory(writtenOutput, pack('<Q', count))
+        return 0
+
+    def commit(self, runtime, *args):
+        return 0x80030001 if self.storage['readOnly'] else 0
+
+    def lockRegion(self, runtime, *args):
+        return 0x80030001
+
+    def stat(self, runtime, output, flags):
+        if flags not in (0, 1, 2):
+            return 0x800300FF
+        data = bytearray(72 if runtime.arch == 32 else 80)
+        from struct import pack_into
+        pack_into('<I', data, runtime.ptrSize, 2)
+        pack_into('<Q', data, 8 if runtime.arch == 32 else 16, self.storage['size'])
+        pack_into('<I', data, 40 if runtime.arch == 32 else 48, 0 if self.storage['readOnly'] else 2)
+        runtime.writeMemory(output, data)
+        return 0
+
+    def clone(self, runtime, output):
+        runtime.writePointer(output, 0)
+        pointer = self.createView(runtime, self.storage, self.position)
+        runtime.writePointer(output, pointer)
+        return 0
+
+    @classmethod
+    def getHandle(cls, runtime, pointer, output):
+        from .comHelper import ComMemoryError
+        if not output:
+            return 0x80070057
+        runtime.writePointer(output, 0)
+        try:
+            stream = runtime.getObject(pointer)['data']
+        except ComMemoryError:
+            return 0x80070057
+        if not isinstance(stream, cls) or not stream.storage['expose']:
+            return 0x80070057
+        runtime.writePointer(output, stream.storage['handle'])
+        return 0
+
+class WaveInput:
+    def __init__(self, em):
+        self.em = em
+
+    def deviceCount(self):
+        return 0
+
+    def capabilities(self, uc, device, output, size, wide):
+        size &= 0xFFFFFFFF
+        if not output:
+            return 11
+        if not size:
+            return 0
+        try:
+            checkVirtualBuffer(uc, self.em, output, min(size, 80 if wide else 48), access=2)
+        except HandleOperationError:
+            return 11
+        mask = (1 << self.em.arch) - 1
+        return 6 if device & mask in (0xFFFFFFFF, mask) else 2

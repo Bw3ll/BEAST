@@ -182,6 +182,7 @@ class ProcessRuntimeScope:
                 raise RuntimeError('the primary process uses its existing execution path')
             self.savedSimulation = (emuSimVals.currentProcess, emuSimVals.currentThread, emuSimVals.lastErrorCode, emuSimVals.availMem)
             self.savedVariables = (sharemu.vars, sharemu.vars.emu, sharemu.vars.art, sharemu.vars.logged_syscalls)
+            sharemu.finishApiTrace(sharemu.em)
             thread = self.execution.thread
             values = dict(self.execution.values)
             values.update(thread.runtimeValues)
@@ -239,6 +240,8 @@ class ProcessRuntimeScope:
 
     def restore(self, capture):
         from .DLLs.emu_helpers.handles import HandlesDict, HandleType
+        from .helper.emuHelpers import finishApiTrace
+        finishApiTrace(self.execution.process.em)
 
         for name in set(sys.modules) - self.initialModules:
             module = sys.modules.get(name)
@@ -606,6 +609,7 @@ def runProcessEmulation(uc, em, begin, until=0):
                 releaseCompletedThread(thread)
         if initial.state in ('running', 'ready') and not initial.suspendCount and (initial.waitRequest is None or getattr(initial, 'apcInterruptedWait', False)):
             uc.context_restore(initial.context)
+            processThreadState.bindThreadSegments(initial)
             if initial.wakeResult is not None:
                 uc.reg_write(UC_X86_REG_EAX, initial.wakeResult)
                 initial.wakeResult = None
@@ -650,6 +654,8 @@ def runProcessEmulation(uc, em, begin, until=0):
 
         
 def closeProcessExecution(process):
+    from .helper.emuHelpers import finishApiTrace
+
     execution = getattr(process, 'execution', None)
     if execution is None or execution.closed:
         return
@@ -669,6 +675,7 @@ def closeProcessExecution(process):
     for hook in reversed(execution.hooks):
         process.uc.hook_del(hook)
     execution.hooks.clear()
+    finishApiTrace(process.em)
     if not execution.primary:
         for stream in (process.outFile, process.stackFile):
             if stream is not None:

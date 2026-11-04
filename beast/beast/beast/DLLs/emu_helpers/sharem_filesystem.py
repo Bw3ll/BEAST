@@ -1636,6 +1636,21 @@ def openFileDevice(em, path, access, share, disposition, flags, security, transa
 def fileDevicePayload(em, handle, code, request):
     volume = fileVolume(em)
     geometry = struct.pack('<qIIII', volume['total'] // (255 * 63 * 512), 12, 255, 63, 512)
+    if code in (0x70048, 0x74004):
+        # Extend the existing one-disk/one-volume model. Its volume extent
+        # begins at zero and spans 'total'; do not invent a second geometry.
+        wholeDisk = handle.fileDevice == 'Disk'
+        partitionNumber = 0 if wholeDisk else volume['partitionNumber']
+        partitionType = 0 if wholeDisk else 0x07
+        recognized = int(not wholeDisk)
+        if code == 0x74004:
+            return struct.pack('<qqIIBBBB4x', 0, volume['total'], 0,
+                               partitionNumber, partitionType, 0, recognized, 0), False
+        payload = bytearray(144)
+        struct.pack_into('<I4xqqIB', payload, 0, 0, 0, volume['total'],
+                         partitionNumber, 0)
+        struct.pack_into('<BBBxI', payload, 32, partitionType, 0, recognized, 0)
+        return bytes(payload), False
     if code == 0x7405C:
         return struct.pack('<q', volume['total']), False
     if code == 0x70000:
@@ -1673,6 +1688,7 @@ def fileDevicePayload(em, handle, code, request):
     else:
         payload = struct.pack('<IIB3x', 12, 12, 0)
     return payload, True
+
 
 def fileDeviceTransfer(uc, em, value, code, inputAddress, inputSize, output, capacity):
     from .handles import getHandle, mapHandleAccess

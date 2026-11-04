@@ -508,8 +508,12 @@ def breakLoop2(uc, em, jmpFlag, jmpType, addr, size, jumpAddr=-1):
         elif jmpType == "jrcxz" and em.arch == 64:
             takeJump = uc.reg_read(UC_X86_REG_RCX) == 0
         elif jmpType in {"loop", "loope", "loopz", "loopne", "loopnz"}:
-            countReg = UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX
-            mask = 0xFFFFFFFFFFFFFFFF if em.arch == 64 else 0xFFFFFFFF
+            prefixes = bytes(uc.mem_read(addr, size))[:-2]
+            addressOverride = 0x67 in prefixes
+            countBits = (32 if addressOverride else 64) if em.arch == 64 else (16 if addressOverride else 32)
+            countReg = {16: UC_X86_REG_CX, 32: UC_X86_REG_ECX, 64: UC_X86_REG_RCX}[countBits]
+            mask = (1 << countBits) - 1
+
             nextCount = (uc.reg_read(countReg) - 1) & mask
 
             if jmpType == "loop":
@@ -553,16 +557,20 @@ def breakLoop2(uc, em, jmpFlag, jmpType, addr, size, jumpAddr=-1):
         hardLimit = em.maxLoop
         reason = None
 
-        if stagnantLimit > 0 and state["stagnant"] >= stagnantLimit:
-            reason = "stagnant"
-        elif hardLimit > 0 and state["total"] >= hardLimit:
-            reason = "hard-limit"
+        if not em.debug and em.pollLoopBreakHotkey():
+            reason = "manual"
+        elif em.breakOutOfLoops:
+            if stagnantLimit > 0 and state["stagnant"] >= stagnantLimit:
+                reason = "stagnant"
+            elif hardLimit > 0 and state["total"] >= hardLimit:
+                reason = "hard-limit"
 
         if reason is None:
             return False
 
         if countReg is not None:
-            uc.reg_write(countReg, nextCount)
+            writeReg = UC_X86_REG_RCX if em.arch == 64 and countReg == UC_X86_REG_ECX else countReg
+            uc.reg_write(writeReg, nextCount)
 
         jmpLoc = int(addr) + int(size)
         uc.reg_write(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP, jmpLoc)
@@ -571,10 +579,10 @@ def breakLoop2(uc, em, jmpFlag, jmpType, addr, size, jumpAddr=-1):
         # print(cya + "\t[*] " + res2 + "Breaking out of a loop at " + gre + hex(addr) + res2 + " - going to " + red + hex(jmpLoc) + res2 + ". Reason: " + reason + ", total: " + hex(state["total"]) + ", stagnant: " + hex(state["stagnant"]) + ".")
 
         
-        print("[LOOP2 BREAK] reason:", reason, "address:", hex(addr), "target:", hex(jumpAddr), "reached:", hex(state["total"]), "stagnant:", hex(state["stagnant"]))
+        print("[LOOP2 BREAK] reason:", reason, "address:", hex(addr), "target:", hex(jumpAddr), "reached:", hex(state["total"]), "stagnant:", hex(state["stagnant"]), "next:", hex(jmpLoc))
         try:
 
-            outFile.write("[LOOP2 BREAK] reason: " + reason + " address: " + hex(addr) + " target: " + hex(jumpAddr) + " reached: " + hex(state["total"]) + " stagnant: " + hex(state["stagnant"]) + "\n")
+            outFile.write("[LOOP2 BREAK] reason: " + reason + " address: " + hex(addr) + " target: " + hex(jumpAddr) + " reached: " + hex(state["total"]) + " stagnant: " + hex(state["stagnant"]) + " next: " + hex(jmpLoc) + "\n")
         except Exception:
             pass
             
@@ -1127,6 +1135,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     global stopProcess
     global cleanBytes
     global extraAddrDoCleanup
+    apiTraceCall = None
 
     #sys.stdout.reconfigure(line_buffering=False) # Disable flushing on newline. Instead flush everything at once at the end
     # print ("catch_windows_api")
@@ -1171,11 +1180,13 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             dllName = entry["dllName"]
 
             
-            print("catch_windows_api", whi,hex(addr), gre,funcName, yel,dllName,res)
-            try:
-                outFile.write("\n\t^*^*^*^*  CALL TO:\t" +funcName +"\t"+dllName)
-            except:
-                print ("outfile.write failed for ", funcName)
+            # print("WinAPI:", whi,hex(addr), gre,funcName, yel,dllName,res)
+            # try:
+            #     outFile.write("\n\t^*^*^*^*  CALL TO:\t" +funcName +"\t"+dllName)
+            # except:
+            #     print ("outfile.write failed for ", funcName)
+            apiTraceCall = beginApiTrace(em, addr, funcName, dllName, outFile, (whi, gre, yel, cya, res), emuSimVals.currentThread)
+
 
         dll = dllName[0:-4]
         # Log usage of DLL
@@ -1208,6 +1219,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             funcInfo = (funcName,) + funcInfo[1:]
         logCall(logName, funcInfo)
         if getattr(em, "api_control_transferred", False):
+            endApiTrace(apiTraceCall)
             em.api_control_transferred = False
             return ret
 
@@ -1243,6 +1255,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 funcInfo = (funcName2,) + funcInfo[1:]                
             logCall(funcName2, funcInfo)
             if getattr(em, "api_control_transferred", False):
+                endApiTrace(apiTraceCall)
                 em.api_control_transferred = False
                 return ret
 
@@ -1250,6 +1263,10 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             raise e
         except Exception as e2:
             try:
+                if funcName in ("CreateStreamOnHGlobal", "SHCreateMemStream"):
+                    print("[API HOOK ERROR]", funcName, repr(e2))
+                    print(traceback.format_exc())
+                    exit()
                 # print(yel,"[API HOOK ERROR]",res, funcName, gre,repr(e2),res)
                 # print(whi,traceback.format_exc(),res)
                 print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
@@ -1258,6 +1275,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                     cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
                 # logCall(funcName, funcInfo)
                 if getattr(em, "api_control_transferred", False):
+                    endApiTrace(apiTraceCall)                    
                     print("[API CONTROL TRANSFERRED]", funcName)
                     em.api_control_transferred = False
                     return ret
@@ -1268,8 +1286,9 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 print("\n\tHook failed at " + str(funcAddress) + ".")
 
     retVal=uc.reg_read(UC_X86_REG_EAX) if em.arch == 32 else uc.reg_read(UC_X86_REG_RAX)
-    returnreg = "eax" if em.arch == 32 else "rax"
-    print(cya,f"\treturn val in {returnreg}:", yel, hex(retVal),res)
+    # returnreg = "eax" if em.arch == 32 else "rax"
+    # print(cya,f"\treturn val:", yel, hex(retVal),res)
+    endApiTrace(apiTraceCall, retVal)
     fRaw.add(funcAddress, funcName)
     if exitAPI(funcName) and (funcName != 'TerminateProcess' or getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
         stopProcess = True
@@ -2267,6 +2286,8 @@ def hook_code(uc, address, size, user_data):
         bad_instruct_count += 1
         if bad_instruct_count > 5:
             bad_instruct = True
+    else:
+        bad_instruct_count = 0
 
     valInstruction=""
 
@@ -2294,7 +2315,7 @@ def hook_code(uc, address, size, user_data):
             pass
         raise exp.WindowsException(exp.STATUS_ILLEGAL_INSTRUCTION)
 
-    if em.breakOutOfLoops and mnemonic.startswith("ret"):
+    if (em.breakOutOfLoops or em.loopBreakHotkey) and mnemonic.startswith("ret"):
         for key, state in list(em.loopStates.items()):
             if state["start"] <= address <= state["end"]:
                 del em.loopStates[key]
@@ -2309,7 +2330,7 @@ def hook_code(uc, address, size, user_data):
     loopBroken = False
    
     if jmpFlag != "" or mnemonic in loopJumpMnemonics:
-        if em.breakOutOfLoops:
+        if em.breakOutOfLoops or em.loopBreakHotkey:
             loopBroken = breakLoop2(uc, em, jmpFlag, mnemonic, address, i_size, jumpAddr)
     
     ### Code Coverage stuff
@@ -2497,7 +2518,7 @@ def hook_code(uc, address, size, user_data):
             ret = catchThunk(uc, address, ret, size, int(jumpAddr), thunkName, em, valInstruction)        
     elif (int(jumpAddr) & ~0xFFFF) in maps.hookPages and jumpAddr in st.liveExportDict and isApiHookTarget(jumpAddr):
         ##### need a more precise look up - this could also inflate bigger values
-        print ("\t",hex(address),"jumpAddr", hex(jumpAddr), hex(MOD_LOW), hex(MOD_HIGH))
+        # print ("\t",hex(address),"jumpAddr", hex(jumpAddr))#, hex(MOD_LOW), hex(MOD_HIGH))
 
         aligned = int(jumpAddr) & ~0xFFFF   # 0x6B810000
         # pass either aligned or the exact jumpAddr as an int
@@ -2513,9 +2534,13 @@ def hook_code(uc, address, size, user_data):
     if mnemonic == "ret" and retEnding(uc, mnemonic,em):
         stopProcess = True
         print ("Stop: retEnding", mnemonic)
+    # if bad_instruct:
+    #     stopProcess = True
+    #     print ("Stop: bad_instruct")
+
     if bad_instruct:
         stopProcess = True
-        print ("Stop: bad_instruct")
+        print(f'Stop: Encountered multiple repeated zero-byte instructions at {address:#x}; ')        
     # Begin code coverage if the shellcode is finished, and the option is enabled
     # if stopProcess and em.codeCoverage and not em.beginCoverage:
     #    stopProcess = False
@@ -3240,6 +3265,7 @@ def findArtifactsOLD():
 def getArtifacts():
     artifacts, net_artifacts, file_artifacts, exec_artifacts = findArtifacts()
 
+@apiTraceBoundary
 def test_i386(mode, code):
     global artifacts2
     global outFile
@@ -3571,7 +3597,7 @@ def registerPrimaryProcess(uc, em):
     return processState
 
 
-
+@apiTraceBoundary
 def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     # print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
 
@@ -3589,7 +3615,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     arch = 0
 
     em.loopStates.clear()  # have at start of new emulation - also add for new complete code coverage maybe??
-
+    em.resetLoopBreakHotkey()
     cpu_model = UC_CPU_X86_HASWELL # to bypass cpuid brand checking anti-analysis
     # mu = Uc(UC_ARCH_X86, mode, cpu_model)
     mu = sectionMemory.SectionUc(UC_ARCH_X86, mode, cpu_model)
@@ -3986,6 +4012,7 @@ def showTravAdds():
         myOut+=hex(each) + gre+", "+whi
     print (myOut)
 
+@apiTraceBoundary
 def restartEmu(mu, mode, code):
     global cs
     global codeLen
