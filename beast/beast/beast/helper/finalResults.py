@@ -325,8 +325,11 @@ class BeastResults:
     def callColumns(calls):
         return tuple([call[index] if len(call) > index else 0 for call in calls] for index in (0, 4, 5, 6, 1, 2, 3, 7, 8))
 
-    def summaryTextParts(self, apiCalls, syscalls, artifacts, urls, dns, em, excludedNames=(), console=None):
-        yield self.printer.apisOut(self.verbose, *self.callColumns(self.resultCalls(apiCalls))), True
+    def summaryTextParts(self, apiCalls, syscalls, artifacts, urls, dns, em, excludedNames=(), console=None, apiConsole=False):
+        if apiConsole:
+            yield self.printer.apisConsoleOut(self.verbose, *self.callColumns(self.resultCalls(apiCalls)), em=em), True
+        else:
+            yield self.printer.apisOut(self.verbose, *self.callColumns(self.resultCalls(apiCalls))), True
         if syscalls:
             yield self.printer.syscallsOut(self.verbose, *self.callColumns(self.resultCalls(syscalls)), em), True
         if artifacts is not None:
@@ -389,26 +392,27 @@ class BeastResults:
         return re.sub(r'\n+(?=\*{2,} [^\n]+ \*{2,}[ \t]*(?:\n|$))', '\n\n', text)
 
 
-    def resultTextSections(self):
+    def resultTextSections(self, apiConsole=False):
         source = self.textSources
-        yield from self.summaryTextParts(source['apis'], source['syscalls'], source['artifacts'], source['urls'], source['dns'], source['em'])
+        yield from self.summaryTextParts(source['apis'], source['syscalls'], source['artifacts'], source['urls'], source['dns'], source['em'], apiConsole=apiConsole)
         yield '*** Sample ***\n\n' + ''.join(self.valueLines({key: value for key, value in self.data['sample'].items() if key != 'sections'})), True
         yield '*** Section Hashes ***\n\n' + ''.join(self.valueLines(self.data['sample']['sections'])), True
         if self.childTextSources:
             yield '*** Child Processes ***', True
             for child in self.childTextSources:
                 yield child['label'], False
-                yield from self.summaryTextParts(child['apis'], child['syscalls'], child['artifacts'], child['urls'], child['dns'], child['em'], console=child['console'])
+                yield from self.summaryTextParts(child['apis'], child['syscalls'], child['artifacts'], child['urls'], child['dns'], child['em'], console=child['console'], apiConsole=apiConsole)
         else:
             yield '*** Child Processes ***\n\nNone', True
         yield '*** Binary Artifacts ***\n\n' + ''.join(self.valueLines(self.data['binaryArtifacts'])), True
         classifications = self.data['classifications']
         yield '*** Execution Classifications ***\n\n' + (''.join(self.valueLines(classifications)) if classifications['findings'] else 'None'), True
 
-    def textParts(self):
+
+    def textParts(self, apiConsole=False):
         first = True
         headings = {'************* APIs *************': '*** APIs ***', '************* Syscalls *************': '*** Syscalls ***', '************* Artifacts *************': '*** Artifacts ***'}
-        for section, major in self.resultTextSections():
+        for section, major in self.resultTextSections(apiConsole=apiConsole):
             text = self.cleanText(section).replace('\r\n', '\n').strip('\r\n')
             if not text:
                 continue
@@ -442,7 +446,7 @@ class BeastResults:
         return {'json': jsonPath, 'text': textPath}
 
     def printText(self):
-        for part in self.textParts(True):
+        for part in self.textParts(apiConsole=True):
             print(part, end='')
 
     def jsonParts(self):

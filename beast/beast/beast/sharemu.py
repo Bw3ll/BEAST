@@ -1135,6 +1135,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     global stopProcess
     global cleanBytes
     global extraAddrDoCleanup
+    apiTraceCall = None
 
     #sys.stdout.reconfigure(line_buffering=False) # Disable flushing on newline. Instead flush everything at once at the end
     # print ("catch_windows_api")
@@ -1179,11 +1180,13 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             dllName = entry["dllName"]
 
             
-            print("catch_windows_api", whi,hex(addr), gre,funcName, yel,dllName,res)
-            try:
-                outFile.write("\n\t^*^*^*^*  CALL TO:\t" +funcName +"\t"+dllName)
-            except:
-                print ("outfile.write failed for ", funcName)
+            # print("WinAPI:", whi,hex(addr), gre,funcName, yel,dllName,res)
+            # try:
+            #     outFile.write("\n\t^*^*^*^*  CALL TO:\t" +funcName +"\t"+dllName)
+            # except:
+            #     print ("outfile.write failed for ", funcName)
+            apiTraceCall = beginApiTrace(em, addr, funcName, dllName, outFile, (whi, gre, yel, cya, res), emuSimVals.currentThread)
+
 
         dll = dllName[0:-4]
         # Log usage of DLL
@@ -1216,6 +1219,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             funcInfo = (funcName,) + funcInfo[1:]
         logCall(logName, funcInfo)
         if getattr(em, "api_control_transferred", False):
+            endApiTrace(apiTraceCall)
             em.api_control_transferred = False
             return ret
 
@@ -1251,6 +1255,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 funcInfo = (funcName2,) + funcInfo[1:]                
             logCall(funcName2, funcInfo)
             if getattr(em, "api_control_transferred", False):
+                endApiTrace(apiTraceCall)
                 em.api_control_transferred = False
                 return ret
 
@@ -1270,6 +1275,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                     cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
                 # logCall(funcName, funcInfo)
                 if getattr(em, "api_control_transferred", False):
+                    endApiTrace(apiTraceCall)                    
                     print("[API CONTROL TRANSFERRED]", funcName)
                     em.api_control_transferred = False
                     return ret
@@ -1280,8 +1286,9 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 print("\n\tHook failed at " + str(funcAddress) + ".")
 
     retVal=uc.reg_read(UC_X86_REG_EAX) if em.arch == 32 else uc.reg_read(UC_X86_REG_RAX)
-    returnreg = "eax" if em.arch == 32 else "rax"
-    print(cya,f"\treturn val in {returnreg}:", yel, hex(retVal),res)
+    # returnreg = "eax" if em.arch == 32 else "rax"
+    # print(cya,f"\treturn val:", yel, hex(retVal),res)
+    endApiTrace(apiTraceCall, retVal)
     fRaw.add(funcAddress, funcName)
     if exitAPI(funcName) and (funcName != 'TerminateProcess' or getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
         stopProcess = True
@@ -2511,7 +2518,7 @@ def hook_code(uc, address, size, user_data):
             ret = catchThunk(uc, address, ret, size, int(jumpAddr), thunkName, em, valInstruction)        
     elif (int(jumpAddr) & ~0xFFFF) in maps.hookPages and jumpAddr in st.liveExportDict and isApiHookTarget(jumpAddr):
         ##### need a more precise look up - this could also inflate bigger values
-        print ("\t",hex(address),"jumpAddr", hex(jumpAddr), hex(MOD_LOW), hex(MOD_HIGH))
+        # print ("\t",hex(address),"jumpAddr", hex(jumpAddr))#, hex(MOD_LOW), hex(MOD_HIGH))
 
         aligned = int(jumpAddr) & ~0xFFFF   # 0x6B810000
         # pass either aligned or the exact jumpAddr as an int
@@ -3258,6 +3265,7 @@ def findArtifactsOLD():
 def getArtifacts():
     artifacts, net_artifacts, file_artifacts, exec_artifacts = findArtifacts()
 
+@apiTraceBoundary
 def test_i386(mode, code):
     global artifacts2
     global outFile
@@ -3589,7 +3597,7 @@ def registerPrimaryProcess(uc, em):
     return processState
 
 
-
+@apiTraceBoundary
 def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     # print ("test_i386PE", hex(ourEntryPoint), em.arch, mode)
 
@@ -3996,6 +4004,7 @@ def showTravAdds():
         myOut+=hex(each) + gre+", "+whi
     print (myOut)
 
+@apiTraceBoundary
 def restartEmu(mu, mode, code):
     global cs
     global codeLen

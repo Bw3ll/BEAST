@@ -38,6 +38,31 @@ class PrintingOutput:
 #####################
 #######  TEXT  ######
 #####################
+    def apisConsoleOut(self, emulation_verbose, api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID, em=None):
+        from .emuHelpers import ApiConsoleTrace
+
+        if em is None:
+            em = Variables().emu
+        settings = getattr(em, 'apiTraceSettings', None) or {}
+        if not settings.get('console', True):
+            return ''
+        columns = (api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID)
+        if not settings.get('suppress', True):
+            return self.apisOut(emulation_verbose, *columns)
+        header = self.apisOut(emulation_verbose, *([] for column in columns))
+
+        def renderCall(index):
+            values = ([column[index]] if len(column) > index else [0] for column in columns)
+            text = self.apisOut(emulation_verbose, *values)
+            return text[len(header):] if text.startswith(header) else text
+
+        trace = ApiConsoleTrace(settings, renderCall, getattr(em, 'pid', None))
+        for index, name in enumerate(api_names):
+            call = trace.begin(index, name, '')
+            if call is not None:
+                trace.end(call, None)
+        trace.finish()
+        return header + ''.join(trace.parts)
 
     def structuredItems(self, values, depth):
         text = ''

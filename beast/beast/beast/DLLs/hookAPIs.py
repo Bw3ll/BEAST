@@ -10817,351 +10817,246 @@ class CustomWinAPIs():
         logged_calls= ("ExpandEnvironemtnStringsA", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def RtlAllocateHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def RtlAllocateHeap(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['PVOID', 'ULONG', 'SIZE_T']
         pNames = ['HeapHandle', 'Flags', 'Size']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        flagsReverseLookUp = {
-            0x00000008: 'HEAP_ZERO_MEMORY',
-            0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
-            0x00000001: 'HEAP_NO_SERIALIZE'
-        }
-
-        pVals[2] = (-(pVals[2] // -4096)) * 4096
-
+        flags = int(pVals[1]) & 0xFFFFFFFF
+        heap = None
+        failure = None
         try:
-            heap = HeapsDict[pVals[0]]
-        except:
-            heap = Heap(uc, pVals[0], pVals[2])
-
-        allocation = heap.createAllocation(uc, pVals[2])
-
-        pVals[1] = getLookUpVal(pVals[1], flagsReverseLookUp)
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = allocation.address
-        retValStr = hex(retVal)
+            heap = Heap.obtain(uc, em, pVals[0], maps)
+            allocation = heap.createAllocation(uc, pVals[2], flags)
+            retVal = allocation.address
+        except (HandleOperationError, UcError, MemoryError) as error:
+            failure = error
+            retVal = 0
+        pVals[1] = getLookUpVal(flags, {1: 'HEAP_NO_SERIALIZE', 4: 'HEAP_GENERATE_EXCEPTIONS', 8: 'HEAP_ZERO_MEMORY', 0x10: 'HEAP_REALLOC_IN_PLACE_ONLY'})
         regWriteEax(uc, em, retVal)
-
-        logged_calls = ("RtlAllocateHeap", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        logged_calls = ('RtlAllocateHeap', hex(callAddr), hex(retVal), 'PVOID', pVals, pTypes, pNames, False)
+        if failure is not None and Heap.dispatchFailure(uc, em, esp, len(pTypes), flags | (heap.options if heap is not None else 0), failure):
+            return logged_calls, 0
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def RtlFreeHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    
+    def RtlFreeHeap(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['PVOID', 'ULONG', 'PVOID']
         pNames = ['HeapHandle', 'Flags', 'BaseAddress']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        flagsReverseLookUp = {
-            0x00000008: 'HEAP_ZERO_MEMORY',
-            0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
-            0x00000001: 'HEAP_NO_SERIALIZE'
-        }
-
         try:
-            heap = HeapsDict[pVals[0]]
-            heap.free(uc, pVals[2])
-        except:
-            pass
-
-        pVals[1] = getLookUpVal(pVals[1], flagsReverseLookUp)
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = 1
-        retValStr = 'TRUE'
+            heap = Heap.obtain(uc, em, pVals[0], maps, create=False)
+            retVal = int(heap.free(uc, pVals[2]))
+        except (HandleOperationError, UcError) as error:
+            retVal = 0
+        pVals[1] = getLookUpVal(pVals[1], {1: 'HEAP_NO_SERIALIZE'})
         regWriteEax(uc, em, retVal)
-
-        logged_calls = ("RtlFreeHeap", hex(callAddr), retValStr, 'BOOLEAN', pVals, pTypes, pNames, False)
+        logged_calls = ('RtlFreeHeap', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOLEAN', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def RtlReAllocateHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def RtlReAllocateHeap(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['PVOID', 'ULONG', 'PVOID', 'SIZE_T']
         pNames = ['HeapHandle', 'Flags', 'BaseAddress', 'Size']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        flagsReverseLookUp = {
-            0x00000010: 'HEAP_REALLOC_IN_PLACE_ONLY',
-            0x00000008: 'HEAP_ZERO_MEMORY',
-            0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
-            0x00000001: 'HEAP_NO_SERIALIZE'
-        }
-
-        pVals[3] = ((pVals[3] // 4096) + 1) * 4096
-
-        if pVals[0] in HeapsDict:
-            heap = HeapsDict[pVals[0]]
-
-            if pVals[2] == 0:
-                allocation = heap.createAllocation(uc, pVals[3])
-            else:
-                allocation = heap.reAlloc(uc, pVals[2], pVals[3])
-        else:
-            heap = Heap(uc, pVals[0], pVals[3])
-            allocation = heap.createAllocation(uc, pVals[3])
-
-        pVals[1] = getLookUpVal(pVals[1], flagsReverseLookUp)
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = allocation.address
-        retValStr = hex(retVal)
+        flags = int(pVals[1]) & 0xFFFFFFFF
+        heap = None
+        failure = None
+        try:
+            heap = Heap.obtain(uc, em, pVals[0], maps)
+            allocation = heap.reAlloc(uc, pVals[2], pVals[3], flags)
+            retVal = allocation.address
+        except (HandleOperationError, UcError, MemoryError) as error:
+            failure = error
+            retVal = 0
+        pVals[1] = getLookUpVal(flags, {1: 'HEAP_NO_SERIALIZE', 4: 'HEAP_GENERATE_EXCEPTIONS', 8: 'HEAP_ZERO_MEMORY', 0x10: 'HEAP_REALLOC_IN_PLACE_ONLY'})
         regWriteEax(uc, em, retVal)
-
-        logged_calls = ("RtlReAllocateHeap", hex(callAddr), retValStr, 'PVOID', pVals, pTypes, pNames, False)
+        logged_calls = ('RtlReAllocateHeap', hex(callAddr), hex(retVal), 'PVOID', pVals, pTypes, pNames, False)
+        if failure is not None and Heap.dispatchFailure(uc, em, esp, len(pTypes), flags | (heap.options if heap is not None else 0), failure):
+            return logged_calls, 0
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
-
-    def HeapCreate(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def HeapCreate(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['DWORD', 'SIZE_T', 'SIZE_T']
         pNames = ['flOptions', 'dwInitialSize', 'dwMaximumSize']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        flOptionsReverseLookUp = {0x00040000: 'HEAP_CREATE_ENABLE_EXECUTE', 0x00000004: 'HEAP_GENERATE_EXCEPTIONS', 0x00000001: 'HEAP_NO_SERIALIZE'}
-
-        heapSize = max(int(pVals[1] or 0), int(pVals[2] or 0), 0x1000)
-        heap = Heap(uc, 0, heapSize)
-
-        pVals[0] = getLookUpVal(pVals[0], flOptionsReverseLookUp)
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[0])
-
-        retVal = heap.handle
-        retValStr = hex(retVal)
+        try:
+            heap = Heap(uc, 0, pVals[1], em, em.process.maps if getattr(em, 'process', None) is not None else maps, pVals[0], pVals[2])
+            retVal = heap.handle
+        except (HandleOperationError, UcError, MemoryError) as error:
+            retVal = 0
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8))
+        pVals[0] = getLookUpVal(pVals[0], {1: 'HEAP_NO_SERIALIZE', 4: 'HEAP_GENERATE_EXCEPTIONS', 0x40000: 'HEAP_CREATE_ENABLE_EXECUTE'})
         regWriteEax(uc, em, retVal)
-
-        logged_calls = ("HeapCreate", hex(callAddr), retValStr, 'HANDLE', pVals, pTypes, pNames, False)
+        logged_calls = ('HeapCreate', hex(callAddr), hex(retVal), 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def HeapAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # DECLSPEC_ALLOCATOR LPVOID HeapAlloc([in] HANDLE hHeap, [in] DWORD  dwFlags, [in] SIZE_T dwBytes)
+    def HeapAlloc(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['HANDLE', 'DWORD', 'SIZE_T']
         pNames = ['hHeap', 'dwFlags', 'dwBytes']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwFlagsReverseLookUp = {0x00000008: 'HEAP_ZERO_MEMORY', 0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
-                                0x00000001: 'HEAP_NO_SERIALIZE'}
-
-        # Round up to next page (4096)
-        pVals[2] = ((pVals[2] // 4096) + 1) * 4096
-
+        flags = int(pVals[1]) & 0xFFFFFFFF
+        heap = None
+        failure = None
         try:
-            heap = HeapsDict[pVals[0]]
-        except:
-            heap = Heap(uc, pVals[0], pVals[2])
-
-        allocation = heap.createAllocation(uc, pVals[2])
-
-        pVals[1] = getLookUpVal(pVals[1], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-
-        retVal = allocation.address
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HeapAlloc", hex(callAddr), (retValStr), 'LPVOID', pVals, pTypes, pNames, False)
+            heap = Heap.obtain(uc, em, pVals[0], maps)
+            allocation = heap.createAllocation(uc, pVals[2], flags)
+            retVal = allocation.address
+        except (HandleOperationError, UcError, MemoryError) as error:
+            failure = error
+            retVal = 0
+        pVals[1] = getLookUpVal(flags, {1: 'HEAP_NO_SERIALIZE', 4: 'HEAP_GENERATE_EXCEPTIONS', 8: 'HEAP_ZERO_MEMORY', 0x10: 'HEAP_REALLOC_IN_PLACE_ONLY'})
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('HeapAlloc', hex(callAddr), hex(retVal), 'LPVOID', pVals, pTypes, pNames, False)
+        if failure is not None and Heap.dispatchFailure(uc, em, esp, len(pTypes), flags | (heap.options if heap is not None else 0), failure):
+            return logged_calls, 0
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+   
 
-    def HeapDestroy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL HeapDestroy([in] HANDLE hHeap);
+
+    def HeapDestroy(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['HANDLE']
         pNames = ['hHeap']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
         try:
-            heap = HeapsDict[pVals[0]]
-            heap.destroy(uc)
-        except:
-            pass
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-        
-        retVal = 1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HeapDestroy", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            heap = Heap.obtain(uc, em, pVals[0], maps, create=False)
+            retVal = int(heap.destroy(uc))
+        except (HandleOperationError, UcError) as error:
+            retVal = 0
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 998))
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('HeapDestroy', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-
-    def HeapFree(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # BOOL HeapFree([in] HANDLE hHeap,[in] DWORD dwFlags,[in] _Frees_ptr_opt_ LPVOID lpMem);
-        pTypes = ['HANDLE', 'DWORD', '_Frees_ptr_opt_ LPVOID']
+   
+    def HeapFree(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'DWORD', 'LPVOID']
         pNames = ['hHeap', 'dwFlags', 'lpMem']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwFlagsReverseLookUp = {0x00000008: 'HEAP_ZERO_MEMORY', 0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
-                                0x00000001: 'HEAP_NO_SERIALIZE'}
-
         try:
-            heap = HeapsDict[pVals[0]]
-            heap.free(uc, pVals[2])
-        except:
-            pass
-
-        pVals[1] = getLookUpVal(pVals[1], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = 1
-        retValStr = 'TRUE'
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HeapFree", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
+            heap = Heap.obtain(uc, em, pVals[0], maps, create=False)
+            retVal = int(heap.free(uc, pVals[2]))
+        except (HandleOperationError, UcError) as error:
+            retVal = 0
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 998))
+        pVals[1] = getLookUpVal(pVals[1], {1: 'HEAP_NO_SERIALIZE'})
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('HeapFree', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def HeapQueryInformation(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        AntiDebugLogger.log(name="HeapQueryInformation", type="API")
+
+    def HeapQueryInformation(self, uc, eip, esp, export_dict, callAddr, em):
+        AntiDebugLogger.log(name='HeapQueryInformation', type='API')
+        pTypes = ['HANDLE', 'HEAP_INFORMATION_CLASS', 'PVOID', 'SIZE_T', 'PSIZE_T']
+        pNames = ['HeapHandle', 'HeapInformationClass', 'HeapInformation', 'HeapInformationLength', 'ReturnLength']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = 0
         try:
-            pTypes = ['HANDLE', 'HEAP_INFORMATION_CLASS', 'PVOID', 'SIZE_T', 'PSIZE_T']
-            pNames = ['HeapHandle', 'HeapInformationClass', 'HeapInformation', 'HeapInformationLength', 'ReturnLength']
-            pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-            HeapHandle            = pVals[0]
-            HeapInformationClass  = pVals[1]
-            HeapInformation       = pVals[2]
-            HeapInformationLength = pVals[3]
-            ReturnLength          = pVals[4]
-
-            structure = None
-            retVal = 0 # Default value, only set to one on success
-
-            if HeapHandle != 0:
-                try:
-                    heap = getHeap(uc, HeapHandle, em.arch)
-                except:
-                    emuSimVals.setLastErrorCode( 998 ) # ERROR_NOACCESS
-                else:
-                    if HeapInformationClass == 0: # HeapCompatibilityInformation
-                        structure = ULONG(heap.FrontEndHeapType)
-
-                    if structure is None or HeapInformation == 0:
-                        emuSimVals.setLastErrorCode( 87 ) # ERROR_INVALID_PARAMETER
-                    else:
-                        if HeapInformationLength < C.sizeof(structure):
-                            emuSimVals.setLastErrorCode( 122 ) # ERROR_INSUFFICIENT_BUFFER
-                        else:
-                            uc.mem_write(HeapInformation, bytes(structure))
-                            retVal = 1
-                        SIZE_T = SIZE_T_32BIT if em.arch == 32 else SIZE_T_64BIT
-                        if ReturnLength != 0:
-                            uc.mem_write(ReturnLength, bytes(SIZE_T(C.sizeof(structure))))
-            else:
-                emuSimVals.setLastErrorCode( 998 ) # ERROR_NOACCESS
-
-            pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-
-            retValStr = 'TRUE' if retVal else 'FALSE'
-            regWriteEax(uc,em,retVal)
-
-            logged_calls = ("HeapQueryInformation", hex(callAddr), (retValStr), 'BOOL', pVals, pTypes, pNames, False)
-            return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
-        except Exception as e:
-            print(f"HeapQueryInformation EXCEPTION: {e}")
-            print(traceback.format_exc())
-            breakpoint()
-            return
+            heap = Heap.obtain(uc, em, pVals[0], maps)
+            if pVals[1] != 0:
+                raise HandleOperationError(0xC00000BB, 'heap information class is not implemented', 50)
+            value = int(getHeap(uc, heap.headerAddress, em.arch).FrontEndHeapType)
+            if pVals[4]:
+                checkVirtualBuffer(uc, em, pVals[4], em.arch // 8)
+                uc.mem_write(pVals[4], (4).to_bytes(em.arch // 8, 'little'))
+            if pVals[3] < 4:
+                raise HandleOperationError(0xC0000023, 'heap information output is too small', 122)
+            checkVirtualBuffer(uc, em, pVals[2], 4)
+            uc.mem_write(pVals[2], value.to_bytes(4, 'little'))
+            retVal = 1
+        except (HandleOperationError, UcError, MemoryError) as error:
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 998))
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('HeapQueryInformation', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
 
-    def HeapSize(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # SIZE_T HeapSize([in] HANDLE  hHeap,[in] DWORD   dwFlags,[in] LPCVOID lpMem);
+    def HeapSize(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['HANDLE', 'DWORD', 'LPCVOID']
         pNames = ['hHeap', 'dwFlags', 'lpMem']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwFlagsReverseLookUp = {0x00000008: 'HEAP_ZERO_MEMORY', 0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
-                                0x00000001: 'HEAP_NO_SERIALIZE'}
-
         try:
-            heap = HeapsDict[pVals[0]]
-            if pVals[2] in heap.allocations:
-                retVal = heap.allocations[pVals[2]].size
-        except:
-            retVal = 0x0
-            pass
-
-        pVals[1] = getLookUpVal(pVals[1], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HeapSize", hex(callAddr), (retValStr), 'SIZE_T', pVals, pTypes, pNames, False)
+            heap = Heap.obtain(uc, em, pVals[0], maps, create=False)
+            retVal = heap.sizeOf(uc, pVals[2])
+        except (HandleOperationError, UcError) as error:
+            retVal = (1 << em.arch) - 1
+        pVals[1] = getLookUpVal(pVals[1], {1: 'HEAP_NO_SERIALIZE'})
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('HeapSize', hex(callAddr), hex(retVal), 'SIZE_T', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def RtlSizeHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        logged_calls, cleanup = self.HeapSize(uc, eip, esp, export_dict, callAddr, em)
-        _, *other_ret = logged_calls
-        return (("RtlSizeHeap", *other_ret), cleanup)
 
-    def HeapReAlloc(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # DECLSPEC_ALLOCATOR LPVOID HeapReAlloc([in] HANDLE hHeap,[in] DWORD dwFlags,[in] _Frees_ptr_opt_ LPVOID lpMem,[in] SIZE_T dwBytes);
-        pTypes = ['HANDLE', 'DWORD', '_Frees_ptr_opt_ LPVOID', 'SIZE_T']
+    def RtlSizeHeap(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PVOID', 'ULONG', 'PVOID']
+        pNames = ['HeapHandle', 'Flags', 'BaseAddress']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            heap = Heap.obtain(uc, em, pVals[0], maps, create=False)
+            retVal = heap.sizeOf(uc, pVals[2])
+        except (HandleOperationError, UcError) as error:
+            retVal = (1 << em.arch) - 1
+        pVals[1] = getLookUpVal(pVals[1], {1: 'HEAP_NO_SERIALIZE'})
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('RtlSizeHeap', hex(callAddr), hex(retVal), 'SIZE_T', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    def HeapReAlloc(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['HANDLE', 'DWORD', 'LPVOID', 'SIZE_T']
         pNames = ['hHeap', 'dwFlags', 'lpMem', 'dwBytes']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-        dwFlagsReverseLookUp = {0x00000008: 'HEAP_ZERO_MEMORY', 0x00000004: 'HEAP_GENERATE_EXCEPTIONS',
-                                0x00000001: 'HEAP_NO_SERIALIZE', 0x00000010: 'HEAP_REALLOC_IN_PLACE_ONLY'}
-
-        # Round up to next page (4096)
-        pVals[3] = ((pVals[3] // 4096) + 1) * 4096
-
-        if pVals[0] in HeapsDict:
-            heap = HeapsDict[pVals[0]]
-            allocation = heap.reAlloc(uc, pVals[2], pVals[3])
-        else:
-            heap = Heap(uc, pVals[0], pVals[2])
-            allocation = heap.createAllocation(uc, pVals[3])
-
-        pVals[1] = getLookUpVal(pVals[1], dwFlagsReverseLookUp)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[1])
-        
-        retVal = allocation.address
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("HeapReAlloc", hex(callAddr), (retValStr), 'LPVOID', pVals, pTypes, pNames, False)
+        flags = int(pVals[1]) & 0xFFFFFFFF
+        heap = None
+        failure = None
+        try:
+            heap = Heap.obtain(uc, em, pVals[0], maps)
+            allocation = heap.reAlloc(uc, pVals[2], pVals[3], flags)
+            retVal = allocation.address
+        except (HandleOperationError, UcError, MemoryError) as error:
+            failure = error
+            retVal = 0
+        pVals[1] = getLookUpVal(flags, {1: 'HEAP_NO_SERIALIZE', 4: 'HEAP_GENERATE_EXCEPTIONS', 8: 'HEAP_ZERO_MEMORY', 0x10: 'HEAP_REALLOC_IN_PLACE_ONLY'})
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('HeapReAlloc', hex(callAddr), hex(retVal), 'LPVOID', pVals, pTypes, pNames, False)
+        if failure is not None and Heap.dispatchFailure(uc, em, esp, len(pTypes), flags | (heap.options if heap is not None else 0), failure):
+            return logged_calls, 0
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def GetProcessHeap(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # HANDLE GetProcessHeap()
+
+    def GetProcessHeap(self, uc, eip, esp, export_dict, callAddr, em):
         from ..modules import getHeapAddr
         pTypes = []
         pNames = []
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        heap_addr = getHeapAddr(uc, em.arch)
-
-        if heap_addr not in HeapsDict:
-            # Create new Heap
-            heap = Heap(uc, heap_addr, 4096)
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = heap_addr
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("GetProcessHeap", hex(callAddr), (retValStr), 'HANDLE', pVals, pTypes, pNames, False)
+        pVals = []
+        try:
+            retVal = getHeapAddr(uc, em.arch)
+            heap = Heap.obtain(uc, em, retVal, maps)
+            heap.processHeap = True
+        except (HandleOperationError, UcError, MemoryError) as error:
+            retVal = 0
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 8))
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('GetProcessHeap', hex(callAddr), hex(retVal), 'HANDLE', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-    def GetProcessHeaps(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        # 'GetProcessHeaps': (2, ['DWORD', 'PHANDLE'], ['NumberOfHeaps', 'ProcessHeaps'], 'DWORD'),
+    def GetProcessHeaps(self, uc, eip, esp, export_dict, callAddr, em):
+        from ..modules import getHeapAddr
         pTypes = ['DWORD', 'PHANDLE']
         pNames = ['NumberOfHeaps', 'ProcessHeaps']
         pVals = makeArgVals(uc, em, esp, len(pTypes))
-
-        # Get Heaps from Heap Dict
-        total = 0
-        for heap in HeapsDict:
-            uc.mem_write(pVals[1] + (total * 4), pack('<I', HeapsDict[heap].handle))
-            total += 1
-            if total == pVals[0]:  # Write up to NumberOfHeaps to Memory
-                break
-
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        
-        retVal = total
-        retValStr = hex(retVal)
-        regWriteEax(uc,em,retVal)
-
-        logged_calls = ("GetProcessHeaps", hex(callAddr), (retValStr), 'DWORD', pVals, pTypes, pNames, False)
+        try:
+            primary = getHeapAddr(uc, em.arch)
+            heap = Heap.obtain(uc, em, primary, maps)
+            heap.processHeap = True
+            handles = [primary] + [handle for handle in heap.registry if handle != primary]
+            capacity = int(pVals[0]) & 0xFFFFFFFF
+            count = min(capacity, len(handles))
+            if count:
+                checkVirtualBuffer(uc, em, pVals[1], count * (em.arch // 8))
+                uc.mem_write(pVals[1], b''.join(handle.to_bytes(em.arch // 8, 'little') for handle in handles[:count]))
+            retVal = len(handles)
+        except (HandleOperationError, UcError, MemoryError) as error:
+            retVal = 0
+            emuSimVals.setLastErrorCode(getattr(error, 'winError', 998))
+        regWriteEax(uc, em, retVal)
+        logged_calls = ('GetProcessHeaps', hex(callAddr), str(retVal), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     def CreateToolhelp32Snapshot(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -20547,7 +20442,7 @@ class CustomWinAPIs():
         regWriteEax(uc, em, retVal)
         loggedCalls = ('ResetEvent', hex(callAddr), 'TRUE' if retVal else 'FALSE', 'BOOL', pVals, pTypes, pNames, False)
         return loggedCalls, stackCleanup(uc, em, esp, len(pTypes))
-        
+
     def SignalObjectAndWait(self, uc, eip, esp, export_dict, callAddr, em):
         try:
             pTypes = ['HANDLE', 'HANDLE', 'DWORD', 'BOOL']

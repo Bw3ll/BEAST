@@ -11,132 +11,400 @@ HeapsDict: 'dict[int,Heap]' = {}  # Dictionary of All Heaps
 class Heap:
     realSize = 4096
 
-    
-    def __init__(self, uc: Uc, handle: int, size: int):
-        try:
-            try:
-                self.baseAddress = emuSimVals.availMem
-                uc.mem_map(self.baseAddress, self.realSize)
-                emuSimVals.availMem += self.realSize
-            except:
-                print('Heap Create Failed')
-                pass
-
-            self.availableSize = int(size) if int(size) > 0 else 0x1000
-
-            if handle == 0:
-                self.handle = self.baseAddress
-            else:
-                self.handle = handle
-
-            self.allocations: dict[int, HeapAllocation] = {}
-            self.usedSize = 0
-            HeapsDict.update({self.handle: self})
-        except Exception as e:
-            print (e,traceback.format_exc())
-
-    def createAllocation(self, uc: Uc, size: int):
-        # Check avaible Memory Increase if Necessary
-        while (self.usedSize + size) > self.availableSize:
-            self.increaseSize()
-
-        newAllocation = HeapAllocation(uc, size)
-        self.usedSize = self.usedSize + size
-        self.allocations.update({newAllocation.address: newAllocation})
-        return newAllocation
-
-    def reAllocOld(self, uc: Uc, addr: int, size: int):
-        # Check avaible Memory Increase if Necessary
-        while (self.usedSize + size) > self.availableSize:
-            self.increaseSize()
-
-        newAllo = HeapAllocation(uc, size)
-        oldAllo = self.allocations[addr]
-
-        try:
-            memory = uc.mem_read(oldAllo.address, oldAllo.size)
-            fmt = '<' + str(oldAllo.size) + 's'
-            uc.mem_write(newAllo.address, pack(fmt, memory))
-        except:
-            return oldAllo
-
-        self.usedSize = self.usedSize - oldAllo.size + size
-        self.free(uc, oldAllo.address)
-        self.allocations.update({newAllo.address: newAllo})
-        return newAllo
-
-    def reAlloc(self, uc: Uc, addr: int, size: int):
-        try:
-            if addr not in self.allocations:
-                return self.createAllocation(uc, size)
-
-            oldAllo = self.allocations[addr]
-            oldSize = oldAllo.size
-
-            while (self.usedSize - oldSize + size) > self.availableSize:
-                self.increaseSize()
-
-            newAllo = HeapAllocation(uc, size)
-
-            try:
-                copySize = min(oldSize, size)
-                if copySize > 0:
-                    memory = uc.mem_read(oldAllo.address, copySize)
-                    uc.mem_write(newAllo.address, memory)
-            except:
-                try:
-                    uc.mem_unmap(newAllo.address, newAllo.size)
-                except:
-                    pass
-                return oldAllo
-
-            self.free(uc, oldAllo.address)
-            self.usedSize += size
-            self.allocations.update({newAllo.address: newAllo})
-            return newAllo
-        except Exception as e:
-            print (e,traceback.format_exc())
-    def increaseSize(self):
-        if self.availableSize <= 0:
-            self.availableSize = 0x1000
-        else:
-            self.availableSize = self.availableSize * 2
-
-    def free(self, uc: Uc, addr: int):
-        if addr in self.allocations:
-            uc.mem_unmap(self.allocations[addr].address, self.allocations[addr].size)
-            self.usedSize -= self.allocations[addr].size
-            self.allocations.pop(addr)
-
-    def destroyOld(self, uc: Uc):
-        for i in self.allocations:
-            self.usedSize -= self.allocations[i].size
-            uc.mem_unmap(self.allocations[i].address, self.allocations[i].size)
+    def __init__(self, uc, handle, size, em=None, memoryMap=None, options=0, maximumSize=0):
+        from bisect import bisect_left
+        from unicorn import UcError
+        from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
+        from beast.beast.DLLs.emu_helpers.structures import newHeap, getHeap
+        process = getattr(uc, 'beastProcess', None)
+        if em is None:
+            em = getattr(process, 'em', None)
+        if em is None:
+            from beast.beast.helper.variable import Variables
+            em = Variables().emu
+        if process is None:
+            process = getattr(em, 'process', None)
+        memoryMap = getattr(process, 'maps', memoryMap)
+        if memoryMap is None:
+            from beast.beast.peInfo import maps
+            memoryMap = maps
+        self.uc = uc
+        self.em = em
+        self.maps = memoryMap
+        self.registry = process.heaps if process is not None else HeapsDict
+        self.error = HandleOperationError
+        self.memoryError = UcError
+        self.bisect = bisect_left
+        self.alignment = 16 if em.arch == 64 else 8
+        self.limit = 0x800000000000 if em.arch == 64 else 0xFFFF0000
+        self.options = int(options) & 0xFFFFFFFF
+        self.maximumSize = (int(maximumSize) + 0xFFF) & ~0xFFF
+        self.initialSize = (max(int(size), 1) + 0xFFF) & ~0xFFF
+        self.protect = 0x40
         self.allocations = {}
-        uc.mem_unmap(self.baseAddress, self.realSize)
-        HeapsDict.pop(self.baseAddress)
-
-    def destroy(self, uc: Uc):
+        self.regions = {}
+        self.freeByAddress = {}
+        self.freeByEnd = {}
+        self.freeBySize = {}
+        self.freeSizes = []
+        self.usedSize = 0
+        self.occupiedSize = 0
+        self.availableSize = 0
+        self.reservedSize = 0
+        self.nextRegionSize = 0x10000
+        self.spareRegion = None
+        self.destroyed = False
+        self.processHeap = False
+        self.handle = int(handle)
+        self.headerAddress = 0
+        self.headerOwned = False
+        self.compatibility = 0 if self.maximumSize or self.options & 1 else 2
+        if int(size) < 0 or int(maximumSize) < 0 or self.initialSize >= self.limit or self.maximumSize >= self.limit or self.maximumSize and self.initialSize > self.maximumSize:
+            raise self.error(0xC000000D, 'invalid heap initial or maximum size', 87)
+        if self.handle and self.handle in self.registry:
+            raise self.error(0xC000000D, 'heap handle is already registered', 87)
+        header = newHeap(em.arch)
+        headerSize = len(bytes(header))
+        if self.handle:
+            try:
+                uc.mem_read(self.handle, headerSize)
+                previous = getHeap(uc, self.handle, em.arch)
+                if previous.Signature == header.Signature:
+                    self.headerAddress = self.handle
+                    self.compatibility = int(previous.FrontEndHeapType)
+            except UcError:
+                pass
+        prefix = 0 if self.headerAddress else (headerSize + self.alignment - 1) & ~(self.alignment - 1)
+        committed = max(self.initialSize, (prefix + 1 + 0xFFF) & ~0xFFF)
+        reserved = self.maximumSize or committed
+        if committed > reserved:
+            raise self.error(0xC0000017, 'heap header exceeds the fixed heap capacity', 8)
+        region = self.addRegion(committed, reserved, prefix, True, False)
+        while not self.handle and not self.headerAddress and region['base'] in self.registry:
+            self.releaseRegion(region)
+            region = self.addRegion(committed, reserved, prefix, True, False)
         try:
-            for i in list(self.allocations.keys()):
-                self.usedSize -= self.allocations[i].size
-                uc.mem_unmap(self.allocations[i].address, self.allocations[i].size)
+            if not self.headerAddress:
+                self.headerAddress = region['base']
+                self.headerOwned = True
+                header.Flags = self.options | (0 if self.maximumSize else 2)
+                header.FrontEndHeapType = self.compatibility
+                header.RequestedFrontEndHeapType = self.compatibility
+                uc.mem_write(self.headerAddress, bytes(header))
+            self.baseAddress = self.headerAddress
+            self.handle = self.handle or self.headerAddress
+            self.registry[self.handle] = self
+        except Exception:
+            self.releaseRegion(region)
+            raise
 
-            self.allocations = {}
-            uc.mem_unmap(self.baseAddress, self.realSize)
-            HeapsDict.pop(self.handle, None)
-        except Exception as e:
-            print (e,traceback.format_exc())
+    @classmethod
+    def obtain(cls, uc, em, handle, memoryMap=None, create=True):
+        process = getattr(uc, 'beastProcess', None) or getattr(em, 'process', None)
+        registry = process.heaps if process is not None else HeapsDict
+        heap = registry.get(int(handle))
+        if heap is None and create:
+            heap = cls(uc, int(handle), 0x1000, em, memoryMap)
+            if not handle:
+                del registry[heap.handle]
+                heap.handle = 0
+                registry[0] = heap
+        if heap is None or heap.destroyed or heap.uc is not uc:
+            from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
+            raise HandleOperationError(0xC0000008, 'heap handle is not active', 6)
+        return heap
+
+    @staticmethod
+    def dispatchFailure(uc, em, esp, argumentCount, flags, error):
+        if not flags & 4:
+            return False
+        from beast.beast.exceptions import dispatchVEH
+        from unicorn import UC_ERR_NOMEM
+        from unicorn.x86_const import UC_X86_REG_RSP
+        width = em.arch // 8
+        sp = int(uc.reg_read(UC_X86_REG_RSP)) if em.arch == 64 else esp
+        target = int.from_bytes(uc.mem_read(sp, width), 'little')
+        em.esp_override = sp + width + (argumentCount * 4 if em.arch == 32 else 0)
+        status = getattr(error, 'status', 0xC0000017 if isinstance(error, MemoryError) or getattr(error, 'errno', None) == UC_ERR_NOMEM else 0xC0000005)
+        status = 0xC0000017 if status == 0xC0000017 else 0xC0000005
+        em.api_control_transferred = True
+        dispatchVEH(uc, em, except_code=status, except_flags=0, except_address=target, exception_information=None, resume_eip=target)
+        return True
+
+    def checkOwner(self, uc):
+        if self.destroyed or uc is not self.uc:
+            raise self.error(0xC0000008, 'heap is not active in this process', 6)
+
+    def checkBacking(self, address, size, region):
+        if self.maps.getByBase(region['base']) is None:
+            raise self.error(0xC0000005, 'heap backing region has been released', 998)
+        for page in range(address & ~0xFFF, (address + max(size, 1) + 0xFFF) & ~0xFFF, 0x1000):
+            if page not in self.maps.perms.mappedPages:
+                raise self.error(0xC0000005, 'heap backing page is no longer committed', 998)
+
+    def alignedSize(self, size):
+        size = int(size)
+        if size < 0 or size >= self.limit - self.alignment:
+            raise self.error(0xC0000017, 'heap allocation exceeds the address space', 8)
+        return (max(1, size) + self.alignment - 1) & ~(self.alignment - 1)
+
+    def addRegion(self, committed, reserved, prefix=0, pinned=False, dedicated=False):
+        base, reserved = self.maps.allocateVirtualMemory(self.uc, self.em, 0, reserved, 0x2000 if committed < reserved else 0x3000, self.protect, 'Heap')
+        try:
+            if committed < reserved:
+                self.maps.allocateVirtualMemory(self.uc, self.em, base, committed, 0x1000, self.protect, 'Heap')
+        except Exception:
+            self.maps.freeVirtualMemory(self.uc, self.em, base, 0, 0x8000)
+            raise
+        region = {'base': base, 'size': reserved, 'committed': committed, 'prefix': prefix, 'live': 0, 'pinned': pinned, 'dedicated': dedicated}
+        self.regions[base] = region
+        self.availableSize += committed
+        self.reservedSize += reserved
+        self.addFree(base + prefix, committed - prefix, region)
+        return region
+
+    def removeFree(self, address):
+        size, region = self.freeByAddress.pop(address)
+        self.freeByEnd.pop(address + size)
+        bucket = self.freeBySize[size]
+        del bucket[address]
+        if not bucket:
+            del self.freeBySize[size]
+            self.freeSizes.pop(self.bisect(self.freeSizes, size))
+        return size, region
+
+    def addFree(self, address, size, region):
+        if size <= 0:
+            return
+        previous = self.freeByEnd.get(address)
+        if previous is not None and self.freeByAddress[previous][1] is region:
+            previousSize, _ = self.removeFree(previous)
+            address = previous
+            size += previousSize
+        following = self.freeByAddress.get(address + size)
+        if following is not None and following[1] is region:
+            followingSize, _ = self.removeFree(address + size)
+            size += followingSize
+        if size not in self.freeBySize:
+            self.freeBySize[size] = {}
+            self.freeSizes.insert(self.bisect(self.freeSizes, size), size)
+        self.freeBySize[size][address] = region
+        self.freeByAddress[address] = (size, region)
+        self.freeByEnd[address + size] = address
+
+    def takeFree(self, size):
+        index = self.bisect(self.freeSizes, size)
+        if index == len(self.freeSizes):
+            return None
+        address = next(iter(self.freeBySize[self.freeSizes[index]]))
+        capacity, region = self.removeFree(address)
+        self.addFree(address + size, capacity - size, region)
+        if self.spareRegion is region:
+            self.spareRegion = None
+        return address, region
+
+    def increaseSize(self, size=0x1000):
+        size = self.alignedSize(size)
+        if self.maximumSize:
+            region = next(iter(self.regions.values()))
+            remaining = region['size'] - region['committed']
+            if remaining == 0:
+                raise self.error(0xC0000017, 'fixed heap is full', 8)
+            amount = min(remaining, (max(size, 0x10000) + 0xFFF) & ~0xFFF)
+            start = region['base'] + region['committed']
+            self.maps.allocateVirtualMemory(self.uc, self.em, start, amount, 0x1000, self.protect, 'Heap')
+            region['committed'] += amount
+            self.availableSize += amount
+            self.addFree(start, amount, region)
+        else:
+            dedicated = size >= 0x40000
+            amount = (size + 0xFFF) & ~0xFFF if dedicated else max(self.nextRegionSize, (size + 0xFFF) & ~0xFFF)
+            self.addRegion(amount, amount, dedicated=dedicated)
+            if not dedicated:
+                self.nextRegionSize = min(self.nextRegionSize * 2, 0x100000)
+
+    def clearBytes(self, address, size):
+        zeros = bytes(min(size, 0x10000))
+        while size:
+            amount = min(size, len(zeros))
+            self.uc.mem_write(address, zeros[:amount])
+            address += amount
+            size -= amount
+
+    def createAllocation(self, uc, size, flags=0):
+        self.checkOwner(uc)
+        capacity = self.alignedSize(size)
+        selected = self.takeFree(capacity)
+        if selected is None:
+            self.increaseSize(capacity)
+            selected = self.takeFree(capacity)
+        if selected is None:
+            raise self.error(0xC0000017, 'heap has no sufficiently large free block', 8)
+        address, region = selected
+        try:
+            self.checkBacking(address, capacity, region)
+            if (int(flags) | self.options) & 8:
+                self.clearBytes(address, int(size))
+            allocation = HeapAllocation(address, int(size), capacity, region, self)
+        except Exception:
+            self.addFree(address, capacity, region)
+            if not region['live'] and not region['pinned']:
+                try:
+                    self.releaseRegion(region)
+                except (self.error, self.memoryError):
+                    if self.spareRegion is None:
+                        self.spareRegion = region
+            raise
+        self.allocations[address] = allocation
+        region['live'] += 1
+        self.usedSize += int(size)
+        self.occupiedSize += capacity
+        return allocation
+
+    def reAlloc(self, uc, addr, size, flags=0):
+        self.checkOwner(uc)
+        if not addr:
+            return self.createAllocation(uc, size, flags)
+        capacity = self.alignedSize(size)
+        allocation = self.allocations.get(int(addr))
+        if allocation is None:
+            raise self.error(0xC000000D, 'address is not allocated from this heap', 87)
+        self.checkBacking(addr, allocation.capacity, allocation.region)
+        oldSize = allocation.size
+        oldCapacity = allocation.capacity
+        following = self.freeByAddress.get(addr + oldCapacity)
+        adjacent = following is not None and following[1] is allocation.region and oldCapacity + following[0] >= capacity
+        if capacity > oldCapacity and not adjacent and self.maximumSize:
+            region = allocation.region
+            tail = following[0] if following is not None and following[1] is region else 0
+            if addr + oldCapacity + tail == region['base'] + region['committed'] and addr + capacity <= region['base'] + region['size']:
+                self.increaseSize(capacity - oldCapacity - tail)
+                following = self.freeByAddress.get(addr + oldCapacity)
+                adjacent = following is not None and following[1] is region and oldCapacity + following[0] >= capacity
+        if capacity <= oldCapacity or adjacent:
+            self.checkBacking(addr, capacity, allocation.region)
+            if size > oldSize and (int(flags) | self.options) & 8:
+                self.clearBytes(addr + oldSize, size - oldSize)
+            if capacity > oldCapacity:
+                freeSize, region = self.removeFree(addr + oldCapacity)
+                self.addFree(addr + capacity, oldCapacity + freeSize - capacity, region)
+            elif capacity < oldCapacity:
+                self.addFree(addr + capacity, oldCapacity - capacity, allocation.region)
+            allocation.size = int(size)
+            allocation.requestedSize = int(size)
+            allocation.capacity = capacity
+            self.usedSize += size - oldSize
+            self.occupiedSize += capacity - oldCapacity
+            return allocation
+        if int(flags) & 0x10:
+            raise self.error(0xC0000017, 'heap block cannot grow in place', 8)
+        replacement = self.createAllocation(uc, size, flags)
+        try:
+            position = 0
+            remaining = min(oldSize, size)
+            while remaining:
+                amount = min(remaining, 0x10000)
+                uc.mem_write(replacement.address + position, bytes(uc.mem_read(addr + position, amount)))
+                position += amount
+                remaining -= amount
+            self.free(uc, addr)
+        except Exception:
+            self.free(uc, replacement.address)
+            raise
+        return replacement
+
+    def releaseRegion(self, region):
+        if region['live']:
+            raise self.error(0xC000000D, 'heap region still contains live blocks', 87)
+        self.maps.freeVirtualMemory(self.uc, self.em, region['base'], 0, 0x8000)
+        address = region['base'] + region['prefix']
+        if address in self.freeByAddress:
+            self.removeFree(address)
+        self.availableSize -= region['committed']
+        self.reservedSize -= region['size']
+        del self.regions[region['base']]
+        if self.spareRegion is region:
+            self.spareRegion = None
+
+    def free(self, uc, addr):
+        self.checkOwner(uc)
+        if not addr:
+            return True
+        allocation = self.allocations.get(int(addr))
+        if allocation is None:
+            raise self.error(0xC000000D, 'address is not allocated from this heap', 87)
+        region = allocation.region
+        self.checkBacking(addr, allocation.capacity, region)
+        if region['dedicated'] and region['live'] == 1:
+            self.maps.freeVirtualMemory(uc, self.em, region['base'], 0, 0x8000)
+            for freeAddress in (region['base'], addr + allocation.capacity):
+                if freeAddress in self.freeByAddress and self.freeByAddress[freeAddress][1] is region:
+                    self.removeFree(freeAddress)
+            self.availableSize -= region['committed']
+            self.reservedSize -= region['size']
+            del self.regions[region['base']]
+        else:
+            self.addFree(addr, allocation.capacity, region)
+        del self.allocations[addr]
+        self.usedSize -= allocation.size
+        self.occupiedSize -= allocation.capacity
+        region['live'] -= 1
+        if not region['live'] and not region['pinned'] and region['base'] in self.regions:
+            if self.spareRegion is None:
+                self.spareRegion = region
+            else:
+                try:
+                    self.releaseRegion(region)
+                except (self.error, self.memoryError):
+                    pass
+        return True
+
+    def sizeOf(self, uc, addr):
+        self.checkOwner(uc)
+        allocation = self.allocations.get(int(addr))
+        if allocation is None:
+            raise self.error(0xC000000D, 'address is not allocated from this heap', 87)
+        self.checkBacking(addr, allocation.capacity, allocation.region)
+        return allocation.size
+
+    def destroy(self, uc):
+        self.checkOwner(uc)
+        for region in tuple(self.regions.values()):
+            self.maps.freeVirtualMemory(uc, self.em, region['base'], 0, 0x8000)
+            for address, allocation in tuple(self.allocations.items()):
+                if allocation.region is region:
+                    self.usedSize -= allocation.size
+                    self.occupiedSize -= allocation.capacity
+                    del self.allocations[address]
+            for address, (size, owner) in tuple(self.freeByAddress.items()):
+                if owner is region:
+                    self.removeFree(address)
+            self.availableSize -= region['committed']
+            self.reservedSize -= region['size']
+            del self.regions[region['base']]
+            if self.spareRegion is region:
+                self.spareRegion = None
+        if self.registry.get(self.handle) is self:
+            del self.registry[self.handle]
+        self.destroyed = True
+        return True
+
     def printInfo(self):
         print('Heap Info')
-        print('Handle: ', hex(self.handle))
-        print('BaseAddress: ', hex(self.baseAddress))
-        print('Used Size: ', self.usedSize)
-        print('Total Size: ', self.availableSize)
-        print('Allocations: ', len(self.allocations))
-        for i in self.allocations:
-            print(' Address:', hex(self.allocations[i].address), 'Size:', self.allocations[i].size)
+        print('Handle:', hex(self.handle))
+        print('BaseAddress:', hex(self.baseAddress))
+        print('Used Size:', self.usedSize)
+        print('Committed Size:', self.availableSize)
+        print('Reserved Size:', self.reservedSize)
+        print('Allocations:', len(self.allocations))
+        for address, allocation in self.allocations.items():
+            print(' Address:', hex(address), 'Size:', allocation.size, 'Capacity:', allocation.capacity)
 
+    def reAllocOld(self, uc, addr, size):
+        return self.reAlloc(uc, addr, size)
+
+    def destroyOld(self, uc):
+        return self.destroy(uc)
 
 # class HeapAllocation:
 #     def __init__(self, uc: Uc, size: int):
@@ -154,22 +422,11 @@ class Heap:
 #             print(traceback.format_exc())
             
 class HeapAllocation:
-    def __init__(self, uc: Uc, size: int):
-        # print("type uc", type(uc), size)
-        try:
-            PAGE_SIZE   = 0x1000
-            self.address = emuSimVals.availMem
+    def __init__(self, address, size, capacity, region, heap):
+        self.address = int(address)
+        self.size = int(size)
+        self.requestedSize = int(size)
+        self.capacity = int(capacity)
+        self.region = region
+        self.heap = heap
 
-            # Round up to page size for the actual mapping
-            mapped_size = (size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
-
-            # print(hex(self.address), "mapped_size=", hex(mapped_size), "requested=", hex(size))
-            self.size = mapped_size
-
-            uc.mem_map(self.address, self.size)
-            emuSimVals.availMem += self.size
-        except Exception as e:
-            self.address = 0
-            self.size = 0
-            print('Heap Allocation Failed\n', e)
-            print(traceback.format_exc())

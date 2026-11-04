@@ -274,6 +274,7 @@ class EMU(EmulationState, metaclass=Singleton):
 
 
 class ProcessEMU(EmulationState):
+
     def __init__(self, settings=None):
         clockState = getattr(getattr(settings, 'timer', None), 'clockState', None)
         super().__init__(clockState)
@@ -285,7 +286,8 @@ class ProcessEMU(EmulationState):
                 'loopBreakHotkey',
                 'breakLoopLifetimeLimit', 'maxMultiplier', 'verbose',
                 'timelessDebugging', 'timeless_debugging_stack', 'winVersion',
-                'winSP', 'clock_speed', 'dxgiProfile'
+                'winSP', 'clock_speed', 'dxgiProfile', 'apiTraceSettings'
+
             ):
                 if hasattr(settings, name):
                     setattr(self, name, copy.deepcopy(getattr(settings, name)))
@@ -296,6 +298,7 @@ class ProcessEMU(EmulationState):
         self.codeCoverage = False
         self.runSigsBefore = False
         self.runSigsAfter = False
+
 
 class emulationOptions(metaclass=Singleton):
     def __init__(self):
