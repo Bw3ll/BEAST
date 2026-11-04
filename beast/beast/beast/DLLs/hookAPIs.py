@@ -34365,7 +34365,7 @@ class CustomWinAPIs():
             writeFileTime(lpUserTime, userTime)
 
             em.emuSimVals.setLastErrorCode(0)
-            regWriteEax(uc, 1)
+            regWriteEax(uc, em, 1)
             stackCleanup(uc, esp, len(pTypes))
 
         except Exception as e:
@@ -34378,33 +34378,33 @@ class CustomWinAPIs():
             pTypes = ['DWORD']
             pNames = ['ProcessId']
 
-            ProcessId = makeArgVals(uc, em, esp, len(pTypes))[0]
-
+            ProcessId = pVals[0]
             if ProcessId == 0:
                 process = getattr(em, 'process', None)
             else:
                 process = s.processes.get(ProcessId)
 
             if process is None:
-                regWriteEax(uc, 0)
-                stackCleanup(uc, esp, len(pTypes) * 4)
-                return
-
-            info = process.peDict['main']
-            optional = info.pe.OPTIONAL_HEADER
+                retVal = 0
+            else:
+                info = process.peDict['main']
+                optional = info.pe.OPTIONAL_HEADER
 
             majorVersion = optional.MajorSubsystemVersion
             minorVersion = optional.MinorSubsystemVersion
 
-            result = (majorVersion << 16) | minorVersion
+            retVal = (majorVersion << 16) | minorVersion
 
-            regWriteEax(uc, result)
-            stackCleanup(uc, esp, len(pTypes) * 4)
+            regWriteEax(uc, em, retVal)
+            
+            loggedCalls = ("GetProcessVersion", hex(callAddr), hex(retVal), "DWORD", pVals,pTypes,pNames,  False)
+            
+            return loggedCalls, stackCleanup( uc, em, esp, len(pTypes))
 
         except Exception as e:
             print(f"GetProcessVersion error: {e}")
-            regWriteEax(uc, 0)
-            stackCleanup(uc, esp, 4)
+            regWriteEax(uc, em, 0)
+            stackCleanup(uc, em, esp, 4)
         
     def InitializeSRWLock(self, uc: Uc, eip: int, esp: int,export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -34455,7 +34455,7 @@ class CustomWinAPIs():
 
             writeString(uc, pDst, ansi_string, wide=False)
 
-            regWriteEax(uc, 1)
+            regWriteEax(uc, em, 1)
 
             logged_calls = ("OemToCharA", hex(callAddr), "1 (TRUE)","BOOL", pVals, pTypes, pNames, False)
 
@@ -34491,7 +34491,7 @@ class CustomWinAPIs():
                 uc.mem_write(RandomBuffer, random_bytes)
                 retVal = 1
 
-            regWriteEax(uc, retVal)
+            regWriteEax(uc, em, retVal)
 
             loggedCalls = ("RtlGenRandom", hex(callAddr), hex(retVal), "BOOLEAN", pVals,pTypes,pNames,  False)
 
@@ -34505,6 +34505,35 @@ class CustomWinAPIs():
             return None, stackCleanup( uc, em, esp, len(pTypes))
 
     
+    def CharLowerA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        try:
+            pTypes = ['LPSTR']
+            pNames = ['lpsz']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            
+            lpsz = pVals[0]
+
+            if lpsz == 0:
+                retVal = 0
+            else:
+                # Read the string from memory
+                buffer = bytes(uc.mem_read(lpsz, 1024)) 
+                lowered = buffer.lower() 
+                uc.mem_write(lpsz, lowered)
+                retVal = 1
+
+            regWriteEax(uc, em, retVal)
+
+            loggedCalls = ("CharLowerA", hex(callAddr), hex(retVal), "BOOL", pVals, pTypes, pNames, False)
+
+            return loggedCalls, stackCleanup(
+                uc, em, esp, len(pTypes)
+            )
+
+        except Exception as e:
+            print("CharLowerA error:", e)
+            print(traceback.format_exc())
+            raise
     def CharLowerBuffA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
             pTypes = ['PCHAR', 'DWORD']
@@ -34527,7 +34556,7 @@ class CustomWinAPIs():
 
                 retVal = cchLength
 
-            regWriteEax(uc, retVal)
+            regWriteEax(uc, em, retVal)
 
             loggedCalls = ("CharLowerBuffA", hex(callAddr), hex(retVal), "DWORD", pVals, pTypes, pNames, False)
 
@@ -34559,7 +34588,7 @@ class CustomWinAPIs():
                 uc.mem_write(lpsz, lowered)
                 retVal = cchLength
 
-            regWriteEax(uc, retVal)
+            regWriteEax(uc, em, retVal)
 
             loggedCalls = ("CharLowerBuffW", hex(callAddr), hex(retVal), "DWORD", pVals, pTypes, pNames, False)
 
@@ -34611,7 +34640,7 @@ class CustomWinAPIs():
                 except Exception:
                     retVal = 0
 
-            regWriteEax(uc, retVal)
+            regWriteEax(uc, em, retVal)
 
             loggedCalls = ("EqualSid", hex(callAddr), hex(retVal),"BOOL", pVals, pTypes, pNames, False)
 
