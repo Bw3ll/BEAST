@@ -665,14 +665,13 @@ _ptr_list64 = (C.c_void_p * _count64.value)(*(C.c_void_p(C.addressof(value)) for
 
 def giveRegs(uc: Uc, arch: int):
     if arch == 32:
-        esp= reg_read_simple(uc, UC_X86_REG_ESP)
-        espVal=mem_read_fast(uc,esp,4)
-        val = int.from_bytes(espVal, 'little', signed=False)  
-
         status = uc._do_reg_read_batch(_reg_list32, _ptr_list32, _count32)
 
         if status != UC_ERR_OK:
             raise UcError(status)
+
+        esp = _val_dict32["ESP"].value
+        stackVal = int.from_bytes(mem_read_fast(uc, esp, 4), 'little', signed=False)  
         
         return "\n\t>>> " \
                 f"EAX: {hex(_val_dict32['EAX'].value)} "\
@@ -682,12 +681,15 @@ def giveRegs(uc: Uc, arch: int):
                 f"ESI: {hex(_val_dict32['ESI'].value)} "\
                 f"EDI: {hex(_val_dict32['EDI'].value)} "\
                 f"EBP: {hex(_val_dict32['EBP'].value)} "\
-                f"ESP: {hex(_val_dict32['ESP'].value)} -> [{hex(val)}]\n"
+                f"ESP: {hex(_val_dict32['ESP'].value)} -> [{hex(stackVal)}]\n"
     elif arch == 64:
         status = uc._do_reg_read_batch(_reg_list64, _ptr_list64, _count64)
 
         if status != UC_ERR_OK:
             raise UcError(status)
+
+        rsp = _val_dict64["RSP"].value
+        stackVal = int.from_bytes(mem_read_fast(uc,rsp,8), "little", signed=False)
 
         return "\n\t>>> " \
                 f"RAX: {hex(_val_dict64['RAX'].value)} "\
@@ -705,7 +707,7 @@ def giveRegs(uc: Uc, arch: int):
                 f"R14: {hex(_val_dict64['R14'].value)} "\
                 f"R15: {hex(_val_dict64['R15'].value)} "\
                 f"RBP: {hex(_val_dict64['RBP'].value)} "\
-                f"RSP: {hex(_val_dict64['RSP'].value)}\n"
+                f"RSP: {hex(_val_dict64['RSP'].value)} -> [{hex(stackVal)}]\n"
 
 def giveStackClass(uc, arch, pc, asssemblyInst):
     global tdsList
