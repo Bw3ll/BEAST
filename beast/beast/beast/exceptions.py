@@ -679,17 +679,16 @@ def rtlUnwindChain64(uc, em, target_frame:int, p_exc_record:int, return_value:in
                        history       = 0,
                        target_ip     = target_ip)
 
-
-def rtlpUnwindInternal(uc, em, handler_type:int, target_frame:int, pexc_record:int, 
-                        return_value:int, pctx_record:int, history:int, target_ip:int=0):
-    from .peInfo import maps, peDict
+def rtlpUnwindInternal(uc, em, handler_type: int, target_frame: int, pexc_record: int, return_value: int, pctx_record: int, history: int, target_ip: int = 0):
     ctx_record    = readContext(uc, pctx_record, em.arch)
     terminator    = (handler_type == 2)
     unwindContext = copyContext(ctx_record, em.arch)
-    puwContext    = exceptionAlloc(uc, SIZEOF_CONTEXT64)
+    info = exceptionStack[-1]
+    scratch = getattr(info, 'crtUnwindScratch', None)
+    puwContext = scratch[0] if scratch else exceptionAlloc(uc, SIZEOF_CONTEXT64)
     writeContext(uc, puwContext, em.arch, unwindContext)
-    pdc = exceptionAlloc(uc, SIZEOF_DISPATCHER_CONTEXT)
-    prf = exceptionAlloc(uc, SIZEOF_RUNTIME_FUNCTION)
+    pdc = scratch[1] if scratch else exceptionAlloc(uc, SIZEOF_DISPATCHER_CONTEXT)
+    prf = scratch[2] if scratch else exceptionAlloc(uc, SIZEOF_RUNTIME_FUNCTION)
     dc  = DISPATCHER_CONTEXT()
     dc.ContextRecord = puwContext if terminator else pctx_record
     dc.HistoryTable  = history
@@ -700,7 +699,6 @@ def rtlpUnwindInternal(uc, em, handler_type:int, target_frame:int, pexc_record:i
           f"terminator={terminator}")
     log(f"[SEH64]   RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
 
-    info = exceptionStack[-1]
     info.unwind_context      = unwindContext
     info.puw_context         = puwContext
     info.pdc                 = pdc
@@ -712,6 +710,38 @@ def rtlpUnwindInternal(uc, em, handler_type:int, target_frame:int, pexc_record:i
     info.unwind_history      = history
 
     unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
+
+def beginCrtLocalUnwind64(uc, em, frame, target, stack):
+    from .DLLs.emu_helpers.sim_values import emuSimVals
+    context = snapshotContext(uc, 64)
+    context.Rip = int.from_bytes(uc.mem_read(stack, 8), 'little')
+    context.Rsp = stack + 8
+    size = (SIZEOF_EXCEPTION_RECORD64 + 15) & ~15
+    owner = getattr(em.process, 'threads', {}).get(getattr(emuSimVals, 'currentThread', None)) or em
+    buffers = getattr(owner, 'crtUnwindBuffers', None)
+    if buffers is None:
+        buffers = owner.crtUnwindBuffers = {}
+    depth = sum(1 for pending in exceptionStack if getattr(pending, 'crtUnwindScratch', None))
+    workOffset = (size + SIZEOF_CONTEXT64 + SIZEOF_EXCEPTION_POINTERS64 + 15) & ~15
+    total = workOffset + SIZEOF_CONTEXT64 + SIZEOF_DISPATCHER_CONTEXT + SIZEOF_RUNTIME_FUNCTION
+    if depth not in buffers:
+        buffers[depth] = em.crt.malloc(uc, total, em.process.maps, emuSimVals, label='CRT unwind workspace')
+    record = buffers[depth]
+    saved = record + size
+    pointers = saved + SIZEOF_CONTEXT64
+    work = record + workOffset
+    writeExceptionRecord(uc, record, 64, exception_code=0xC0000027, exception_flags=EXCEPTION_UNWINDING, exception_address=context.Rip)
+    writeContext(uc, saved, 64, context)
+    writeExceptionPointers(uc, pointers, 64, record, saved)
+    info = ExceptionDispatch(except_code=0xC0000027, except_flags=EXCEPTION_UNWINDING, except_addr=context.Rip, p_record=record, p_context=saved, p_ptrs=pointers, saved_esp=context.Rsp)
+    info.crtUnwindScratch = (work, work + SIZEOF_CONTEXT64, work + SIZEOF_CONTEXT64 + SIZEOF_DISPATCHER_CONTEXT)
+    exceptionStack.append(info)
+    try:
+        rtlUnwindChain64(uc, em, frame, record, 0, target)
+    except Exception:
+        if exceptionStack and exceptionStack[-1] is info:
+            exceptionStack.pop()
+        raise
 
 
 def unwindWalk(uc, em, pexc_record:int, pctx_record:int, dc:DISPATCHER_CONTEXT, terminator:bool):
@@ -917,27 +947,50 @@ def unwindFinalize(uc, em, pexc_record, pctx_record):
     exceptionStack.pop()
     # info.finalized = True
 
-def rtlLookupFunctionEntryInternal(uc, em, rip:int):
+def rtlLookupFunctionEntryInternal(uc, em, rip: int):
     from .peInfo import maps, peDict
-
-    # Phase 1 — static PE tables take precedence for the entire image size.
-    # (per MS docs: dynamic tables are only searched after static search fails)
-    mod = maps.containsAddr(rip)
-    if mod:
-        pe_info = peDict[mod["name"]]
-        entry = pe_info.findRuntimeFunction(rip - pe_info.emBase)
-        return entry, pe_info.emBase   # entry may be None; real Windows does NOT
-                                        # fall through to dynamic tables inside an image
-
-    # Phase 2 — rip isn't in any known image, try dynamic function tables
+    process = getattr(em, 'process', None)
+    imageMaps = process.maps if process is not None else maps
+    images = process.peDict if process is not None else peDict
+    region = imageMaps.containsAddr(rip)
+    info = images.get(region['name']) if region is not None else None
+    if info is not None:
+        base = info.emBase
+        rva = rip - base
+        if getattr(info, 'pdata_present', False):
+            return info.findRuntimeFunction(rva), base
+        directories = getattr(getattr(getattr(info, 'pe', None), 'OPTIONAL_HEADER', None), 'DATA_DIRECTORY', ())
+        if len(directories) > 3:
+            table = directories[3]
+            start, size = int(table.VirtualAddress), int(table.Size)
+            if 0 < start and 12 <= size <= info.sizeOfImage - start:
+                low, high = 0, size // 12
+                while low < high:
+                    middle = (low + high) // 2
+                    entry = readRuntimeFunction(uc, base + start + 12 * middle)
+                    if rva < entry.BeginAddress:
+                        high = middle
+                    elif rva >= entry.EndAddress:
+                        low = middle + 1
+                    else:
+                        seen = set()
+                        while entry.UnwindData & 1:
+                            indirect = entry.UnwindData & ~1
+                            if indirect in seen or not 0 < indirect <= info.sizeOfImage - 12:
+                                return None, base
+                            seen.add(indirect)
+                            entry = readRuntimeFunction(uc, base + indirect)
+                        if not 0 < entry.UnwindData <= info.sizeOfImage - 4:
+                            return None, base
+                        return entry, base
+        return None, base
     table = findDynamicTable(uc, em, rip)
-    log(f"[DYNTAB] Phase 2 reached for rip=0x{rip:016X}  dynamicTableAddresses={[hex(a) for a in em.dynamicTableAddresses]}  table_found={table is not None}")
     if table is None:
         return None, 0
-    if table.Type == 2:  # RF_CALLBACK
+    if table.Type == 2:
         return PENDING_DYNAMIC_LOOKUP, table
     return lookupStaticRuntimeFunctionArray(uc, table, rip), table.BaseAddress
-
+    
 def runHandler64(uc, em, pexc_record:int, establisherFrame:int, pctx_record:int, pdc:int):
     dc      = readDispatcherContext(uc, pdc)
     handler = dc.LanguageHandler
@@ -2499,13 +2552,26 @@ def hook_interrupt(uc, intnum, user_data):
         log(f"[SEH] unhandled interrupt: 0x{intnum:x}")
 
 def hook_invalid_mem(uc, access, address, size, value, user_data):
+    from unicorn import UC_MEM_WRITE_PROT, UC_MEM_FETCH_PROT
+    from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP
     em = user_data
-    em.last_mem_fault = {
-        'access': access,
-        'address': address,
-        'size': size,
-    }
+    process = getattr(em, 'process', None)
+    memory = getattr(process, 'maps', None)
+    if memory is not None and memory.consumeGuardPage(uc, address):
+        em.last_mem_fault = None
+        operation = 1 if access == UC_MEM_WRITE_PROT else 8 if access == UC_MEM_FETCH_PROT else 0
+        ip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+        em.pendingGuardException = WindowsException(STATUS_GUARD_PAGE_VIOLATION, ip, [operation, address])
+        return False
+    em.last_mem_fault = {'access': access, 'address': address, 'size': size}
     return False
+
+def consumeMemoryFault(em, error):
+    pending = getattr(em, 'pendingGuardException', None)
+    if pending is not None:
+        em.pendingGuardException = None
+        return pending
+    return error
 
 
 def recordPostExceptionCoverage(uc, em, faulting_addr, progress_ip = True):

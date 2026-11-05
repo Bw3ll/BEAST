@@ -489,6 +489,31 @@ def getLoopRegisterState(uc, arch):
     regIds = loopRegs64 if arch == 64 else loopRegs32
     return tuple(int(uc.reg_read(regId)) for regId in regIds)
 
+def stagnantFilePositions(em, state):
+    from .DLLs.emu_helpers.handles import HandlesDict
+    process = getattr(em, 'process', None)
+    if process is None:
+        return True
+    pid = process.processInfo.getProcessID()
+    previous = state.get('fileHighWater')
+    current = {}
+    advancing = False
+    for handle in HandlesDict.values():
+        if pid not in handle.owners or not hasattr(handle.data, 'files') or getattr(handle, 'fileDevice', '') or getattr(handle, 'fileDirectory', False):
+            continue
+        if handle.name not in handle.data.files:
+            continue
+        position = handle.filePos
+        old = previous.get(handle) if previous is not None else None
+        current[handle] = position if old is None else max(old, position)
+        if old is not None and position > old:
+            advancing = True
+    state['fileHighWater'] = current
+    if advancing or (previous is None and current):
+        state['stagnant'] = 0
+        return False
+    return True
+    
 def breakLoop2(uc, em, jmpFlag, jmpType, addr, size, jumpAddr=-1):
     try:
         if jumpAddr == -1:
@@ -560,8 +585,8 @@ def breakLoop2(uc, em, jmpFlag, jmpType, addr, size, jumpAddr=-1):
         if not em.debug and em.pollLoopBreakHotkey():
             reason = "manual"
         elif em.breakOutOfLoops:
-            if stagnantLimit > 0 and state["stagnant"] >= stagnantLimit:
-                reason = "stagnant"
+            if stagnantLimit > 0 and state["stagnant"] >= stagnantLimit and stagnantFilePositions(em, state):
+               reason = "stagnant"
             elif hardLimit > 0 and state["total"] >= hardLimit:
                 reason = "hard-limit"
 
@@ -1209,7 +1234,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         hookName = getApiHookName(funcName, em.arch)
 
         if hookName != funcName:
-            print("[API ALIAS]", funcName, "->", hookName)
+            # print("[API ALIAS]", funcName, "->", hookName)
+            pass
         # print("HOOK CHECK:", hookName, hasattr(WinAPI, hookName), type(WinAPI).__name__)            
         funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
         if cleanBytes is not None:
@@ -1247,7 +1273,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     
             hookName = getApiHookName(funcName2,em.arch)
             if hookName != funcName2:
-                print("[API ALIAS]", funcName2, "->", hookName)
+                # print("[API ALIAS]", funcName2, "->", hookName)
+                pass
             funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
             if cleanBytes is not None:
                 cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
@@ -1263,10 +1290,10 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             raise e
         except Exception as e2:
             try:
-                if funcName in ("CreateStreamOnHGlobal", "SHCreateMemStream"):
-                    print("[API HOOK ERROR]", funcName, repr(e2))
-                    print(traceback.format_exc())
-                    exit()
+                # if funcName in ("CreateStreamOnHGlobal", "SHCreateMemStream"):
+                #     print("[API HOOK ERROR]", funcName, repr(e2))
+                #     print(traceback.format_exc())
+                #     exit()
                 # print(yel,"[API HOOK ERROR]",res, funcName, gre,repr(e2),res)
                 # print(whi,traceback.format_exc(),res)
                 print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
@@ -1323,10 +1350,9 @@ bAddWriteThrice=set()
 bReadListTuple=[]
 bWriteListTuple=[]
 
-
 def check_guard_pages(uc, address, size, user_data) -> bool:
     em = user_data
-    PAGE_SIZE	= 0x1000
+    PAGE_SIZE   = 0x1000
     guard_addr   = getattr(em, 'guard_page_addr', None)
     stack_bottom = getattr(em, 'stack_bottom', None)
 
@@ -1347,14 +1373,8 @@ def check_guard_pages(uc, address, size, user_data) -> bool:
         em.guard_page_addr = next_guard
         return True
 
-    page_info = maps.perms.getInfo(address)
-    if not page_info:
-        return True
-    perms = page_info["perm_bits"]
-    if (perms & PERM_G) != 0:
-        page_info["perm_bits"] = perms & ~PERM_G
-        raise exp.WindowsException(exp.STATUS_GUARD_PAGE_VIOLATION)
     return True
+
 
 
 def diagSnapshot(uc, trigger_addr, n_prev=32, n_next=32, n_stack=16):
@@ -3151,73 +3171,23 @@ def logDefault(funcName: str):
 def findArtifacts():
     Regex = Artifacts_regex()
     Regex.initializeRegex()
-
     for p in paramValues:
-        # -------------------------------------------
-        #	   Finding Paths
-        # -------------------------------------------
-        # art.path_artifacts += re.findall(find_environment,str(p))
-        # art.path_artifacts += re.findall(find_letterDrives,str(p))
-        # art.path_artifacts += re.findall(find_relativePaths,str(p))
-        # art.path_artifacts += re.findall(find_networkShares,str(p))
-
-        art.path_artifacts += re.findall(Regex.total_findPaths,str(p),re.IGNORECASE)
-
-        # -------------------------------------------
-        #	   Finding Files
-        # -------------------------------------------
-        # art.file_artifacts += re.findall(find_files,str(p))
-        # art.file_artifacts += re.findall(find_genericFiles,str(p))
-        # art.file_artifacts += re.findall(find_zip,str(p))
-        # art.file_artifacts += re.findall(find_images,str(p))
-        # art.file_artifacts += re.findall(find_programming,str(p))
-        # art.file_artifacts += re.findall(find_workRelated,str(p))
-        # art.file_artifacts += re.findall(find_videoAudio,str(p))
-
+        for candidate in Regex.pathTexts(p):
+            art.path_artifacts += re.findall(Regex.total_findPaths, candidate, re.IGNORECASE)
         art.file_artifacts += re.findall(Regex.find_totalFiles,str(p))
         art.file_artifacts += re.findall(Regex.find_totalFilesBeginning,str(p),re.IGNORECASE)
-        #-------------------------------------------
-        #	   Finding Command line
-        # -------------------------------------------
-        # art.commandLine_artifacts += re.findall(cmdline_args,str(p))
-        # art.commandLine_artifacts += re.findall(powershell_args,str(p))
-        # art.commandLine_artifacts += re.findall(reg_args,str(p))
-        # art.commandLine_artifacts += re.findall(net_args,str(p))
-        # art.commandLine_artifacts += re.findall(netsh_args,str(p))
-        # art.commandLine_artifacts += re.findall(schtask_args,str(p),re.IGNORECASE)
-        # art.commandLine_artifacts += re.findall(sc_args,str(p))
         art.commandLine_artifacts += re.findall(Regex.total_commandLineArguments, str(p), re.IGNORECASE)
-        # -------------------------------------------
-        #	   Finding WEB
-        # -------------------------------------------
-        # art.web_artifacts += re.findall(find_website,str(p))
-        # art.web_artifacts += re.findall(find_ftp,str(p))
         art.web_artifacts += re.findall(Regex.total_webTraffic, str(p), re.IGNORECASE)
-        # -------------------------------------------
-        #	   Finding Registry
-        # -------------------------------------------
-        # art.registry_artifacts += re.findall(find_HKEY,str(p))
-        # art.registry_artifacts += re.findall(find_CurrentUser,str(p))
-        # art.registry_artifacts += re.findall(find_LocalMachine,str(p))
-        # art.registry_artifacts += re.findall(find_Users,str(p))
-        # art.registry_artifacts += re.findall(find_CurrentConfig,str(p))
         art.registry_artifacts += re.findall(Regex.total_Registry, str(p), re.IGNORECASE)
-        # -------------------------------------------
-        #	   Finding Exe / DLL
-        # -------------------------------------------
         art.exe_dll_artifacts += re.findall(Regex.find_exe_dll, str(p), re.IGNORECASE)
-
-
-
-
     art.combineRegexEmuCMDline()
     art.exePathToCategory()
     art.regexIntoMisc()
     art.regTechniquesFind()
     art.hierarchyFind()
-
     art.removeDuplicates()
     art.removeStructures(Regex)
+
 
 
 

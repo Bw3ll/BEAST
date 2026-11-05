@@ -135,7 +135,6 @@ def signalAndWait(uc, em, signalHandle, waitHandle, milliseconds, alertable, nat
         releaseSyncMutex(uc, em, signalHandle)
     return processThreads.waitForThreadObjects(uc, em, [waitHandle], milliseconds, False, bool(alertable), native)
 
-
 def createWin32Sync(uc, em, arguments, kind, wide, extended=False):
     inherit = readSectionSecurity(uc, arguments[0], em)
     access = syncAllAccess[kind]
@@ -157,7 +156,7 @@ def createWin32Sync(uc, em, arguments, kind, wide, extended=False):
         manualReset, initial, nameAddress = bool(arguments[1] & 0xFFFFFFFF), bool(arguments[2] & 0xFFFFFFFF), arguments[3]
     else:
         initial, nameAddress = bool(arguments[1] & 0xFFFFFFFF), arguments[2]
-    name = getFileMappingName(readSectionName(uc, nameAddress, wide, 'cp1252'))
+    name = getFileMappingName(readSectionName(uc, nameAddress, wide, 'cp1252') or None)
     handle, existing = createSyncObject(uc, em, kind, name, access, inherit, initial, maximum, manualReset)
     emuSimVals.setLastErrorCode(183 if existing else 0)
     return handle.value

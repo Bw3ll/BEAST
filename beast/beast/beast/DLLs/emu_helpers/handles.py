@@ -125,7 +125,16 @@ class HandleType(Enum):
 
     HCURSOR = auto()
     HBITMAP = auto()
-
+    HDC = auto()
+    HFONT = auto()
+    HPEN = auto()
+    HMONITOR = auto()
+    HPALETTE = auto()
+    TraceRegistration = auto()
+    ThreadpoolTimer = auto()
+    RegisteredWait = auto()
+    TimerQueue = auto()
+    TimerQueueTimer = auto()
 # Process-wide standard handle table (created on first use)
 _StdHandles: dict[Literal['stdin', 'stdout', 'stderr'], Handle] = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
 

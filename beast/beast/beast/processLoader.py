@@ -14,6 +14,7 @@ from .helper.versioning import giveOsMajorMinorVersions
 from .modules import Win32Addresses, Win64Addresses, WinDLL, forwardedExport
 from .peInfo import PEInfo, aliasApiSet, resolveApiSetViaLoader
 from .dllResolver import getDllResolver, isApiContract
+from unicorn import UcError
 
 def processModuleName(name):
     name = ntpath.basename(str(name)).lower()
@@ -289,6 +290,8 @@ class ProcessLoader:
             pe = self.runStep(name + ' PE headers', ProcessPE, data=data, fast_load=True)
             directoryIndices = (0,) if system else (0, 1, 3, 5, 9, 10, 13)
             layout = self.imageLayout(pe, data, name)
+            if main and self.sourceProcess is not None and self.missingChildStartup(pe, layout):
+                raise HandleOperationError(0xC000007B, 'child image is missing the entry point and startup directory bytes', 193)            
             self.runStep(name + ' PE directories', self.parseDirectories, pe, layout['size'], directoryIndices)
         except pefile.PEFormatError as error:
             raise HandleOperationError(0xC000007B, 'invalid target PE: ' + name) from error
@@ -1026,6 +1029,8 @@ class ProcessLoader:
                 self.loaderWarning(info.modName + ': TLS Size is advisory; reading the fixed structure')
             self.checkRange(address, size, info.sizeOfImage)
             rawAddress, rawEnd, indexAddress, callbackAddress, zeroSize, characteristics = struct.unpack('<IIIIII' if width == 4 else '<QQQQII', uc.mem_read(info.emBase + address, size))
+            if not any((rawAddress, rawEnd, indexAddress, callbackAddress, zeroSize, characteristics)):
+                return {'present': False}
             rawSize = rawEnd - rawAddress
             if not callbacksOnly:
                 tlsLimit = int(getattr(self.process.em, 'processLoaderMaxTlsSize', 0x1000000))
@@ -1053,6 +1058,27 @@ class ProcessLoader:
         except (HandleOperationError, UcError, struct.error, OverflowError) as error:
             self.loaderWarning(info.modName + ': unavailable TLS metadata: ' + str(error))
             return dict(getattr(info, 'tls', None) or {'present': False})
+
+    def missingChildStartup(self, pe, layout):
+        def missingFileByte(rva):
+            if not rva or rva < layout['headers']:
+                return False
+            missing = False
+            for section, address, offset, available, extent in layout['sections']:
+                delta = rva - address
+                if not 0 <= delta < max(extent, int(section.SizeOfRawData)):
+                    continue
+                if not offset or delta < available or delta >= int(section.SizeOfRawData):
+                    return False
+                missing = True
+            return missing
+
+        directories = pe.OPTIONAL_HEADER.DATA_DIRECTORY
+        if len(directories) <= 1 or not missingFileByte(int(pe.OPTIONAL_HEADER.AddressOfEntryPoint)):
+            return False
+        if not missingFileByte(int(directories[1].VirtualAddress)):
+            return False
+        return len(directories) <= 9 or not directories[9].VirtualAddress or missingFileByte(int(directories[9].VirtualAddress))
 
     def adoptPrimaryImage(self):
         process = self.process
