@@ -79,6 +79,46 @@ class CrtStringReader:
 class CrtCore:
     errorMessages = {0: 'No error', 1: 'Operation not permitted', 2: 'No such file or directory', 3: 'No such process', 4: 'Interrupted function call', 5: 'Input/output error', 6: 'No such device or address', 7: 'Arg list too long', 8: 'Exec format error', 9: 'Bad file descriptor', 10: 'No child processes', 11: 'Resource temporarily unavailable', 12: 'Not enough space', 13: 'Permission denied', 14: 'Bad address', 16: 'Resource device', 17: 'File exists', 18: 'Improper link', 19: 'No such device', 20: 'Not a directory', 21: 'Is a directory', 22: 'Invalid argument', 23: 'Too many open files in system', 24: 'Too many open files', 25: 'Inappropriate I/O control operation', 27: 'File too large', 28: 'No space left on device', 29: 'Invalid seek', 30: 'Read-only file system', 31: 'Too many links', 32: 'Broken pipe', 33: 'Domain error', 34: 'Result too large', 36: 'Resource deadlock avoided', 38: 'Filename too long', 39: 'No locks available', 40: 'Function not implemented', 41: 'Directory not empty', 42: 'Illegal byte sequence', 100: 'address in use', 101: 'address not available', 102: 'address family not supported', 103: 'connection already in progress', 104: 'bad message', 105: 'operation canceled', 106: 'connection aborted', 107: 'connection refused', 108: 'connection reset', 109: 'destination address required', 110: 'host unreachable', 111: 'identifier removed', 112: 'operation in progress', 113: 'already connected', 114: 'too many symbolic link levels', 115: 'message size', 116: 'network down', 117: 'network reset', 118: 'network unreachable', 119: 'no buffer space', 120: 'no message available', 121: 'no link', 122: 'no message', 123: 'no protocol option', 124: 'no stream resources', 125: 'not a stream', 126: 'not connected', 127: 'state not recoverable', 128: 'not a socket', 129: 'not supported', 130: 'operation not supported', 132: 'value too large', 133: 'owner dead', 134: 'protocol error', 135: 'protocol not supported', 136: 'wrong protocol type', 137: 'stream timeout', 138: 'timed out', 139: 'text file busy', 140: 'operation would block'}
 
+    def saveJumpBuffer(self, uc, em, address, stack):
+        import struct
+        from unicorn import x86_const as r
+        from .structures import getSEHChainHead
+        width = em.arch // 8
+        emuHelpers.checkVirtualBuffer(uc, em, address, 256 if width == 8 else 32)
+        ip = int.from_bytes(uc.mem_read(stack, width), 'little')
+        if width == 8:
+            data = bytearray(256)
+            saved = [0, uc.reg_read(r.UC_X86_REG_RBX), stack + 8, uc.reg_read(r.UC_X86_REG_RBP), uc.reg_read(r.UC_X86_REG_RSI), uc.reg_read(r.UC_X86_REG_RDI)]
+            saved.extend(uc.reg_read(getattr(r, 'UC_X86_REG_R' + str(n))) for n in range(12, 16))
+            struct.pack_into('<11QIH', data, 0, *saved, ip, uc.reg_read(r.UC_X86_REG_MXCSR), uc.reg_read(r.UC_X86_REG_FPCW))
+            for index in range(6, 16):
+                start = 96 + (index - 6) * 16
+                data[start:start + 16] = uc.reg_read(getattr(r, 'UC_X86_REG_XMM' + str(index))).to_bytes(16, 'little')
+        else:
+            thread = getattr(em.process, 'threads', {}).get(getattr(emuSimVals, 'currentThread', None))
+            teb = getattr(thread, 'tebAddress', 0)
+            head = int.from_bytes(uc.mem_read(teb, 4), 'little') if teb else getSEHChainHead(uc, 32)
+            level = 0xffffffff
+            if head not in (0, 0xffffffff):
+                nextFrame, handler = struct.unpack('<II', bytes(uc.mem_read(head, 8)))
+                if not (nextFrame == 0xffffffff and handler == exceptions.SEHOP_SENTINEL_DEFAULT):
+                    level = int.from_bytes(uc.mem_read(head + 12, 4), 'little')
+            data = struct.pack('<8I', uc.reg_read(r.UC_X86_REG_EBP), uc.reg_read(r.UC_X86_REG_EBX), uc.reg_read(r.UC_X86_REG_EDI), uc.reg_read(r.UC_X86_REG_ESI), stack, ip, head, level)
+        uc.mem_write(address, bytes(data))
+
+    def deleteArray(self, uc, em, address):
+        if not address:
+            return
+        try:
+            em.crt.free(address)
+        except ValueError:
+            if address in getattr(em.crt, 'alloc_addr_to_region', {}):
+                raise
+            for heap in getattr(em.process, 'heaps', {}).values():
+                if address in heap.allocations:
+                    heap.free(uc, address)
+                    return
+            raise
 
     def runtimeCheckOperation(self, uc, em, name, arguments, failure=0):
         self.threadState(uc, em)

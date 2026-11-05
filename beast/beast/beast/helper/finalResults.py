@@ -194,7 +194,8 @@ class BeastResults:
             setattr(result, name, list(getattr(result, name)))
         for parameter in parameters:
             value = str(parameter)
-            result.path_artifacts += re.findall(expressions.total_findPaths, value, re.IGNORECASE)
+            for candidate in expressions.pathTexts(parameter):
+                result.path_artifacts += re.findall(expressions.total_findPaths, candidate, re.IGNORECASE)
             result.file_artifacts += re.findall(expressions.find_totalFiles, value)
             result.file_artifacts += re.findall(expressions.find_totalFilesBeginning, value, re.IGNORECASE)
             result.commandLine_artifacts += re.findall(expressions.total_commandLineArguments, value, re.IGNORECASE)
@@ -225,12 +226,14 @@ class BeastResults:
             artifacts = self.collectArtifacts(self.childValue(execution, 'art', None), self.childValue(execution, 'paramValues', ()))
             artifactData = self.artifactRecords(artifacts)
             console = self.consoleText(getattr(process, 'em', None))
-            if not (apiCalls or syscalls or artifactData or urls or dns or console):
+            defaults = dict(self.childValue(execution, 'logged_defaults', {}) or {})
+            if not (apiCalls or syscalls or artifactData or urls or dns or console or defaults):
                 continue
             label = str(process.processInfo.getName()) + ' (PID ' + str(processId) + ')'
-            result[label] = {'apis': self.callRecords(apiCalls), 'syscalls': self.callRecords(syscalls, syscall=True), 'artifacts': artifactData, 'network': self.networkRecords(urls, dns), 'consoleOutput': console}
-            self.childTextSources.append({'label': label, 'apis': apiCalls, 'syscalls': syscalls, 'artifacts': artifacts, 'urls': urls, 'dns': dns, 'em': getattr(process, 'em', None) or primaryEm, 'console': console})
+            result[label] = {'apis': self.callRecords(apiCalls), 'syscalls': self.callRecords(syscalls, syscall=True), 'artifacts': artifactData, 'network': self.networkRecords(urls, dns), 'consoleOutput': console, 'hookDefaults': defaults}
+            self.childTextSources.append({'label': label, 'apis': apiCalls, 'syscalls': syscalls, 'artifacts': artifacts, 'urls': urls, 'dns': dns, 'em': getattr(process, 'em', None) or primaryEm, 'console': console, 'hookDefaults': defaults})
         return result
+
 
     @classmethod
     def binaryRecords(cls, captures):

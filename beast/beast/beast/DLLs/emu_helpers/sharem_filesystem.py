@@ -72,6 +72,64 @@ class Directory_system:
         self.currentDirPath = self.setCurrentDir(self.currentDir, 1)
         self.seedFiles()
 
+
+    def ensureImageFile(self, em, path):
+        from ... import peInfo
+        if self.rootDir is None:
+            return False
+        fullPath, node, name, error = self.resolveFileEntry(path)
+        key = ntpath.normcase(ntpath.normpath(fullPath))
+        linked = getattr(self.rootDir, 'imageFilePaths', set())
+        if key in linked or error not in (0, 3) or not error and name in node.files and node.files[name] != 'EMPTY':
+            return False
+        process = getattr(em, 'process', None)
+        modules = getattr(process, 'peDict', {}) if process is not None else peInfo.peDict
+        seen = set()
+        for info in modules.values():
+            if id(info) in seen:
+                continue
+            seen.add(id(info))
+            moduleName = ntpath.basename(str(getattr(info, 'peName', '') or getattr(info, 'modName', '')))
+            paths = [str(getattr(info, field, '') or '') for field in ('path', 'absPath')]
+            if info is modules.get('main'):
+                paths.insert(0, str(getattr(process, 'startup', {}).get('imagePath', '') or ''))
+                if process is None or getattr(getattr(process, 'execution', None), 'primary', False):
+                    paths.append(str(getattr(st, 'fullPath', '') or ''))
+            paths = [ntpath.join(value, moduleName) if moduleName and ntpath.basename(value).casefold() != moduleName.casefold() else value for value in paths if value]
+            if key not in {ntpath.normcase(ntpath.normpath(value)) for value in paths}:
+                continue
+            data = None
+            for source in (getattr(getattr(info, 'pe', None), '__data__', None), getattr(info, 'data', None)):
+                try:
+                    view = memoryview(source)
+                except (TypeError, ValueError, BufferError):
+                    continue
+                if len(view) >= 64 and bytes(view[:2]) == b'MZ':
+                    data = view
+                    break
+            if data is None:
+                fileFailure(0xC0000034, 'loaded image source bytes are unavailable', 2)
+            if len(data) > fileMaxBytes:
+                fileFailure(0xC0000017, 'loaded image exceeds fileMaxBytes', 8)
+            parent = self.rootDir
+            parts = [part for part in ntpath.splitdrive(fullPath)[1].split('\\') if part]
+            drive = ntpath.splitdrive(fullPath)[0]
+            if drive.casefold() != self.rootDir.name.rstrip('\\').casefold():
+                return False
+            for part in parts[:-1]:
+                child = next((value for item, value in parent.childrenDir.items() if item.casefold() == part.casefold()), None)
+                if child is None:
+                    if any(item.casefold() == part.casefold() for item in parent.files):
+                        fileFailure(0xC000003A, 'loaded image parent conflicts with a file', 3)
+                    child = Dir_nodes(part, parent)
+                    parent.childrenDir[part] = child
+                parent = child
+            self.writeFileBytes(fullPath, bytes(data))
+            linked.add(key)
+            self.rootDir.imageFilePaths = linked
+            return True
+        return False
+
     def isSeedFile(self, path):
         if self.rootDir is None:
             return False
@@ -1069,7 +1127,9 @@ def fileFullPath(em, path):
 def fileEntry(em, path, transaction=None):
     import ntpath
     fullPath = fileFullPath(em, path)
-    node = fileSystemFor(em).rootDir
+    filesystem = fileSystemFor(em)
+    filesystem.ensureImageFile(em, fullPath)
+    node = filesystem.rootDir
     parts = [part for part in ntpath.splitdrive(fullPath)[1].split('\\') if part]
     if transaction is not None:
         checkFileTransaction(transaction)
@@ -2313,7 +2373,7 @@ def closeSimFileHandle(handle):
 
 def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=None):
     from .. import hookAPIs
-    from ... import peInfo
+    filesystem = fileSystemFor(em)
     pathVa, access, share, securityVa, disposition, flags, template = pVals
     if not pathVa and inputPath is None:
         raise FileOperationError(87, "NULL filename pointer")
@@ -2347,58 +2407,8 @@ def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=Non
         handle = Handle(handleType, data={"device": device, "fileType": 2}, name=device, path=device)
         handle.fileDevice = device
     else:
-        fullPath, node, fileName, error = hookAPIs.SimFileSystem.resolveFileEntry(path)
-        fileKey = ntpath.normcase(fullPath)
-        linkedPaths = getattr(hookAPIs.SimFileSystem.rootDir, 'imageFilePaths', set())
-        if fileKey not in linkedPaths and (error == 3 or not error and (fileName not in node.files or node.files[fileName] == "EMPTY")):
-            process = getattr(em, 'process', None)
-            modules = process.peDict if process is not None and process.uc is uc else peInfo.peDict
-            seenImages = set()
-            for info in modules.values():
-                if id(info) in seenImages:
-                    continue
-                seenImages.add(id(info))
-                moduleName = ntpath.basename(str(getattr(info, 'peName', '') or getattr(info, 'modName', '')))
-                sourcePaths = [str(getattr(info, name, '') or '') for name in ('path', 'absPath')]
-                if info is modules.get('main'):
-                    sourcePaths.insert(0, str(getattr(st, 'fullPath', '') or ''))
-                    sourcePaths.insert(0, str(getattr(process, 'startup', {}).get('imagePath', '') or ''))
-                sourcePaths = [ntpath.join(sourcePath, moduleName) if moduleName and ntpath.basename(sourcePath).casefold() != moduleName.casefold() else sourcePath for sourcePath in sourcePaths if sourcePath]
-                if fileKey not in {ntpath.normcase(ntpath.normpath(sourcePath)) for sourcePath in sourcePaths}:
-                    continue
-                imageBytes = getattr(info, 'data', b'')
-                if not isinstance(imageBytes, (bytes, bytearray, memoryview)) or len(imageBytes) < 64 or bytes(imageBytes[:2]) != b'MZ':
-                    imageBytes = getattr(getattr(info, 'pe', None), '__data__', b'')
-                if len(imageBytes) < 64 or bytes(imageBytes[:2]) != b'MZ':
-                    imageBytes = None
-                    for sourcePath in sourcePaths:
-                        diskPath = sourcePath.replace('\\', os.sep) if os.name != 'nt' else sourcePath
-                        try:
-                            with open(diskPath, 'rb') as imageFile:
-                                imageBytes = imageFile.read(fileMaxBytes + 1)
-                            break
-                        except FileNotFoundError:
-                            continue
-                        except PermissionError as imageError:
-                            raise FileOperationError(5, 'cannot read image source: ' + sourcePath) from imageError
-                        except OSError as imageError:
-                            raise FileOperationError(30, 'cannot read image source: ' + sourcePath) from imageError
-                    if imageBytes is None:
-                        raise FileOperationError(2, 'image source is unavailable: ' + fullPath)
-                if len(imageBytes) > fileMaxBytes:
-                    raise FileOperationError(8, 'image source exceeds fileMaxBytes')
-                imageBytes = bytes(imageBytes)
-                if error == 3:
-                    hookAPIs.SimFileSystem.findAndCreateFolder(ntpath.dirname(fullPath))
-                hookAPIs.SimFileSystem.writeFileBytes(fullPath, imageBytes)
-                if hasattr(info, 'setData'):
-                    info.setData(imageBytes)
-                else:
-                    info.data = imageBytes
-                linkedPaths.add(fileKey)
-                hookAPIs.SimFileSystem.rootDir.imageFilePaths = linkedPaths
-                fullPath, node, fileName, error = hookAPIs.SimFileSystem.resolveFileEntry(path)
-                break
+        filesystem.ensureImageFile(em, path)
+        fullPath, node, fileName, error = filesystem.resolveFileEntry(path)
         if error:
             raise FileOperationError(error, "cannot resolve file: " + path)
         if emuSimVals.doesProcessNameExist(path):
@@ -2406,7 +2416,7 @@ def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=Non
             debugged, debugger = process.getDebugState()
             if debugged:
                 raise FileOperationError(32, "existing simulated debugger-sharing restriction: " + path)
-        if transaction is not None and any(fullPath.casefold().startswith((ntpath.join("\\".join(hookAPIs.SimFileSystem.getPath(parent, [])), directoryName).rstrip("\\") + "\\").casefold()) for parent, directoryName, directory in transaction["directories"]):
+        if transaction is not None and any(fullPath.casefold().startswith((ntpath.join("\\".join(filesystem.getPath(parent, [])), directoryName).rstrip("\\") + "\\").casefold()) for parent, directoryName, directory in transaction["directories"]):
             raise FileOperationError(3, "parent directory is removed in this transaction")
         node, fileName = transactionFileNode(node, fileName, transaction, transaction is None and (fileAccessBits(access)[1] or disposition in (1, 2, 4, 5)))
         version = getattr(node, "transactionVersion", None)
@@ -2478,6 +2488,7 @@ def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=Non
     handle.filePos = 0
     handle.inherit = bool(security.bInheritHandle) if security is not None else False
     return handle.value
+
 def getSimIoHandle(value):
     handle = getHandle(value)
     if handle is None:
@@ -3423,6 +3434,58 @@ class SimConsoleInput:
 
     def keyAvailable(self):
         return any(int.from_bytes(record[:2], 'little') == 1 and int.from_bytes(record[4:8], 'little') and (int.from_bytes(record[14:16], 'little') or int.from_bytes(record[10:12], 'little') in tuple(range(0x21, 0x29)) + tuple(range(0x70, 0x7C)) + (0x2D, 0x2E)) for record in self.records)
+    def setCodePage(self, codePage, output):
+        import codecs
+        from .handles import HandleOperationError
+        try:
+            codecs.lookup('cp' + str(codePage))
+        except LookupError:
+            raise HandleOperationError(0xC000000D, 'unsupported console code page', 87)
+        if output:
+            self.outputCodePage = codePage
+        else:
+            self.codePage = codePage
+        return 1
+
+    def copyTitle(self, uc, em, address, capacity, wide):
+        from ... import processThreads
+        from .handles import HandleOperationError
+        if not capacity or not address:
+            raise HandleOperationError(0xC000000D, 'empty console title buffer', 87)
+        startupTitle = (getattr(em.process, 'startup', None) or {}).get('title')
+        if startupTitle is None:
+            startupTitle = getattr(getattr(em.process, 'loader', None), 'processPath', '') or ''
+        title = getattr(self, 'title', startupTitle)
+        encoding = 'utf-16-le' if wide else 'cp' + str(getattr(self, 'outputCodePage', 437))
+        width = 2 if wide else 1
+        data = title.encode(encoding, errors='replace')
+        clipped = data[:(capacity - 1) * width]
+        if len(clipped) != len(data):
+            clipped = clipped.decode(encoding, errors='ignore').encode(encoding)
+        processThreads.checkThreadBuffer(uc, em, address, len(clipped) + width)
+        uc.mem_write(address, clipped + bytes(width))
+        return len(data) // width, clipped.decode(encoding)
+
+    def readTitle(self, uc, em, address, wide):
+        from .handles import HandleOperationError
+        if not address:
+            raise HandleOperationError(0xC000000D, 'null console title', 87)
+        width = 2 if wide else 1
+        data = bytearray()
+        while len(data) < 65536:
+            unit = bytes(uc.mem_read(address + len(data), width))
+            if unit == bytes(width):
+                return data.decode('utf-16-le' if wide else 'cp' + str(getattr(self, 'outputCodePage', 437)), errors='replace')
+            data.extend(unit)
+        raise HandleOperationError(0xC000000D, 'console title is too long', 87)
+
+    def queueText(self, text):
+        data = text.replace('\r\n', '\r').replace('\n', '\r').encode('utf-16-le')
+        if len(self.records) + len(data) // 2 > fileMaxBytes // 20:
+            raise FileOperationError(8, 'console input queue exceeds BEAST fileMaxBytes')
+        for unit, in struct.iter_unpack('<H', data):
+            self.records.append(struct.pack('<H2xIHHHHI', 1, 1, 1, 13 if unit == 13 else 0, 0, unit, 0))
+        return len(data) // 2
 
     def character(self):
         while self.records:

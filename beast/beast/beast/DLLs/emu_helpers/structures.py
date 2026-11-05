@@ -4775,6 +4775,24 @@ class SYSTEM_INFO:
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
+            
+    @staticmethod
+    def simulated(em, native=False):
+        from .sim_values import emuSimVals
+        sysinfo = SYSTEM_INFO.ARCH32() if em.arch == 32 else SYSTEM_INFO.ARCH64()
+        processors = max(1, min(em.arch, int(emuSimVals.logicalProcessorCount)))
+        sysinfo.DUMMYSTRUCTNAME.wProcessorArchitecture = 9 if native or em.arch == 64 else 0
+        sysinfo.DUMMYSTRUCTNAME.wReserved = 0
+        sysinfo.dwPageSize = 0x1000
+        sysinfo.lpMinimumApplicationAddress = 0x10000
+        sysinfo.lpMaximumApplicationAddress = 0xFFFEFFFF if em.arch == 32 else 0x7FFFFFFFFFFF
+        sysinfo.dwActiveProcessorMask = (1 << processors) - 1
+        sysinfo.dwNumberOfProcessors = processors
+        sysinfo.dwProcessorType = 8664 if native or em.arch == 64 else 586
+        sysinfo.dwAllocationGranularity = 0x10000
+        sysinfo.wProcessorLevel = 6
+        sysinfo.wProcessorRevision = 0
+        return sysinfo
 
 
 # Struct LIST_ENTRY
@@ -8610,10 +8628,16 @@ class ConsoleSimulation:
 
     def inputFor(self, em):
         from .sharem_filesystem import SimConsoleInput
+        from ...helper.emu import ProcessEMU
+        import os
         owner = getattr(em, 'process', None) or em
         if not hasattr(owner, 'consoleInput'):
-            owner.consoleInput = SimConsoleInput()
+            state = SimConsoleInput()
+            if not isinstance(em, ProcessEMU) and 'BEAST_CONSOLE_LINE' in os.environ:
+                state.queueText(os.environ['BEAST_CONSOLE_LINE'] + '\r')
+            owner.consoleInput = state
         return owner.consoleInput
+
 
     def get_exes_length_a(self) -> int:
         if not self.alias_exes:

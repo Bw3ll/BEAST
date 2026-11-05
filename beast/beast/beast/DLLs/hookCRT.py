@@ -113,6 +113,81 @@ class CustomCRTs:
             logged_calls = ('_initterm_e', hex(callAddr), hex(0), 'int', [], [], [], False)
             return (logged_calls, 0)
 
+    def _setjmp(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['jmp_buf *']
+        pNames = ['buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        try:
+            self.crtCore.saveJumpBuffer(uc, em, pVals[0], stack)
+        except (HandleOperationError, UcError):
+            exceptions.dispatchVEH(uc, em, 0xC0000005, except_address=callAddr, exception_information=[1, pVals[0]], resume_eip=callAddr)
+            em.api_control_transferred = True
+            retValStr = 'STATUS_ACCESS_VIOLATION'
+        else:
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            retValStr = '0'
+        pVals[0] = hex(pVals[0])
+        logged_calls = ('_setjmp', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, 0
+
+    def _local_unwind(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['void *', 'void *']
+        pNames = ['TargetFrame', 'TargetIp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        regWriteEax(uc, em, 0)
+        try:
+            if em.arch == 64:
+                exceptions.beginCrtLocalUnwind64(uc, em, pVals[0], pVals[1], stack)
+            else:
+                exceptions.dispatchVEH(uc, em, 0xC000001D, except_address=callAddr)
+        except UcError:
+            exceptions.dispatchVEH(uc, em, 0xC0000028, except_flags=1, except_address=callAddr)
+        except MemoryError:
+            exceptions.dispatchVEH(uc, em, 0xC0000017, except_flags=1, except_address=callAddr)
+        em.api_control_transferred = True
+        pVals = [hex(value) for value in pVals]
+        logged_calls = ('_local_unwind', hex(callAddr), 'control transferred', 'void', pVals, pTypes, pNames, False)
+        return logged_calls, 0
+
+    @add_alias('??_V@YAXPEAX@Z')
+    @add_alias('??_V@YAXPAX@Z')
+    def crt_operator_delete_array(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['void *']
+        pNames = ['memblock']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        symbol = '??_V@YAXPEAX@Z' if em.arch == 64 else '??_V@YAXPAX@Z'
+        retValStr = ''
+        try:
+            self.crtCore.deleteArray(uc, em, pVals[0])
+        except (ValueError, HandleOperationError, UcError):
+            em.crt.errno = 14
+            retValStr = 'invalid allocation'
+        regWriteEax(uc, em, 0)
+        pVals[0] = hex(pVals[0])
+        logged_calls = (symbol, hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, 0
+
+    @add_alias('??_U@YAPEAX_KHPEBDH@Z')
+    @add_alias('??_U@YAPEAX_K@Z')
+    @add_alias('??_U@YAPAXI@Z')
+    def crt_operator_new_array(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['size_t']
+        pNames = ['size']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        symbol = '??_U@YAPEAX_K@Z' if em.arch == 64 else '??_U@YAPAXI@Z'
+        try:
+            retVal = em.crt.malloc(uc, max(1, pVals[0]), em.process.maps if em.process is not None else peInfo.maps, emuSimVals, label=symbol)
+        except MemoryError:
+            em.crt.errno = 12
+            retVal = 0
+        regWriteEax(uc, em, retVal)
+        logged_calls = (symbol, hex(callAddr), hex(retVal), 'void *', pVals, pTypes, pNames, False)
+        return logged_calls, 0
 
     @add_alias('__initterm')
     def _initterm(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
