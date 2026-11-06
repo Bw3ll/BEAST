@@ -22,7 +22,8 @@ import traceback
 from typing import Callable
 
 from .. import state as st
-from ..DLLs.emu_helpers.handles import Handle, HandlesDict
+from ..DLLs.emu_helpers.handles import Handle, HandlesDict, HandleOperationError
+
 from .structHelpers import getLookUpVal, read_string
 from ..DLLs.syscall_signatures import *
 import re
@@ -767,7 +768,7 @@ def createStackOutput(arch):
     # print (instructLine)
     stackFile2.write(instructLine)
     stackFile2.close()
-
+    
 def giveStack(uc, arch):
     instructLine = "\n "
     if arch == 32:
@@ -797,16 +798,19 @@ def giveStack(uc, arch):
 
     for regName, regConst in stackVals:
         # regVal = uc.reg_read(regConst)
-        regVal = uc.mem_read(regConst,memReadVal)
-        regVal= int.from_bytes(regVal, "little")
+        try:
+            regVal = uc.mem_read(regConst,memReadVal)
+            regVal= int.from_bytes(regVal, "little")
+        except UcError:
+            regVal = None
         # regval=hex(regVal)
 
         # print (regName, type(regVal),regVal)
         try:
             if t % numGroupings==0 or t == 0: 
-                instructLine += f"\t{regName} > " + "{0:x}: ".format(start+(t*memSize))
+                instructLine += f"\t{regName} > " + "{0:x}: ".format(regConst)
             # print ("regVal", regVal, type(regVal))
-            instructLine +=formatVal.format(regVal)
+            instructLine +=formatVal.format(regVal) if regVal is not None else "?" * (memReadVal * 2) + " "
             t=t+1
             # print ("end", instructLine)
         except Exception as e:
@@ -829,7 +833,8 @@ def giveStack(uc, arch):
     # print (instructLine)
     # print ("eip", hex(eip), "rsp", hex(rsp), "\n\n")
     return instructLine
-    
+
+   
 
 def ord2(x):
     return x

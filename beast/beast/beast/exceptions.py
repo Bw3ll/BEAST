@@ -68,6 +68,7 @@ EXCEPTION_COLLIDED_UNWIND = 0x40
 EH3_TOPMOST_TRY_LEVEL = 0xFFFFFFFF   # -1
 EH4_TOPMOST_TRY_LEVEL = 0xFFFFFFFE   # -2
 EH4_NO_GS_COOKIE      = 0xFFFFFFFE   # -2
+C_SCOPE_RETURN_ADDR_64 = VCH_RETURN_ADDR_64 + 8
 
 global EH3_VA
 global EH4_VA
@@ -990,35 +991,104 @@ def rtlLookupFunctionEntryInternal(uc, em, rip: int):
     if table.Type == 2:
         return PENDING_DYNAMIC_LOOKUP, table
     return lookupStaticRuntimeFunctionArray(uc, table, rip), table.BaseAddress
-    
-def runHandler64(uc, em, pexc_record:int, establisherFrame:int, pctx_record:int, pdc:int):
-    dc      = readDispatcherContext(uc, pdc)
-    handler = dc.LanguageHandler
-    rsp     = uc.reg_read(UC_X86_REG_RSP)
-    rsp    -= 32               # shadow space (home area for RCX/RDX/R8/R9)
-    rsp    -= 8                # return address slot
+
+def runHandler64(uc, em, pexc_record, establisherFrame, pctx_record, pdc):
+    handler = readDispatcherContext(uc, pdc).LanguageHandler
+    rsp = (uc.reg_read(UC_X86_REG_RSP) & ~15) - 0x28
     uc.mem_write(rsp, UNWIND_RETURN_ADDR_64.to_bytes(8, 'little'))
     uc.reg_write(UC_X86_REG_RSP, rsp)
     uc.reg_write(UC_X86_REG_RCX, pexc_record)
     uc.reg_write(UC_X86_REG_RDX, establisherFrame)
-    uc.reg_write(UC_X86_REG_R8,  pctx_record)
-    uc.reg_write(UC_X86_REG_R9,  pdc)
+    uc.reg_write(UC_X86_REG_R8, pctx_record)
+    uc.reg_write(UC_X86_REG_R9, pdc)
     uc.reg_write(UC_X86_REG_RIP, handler)
 
-REG64_FIELD = ["Rax","Rcx","Rdx","Rbx","Rsp","Rbp","Rsi","Rdi",
-               "R8","R9","R10","R11","R12","R13","R14","R15"]
+def prepareChildUnwindPage(process):
+    if process.em.arch != 64:
+        return
+    page = SEH_RETURN_ADDR_64 & ~0xfff
+    name = 'process:x64ExceptionReturns'
+    entry = process.maps.getByName(name)
+    if entry is not None and entry['base'] == page:
+        return
+    if process.loader.chooseAddress(0x1000, page) != page:
+        from .DLLs.emu_helpers.handles import HandleOperationError
+        raise HandleOperationError(0xc0000018, 'child x64 exception return page overlaps an existing mapping', 487)
+    process.loader.mapRange(name, 0x1000, preferred=page, protect=0x20)
+    for address in (SEH_RETURN_ADDR_64, UNWIND_RETURN_ADDR_64, VEH_RETURN_ADDR_64, VCH_RETURN_ADDR_64, C_SCOPE_RETURN_ADDR_64):
+        process.uc.mem_write(address, b'\xc3')
+
+def cScopeDisposition64(uc, em, arguments, stack):
+    record, frame, context, dispatcher = arguments
+    dc = readDispatcherContext(uc, dispatcher)
+    code, flags = struct.unpack('<II', uc.mem_read(record, 8))
+    count = int.from_bytes(uc.mem_read(dc.HandlerData, 4), 'little')
+    if count > 0x10000:
+        raise WindowsException(0xc0000026)
+    pc = dc.ControlPc - dc.ImageBase
+    target = dc.TargetIp - dc.ImageBase
+    unwinding = flags & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND | EXCEPTION_TARGET_UNWIND | EXCEPTION_COLLIDED_UNWIND)
+    for index in range(dc.ScopeIndex, count):
+        start, end, handler, jump = struct.unpack('<IIII', uc.mem_read(dc.HandlerData + 4 + index * 16, 16))
+        uc.mem_write(dispatcher + DISPATCHER_CONTEXT.ScopeIndex.offset, struct.pack('<I', index + 1))
+        if not start <= pc < end:
+            continue
+        if unwinding:
+            if (flags & EXCEPTION_TARGET_UNWIND and start <= target < end) or (jump and jump == target):
+                break
+            if jump:
+                continue
+        elif not jump:
+            continue
+        elif handler == 1:
+            rtlUnwindChain64(uc, em, frame, record, code, dc.ImageBase + jump)
+            return None
+        if not exceptionStack:
+            raise WindowsException(0xc0000026)
+        callbackStack = ((stack - 0x40) & ~15) - 8
+        uc.mem_write(callbackStack, struct.pack('<Q', C_SCOPE_RETURN_ADDR_64))
+        uc.mem_write(callbackStack + 0x28, struct.pack('<QQ', record, context))
+        info = exceptionStack[-1]
+        pending = getattr(info, 'cScopeCalls', None)
+        if pending is None:
+            pending = info.cScopeCalls = []
+        pending.append((uc.context_save(), arguments, stack, dc.ImageBase + jump if jump else 0))
+        uc.reg_write(UC_X86_REG_RSP, callbackStack)
+        uc.reg_write(UC_X86_REG_RCX, callbackStack + 0x28 if jump else 1)
+        uc.reg_write(UC_X86_REG_RDX, frame)
+        uc.reg_write(UC_X86_REG_RIP, dc.ImageBase + handler)
+        return None
+    return DISP_CONTINUE_SEARCH
+
+def resumeCScope64(uc, em):
+    info = exceptionStack[-1]
+    saved, arguments, stack, jump = info.cScopeCalls.pop()
+    result = C.c_int32(uc.reg_read(UC_X86_REG_EAX)).value
+    uc.context_restore(saved)
+    record, frame, context, dispatcher = arguments
+    if jump and result > 0:
+        code = int.from_bytes(uc.mem_read(record, 4), 'little')
+        rtlUnwindChain64(uc, em, frame, record, code, jump)
+        return
+    disposition = DISP_CONTINUE_EXECUTION if jump and result < 0 else cScopeDisposition64(uc, em, arguments, stack)
+    if disposition is not None:
+        uc.reg_write(UC_X86_REG_RAX, disposition)
+        uc.reg_write(UC_X86_REG_RSP, stack + 8)
+        uc.reg_write(UC_X86_REG_RIP, int.from_bytes(uc.mem_read(stack, 8), 'little'))
+
 
 def getEstablisherFrame(ctx, uwInfo, codeOffset):
+    reg64 = ["Rax", "Rcx", "Rdx", "Rbx", "Rsp", "Rbp", "Rsi", "Rdi", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"]
     if uwInfo.FrameRegister == 0:
         return ctx.Rsp
     if (codeOffset >= uwInfo.SizeOfProlog) or (uwInfo.Flags & UNW_FLAG_CHAININFO):
-        return getattr(ctx, REG64_FIELD[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
-    for i in range(uwInfo.CountOfCodes):
+        return getattr(ctx, reg64[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
+    i = 0
+    while i < uwInfo.CountOfCodes:
         code = uwInfo.UnwindCode[i]
-        if code.CodeOffset > codeOffset:
-            continue
-        if code.UnwindOp == UWOP_SET_FPREG:
-            return getattr(ctx, REG64_FIELD[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
+        if code.CodeOffset <= codeOffset and code.UnwindOp == UWOP_SET_FPREG:
+            return getattr(ctx, reg64[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
+        i += UWOPSlots(code)
     return ctx.Rsp
 
 def virtualUnwindInternal(uc, em, handler_type:int, imageBase:int, rip:int, function:RUNTIME_FUNCTION, ctx:CONTEXT.CONTEXT64, dc:DISPATCHER_CONTEXT, ctx_ptrs:int):
@@ -1031,24 +1101,36 @@ def virtualUnwindInternal(uc, em, handler_type:int, imageBase:int, rip:int, func
     codeOffset = controlRVA - function.BeginAddress
     inProlog = codeOffset < uwInfo.SizeOfProlog
     establisherFrame = getEstablisherFrame(ctx, uwInfo, codeOffset)
+    dc.HandlerData = 0
+    if uwInfo.Version not in (1, 2):
+        raise ValueError("unsupported x64 unwind version")
+    if not inProlog and virtualUnwindEpilogue(uc, imageBase, rip, function, uwInfo, ctx, ctx_ptrs):
+        return None, establisherFrame
+    seen = {unwindInfoAddr}
     i = 0
     while i < uwInfo.CountOfCodes and uwInfo.UnwindCode[i].CodeOffset > codeOffset:
         i += UWOPSlots(uwInfo.UnwindCode[i])
     while True:
         i = runUWOPS(i, uwInfo, uc, ctx, ctx_ptrs)
+        if i == -1:
+            return None, establisherFrame
         if not (uwInfo.Flags & UNW_FLAG_CHAININFO):
             break
         function = readRuntimeFunction(uc, ((uwInfo.CountOfCodes + 1) & ~1) * 2 + 4 + unwindInfoAddr)
         unwindInfoAddr = imageBase + function.UnwindData
+        if unwindInfoAddr in seen or len(seen) >= 64:
+            raise ValueError("cyclic or excessive chained unwind records")
+        seen.add(unwindInfoAddr)
         uwInfo = readUnwindInfo(uc, unwindInfoAddr)
         i = 0
     ctx.Rip = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp, 8)))[0]
     ctx.Rsp += 8
     handler, handler_data_ptr = getHandler(uc, uwInfo, unwindInfoAddr)
-    if handler and (uwInfo.Flags & (handler_type & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER))):
+    if not inProlog and handler and (uwInfo.Flags & (handler_type & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER))):
         dc.HandlerData = handler_data_ptr
         return imageBase + handler, establisherFrame
     return None, establisherFrame
+
 
 def getHandler(uc, uwInfo, unwindInfoAddr):
     if not (uwInfo.Flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER | UNW_FLAG_CHAININFO)):
@@ -1087,6 +1169,8 @@ def runUWOPS(index, uwInfo, uc, ctx, ctx_ptrs):
         code = uwInfo.UnwindCode[i]
         op = code.UnwindOp
         info = code.OpInfo
+        if i + UWOPSlots(code) > uwInfo.CountOfCodes:
+            raise ValueError("truncated x64 unwind operand")
         if op == UWOP_PUSH_NONVOL:
             ctx.Rsp += 8
             val = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp - 8, 8)))[0]
@@ -1097,25 +1181,24 @@ def runUWOPS(index, uwInfo, uc, ctx, ctx_ptrs):
         elif op == UWOP_ALLOC_LARGE:
             if info == 0:
                 slot = uwInfo.UnwindCode[i+1]
-                size = (slot.CodeOffset | (slot.UnwindOp << 8)) * 8
+                size = (slot.CodeOffset | (slot.UnwindOp << 8) | (slot.OpInfo << 12)) * 8
                 ctx.Rsp += size
                 i += 2
             else:
                 lo = uwInfo.UnwindCode[i+1]
                 hi = uwInfo.UnwindCode[i+2]
-                size = (lo.CodeOffset | (lo.UnwindOp << 8)) | ((hi.CodeOffset | (hi.UnwindOp << 8)) << 16)
+                size = (lo.CodeOffset | (lo.UnwindOp << 8) | (lo.OpInfo << 12)) | ((hi.CodeOffset | (hi.UnwindOp << 8) | (hi.OpInfo << 12)) << 16)
                 ctx.Rsp += size
                 i += 3
         elif op == UWOP_ALLOC_SMALL:
             ctx.Rsp += info * 8 + 8
             i += 1
         elif op == UWOP_SET_FPREG:
-            setattr(ctx, reg64[uwInfo.FrameRegister], ctx.Rsp)
             ctx.Rsp = getattr(ctx, reg64[uwInfo.FrameRegister]) - uwInfo.FrameOffset * 16
             i += 1
         elif op == UWOP_SAVE_NONVOL:
             slot = uwInfo.UnwindCode[i+1]
-            offset = (slot.CodeOffset | (slot.UnwindOp << 8)) * 8
+            offset = (slot.CodeOffset | (slot.UnwindOp << 8) | (slot.OpInfo << 12)) * 8
             val = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp + offset, 8)))[0]
             setattr(ctx, reg64[info], val)
             if ctx_ptrs:
@@ -1124,7 +1207,7 @@ def runUWOPS(index, uwInfo, uc, ctx, ctx_ptrs):
         elif op == UWOP_SAVE_NONVOL_FAR:
             lo = uwInfo.UnwindCode[i+1]
             hi = uwInfo.UnwindCode[i+2]
-            offset = (lo.CodeOffset | (lo.UnwindOp << 8)) | ((hi.CodeOffset | (hi.UnwindOp << 8)) << 16)
+            offset = (lo.CodeOffset | (lo.UnwindOp << 8) | (lo.OpInfo << 12)) | ((hi.CodeOffset | (hi.UnwindOp << 8) | (hi.OpInfo << 12)) << 16)
             val = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp + offset, 8)))[0]
             setattr(ctx, reg64[info], val)
             if ctx_ptrs:
@@ -1136,18 +1219,18 @@ def runUWOPS(index, uwInfo, uc, ctx, ctx_ptrs):
             i += 3
         elif op == UWOP_SAVE_XMM128:
             slot = uwInfo.UnwindCode[i+1]
-            offset = (slot.CodeOffset | (slot.UnwindOp << 8)) * 16
+            offset = (slot.CodeOffset | (slot.UnwindOp << 8) | (slot.OpInfo << 12)) * 16
             raw = bytes(uc.mem_read(ctx.Rsp + offset, 16))
-            ctx.FltSave.XmmRegisters[info] = raw
+            C.memmove(C.addressof(ctx.FltSave.FltSave.XmmRegisters[info]), raw, 16)
             if ctx_ptrs:
                 ctx_ptrs.FloatingContext[info] = ctx.Rsp + offset
             i += 2
         elif op == UWOP_SAVE_XMM128_FAR:
             lo = uwInfo.UnwindCode[i+1]
             hi = uwInfo.UnwindCode[i+2]
-            offset = (lo.CodeOffset | (lo.UnwindOp << 8)) | ((hi.CodeOffset | (hi.UnwindOp << 8)) << 16)
+            offset = (lo.CodeOffset | (lo.UnwindOp << 8) | (lo.OpInfo << 12)) | ((hi.CodeOffset | (hi.UnwindOp << 8) | (hi.OpInfo << 12)) << 16)
             raw = bytes(uc.mem_read(ctx.Rsp + offset, 16))
-            ctx.FltSave.XmmRegisters[info] = raw
+            C.memmove(C.addressof(ctx.FltSave.FltSave.XmmRegisters[info]), raw, 16)
             if ctx_ptrs:
                 ctx_ptrs.FloatingContext[info] = ctx.Rsp + offset
             i += 3
@@ -1157,15 +1240,15 @@ def runUWOPS(index, uwInfo, uc, ctx, ctx_ptrs):
             ctx.Rip = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp, 8)))[0]
             ctx.Rsp += 8
             ctx.Rsp = struct.unpack_from('<Q', bytes(uc.mem_read(ctx.Rsp + 16, 8)))[0]
-            i += 1
+            return -1
         elif op == UWOP_SET_FPREG_LARGE:
             lo = uwInfo.UnwindCode[i+1]
             hi = uwInfo.UnwindCode[i+2]
-            offset = ((lo.CodeOffset | (lo.UnwindOp << 8)) | ((hi.CodeOffset | (hi.UnwindOp << 8)) << 16)) * 16
+            offset = ((lo.CodeOffset | (lo.UnwindOp << 8) | (lo.OpInfo << 12)) | ((hi.CodeOffset | (hi.UnwindOp << 8) | (hi.OpInfo << 12)) << 16)) * 16
             ctx.Rsp = getattr(ctx, reg64[uwInfo.FrameRegister]) - offset
             i += 3
         else:
-            i += 1
+            raise ValueError("unsupported x64 unwind opcode " + str(op))
     return i
 
 
@@ -2287,7 +2370,8 @@ def initSEH(mu):
     for addr, label in ((SEH_RETURN_ADDR_64,    'SEH sentinel (x64)'),
                         (UNWIND_RETURN_ADDR_64, 'unwind sentinel (x64)'),
                         (VEH_RETURN_ADDR_64,    'VEH sentinel (x64)'),
-                        (VCH_RETURN_ADDR_64,    'VCH sentinel (x64)')):
+                        (VCH_RETURN_ADDR_64,    'VCH sentinel (x64)'),
+                        (C_SCOPE_RETURN_ADDR_64, 'C scope callback return (x64)')):
         try:
             mu.mem_write(addr, b'\xC3')
             log(f"[SEH] initialized {label} at 0x{addr:016X}")
@@ -2597,3 +2681,130 @@ def recordPostExceptionCoverage(uc, em, faulting_addr, progress_ip = True):
                 sharemu.coverage_objects.append(cvg1)
             except Exception as e:
                 log(traceback.format_exc())
+
+class UnwindContextPointers(C.Structure):
+    _fields_ = [('FloatingContext', C.c_uint64 * 16), ('IntegerContext', C.c_uint64 * 16)]
+
+
+def virtualUnwindEpilogue(uc, imageBase, rip, function, uwInfo, ctx, contextPointers):
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_64, CS_OP_REG, CS_OP_IMM, CS_OP_MEM
+    decoder = Cs(CS_ARCH_X86, CS_MODE_64)
+    decoder.detail = True
+    registers = ['Rax', 'Rcx', 'Rdx', 'Rbx', 'Rsp', 'Rbp', 'Rsi', 'Rdi', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15']
+    actions = []
+    position = rip
+    terminal = False
+    for index in range(64):
+        available = min(15, imageBase + function.EndAddress - position)
+        if available <= 0:
+            return False
+        instruction = next(decoder.disasm(bytes(uc.mem_read(position, available)), position, count=1), None)
+        if instruction is None:
+            return False
+        operands = instruction.operands
+        name = instruction.mnemonic
+        if index == 0 and name == 'add' and len(operands) == 2 and operands[0].type == CS_OP_REG and instruction.reg_name(operands[0].reg) == 'rsp' and operands[1].type == CS_OP_IMM:
+            actions.append(('add', operands[1].imm))
+        elif index == 0 and name == 'lea' and len(operands) == 2 and operands[0].type == CS_OP_REG and instruction.reg_name(operands[0].reg) == 'rsp' and operands[1].type == CS_OP_MEM and not operands[1].mem.index:
+            base = instruction.reg_name(operands[1].mem.base).capitalize()
+            if not uwInfo.FrameRegister or base != registers[uwInfo.FrameRegister]:
+                return False
+            actions.append(('lea', base, operands[1].mem.disp))
+        elif name == 'pop' and len(operands) == 1 and operands[0].type == CS_OP_REG:
+            register = instruction.reg_name(operands[0].reg).capitalize()
+            if register not in ('Rbx', 'Rbp', 'Rsi', 'Rdi', 'R12', 'R13', 'R14', 'R15'):
+                return False
+            actions.append(('pop', register))
+        elif name in ('ret', 'repz ret', 'rep ret'):
+            actions.append(('ret', operands[0].imm if operands else 0))
+            terminal = True
+            break
+        elif name == 'jmp' and len(operands) == 1:
+            target = operands[0]
+            if target.type == CS_OP_IMM and imageBase + function.BeginAddress <= target.imm < imageBase + function.EndAddress:
+                return False
+            if target.type == CS_OP_REG and not instruction.rex & 8:
+                return False
+            if target.type == CS_OP_MEM and (instruction.modrm >> 6) != 0:
+                return False
+            actions.append(('ret', 0))
+            terminal = True
+            break
+        else:
+            return False
+        position += instruction.size
+    if not terminal:
+        return False
+    for action in actions:
+        if action[0] == 'add':
+            ctx.Rsp += action[1]
+        elif action[0] == 'lea':
+            ctx.Rsp = getattr(ctx, action[1]) + action[2]
+        elif action[0] == 'pop':
+            setattr(ctx, action[1], int.from_bytes(uc.mem_read(ctx.Rsp, 8), 'little'))
+            if contextPointers:
+                contextPointers.IntegerContext[registers.index(action[1])] = ctx.Rsp
+            ctx.Rsp += 8
+        else:
+            ctx.Rip = int.from_bytes(uc.mem_read(ctx.Rsp, 8), 'little')
+            ctx.Rsp += 8 + action[1]
+    return True
+
+
+def lookupRuntimeFunctionAddress(uc, em, rip):
+    from .peInfo import maps, peDict
+    process = getattr(em, 'process', None)
+    imageMaps = process.maps if process is not None else maps
+    images = process.peDict if process is not None else peDict
+    region = imageMaps.containsAddr(rip)
+    info = images.get(region['name']) if region is not None else None
+    if info is not None:
+        base = info.emBase
+        directories = getattr(getattr(getattr(info, 'pe', None), 'OPTIONAL_HEADER', None), 'DATA_DIRECTORY', ())
+        if len(directories) <= 3:
+            return 0, base, None
+        directory = directories[3]
+        start, size = int(directory.VirtualAddress), int(directory.Size)
+        if not 0 < start or not 12 <= size <= info.sizeOfImage - start:
+            return 0, base, None
+        first, count, sortedTable = base + start, size // 12, True
+    else:
+        table = findDynamicTable(uc, em, rip)
+        if table is None:
+            return 0, 0, None
+        if table.Type == 2:
+            return 0, table.BaseAddress, table
+        base, first, count, sortedTable = table.BaseAddress, table.FunctionTable, table.EntryCount, table.Type == 0
+    rva = rip - base
+    low, high = 0, count
+    while low < high:
+        index = (low + high) // 2 if sortedTable else low
+        address = first + index * 12
+        entry = readRuntimeFunction(uc, address)
+        if entry.BeginAddress <= rva < entry.EndAddress:
+            seen = set()
+            while entry.UnwindData & 1:
+                address = base + (entry.UnwindData & ~1)
+                if address in seen or len(seen) >= 64:
+                    raise ValueError('cyclic indirect runtime function entry')
+                seen.add(address)
+                entry = readRuntimeFunction(uc, address)
+            return address, base, None
+        if sortedTable and rva < entry.BeginAddress:
+            high = index
+        else:
+            low = index + 1
+    return 0, base, None
+
+
+def lookupRuntimeFunctionCallback(uc, em, table, rip, imageBaseOutput, pVals):
+    from . import windowMessages
+    address = yield windowMessages.windowCallback(table.Callback, (rip, table.Context), 'RtlLookupFunctionEntry callback')
+    if address:
+        entry = readRuntimeFunction(uc, address)
+        if not entry.BeginAddress <= rip - table.BaseAddress < entry.EndAddress:
+            raise ValueError('runtime function callback returned a nonmatching entry')
+    uc.mem_write(imageBaseOutput, struct.pack('<Q', table.BaseAddress))
+    pVals[1] = hex(imageBaseOutput) + ' -> ' + hex(table.BaseAddress)
+    return address
+                

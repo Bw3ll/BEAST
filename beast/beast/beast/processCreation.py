@@ -187,15 +187,18 @@ def readProcessStartup(uc, em, address, wide, extended=False):
     required = size + em.arch // 8 if extended else size
     if startup.cb and startup.cb < required:
         raise HandleOperationError(0xC000000D, 'STARTUPINFO buffer size is too small', 87)
+    from .DLLs.emu_helpers.emuSubsystems import ProcessAttributeList
+    attributes = {}
     if extended:
         processThreads.checkThreadBuffer(uc, em, address + size, em.arch // 8, 1)
-        if int.from_bytes(uc.mem_read(address + size, em.arch // 8), 'little'):
-            raise HandleOperationError(0xC00000BB, 'nonempty process attribute lists require attribute-list support', 50)
+        pointer = int.from_bytes(uc.mem_read(address + size, em.arch // 8), 'little')
+        if pointer:
+            attributes = ProcessAttributeList.lookup(em, pointer).snapshot(uc, em)
     reserved = b''
     if startup.cbReserved2:
         processThreads.checkThreadBuffer(uc, em, startup.lpReserved2, startup.cbReserved2, 1)
         reserved = bytes(uc.mem_read(startup.lpReserved2, startup.cbReserved2))
-    return {'title': readProcessString(uc, em, startup.lpTitle, wide), 'desktop': readProcessString(uc, em, startup.lpDesktop, wide), 'flags': int(startup.dwFlags), 'showWindow': int(startup.wShowWindow), 'standardHandles': [int(startup.hStdInput), int(startup.hStdOutput), int(startup.hStdError)] if startup.dwFlags & 0x100 else None, 'windowFields': {field: int(getattr(startup, field)) for field in ('dwX', 'dwY', 'dwXSize', 'dwYSize', 'dwXCountChars', 'dwYCountChars', 'dwFillAttribute')}, 'reservedData': reserved, 'suppliedSize': int(startup.cb)}
+    return {'attributes': attributes, 'title': readProcessString(uc, em, startup.lpTitle, wide), 'desktop': readProcessString(uc, em, startup.lpDesktop, wide), 'flags': int(startup.dwFlags), 'showWindow': int(startup.wShowWindow), 'standardHandles': [int(startup.hStdInput), int(startup.hStdOutput), int(startup.hStdError)] if startup.dwFlags & 0x100 else None, 'windowFields': {field: int(getattr(startup, field)) for field in ('dwX', 'dwY', 'dwXSize', 'dwYSize', 'dwXCountChars', 'dwYCountChars', 'dwFillAttribute')}, 'reservedData': reserved, 'suppliedSize': int(startup.cb)}
 
 
 def allocateCreatedProcessIds():
@@ -410,12 +413,28 @@ def createManagedProcess(uc, em, arguments, wide, options=None):
     publishProcessObjects(uc, em, bundle, [(output, bytes(information))] + (options or {}).get('extraOutputs', []))
     return 1
 
-
 def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=0, inheritHandles=False, processInherit=False, threadInherit=False, processAccess=0x1FFFFF, threadAccess=0x1FFFFF, parentProcess=None, token=None, createThread=True):
     from . import processNative
     policy = processCreationPolicy(flags)
     parent = em.process
     parentProcess = parent if parentProcess is None else parentProcess
+    attributes = startup.get('attributes', {})
+    if 0x20000 in attributes:
+        from .DLLs.hookAPIs import checkVirtualProcess
+        pid = checkVirtualProcess(em, int.from_bytes(attributes[0x20000], 'little'), 0x80)
+        parentProcess = state.prepareProcessMemory(pid, em) if pid != parent.processInfo.getProcessID() else parent
+    inheritList = None
+    if 0x20002 in attributes:
+        from .DLLs.emu_helpers.handles import getHandle
+        if not inheritHandles:
+            raise HandleOperationError(0xC000000D, 'a handle inheritance list requires bInheritHandles', 87)
+        width = em.arch // 8
+        data = attributes[0x20002]
+        inheritList = {int.from_bytes(data[i:i + width], 'little') for i in range(0, len(data), width)}
+        for value in inheritList:
+            handle = getHandle(value, parentProcess.processInfo.getProcessID())
+            if not getattr(handle, 'inherit', False) or handle.type == HandleType.HMODULE:
+                raise HandleOperationError(0xC0000008, 'listed handle cannot be inherited', 6)
     processId, threadId = allocateCreatedProcessIds()
     name = ntpath.basename(guestPath)
     previousNamedProcess = emuSimVals.nameProcessDict.get(name)
@@ -435,6 +454,8 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
         parentState = processNative.processInformationState(parentProcess.em, parentProcess.processInfo)
         process.em.errorMode = 0 if flags & 0x04000000 else parentState['hardErrorMode'] ^ 1
         process.loader = ProcessLoader(process, parent, hostPath or guestPath, getattr(state, 'processDllDirectories', ()))
+        from .exceptions import prepareChildUnwindPage
+        prepareChildUnwindPage(process)
         process.loader.prepare(imageData)
         if process.peDict['main'].isDLL or not process.peDict['main'].entryPoint:
             raise HandleOperationError(0xC000007B, 'CreateProcess requires an executable image', 193)
@@ -450,7 +471,7 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
             startup['standardHandles'] = [0, 0, 0]
         if inheritHandles:
             for handle in tuple(HandlesDict.values()):
-                if parentProcess.processInfo.getProcessID() in handle.owners and getattr(handle, 'inherit', False) and handle.type != HandleType.HMODULE:
+                if (inheritList is None or handle.value in inheritList) and parentProcess.processInfo.getProcessID() in handle.owners and getattr(handle, 'inherit', False) and handle.type != HandleType.HMODULE:
                     handle.setOwner(processId, False)
         if createThread:
             thread = processExecution.createProcessThread(process, process.loader.entryPoint, process.loader.pebAddress, bool(flags & 4))

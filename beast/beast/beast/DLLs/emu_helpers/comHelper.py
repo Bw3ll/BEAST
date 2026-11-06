@@ -26,7 +26,7 @@ class ComMethod:
         object.__setattr__(self, "pNames", tuple(self.pNames))
         if not self.name or len(self.pTypes) != len(self.pNames) or not callable(self.handler):
             raise ValueError("COM method needs a name, matching parameter lists, and a handler")
-        if self.returnType not in ("HRESULT", "ULONG", "UINT", "DWORD", "BOOL", "VOID"):
+        if self.returnType not in ("HRESULT", "ULONG", "UINT", "DWORD", "BOOL", "VOID", "PVOID", "SIZE_T", "INT"):
             raise ValueError("Not supported yet...")
 
 
@@ -84,6 +84,27 @@ class ComRuntime:
         self.uc.mem_write(address, bytes(size))
         self.dataNext = address + size
         return address
+
+    def registerClass(self, clsid, factory, contexts=5):
+        if not callable(factory) or not contexts & 0x17:
+            raise ValueError('COM class needs a callable factory and supported activation context')
+        if not hasattr(self, 'classFactories'):
+            self.classFactories = {}
+        self.classFactories[self.iidBytes(clsid)] = (factory, contexts)
+
+    def createClass(self, clsid, outer, contexts, iid):
+        if outer:
+            return 0x80040110, 0
+        entry = getattr(self, 'classFactories', {}).get(self.iidBytes(clsid))
+        if entry is None or not entry[1] & contexts:
+            return 0x80040154, 0
+        pointer = entry[0](self)
+        item = self.getObject(pointer)
+        result = item['interfaces'].get(self.iidBytes(iid), 0)
+        if not result:
+            self.release(item, [])
+            return 0x80004002, 0
+        return 0, result
 
     def registerInterface(self, iid, name: str, methods=(), baseIid=IID_IUNKNOWN):
         iid = self.iidBytes(iid)
@@ -222,7 +243,9 @@ class ComRuntime:
         result = method.handler(self, objectState, list(pVals[1:]))
         if not isinstance(result, int):
             raise TypeError(f"{record['label']} must return an integer")
-        return result & 0xFFFFFFFF
+        width = self.arch if method.returnType in ("PVOID", "SIZE_T") else 32
+        return result & ((1 << width) - 1)
+
 
     def saveState(self) -> dict:
         return {"identity": (self.arch, self.dataBase, self.thunkBase),
