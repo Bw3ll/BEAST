@@ -421,7 +421,7 @@ foundDLLAddresses64 = os.path.join(os.path.dirname(__file__), "foundDLLAddresses
 # outFile = BeastLogFile(os.path.join(os.path.dirname(__file__), "emulationLog.txt")) -- moved to hookAPIs.py
 installLogExceptionHook(outFile)
 missingFile=open(os.path.join(os.path.dirname(__file__), 'missingLog.txt'), 'w')
-stackFile = open(os.path.join(os.path.dirname(__file__), 'stackLog.txt'), 'w')
+stackFile = open(os.path.join(os.path.dirname(__file__), 'stackLog.txt'), 'w', encoding='utf-8', buffering=1)
 
 def loadDlls(mu,fullPath=None, PE_path=None):
     # print (red,"loadDlls",res)
@@ -513,7 +513,7 @@ def stagnantFilePositions(em, state):
         state['stagnant'] = 0
         return False
     return True
-    
+
 def breakLoop2(uc, em, jmpFlag, jmpType, addr, size, jumpAddr=-1):
     try:
         if jumpAddr == -1:
@@ -764,8 +764,8 @@ def catchThunk(uc, address, ret, size, thunkAddress, thunkName, em, valInstructi
     if valInstruction and "call" in valInstruction:
         push(uc, em.arch, ret)
 
-    eip = uc.reg_read(UC_X86_REG_EIP)
-    esp = uc.reg_read(UC_X86_REG_ESP)
+    eip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+    esp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
 
     print("catchThunk", whi, hex(address), blu, thunkName, yel, hex(int(thunkAddress)), res)
 
@@ -806,6 +806,22 @@ class CustomThunks():
             uc.reg_write(UC_X86_REG_RAX, int(val))
         else:
             uc.reg_write(UC_X86_REG_EAX, int(val))
+    def fiber_thread_return(self, uc, eip, esp, callAddr, em, valInstruction, size):
+        from .DLLs.emu_helpers.emuSubsystems import FiberRuntime
+        global cleanBytes, extraAddrDoCleanup, cleanStackFlag
+        cleanBytes, extraAddrDoCleanup, cleanStackFlag = 0, False, False
+        runtime = FiberRuntime(uc, em)
+        runtime.delete(runtime.thread.activeFiber)
+        em.api_control_transferred = False
+        return True, 0
+
+    def fiber_cleanup_return(self, uc, eip, esp, callAddr, em, valInstruction, size):
+        from .DLLs.emu_helpers.emuSubsystems import FiberRuntime
+        global cleanBytes, extraAddrDoCleanup, cleanStackFlag
+        cleanBytes, extraAddrDoCleanup, cleanStackFlag = 0, False, False
+        FiberRuntime(uc, em).nextCallback()
+        em.api_control_transferred = False
+        return True, 0
 
 
     def guard_dispatch_icall_fptr(self, uc: Uc, eip: int, esp: int, callAddr: int, em: EMU, valInstruction: str, size: int):
@@ -1181,10 +1197,9 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     ret += size
     # if "call" in valInstruction:
     if bPushReturn and isCall:
-
         push(uc, em.arch, ret)
-    eip = uc.reg_read(UC_X86_REG_EIP)
-    esp = uc.reg_read(UC_X86_REG_ESP)
+    eip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+    esp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
   
 
     try:
@@ -1297,7 +1312,9 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 # print(yel,"[API HOOK ERROR]",res, funcName, gre,repr(e2),res)
                 # print(whi,traceback.format_exc(),res)
                 print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
-                funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
+                # funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
+                funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, funcName, addr)
+
                 if cleanBytes is not None:
                     cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
                 # logCall(funcName, funcInfo)
@@ -2131,6 +2148,10 @@ def hook_code(uc, address, size, user_data):
             resetStackCleanup()
             exp.continueVCH(uc, em)
             return
+        elif address == exp.C_SCOPE_RETURN_ADDR_64 and exp.exceptionStack and getattr(exp.exceptionStack[-1], 'cScopeCalls', None):
+            resetStackCleanup()
+            exp.resumeCScope64(uc, em)
+            return            
         elif address == exp.UNWIND_RETURN_ADDR_64:
             resetStackCleanup()
             info = exp.exceptionStack[-1] if exp.exceptionStack else None
@@ -3564,7 +3585,10 @@ def registerPrimaryProcess(uc, em):
     processState.exceptionStack = exp.exceptionStack
     processState.outFile = outFile
     processState.stackFile = stackFile
+    if em.timeless_debugging_stack:
+        print('[STACK LOG] ' + os.path.abspath(stackFile.name))
     return processState
+
 
 
 @apiTraceBoundary

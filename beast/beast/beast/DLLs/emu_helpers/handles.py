@@ -118,6 +118,7 @@ class HandleType(Enum):
     HDEVINFO = auto()
     HBRUSH = auto()
     HIMAGELIST = auto()
+    HMENU = auto()
 
     Semaphore = auto()
     MemoryReserve = auto()

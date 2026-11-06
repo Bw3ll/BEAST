@@ -179,6 +179,15 @@ class SystemTimer:
         if value > self._programCounter:
             self.clockState.executedInstructions += value - self._programCounter
         self._programCounter = value
+        
+    def fileTimeToLocalFileTime(self, value):
+        virtualSeconds = (self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS) // 1000000000
+        daylight = time.daylight and time.localtime(virtualSeconds).tm_isdst > 0
+        biasSeconds = time.altzone if daylight else time.timezone
+        result = value - biasSeconds * 10000000
+        if result < 0 or result > 0xFFFFFFFFFFFFFFFF:
+            raise ValueError('UTC FILETIME is outside the local FILETIME range')
+        return result
 
     def currentTimeNs(self) -> int:
         """Emulated time in nanoseconds since Windows epoch (Jan 1 1601)."""

@@ -124,5 +124,5 @@ def registerDict2():
 	# print ("after dict2",len(st.prototypeDict))
 
 registerDict2()
-print ("prototypeDictByAPI 2", len(st.prototypeDictByAPI))
+# print ("prototypeDictByAPI 2", len(st.prototypeDictByAPI))
 # input()

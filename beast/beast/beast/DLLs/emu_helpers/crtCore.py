@@ -11981,10 +11981,10 @@ class CrtInternalState:
         return data['internalTlsIndex']
 
     def flsIndex(self):
+        from .emuSubsystems import FiberRuntime
         data, width = self.runtime()
         if 'internalFlsIndex' not in data:
-            from .fibers import doFlsAlloc
-            data['internalFlsIndex'] = int(doFlsAlloc(0))
+            data['internalFlsIndex'] = FiberRuntime(self.uc, self.em).allocSlot(0)
         return data['internalFlsIndex']
 
     def threadData(self):

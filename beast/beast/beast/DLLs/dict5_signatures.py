@@ -144,5 +144,5 @@ def registerDict5():
 
 registerDict5()
 # input()
-print ("prototypeDictByAPI 5", len(st.prototypeDictByAPI))
+# print ("prototypeDictByAPI 5", len(st.prototypeDictByAPI))
 

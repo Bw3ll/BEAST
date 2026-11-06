@@ -244,3 +244,104 @@ def prepareProcessMemory(processId, settings):
         raise HandleOperationError(0xC0000017, 'cannot create target address space') from error
     return registerProcessState(processInfo, processEm, processMaps, uc=engine)
 
+
+class ProcessSnapshot:
+    def __init__(self, settings, processId):
+        self.settings, self.processId = settings, processId
+
+    def imageSource(self, process):
+        import ntpath
+        from . import processCreation, processNative
+        from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
+        from .DLLs.emu_helpers.handles import HandleOperationError
+        guestPath = processNative.processImagePath(process, process.processInfo)
+        configured = globals().get('processImages', {})
+        path = configured.get(self.processId)
+        if path is None:
+            normalized = ntpath.normcase(ntpath.normpath(guestPath))
+            path = next((value for key, value in configured.items() if isinstance(key, str) and ntpath.normcase(ntpath.normpath(key)) == normalized), None)
+        if path is None:
+            name = ntpath.basename(process.processInfo.getName()).casefold()
+            path = next((value for key, value in configured.items() if isinstance(key, str) and not ntpath.dirname(key) and key.casefold() == name), None)
+        if path is not None:
+            if not str(path):
+                raise HandleOperationError(0xC000000D, 'configured process snapshot image path is empty', 87)
+            return guestPath, str(path), None, 'configured-file'
+        filesystem = fileSystemFor(self.settings)
+        source = processCreation.readCreatedProcessImage(guestPath, self.settings.process, filesystem)
+        if source is None:
+            source = processCreation.readCreatedProcessImage(guestPath, self.settings.process, filesystem, seedOnly=True)
+            if source is not None:
+                return source[0], source[1] or source[0], source[2], 'seeded-file'
+        if source is not None:
+            return source[0], source[1] or source[0], source[2], 'file' if source[1] else 'simulated-file'
+        return guestPath, None, None, 'generated'
+
+    def prepare(self):
+        from . import processExecution
+        from .processLoader import ProcessLoader
+        from .DLLs.emu_helpers.handles import HandleOperationError
+        from .DLLs.emu_helpers.sim_values import emuSimVals
+        if not isinstance(self.processId, int) or isinstance(self.processId, bool) or self.processId <= 0:
+            raise HandleOperationError(0xC0000008, 'invalid snapshot target process ID', 6)
+        metadata = emuSimVals.getProcessByPid(self.processId)
+        if metadata is None:
+            raise HandleOperationError(0xC0000008, 'snapshot target process no longer exists', 6)
+        existing = processes.get(self.processId)
+        if existing is not None:
+            if existing.processInfo is not metadata:
+                raise HandleOperationError(0xC0000008, 'snapshot target metadata was replaced', 6)
+            if getattr(existing, 'exited', False):
+                raise HandleOperationError(0xC000010A, 'snapshot target process has terminated', 5)
+            if existing.uc is not None and getattr(existing.uc, 'beastProcess', None) is not existing:
+                raise RuntimeError('snapshot target engine and process registry disagree')
+            if existing.uc is not None and existing.maps is not None and existing.peDict and existing.threads:
+                return existing
+            if existing.threads or getattr(existing, 'startup', None) is not None and not getattr(existing, 'snapshotOrigin', None):
+                raise HandleOperationError(0xC00000BB, 'existing target execution is incomplete; a background snapshot cannot replace it', 50)
+            if getattr(existing, 'snapshotPreparing', False):
+                raise RuntimeError('process snapshot preparation was entered recursively')
+        if self.processId == emuSimVals.currentProcess:
+            raise HandleOperationError(0xC00000BB, 'current process has no complete managed snapshot', 50)
+        threadId = metadata.getThreadID()
+        if not metadata.getName().casefold().endswith('.exe') or not isinstance(threadId, int) or isinstance(threadId, bool) or not 0 < threadId < 0x100000000:
+            raise HandleOperationError(0xC00000BB, 'background snapshot requires a user process image name and initial thread ID', 50)
+        process = prepareProcessMemory(self.processId, self.settings)
+        process.snapshotPreparing = True
+        previousStartup = getattr(process, 'startup', None)
+        previousOrigin = getattr(process, 'snapshotOrigin', None)
+        try:
+            loader = process.loader
+            if loader is None or loader.status != 'prepared':
+                if process.execution is not None:
+                    raise HandleOperationError(0xC00000BB, 'target execution has no prepared loader', 50)
+                guestPath, imagePath, imageData, source = self.imageSource(process)
+                process.startup = {'imagePath': guestPath, 'commandLine': '"' + guestPath + '"'}
+                loader = ProcessLoader(process, self.settings.process, imagePath, globals().get('processDllDirectories', ()))
+                process.loader = loader
+                loader.prepare(imageData)
+            else:
+                source = getattr(loader, 'imageSource', 'prepared-image')
+            main = process.peDict.get('main')
+            if main is None or main.isDLL or not main.entryPoint:
+                raise HandleOperationError(0xC000007B, 'background snapshot requires an executable main image', 193)
+            thread = processExecution.createProcessThread(process, loader.entryPoint, loader.pebAddress, suspended=True)
+            process.initialThread = thread
+            process.snapshotOrigin = {'kind': 'prepared-background', 'imageSource': source, 'imagePath': loader.processPath, 'preparedFileTime': self.settings.currentFileTime(), 'threadId': thread.threadId}
+            print('[PROCESS SNAPSHOT] pid=' + str(self.processId) + ' name=' + metadata.getName() + ' source=' + source + ' modules=' + str(len({info.emBase for info in process.peDict.values()})) + ' threads=' + str(len(process.threads)) + '; prepared modeled state; target code was not executed')
+            return process
+        except BaseException:
+            if existing is None:
+                unregisterProcessState(self.processId)
+            else:
+                if previousStartup is None:
+                    process.__dict__.pop('startup', None)
+                else:
+                    process.startup = previousStartup
+                if previousOrigin is None:
+                    process.__dict__.pop('snapshotOrigin', None)
+                else:
+                    process.snapshotOrigin = previousOrigin
+            raise
+        finally:
+            process.snapshotPreparing = False

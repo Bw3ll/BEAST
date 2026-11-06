@@ -170,6 +170,25 @@ class CustomCRTs:
         pVals[0] = hex(pVals[0])
         logged_calls = (symbol, hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
         return logged_calls, 0
+        
+    @add_alias('__C_specific_handler')
+    def crtCSpecificHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PEXCEPTION_RECORD', 'PVOID', 'PCONTEXT', 'PDISPATCHER_CONTEXT']
+        pNames = ['ExceptionRecord', 'EstablisherFrame', 'ContextRecord', 'DispatcherContext']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+
+        retVal = exceptions.cScopeDisposition64(uc, em, tuple(pVals), stack) if em.arch == 64 else exceptions.DISP_CONTINUE_SEARCH
+        if retVal is None:
+            em.api_control_transferred = True
+            retValStr = 'control transferred'
+        else:
+            regWriteEax(uc, em, retVal)
+            retValStr = str(retVal)
+
+        logged_calls = ("__C_specific_handler", hex(callAddr), retValStr, 'EXCEPTION_DISPOSITION', pVals, pTypes, pNames, False)
+        return logged_calls, 0
+
 
     @add_alias('??_U@YAPEAX_KHPEBDH@Z')
     @add_alias('??_U@YAPEAX_K@Z')

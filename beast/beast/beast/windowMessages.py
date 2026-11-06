@@ -422,6 +422,19 @@ def deliverWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide,
 
 def defaultWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide):
     from .DLLs import hookAPIs
+    if message == 71:
+        from struct import unpack
+        from .DLLs.emu_helpers.emuSubsystems import WindowAccess
+        from .helper.emuHelpers import checkVirtualBuffer
+        size = 40 if em.arch == 64 else 28
+        checkVirtualBuffer(uc, em, lParam, size, access=1)
+        unused, after, x, y, width, height, flags = unpack('<QQ4iI4x' if em.arch == 64 else '<II4iI', bytes(uc.mem_read(lParam, size)))
+        x, y, width, height = WindowAccess(em).bounds(desktop, window)
+        if not flags & 1:
+            yield from sendWindowOperation(uc, em, desktop, window, 5, 0, (width & 0xFFFF) | ((height & 0xFFFF) << 16), wide)
+        if not flags & 2:
+            yield from sendWindowOperation(uc, em, desktop, window, 3, 0, (x & 0xFFFF) | ((y & 0xFFFF) << 16), wide)
+        return 0
     if message == 129:
         return 1
     if message == 12:
@@ -706,20 +719,12 @@ class DialogSession:
             raise WindowApiError(1421, 'dialog control was not found')
         return child
 
-    def registerClass(self, className, dialog=False):
-        registered = next((value for value in self.desktop.windowClasses.values() if (value['process'] is self.em.process or value['style'] & 16384) and (value.get('builtin') or value['instance'] in (self.instance, 0)) and (value['name'].casefold() == className.casefold() if isinstance(className, str) else value['atom'] == className)), None)
-        if registered is not None:
-            return registered
-        name = str(className)
-        registered = {'name': name, 'atom': 32770 if dialog else 0, 'process': self.em.process, 'instance': 0, 'wndProc': 0, 'style': 0, 'classExtra': bytearray(), 'windowExtraSize': max(30, 3 * (self.em.arch // 8)) if dialog else (self.em.arch // 8 if name.casefold() == 'syslistview32' else 0), 'icon': 0, 'smallIcon': 0, 'cursor': 0, 'background': 0, 'menu': 0, 'wide': self.wide, 'builtin': True}
-        registered['builtinProc'] = self.em.process.maps.allocateRegion('window:procedure:' + name.casefold(), 4096)
-        self.uc.mem_map(registered['builtinProc'], 4096)
-        self.uc.mem_write(registered['builtinProc'], b'\xcc')
-        registered['wndProc'] = registered['builtinProc']
-        self.desktop.windowClasses[emuSimVals.currentProcess, 0, name.casefold()] = registered
-        if not dialog and name.casefold() not in ('button', 'edit', 'static', 'listbox', 'scrollbar', 'combobox', 'syslistview32'):
-            self.report('unregistered control class ' + name + ' uses a placeholder window')
-        return registered
+    def registerClass(self, clsid, factory, contexts=5):
+        if not callable(factory) or not contexts & 0x17:
+            raise ValueError('COM class needs a callable factory and supported activation context')
+        if not hasattr(self, 'classFactories'):
+            self.classFactories = {}
+        self.classFactories[self.iidBytes(clsid)] = (factory, contexts)
 
     def report(self, message):
         if self.em.process.outFile is not None:

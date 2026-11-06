@@ -196,18 +196,14 @@ class Directory_system:
         windowsFolder.update(self.CreateNewFolder('SysWOW64',windowsDir))
         return windowsFolder
     
-    def CreateUsersCommonFolders(self,user):
-        user.childrenDir.update(self.CreateNewFolder('AppData',user))
-        user.childrenDir.update(self.CreateNewFolder('Desktop',user))
-        user.childrenDir.update(self.CreateNewFolder('Documents',user))
-        user.childrenDir.update(self.CreateNewFolder('Downloads',user))
-        user.childrenDir.update(self.CreateNewFolder('Favorites',user))
-        user.childrenDir.update(self.CreateNewFolder('Links',user))
-        user.childrenDir.update(self.CreateNewFolder('Pictures',user))
-        user.childrenDir.update(self.CreateNewFolder('Music',user))
-        user.childrenDir.update(self.CreateNewFolder('Saved Games',user))
-        user.childrenDir.update(self.CreateNewFolder('Videos',user))
-    
+    def CreateUsersCommonFolders(self, user):
+        for path in ('AppData/Roaming/Microsoft/Windows/Start Menu/Programs/StartUp', 'AppData/Local', 'Desktop', 'Documents', 'Downloads', 'Favorites', 'Links', 'Pictures', 'Music', 'Saved Games', 'Videos'):
+            parent = user
+            for part in path.split('/'):
+                if part not in parent.childrenDir:
+                    parent.childrenDir.update(self.CreateNewFolder(part, parent))
+                parent = parent.childrenDir[part]
+                
     def getFileDependencies(self,config):
         #get the inputted files from the user that the shellcode depends on
         #!!DOES NOT WORK CURRENTLY!!
@@ -811,6 +807,36 @@ class Directory_system:
         #output the files to the output directory given in the config
 
 
+def ensureImageSearchParent(em, directory):
+    from ... import peInfo
+    process = getattr(em, 'process', None)
+    modules = getattr(process, 'peDict', {}) if process is not None else peInfo.peDict
+    filesystem = fileSystemFor(em)
+    target = ntpath.normcase(ntpath.normpath(fileFullPath(em, directory)))
+    candidates = []
+    startup = getattr(process, 'startup', {}) if process is not None else {}
+    if startup.get('imagePath'):
+        candidates.append(startup['imagePath'])
+    if process is None or getattr(getattr(process, 'execution', None), 'primary', False):
+        candidates.append(getattr(st, 'fullPath', ''))
+    for info in modules.values():
+        name = ntpath.basename(str(getattr(info, 'peName', '') or getattr(info, 'modName', '')))
+        for field in ('path', 'absPath'):
+            value = str(getattr(info, field, '') or '')
+            if value:
+                candidates.append(ntpath.join(value, name) if name and ntpath.basename(value).casefold() != name.casefold() else value)
+    seen = set()
+    for path in candidates:
+        if not path:
+            continue
+        path = fileFullPath(em, path)
+        key = ntpath.normcase(ntpath.normpath(path))
+        if key in seen or ntpath.dirname(key) != target:
+            continue
+        seen.add(key)
+        filesystem.ensureImageFile(em, path)
+
+
 def transactionRegistry():
 	from beast.beast.DLLs import hookAPIs
 	root = hookAPIs.SimFileSystem.rootDir
@@ -1317,6 +1343,7 @@ def findFirstFile(uc, em, pathAddress, output, wide, level=0, search=0, searchFi
         fileFailure(0xC00000BB, 'on-disk-only enumeration is not modeled', 50)
     directoryPath, pattern = ntpath.split(path.replace('/', '\\'))
     transaction = getFileTransaction(transactionValue, 1) if transactionValue else None
+    ensureImageSearchParent(em, directoryPath or '.')
     fullPath, node, leaf, directory = fileEntry(em, directoryPath or '.', transaction)
     if not directory:
         fileFailure(0xC0000103, 'search parent is not a directory', 267)
@@ -3446,6 +3473,37 @@ class SimConsoleInput:
         else:
             self.codePage = codePage
         return 1
+    def setInputExeName(self, uc, em, address, wide):
+        from .emuSubsystems import PathHelpers
+        from ..hookAPIs import convertWindowsText
+        from .handles import HandleOperationError
+        if not address:
+            raise HandleOperationError(0xC000000D, 'null console input executable name', 87)
+        value = PathHelpers(em).read(uc, address, wide, 'latin-1')
+        if not wide:
+            value = convertWindowsText(0, 0, value.encode('latin-1'))[0].decode('utf-16-le', errors='surrogatepass')
+        if not value:
+            raise HandleOperationError(0xC000000D, 'empty console input executable name', 87)
+        self.inputExeName = value.encode('utf-16-le', errors='surrogatepass')[:520].decode('utf-16-le', errors='surrogatepass')
+        return 1
+
+    def getInputExeName(self, uc, em, address, capacity, wide):
+        from ... import processThreadState
+        from ...helper.emuHelpers import checkVirtualBuffer
+        from ..hookAPIs import convertWindowsText
+        value = getattr(self, 'inputExeName', None)
+        if value is None:
+            process = getattr(em, 'process', None)
+            value = process.processInfo.getName() if process is not None else ''
+        data = (value + '\0').encode('utf-16-le', errors='surrogatepass')
+        if not wide:
+            data = convertWindowsText(0, 0, data, wide=True)[0]
+        if capacity < len(data) // (2 if wide else 1):
+            processThreadState.setManagedLastError(uc, em, 111)
+            return 1, None
+        checkVirtualBuffer(uc, em, address, len(data), access=2)
+        uc.mem_write(address, data)
+        return 1, value
 
     def copyTitle(self, uc, em, address, capacity, wide):
         from ... import processThreads

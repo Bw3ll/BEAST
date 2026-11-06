@@ -386,6 +386,6 @@ def registerDict6():
 	# print("after dict6", len(st.prototypeDict))
 
 registerDict6()
-print ("prototypeDictByAPI 6", len(st.prototypeDictByAPI))
+# print ("prototypeDictByAPI 6", len(st.prototypeDictByAPI))
 
 # input()

@@ -543,4 +543,4 @@ def registerDict7():
 	# print("after dict6", len(st.prototypeDict))
 
 registerDict7()
-print ("prototypeDictByAPI 7", len(st.prototypeDictByAPI))
+#print ("prototypeDictByAPI 7", len(st.prototypeDictByAPI))

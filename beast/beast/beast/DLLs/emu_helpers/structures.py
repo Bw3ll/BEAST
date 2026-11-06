@@ -101,6 +101,76 @@ def get_UNICODE_STRING(uc: Uc, address: int, em: EMU):
 # Struct Pointers:
 PUNICODE_STRING_32BIT = POINTER_32BIT
 PUNICODE_STRING_64BIT = POINTER_64BIT
+class MenuItemInfo32(ctypes.LittleEndianStructure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('fMask', ctypes.c_uint32), ('fType', ctypes.c_uint32), ('fState', ctypes.c_uint32), ('wID', ctypes.c_uint32), ('hSubMenu', ctypes.c_uint32), ('hbmpChecked', ctypes.c_uint32), ('hbmpUnchecked', ctypes.c_uint32), ('dwItemData', ctypes.c_uint32), ('dwTypeData', ctypes.c_uint32), ('cch', ctypes.c_uint32), ('hbmpItem', ctypes.c_uint32)]
+    types = ['UINT', 'UINT', 'UINT', 'UINT', 'UINT', 'HMENU', 'HBITMAP', 'HBITMAP', 'ULONG_PTR', 'LPVOID', 'UINT', 'HBITMAP']
+    lookUps = {}
+
+
+class PaintState32(ctypes.LittleEndianStructure):
+    _fields_ = [('hdc', ctypes.c_uint32), ('fErase', ctypes.c_uint32), ('left', ctypes.c_int32), ('top', ctypes.c_int32), ('right', ctypes.c_int32), ('bottom', ctypes.c_int32), ('fRestore', ctypes.c_uint32), ('fIncUpdate', ctypes.c_uint32), ('rgbReserved', ctypes.c_ubyte * 32)]
+    types = ['HDC', 'BOOL', 'LONG', 'LONG', 'LONG', 'LONG', 'BOOL', 'BOOL', 'BYTE[32]']
+    lookUps = {}
+
+
+class BrushInfo32(ctypes.LittleEndianStructure):
+    _fields_ = [('lbStyle', ctypes.c_uint32), ('lbColor', ctypes.c_uint32), ('lbHatch', ctypes.c_uint32)]
+    types = ['UINT', 'COLORREF', 'ULONG_PTR']
+    lookUps = {}
+
+
+class SafeArrayHeader32(ctypes.LittleEndianStructure):
+    _fields_ = [('cDims', ctypes.c_uint16), ('fFeatures', ctypes.c_uint16), ('cbElements', ctypes.c_uint32), ('cLocks', ctypes.c_uint32), ('pvData', ctypes.c_uint32)]
+    types = ['USHORT', 'USHORT', 'ULONG', 'ULONG', 'PVOID']
+    lookUps = {}
+
+
+class AutomationVariant32(ctypes.LittleEndianStructure):
+    _fields_ = [('vt', ctypes.c_uint16), ('reserved1', ctypes.c_uint16), ('reserved2', ctypes.c_uint16), ('reserved3', ctypes.c_uint16), ('value', ctypes.c_ubyte * 8)]
+    types = ['VARTYPE', 'WORD', 'WORD', 'WORD', 'BYTE[8]']
+    lookUps = {}
+
+
+class MenuItemInfo64(ctypes.LittleEndianStructure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('fMask', ctypes.c_uint32), ('fType', ctypes.c_uint32), ('fState', ctypes.c_uint32), ('wID', ctypes.c_uint32), ('hSubMenu', ctypes.c_uint64), ('hbmpChecked', ctypes.c_uint64), ('hbmpUnchecked', ctypes.c_uint64), ('dwItemData', ctypes.c_uint64), ('dwTypeData', ctypes.c_uint64), ('cch', ctypes.c_uint32), ('hbmpItem', ctypes.c_uint64)]
+    types = ['UINT', 'UINT', 'UINT', 'UINT', 'UINT', 'HMENU', 'HBITMAP', 'HBITMAP', 'ULONG_PTR', 'LPVOID', 'UINT', 'HBITMAP']
+    lookUps = {}
+
+
+class PaintState64(ctypes.LittleEndianStructure):
+    _fields_ = [('hdc', ctypes.c_uint64), ('fErase', ctypes.c_uint32), ('left', ctypes.c_int32), ('top', ctypes.c_int32), ('right', ctypes.c_int32), ('bottom', ctypes.c_int32), ('fRestore', ctypes.c_uint32), ('fIncUpdate', ctypes.c_uint32), ('rgbReserved', ctypes.c_ubyte * 32)]
+    types = ['HDC', 'BOOL', 'LONG', 'LONG', 'LONG', 'LONG', 'BOOL', 'BOOL', 'BYTE[32]']
+    lookUps = {}
+
+
+class BrushInfo64(ctypes.LittleEndianStructure):
+    _fields_ = [('lbStyle', ctypes.c_uint32), ('lbColor', ctypes.c_uint32), ('lbHatch', ctypes.c_uint64)]
+    types = ['UINT', 'COLORREF', 'ULONG_PTR']
+    lookUps = {}
+
+
+class SafeArrayHeader64(ctypes.LittleEndianStructure):
+    _fields_ = [('cDims', ctypes.c_uint16), ('fFeatures', ctypes.c_uint16), ('cbElements', ctypes.c_uint32), ('cLocks', ctypes.c_uint32), ('pvData', ctypes.c_uint64)]
+    types = ['USHORT', 'USHORT', 'ULONG', 'ULONG', 'PVOID']
+    lookUps = {}
+
+
+class AutomationVariant64(ctypes.LittleEndianStructure):
+    _fields_ = [('vt', ctypes.c_uint16), ('reserved1', ctypes.c_uint16), ('reserved2', ctypes.c_uint16), ('reserved3', ctypes.c_uint16), ('value', ctypes.c_ubyte * 16)]
+    types = ['VARTYPE', 'WORD', 'WORD', 'WORD', 'BYTE[16]']
+    lookUps = {}
+
+
+class PenInfo(ctypes.LittleEndianStructure):
+    _fields_ = [('lopnStyle', ctypes.c_uint32), ('width', ctypes.c_int32), ('height', ctypes.c_int32), ('lopnColor', ctypes.c_uint32)]
+    types = ['UINT', 'LONG', 'LONG', 'COLORREF']
+    lookUps = {}
+
+
+class SafeArrayBound(ctypes.LittleEndianStructure):
+    _fields_ = [('cElements', ctypes.c_uint32), ('lLbound', ctypes.c_int32)]
+    types = ['ULONG', 'LONG']
+    lookUps = {}
 
 class UNICODE_STRING:
 

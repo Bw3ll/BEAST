@@ -1003,10 +1003,10 @@ usedParentPIDs = set()
 name = st.peName
 path = st.fullPath
 emuSimVals.addNewProcess(st.peName,emuSimVals.currentProcess, emuSimVals.currentThread, 2688, path)  ## this is the current process
-print ("FROM sim_values:      current process",  hex(emuSimVals.nameProcessDict[name].processID))
-print ("current process",  emuSimVals.nameProcessDict[name].path)
-print ("st.peName",name)
-print("st.fullPath", path)
+# print ("FROM sim_values:      current process",  hex(emuSimVals.nameProcessDict[name].processID))
+# print ("current process",  emuSimVals.nameProcessDict[name].path)
+# print ("st.peName",name)
+# print("st.fullPath", path)
 # input()
-print(hex(emuSimVals.getCurrentProcessId()))
-print(hex(emuSimVals.getProcessCurrentThreadId()))
+# print(hex(emuSimVals.getCurrentProcessId()))
+# print(hex(emuSimVals.getProcessCurrentThreadId()))
