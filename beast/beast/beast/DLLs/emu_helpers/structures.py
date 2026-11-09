@@ -111,6 +111,18 @@ class PaintState32(ctypes.LittleEndianStructure):
     _fields_ = [('hdc', ctypes.c_uint32), ('fErase', ctypes.c_uint32), ('left', ctypes.c_int32), ('top', ctypes.c_int32), ('right', ctypes.c_int32), ('bottom', ctypes.c_int32), ('fRestore', ctypes.c_uint32), ('fIncUpdate', ctypes.c_uint32), ('rgbReserved', ctypes.c_ubyte * 32)]
     types = ['HDC', 'BOOL', 'LONG', 'LONG', 'LONG', 'LONG', 'BOOL', 'BOOL', 'BYTE[32]']
     lookUps = {}
+class RasDialPrefixA(ctypes.LittleEndianStructure):
+    _pack_ = 4
+    _fields_ = [('dwSize', ctypes.c_uint32), ('szEntryName', ctypes.c_char * 257), ('szPhoneNumber', ctypes.c_char * 129)]
+    types = ['DWORD', 'CHAR[257]', 'CHAR[129]']
+    lookUps = {}
+
+
+class RasDialPrefixW(ctypes.LittleEndianStructure):
+    _pack_ = 4
+    _fields_ = [('dwSize', ctypes.c_uint32), ('szEntryName', ctypes.c_uint16 * 257), ('szPhoneNumber', ctypes.c_uint16 * 129)]
+    types = ['DWORD', 'WCHAR[257]', 'WCHAR[129]']
+    lookUps = {}
 
 
 class BrushInfo32(ctypes.LittleEndianStructure):
@@ -122,6 +134,17 @@ class BrushInfo32(ctypes.LittleEndianStructure):
 class SafeArrayHeader32(ctypes.LittleEndianStructure):
     _fields_ = [('cDims', ctypes.c_uint16), ('fFeatures', ctypes.c_uint16), ('cbElements', ctypes.c_uint32), ('cLocks', ctypes.c_uint32), ('pvData', ctypes.c_uint32)]
     types = ['USHORT', 'USHORT', 'ULONG', 'ULONG', 'PVOID']
+    lookUps = {}
+    
+class OpenFileName32(ctypes.LittleEndianStructure):
+    _fields_ = [('lStructSize', ctypes.c_uint32), ('hwndOwner', ctypes.c_uint32), ('hInstance', ctypes.c_uint32), ('lpstrFilter', ctypes.c_uint32), ('lpstrCustomFilter', ctypes.c_uint32), ('nMaxCustFilter', ctypes.c_uint32), ('nFilterIndex', ctypes.c_uint32), ('lpstrFile', ctypes.c_uint32), ('nMaxFile', ctypes.c_uint32), ('lpstrFileTitle', ctypes.c_uint32), ('nMaxFileTitle', ctypes.c_uint32), ('lpstrInitialDir', ctypes.c_uint32), ('lpstrTitle', ctypes.c_uint32), ('Flags', ctypes.c_uint32), ('nFileOffset', ctypes.c_uint16), ('nFileExtension', ctypes.c_uint16), ('lpstrDefExt', ctypes.c_uint32), ('lCustData', ctypes.c_uint32), ('lpfnHook', ctypes.c_uint32), ('lpTemplateName', ctypes.c_uint32), ('pvReserved', ctypes.c_uint32), ('dwReserved', ctypes.c_uint32), ('FlagsEx', ctypes.c_uint32)]
+    types = ['DWORD', 'HWND', 'HINSTANCE', 'LPCSTR', 'LPSTR', 'DWORD', 'DWORD', 'LPSTR', 'DWORD', 'LPSTR', 'DWORD', 'LPCSTR', 'LPCSTR', 'DWORD', 'WORD', 'WORD', 'LPCSTR', 'LPARAM', 'ULONG_PTR', 'LPCSTR', 'LPVOID', 'DWORD', 'DWORD']
+    lookUps = {}
+
+
+class OpenFileName64(ctypes.LittleEndianStructure):
+    _fields_ = [('lStructSize', ctypes.c_uint32), ('hwndOwner', ctypes.c_uint64), ('hInstance', ctypes.c_uint64), ('lpstrFilter', ctypes.c_uint64), ('lpstrCustomFilter', ctypes.c_uint64), ('nMaxCustFilter', ctypes.c_uint32), ('nFilterIndex', ctypes.c_uint32), ('lpstrFile', ctypes.c_uint64), ('nMaxFile', ctypes.c_uint32), ('lpstrFileTitle', ctypes.c_uint64), ('nMaxFileTitle', ctypes.c_uint32), ('lpstrInitialDir', ctypes.c_uint64), ('lpstrTitle', ctypes.c_uint64), ('Flags', ctypes.c_uint32), ('nFileOffset', ctypes.c_uint16), ('nFileExtension', ctypes.c_uint16), ('lpstrDefExt', ctypes.c_uint64), ('lCustData', ctypes.c_uint64), ('lpfnHook', ctypes.c_uint64), ('lpTemplateName', ctypes.c_uint64), ('pvReserved', ctypes.c_uint64), ('dwReserved', ctypes.c_uint32), ('FlagsEx', ctypes.c_uint32)]
+    types = ['DWORD', 'HWND', 'HINSTANCE', 'LPCSTR', 'LPSTR', 'DWORD', 'DWORD', 'LPSTR', 'DWORD', 'LPSTR', 'DWORD', 'LPCSTR', 'LPCSTR', 'DWORD', 'WORD', 'WORD', 'LPCSTR', 'LPARAM', 'ULONG_PTR', 'LPCSTR', 'LPVOID', 'DWORD', 'DWORD']
     lookUps = {}
 
 
@@ -6048,14 +6071,27 @@ class EmuEnvManager:
         self.envBlockBaseW = 0
         self.envBlockBaseA = 0
 
+        drive = emuSimVals.drive_letter.rstrip('\\')
+        userName = emuSimVals.getUserName()
+        userProfile = drive + '\\Users\\' + userName
+
         # You can expand this dict if you want more realism
         self.envVars = {
-            "PATH":                 r"C:\Windows\System32",
-            "SYSTEMROOT":           r"C:\Windows",
-            "COMSPEC":              r"C:\Windows\System32\cmd.exe",
-            "TEMP":                 r"C:\Windows\Temp",
-            "USERNAME":             r"emuUser",
+            "PATH":                 drive + r"\Windows\System32",
+            "SYSTEMROOT":           drive + r"\Windows",
+            "COMSPEC":              drive + r"\Windows\System32\cmd.exe",
+            "TEMP":                 drive + r"\Windows\Temp",
+            "USERNAME":             userName,
             "PROCESSOR_ARCHITECTURE": "x86",
+            "SYSTEMDRIVE":          drive,
+            "WINDIR":               drive + r"\Windows",
+            "USERPROFILE":          userProfile,
+            "APPDATA":              userProfile + r"\AppData\Roaming",
+            "LOCALAPPDATA":         userProfile + r"\AppData\Local",
+            "PROGRAMDATA":          drive + r"\ProgramData",
+            "ALLUSERSPROFILE":       drive + r"\ProgramData",
+            "PUBLIC":               drive + r"\Users\Public",
+            "TMP":                  drive + r"\Windows\Temp",
         }
 
     def _buildEnvBlockW(self):

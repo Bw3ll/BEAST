@@ -79,6 +79,7 @@ class HandleType(Enum):
     Section = auto()
     WaitCompletionPacket = auto()
     PowerNotify = auto()
+    IoCompletion = auto()
 
     SendMessageA = auto()
     # Mutex
@@ -119,6 +120,8 @@ class HandleType(Enum):
     HBRUSH = auto()
     HIMAGELIST = auto()
     HMENU = auto()
+    HDWP = auto()
+    HIMC = auto()
 
     Semaphore = auto()
     MemoryReserve = auto()

@@ -95,6 +95,8 @@ class ComRuntime:
     def createClass(self, clsid, outer, contexts, iid):
         if outer:
             return 0x80040110, 0
+        if getattr(self, 'serverSuspended', False):
+            contexts &= ~0x14
         entry = getattr(self, 'classFactories', {}).get(self.iidBytes(clsid))
         if entry is None or not entry[1] & contexts:
             return 0x80040154, 0
@@ -105,7 +107,6 @@ class ComRuntime:
             self.release(item, [])
             return 0x80004002, 0
         return 0, result
-
     def registerInterface(self, iid, name: str, methods=(), baseIid=IID_IUNKNOWN):
         iid = self.iidBytes(iid)
         if self.detached or iid in self.interfaces:
@@ -252,7 +253,9 @@ class ComRuntime:
                 "objects": deepcopy(self.objects), "views": dict(self.views),
                 "interfaces": dict(self.interfaces), "thunks": dict(self.thunks),
                 "dataNext": self.dataNext, "thunkNext": self.thunkNext,
-                "nextObjectId": self.nextObjectId}
+                "nextObjectId": self.nextObjectId, "classFactories": dict(getattr(self, "classFactories", {})), "serverReferences": getattr(self, "serverReferences", 0), "serverSuspended": getattr(self, "serverSuspended", False)}
+
+
 
     def restoreState(self, state: dict):
         if self.detached or state["identity"] != (self.arch, self.dataBase, self.thunkBase):
@@ -264,6 +267,9 @@ class ComRuntime:
         self.interfaces, self.thunks = dict(state["interfaces"]), dict(state["thunks"])
         self.dataNext, self.thunkNext = state["dataNext"], state["thunkNext"]
         self.nextObjectId = state["nextObjectId"]
+        self.classFactories = dict(state.get("classFactories", {}))
+        self.serverReferences = state.get("serverReferences", 0)
+        self.serverSuspended = state.get("serverSuspended", False)
         for va, record in self.thunks.items():
             self.runtimeThunkNames[va] = record["label"]
 
@@ -275,7 +281,11 @@ class ComRuntime:
         self.objects.clear()
         self.views.clear()
         self.thunks.clear()
+        self.classFactories = {}
+        self.serverReferences = 0
+        self.serverSuspended = False
         self.detached = True
+
 
 def readDeviceValue(runtime, objectState, args):
     pValue = args[0]

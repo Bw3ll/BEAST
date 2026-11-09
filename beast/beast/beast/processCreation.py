@@ -623,11 +623,12 @@ def processEnvironmentManager(em):
         manager = getattr(getattr(em.process, 'execution', None), 'environment', None)
     if manager is None:
         manager = structures.EmuEnvManager()
-        manager.envVars = dict(getattr(em.process, 'startup', {}).get('environment', structures.envManager.envVars))
+        manager.envVars = dict(getattr(em.process, 'startup', {}).get('environment', manager.envVars))
         if 'environment' not in getattr(em.process, 'startup', {}):
             manager.envVars['PROCESSOR_ARCHITECTURE'] = 'x86' if em.arch == 32 else 'AMD64'
     em.envManager = manager
     return manager
+
 
 def processEnvironmentBytes(environment, wide=True):
     from .DLLs import hookAPIs

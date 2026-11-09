@@ -585,6 +585,55 @@ class IniFile:
         raw = self.bom + ('\r\n'.join(result) + ('\r\n' if result else '')).encode(self.fileEncoding, errors='replace')
         self.filesystem.writeFileBytes(self.path, raw)
         return 1
+
+class CommonFileDialogs:
+    errorNames = {0: 'NO_ERROR', 1: 'CDERR_STRUCTSIZE', 2: 'CDERR_INITIALIZATION', 3: 'CDERR_NOTEMPLATE', 4: 'CDERR_NOHINSTANCE', 9: 'CDERR_MEMALLOCFAILURE', 11: 'CDERR_NOHOOK', 0xFFFF: 'CDERR_DIALOGFAILURE', 0x3002: 'FNERR_INVALIDFILENAME', 0x3003: 'FNERR_BUFFERTOOSMALL'}
+    flagNames = {1: 'OFN_READONLY', 2: 'OFN_OVERWRITEPROMPT', 4: 'OFN_HIDEREADONLY', 8: 'OFN_NOCHANGEDIR', 0x10: 'OFN_SHOWHELP', 0x20: 'OFN_ENABLEHOOK', 0x40: 'OFN_ENABLETEMPLATE', 0x80: 'OFN_ENABLETEMPLATEHANDLE', 0x100: 'OFN_NOVALIDATE', 0x200: 'OFN_ALLOWMULTISELECT', 0x400: 'OFN_EXTENSIONDIFFERENT', 0x800: 'OFN_PATHMUSTEXIST', 0x1000: 'OFN_FILEMUSTEXIST', 0x2000: 'OFN_CREATEPROMPT', 0x4000: 'OFN_SHAREAWARE', 0x8000: 'OFN_NOREADONLYRETURN', 0x10000: 'OFN_NOTESTFILECREATE', 0x20000: 'OFN_NONETWORKBUTTON', 0x40000: 'OFN_NOLONGNAMES', 0x80000: 'OFN_EXPLORER', 0x100000: 'OFN_NODEREFERENCELINKS', 0x200000: 'OFN_LONGNAMES', 0x800000: 'OFN_ENABLEINCLUDENOTIFY', 0x1000000: 'OFN_ENABLESIZING', 0x2000000: 'OFN_DONTADDTORECENT', 0x10000000: 'OFN_FORCESHOWHIDDEN'}
+
+    def __init__(self, uc, em):
+        self.uc, self.em = uc, em
+        self.thread = windowMessages.getWindowThread(uc, em)
+
+    def inspect(self, address, wide):
+        import ctypes
+        from .structures import OpenFileName32, OpenFileName64
+        self.thread.commonDialogError = 2
+        checkVirtualBuffer(self.uc, self.em, address, 4, access=1)
+        size = int.from_bytes(self.uc.mem_read(address, 4), 'little')
+        structure = OpenFileName64 if self.em.arch == 64 else OpenFileName32
+        if size not in ((136, 152) if self.em.arch == 64 else (76, 88)):
+            self.thread.commonDialogError = 1
+            return None
+        checkVirtualBuffer(self.uc, self.em, address, size, access=1)
+        info = structure.from_buffer_copy(bytes(self.uc.mem_read(address, size)) + bytes(ctypes.sizeof(structure) - size))
+        info.types = list(info.types)
+        info.lookUps = {13: self.flagNames}
+        if wide:
+            info.types = [name.replace('LPCSTR', 'LPCWSTR').replace('LPSTR', 'LPWSTR') for name in info.types]
+        if size < ctypes.sizeof(structure):
+            info.names = [name for name, kind in structure._fields_[:20]]
+            info.types = info.types[:20]
+        if info.hwndOwner:
+            try:
+                windowMessages.requireWindow(windowMessages.getWindowDesktop(self.uc, self.em), info.hwndOwner)
+            except windowMessages.WindowApiError:
+                self.thread.commonDialogError = 0xFFFF
+                return info
+        if info.Flags & 0x20 and not info.lpfnHook:
+            self.thread.commonDialogError = 11
+        elif info.Flags & 0xC0 and not info.hInstance:
+            self.thread.commonDialogError = 4
+        elif info.Flags & 0x40 and not info.lpTemplateName:
+            self.thread.commonDialogError = 3
+        elif info.Flags & 0xE0:
+            self.thread.commonDialogError = 2
+        elif not info.lpstrFile or not info.nMaxFile:
+            self.thread.commonDialogError = 0x3002
+        else:
+            self.thread.commonDialogError = 0
+        return info
+
+
 class CommandLine:
     def __init__(self, em):
         self.em = em
@@ -696,10 +745,26 @@ class PathHelpers:
         environment = processEnvironmentManager(self.em).envVars
         return int(not any(key.casefold() == 'nodefaultcurrentdirectoryinexepath' for key in environment))
 
-    def convertedName(self, uc, source, output, capacity, wide, encoding):
+    def convertedName(self, uc, source, output, capacity, wide, encoding, short=False):
         from .sharem_filesystem import fileEntry
         text = self.read(uc, source, wide, encoding)
-        fileEntry(self.em, text)
+        fullPath, node, name, directory = fileEntry(self.em, text)
+        filesystem = fileSystemFor(self.em)
+        converted = filesystem.resolvePathNames(fullPath, short)
+        original = text.replace('/', '\\')
+        drive, tail = ntpath.splitdrive(original)
+        if original.startswith('\\\\?\\'):
+            converted = '\\\\?\\' + converted
+        elif not ntpath.isabs(original):
+            current = filesystem.resolvePathNames(filesystem.currentDirPath, short)
+            converted = ntpath.relpath(converted, current)
+            if drive:
+                converted = drive + converted
+            elif original.startswith('.\\'):
+                converted = '.\\' + converted
+        elif not drive:
+            converted = ntpath.splitdrive(converted)[1]
+        text = converted
         data = (text + '\0').encode('utf-16-le' if wide else encoding, errors='surrogatepass' if wide else 'surrogateescape')
         required = len(data) // (2 if wide else 1)
         if (capacity & 0xffffffff) < required:
@@ -709,6 +774,8 @@ class PathHelpers:
         checkVirtualBuffer(uc, self.em, output, len(data), access=2)
         uc.mem_write(output, data)
         return required - 1, text, True
+
+
 
     def specialFolder(self, csidl, create):
         from .. import hookAPIs as shell
@@ -882,6 +949,91 @@ class WindowAccess:
         else:
             raw = pack('<I4xQiiQQQQQQ' if self.em.arch == 64 else '<10I', *fields)
         uc.mem_write(output, raw)
+        return 1
+    def scrollOperation(self, uc, hwnd, barIndex, operation, value=0, second=0):
+        window = windowMessages.requireWindow(self.desktop(uc), hwnd)
+        barIndex &= 0xFFFFFFFF
+        if barIndex not in ((0, 1, 2, 3) if operation in ('show', 'enable') else (0, 1, 2)):
+            raise windowMessages.WindowApiError(87, 'invalid scrollbar')
+        indices = (0, 1) if barIndex == 3 else (barIndex,)
+        changed = False
+        for index in indices:
+            bar = self.em.scroll.get(hwnd, index)
+            if operation == 'getPosition':
+                return bar.nPos
+            if operation == 'setPosition':
+                previous = bar.nPos
+                bar.nPos = max(bar.nMin, min(windowMessages.signedWindowValue(value), bar.nMax - max(0, bar.nPage - 1)))
+                return previous
+            if operation == 'getRange':
+                checkVirtualBuffer(uc, self.em, value, 4, access=2)
+                checkVirtualBuffer(uc, self.em, second, 4, access=2)
+                uc.mem_write(value, pack('<i', bar.nMin))
+                uc.mem_write(second, pack('<i', bar.nMax))
+                return 1
+            if operation == 'setRange':
+                low, high = windowMessages.signedWindowValue(value), windowMessages.signedWindowValue(second)
+                if high < low or high - low > 0x7FFFFFFF:
+                    raise windowMessages.WindowApiError(87, 'invalid scrollbar range')
+                bar.nMin, bar.nMax = low, high
+                bar.nPage = min(bar.nPage, high - low + 1)
+                bar.nPos = max(low, min(bar.nPos, high - max(0, bar.nPage - 1)))
+                return 1
+            if operation == 'show':
+                bit = 0x10000000 if index == 2 else 0x100000 if index == 0 else 0x200000
+                window['style'] = window.get('style', 0) | bit if value else window.get('style', 0) & ~bit
+            elif operation == 'enable':
+                flags = value & 0xFFFFFFFF
+                if flags & ~3:
+                    raise windowMessages.WindowApiError(87, 'invalid scrollbar enable flags')
+                changed |= getattr(bar, 'disabledArrows', 0) != flags
+                bar.disabledArrows = flags
+                if index == 2:
+                    window['style'] = window.get('style', 0) | 0x8000000 if flags == 3 else window.get('style', 0) & ~0x8000000
+        return int(changed) if operation == 'enable' else 1
+
+    def layeredAttributes(self, uc, hwnd, color, alpha, flags, write=False):
+        window = windowMessages.requireWindow(self.desktop(uc), hwnd)
+        if not window.get('exStyle', 0) & 0x80000:
+            raise windowMessages.WindowApiError(87, 'window does not have WS_EX_LAYERED')
+        if write:
+            flags &= 0xFFFFFFFF
+            if not flags or flags & ~3:
+                raise windowMessages.WindowApiError(87, 'invalid layered window flags')
+            previous = window.get('layeredAttributes', (0, 255, 0))
+            window['layeredAttributes'] = (color & 0xFFFFFFFF if flags & 1 else previous[0], alpha & 255 if flags & 2 else previous[1], flags)
+        else:
+            values = window.get('layeredAttributes')
+            if values is None:
+                raise windowMessages.WindowApiError(87, 'layered attributes have not been set')
+            for address, size in ((color, 4), (alpha, 1), (flags, 4)):
+                if address:
+                    checkVirtualBuffer(uc, self.em, address, size, access=2)
+            for address, size, value in ((color, 4, values[0]), (alpha, 1, values[1]), (flags, 4, values[2])):
+                if address:
+                    uc.mem_write(address, value.to_bytes(size, 'little'))
+        return 1
+
+    def animate(self, uc, hwnd, duration, flags):
+        desktop = self.desktop(uc)
+        window = windowMessages.requireWindow(desktop, hwnd)
+        flags &= 0xFFFFFFFF
+        duration &= 0xFFFFFFFF
+        if flags & ~0xF001F or flags & 0x10000 and flags & 0x20000 or not flags & 0x80010 and (not flags & 15 or flags & 3 == 3 or flags & 12 == 12):
+            raise windowMessages.WindowApiError(87, 'invalid window animation flags')
+        thread = windowMessages.getWindowThread(uc, self.em)
+        if window.get('thread') is not None and window['thread'] is not thread:
+            raise windowMessages.WindowApiError(0, 'animation window belongs to another thread')
+        if flags & 0x80000 and window.get('style', 0) & 0x40000000:
+            raise windowMessages.WindowApiError(87, 'blend animation requires a top-level window')
+        hide = bool(flags & 0x10000)
+        if bool(window.get('style', 0) & 0x10000000) != hide:
+            return 0
+        self.show(uc, hwnd, 0 if hide else 5 if flags & 0x20000 else 8)
+        if flags & 0x20000:
+            desktop.setForegroundWindow(hwnd)
+        thread.windowTimer.emuSleep(duration * 1000000)
+        window['lastAnimation'] = (duration, flags)
         return 1
 
     def screenOrigin(self, desktop, window):
@@ -1108,11 +1260,31 @@ class WindowAccess:
         return desktop.clipboardFormats[key][0]
 
     def setPosition(self, uc, hwnd, after, x, y, width, height, flags):
-        from struct import unpack
+        record = yield from self.preparePosition(uc, hwnd, after, x, y, width, height, flags)
+        try:
+            self.applyPosition(uc, record)
+            window = record['window']
+            yield from windowMessages.sendWindowOperation(uc, self.em, self.desktop(uc), window, 0x47, 0, record['address'], window.get('wide', False))
+            return 1
+        finally:
+            windowMessages.releaseWindowScratch(uc, self.em, record['address'])
+
+    def validatePosition(self, uc, hwnd, after, flags):
         desktop = self.desktop(uc)
         window = windowMessages.requireWindow(desktop, hwnd)
         if flags & 0x4000:
             raise windowMessages.WindowApiError(50, 'asynchronous window positioning is not modeled')
+        special = (0, 1, (1 << self.em.arch) - 1, (1 << self.em.arch) - 2)
+        if not flags & 4 and after not in special and after != hwnd:
+            sibling = windowMessages.requireWindow(desktop, after)
+            if self.parentHandle(desktop, sibling) != self.parentHandle(desktop, window):
+                raise windowMessages.WindowApiError(1400, 'insertion window is not a sibling')
+        return window
+
+    def preparePosition(self, uc, hwnd, after, x, y, width, height, flags):
+        from struct import unpack
+        desktop = self.desktop(uc)
+        window = self.validatePosition(uc, hwnd, after, flags)
         flags &= 0xFFFF
         x, y, width, height = map(windowMessages.signedWindowValue, (x, y, width, height))
         pointerFormat = '<QQ4iI4x' if self.em.arch == 64 else '<II4iI'
@@ -1122,44 +1294,52 @@ class WindowAccess:
                 yield from windowMessages.sendWindowOperation(uc, self.em, desktop, window, 0x46, 0, address, window.get('wide', False))
             unused, after, x, y, width, height, changed = unpack(pointerFormat, bytes(uc.mem_read(address, 40 if self.em.arch == 64 else 28)))
             flags = (changed & ~0x210) | (flags & 0x210)
-            ox, oy, ow, oh = self.bounds(desktop, window)
-            if not flags & 4:
-                parent = self.parentHandle(desktop, window)
-                owner = windowMessages.requireWindow(desktop, parent) if parent else None
-                siblings = list(owner.get('children', ())) if owner else list(desktop.openWindows.values())
-                siblings = [item for item in siblings if self.handle(item) != hwnd]
-                signedAfter = after & ((1 << self.em.arch) - 1)
-                if signedAfter in (0, (1 << self.em.arch) - 1, (1 << self.em.arch) - 2):
-                    index = 0
-                    if signedAfter:
-                        window['exStyle'] = window.get('exStyle', 0) | 8 if signedAfter == (1 << self.em.arch) - 1 else window.get('exStyle', 0) & ~8
-                elif signedAfter == 1:
-                    index = len(siblings)
-                    window['exStyle'] = window.get('exStyle', 0) & ~8
-                else:
-                    index = next((index + 1 for index, item in enumerate(siblings) if self.handle(item) == after), None)
-                    if index is None:
-                        raise windowMessages.WindowApiError(1400, 'insertion window is not a sibling')
-                siblings.insert(index, window)
-                if owner:
-                    owner['children'] = siblings
-                else:
-                    desktop.openWindows.clear()
-                    desktop.openWindows.update((self.handle(item), item) for item in siblings)
-            window['windowBounds'] = (ox if flags & 2 else x, oy if flags & 2 else y, ow if flags & 1 else max(0, width), oh if flags & 1 else max(0, height))
-            if flags & 0x40:
-                window['style'] = window.get('style', 0) | 0x10000000
-            if flags & 0x80:
-                window['style'] = window.get('style', 0) & ~0x10000000
-            if not flags & 8:
-                self.invalidate(uc, hwnd, 0, True)
-            if not flags & 0x10 and window.get('thread') is windowMessages.getWindowThread(uc, self.em):
-                self.threadWindow(uc, 'activeWindow', hwnd)
-            uc.mem_write(address, pack(pointerFormat, hwnd, after, x, y, width, height, flags))
-            yield from windowMessages.sendWindowOperation(uc, self.em, desktop, window, 0x47, 0, address, window.get('wide', False))
-            return 1
-        finally:
+            current = self.validatePosition(uc, hwnd, after, flags)
+            if current is not window:
+                raise windowMessages.WindowApiError(1400, 'position target was replaced during notification')
+            return {'hwnd': hwnd, 'after': after, 'x': x, 'y': y, 'width': width, 'height': height, 'flags': flags, 'window': window, 'address': address, 'format': pointerFormat}
+        except BaseException:
             windowMessages.releaseWindowScratch(uc, self.em, address)
+            raise
+
+    def applyPosition(self, uc, record):
+        desktop = self.desktop(uc)
+        hwnd, after, x, y, width, height, flags = (record[name] for name in ('hwnd', 'after', 'x', 'y', 'width', 'height', 'flags'))
+        window = record['window']
+        ox, oy, ow, oh = self.bounds(desktop, window)
+        if not flags & 4 and after != hwnd:
+            parent = self.parentHandle(desktop, window)
+            owner = windowMessages.requireWindow(desktop, parent) if parent else None
+            siblings = list(owner.get('children', ())) if owner else list(desktop.openWindows.values())
+            siblings = [item for item in siblings if self.handle(item) != hwnd]
+            signedAfter = after & ((1 << self.em.arch) - 1)
+            if signedAfter in (0, (1 << self.em.arch) - 1, (1 << self.em.arch) - 2):
+                index = 0
+                if signedAfter:
+                    window['exStyle'] = window.get('exStyle', 0) | 8 if signedAfter == (1 << self.em.arch) - 1 else window.get('exStyle', 0) & ~8
+            elif signedAfter == 1:
+                index = len(siblings)
+                window['exStyle'] = window.get('exStyle', 0) & ~8
+            else:
+                index = next((index + 1 for index, item in enumerate(siblings) if self.handle(item) == after), None)
+                if index is None:
+                    raise windowMessages.WindowApiError(1400, 'insertion window is not a sibling')
+            siblings.insert(index, window)
+            if owner:
+                owner['children'] = siblings
+            else:
+                desktop.openWindows.clear()
+                desktop.openWindows.update((self.handle(item), item) for item in siblings)
+        window['windowBounds'] = (ox if flags & 2 else x, oy if flags & 2 else y, ow if flags & 1 else max(0, width), oh if flags & 1 else max(0, height))
+        if flags & 0x40:
+            window['style'] = window.get('style', 0) | 0x10000000
+        if flags & 0x80:
+            window['style'] = window.get('style', 0) & ~0x10000000
+        if not flags & 8:
+            self.invalidate(uc, hwnd, 0, True)
+        if not flags & 0x10 and not window.get('style', 0) & 0x08000000 and window.get('thread') is windowMessages.getWindowThread(uc, self.em):
+            self.threadWindow(uc, 'activeWindow', hwnd)
+        uc.mem_write(record['address'], pack(record['format'], hwnd, after, x, y, width, height, flags))
 
     def keyboardLayout(self, uc, layout=None, flags=0, threadId=0):
         thread = windowMessages.getWindowThread(uc, self.em) if not threadId else windowMessages.getWindowThreadById(threadId)
@@ -3319,6 +3499,9 @@ class CallbackTasks:
 
     def queueTimer(self, uc, values):
         output, queue, callback, context, due, period, flags = values
+        flags &= 0xFFFFFFFF
+        if flags & 8 and period & 0xFFFFFFFF:
+            raise HandleOperationError(0xC000000D, 'one-shot timer requires a zero period', 87)
         if queue:
             self.get(queue, 'queue')
         checkVirtualBuffer(uc, self.em, output, self.em.arch // 8)
@@ -3374,11 +3557,23 @@ class CallbackTasks:
 
     def deleteQueue(self, uc, token, completion=0):
         queue = self.get(token, 'queue')
-        items = [item for item in self.tasks.values() if item.get('queue') == token and item['kind'] == 'queueTimer' and not item['closing']]
+        items = [item for item in self.tasks.values() if item.get('queue') == token and item['kind'] == 'queueTimer']
+        previousWorkers = queue['workers']
+        queue['workers'] = [worker for item in items for worker in item['workers']]
+        try:
+            result = self.close(uc, token, completion)
+        except HandleOperationError:
+            if not queue['closing']:
+                queue['workers'] = previousWorkers
+            else:
+                for item in items:
+                    item.update(active=False, armed=False, closing=True)
+            raise
         for item in items:
             item.update(active=False, armed=False, closing=True)
-        queue['workers'] = [worker for item in items for worker in item['workers']]
-        return self.close(uc, token, completion)
+        return result
+
+
 
     def poll(self, primary):
         from ... import processExecution, processThreads
@@ -3393,7 +3588,7 @@ class CallbackTasks:
                 item['handle'].forceHandleRelease()
                 del self.tasks[token]
                 continue
-            if workers or not item['active']:
+            if not item['active'] or workers and (item['kind'] != 'queueTimer' or item['flags'] & 0x20):
                 continue
             timeout = item['due'] is not None and item['due'] <= now
             signaled = False
@@ -3416,6 +3611,7 @@ class CallbackTasks:
                 deadlines.append(max(0, item['due'] - now))
         self.nextPoll = now + min([1] + [max(1, value) for value in deadlines])
         return deadlines
+
 
     @classmethod
     def pollAll(cls, primary):
@@ -3626,14 +3822,9 @@ class PipeInspection:
         self.em = em
 
     def peek(self, uc, value, output, length, countOut, availableOut, remainingOut):
-        from .sharem_filesystem import getSimIoHandle, FileOperationError
-        from .handles import HandleType
-        try:
-            handle, device = getSimIoHandle(value)
-        except FileOperationError as error:
-            raise HandleOperationError(0xC0000008, str(error), error.code) from error
-        if device != 'PIPE' or handle.type not in (HandleType.ReadPipe, HandleType.ReadWritePipe):
-            raise HandleOperationError(0xC0000024, 'handle is not a readable pipe', 6)
+        handle = self.getPipe(value, 1)
+        if handle.type not in (HandleType.ReadPipe, HandleType.ReadWritePipe):
+            raise HandleOperationError(0xC0000022, 'handle is not a readable pipe', 5)
         data = handle.simPipe.data
         if not data and not handle.simPipe.writeHandles:
             raise HandleOperationError(0xC000014B, 'pipe has no writers', 109)
@@ -3647,6 +3838,21 @@ class PipeInspection:
             if address:
                 uc.mem_write(address, pack('<I', number))
         return size, len(data)
+    def getPipe(self, value, access=0):
+        from .sharem_filesystem import getSimIoHandle, FileOperationError
+        from .handles import SimPipeBuffer, mapHandleAccess
+        try:
+            handle, device = getSimIoHandle(value)
+        except FileOperationError as error:
+            raise HandleOperationError(0xC0000008, str(error), error.code) from error
+        if device != 'PIPE':
+            raise HandleOperationError(0xC0000024, 'handle is not a pipe', 6)
+        if not isinstance(handle.simPipe, SimPipeBuffer):
+            raise HandleOperationError(0xC00000BB, 'pipe buffer type is not supported', 50)
+        granted = mapHandleAccess(handle, getattr(handle, 'grantedAccess', getattr(handle, 'fileAccess', 0)))
+        if access & ~granted:
+            raise HandleOperationError(0xC0000022, 'pipe handle lacks required access', 5)
+        return handle
 
 
 class FiberRuntime:
@@ -4669,7 +4875,7 @@ class ProcessMiniDump:
         self.limit = min(sharem_filesystem.fileMaxBytes, 0xFFFFFFFF)
         self.data = bytearray(32 + 6 * 12)
         self.streams = []
-        
+
     def provenanceStream(self):
         origin = getattr(self.process, 'snapshotOrigin', {})
         main = self.process.peDict.get('main')
@@ -4712,7 +4918,9 @@ class ProcessMiniDump:
         self.stream(7, pack('<HHHBBIIIIIHH', 0 if self.process.em.arch == 32 else 9, info.wProcessorLevel, info.wProcessorRevision, min(255, info.dwNumberOfProcessors), 1, major, minor, build, 2, self.string(''), 0, 0) + bytes(24))
 
     def moduleStream(self):
+        import pefile
         modules, seen = [], set()
+        self.moduleSummary = []
         for info in self.process.peDict.values():
             pe = getattr(info, 'pe', None)
             base = int(getattr(info, 'emBase', 0))
@@ -4724,9 +4932,16 @@ class ProcessMiniDump:
                 name = ntpath.join(name, str(getattr(info, 'peName', '') or getattr(info, 'modName', '')))
             if info is self.process.peDict.get('main'):
                 name = str(getattr(getattr(self.process, 'loader', None), 'processPath', '') or name)
+            if not getattr(pe, 'VS_FIXEDFILEINFO', None) and not getattr(pe, 'beastDumpVersionParsed', False):
+                try:
+                    pe.parse_data_directories(directories=(2,))
+                except (pefile.PEFormatError, ValueError, IndexError, OverflowError) as error:
+                    print('[MINIDUMP] version resource unavailable for ' + name + ': ' + str(error))
+                pe.beastDumpVersionParsed = True
             version = getattr(pe, 'VS_FIXEDFILEINFO', None)
             fields = ('Signature', 'StrucVersion', 'FileVersionMS', 'FileVersionLS', 'ProductVersionMS', 'ProductVersionLS', 'FileFlagsMask', 'FileFlags', 'FileOS', 'FileType', 'FileSubtype', 'FileDateMS', 'FileDateLS')
             versionData = pack('<13I', *(int(getattr(version[0], field)) for field in fields)) if version else bytes(52)
+            self.moduleSummary.append({'name': name, 'base': hex(base), 'size': int(pe.OPTIONAL_HEADER.SizeOfImage), 'version': ((int(version[0].FileVersionMS) >> 16, int(version[0].FileVersionMS) & 0xFFFF, int(version[0].FileVersionLS) >> 16, int(version[0].FileVersionLS) & 0xFFFF) if version else None)})
             modules.append(pack('<QIIII', base, int(pe.OPTIONAL_HEADER.SizeOfImage), int(pe.OPTIONAL_HEADER.CheckSum), int(pe.FILE_HEADER.TimeDateStamp), self.string(name)) + versionData + bytes(32))
         if not modules:
             raise HandleOperationError(0xC00000BB, 'dump target has no loaded PE module records', 50)
@@ -4907,7 +5122,7 @@ class AutomationConversion:
         import ctypes
         import os
         from struct import unpack
-        size = self.em.arch // 8 if target == 8 else {2: 2, 3: 4, 5: 8, 6: 8, 7: 8, 11: 2}[target]
+        size = self.em.arch // 8 if target == 8 else {2: 2, 3: 4, 5: 8, 6: 8, 7: 8, 11: 2, 19: 4}[target]
         checkVirtualBuffer(self.uc, self.em, output, size, access=2)
         if os.name != 'nt':
             raise AutomationError(0x80004001, 'locale-sensitive Automation conversion requires Windows OleAut32')
@@ -5465,6 +5680,52 @@ class WindowMenus:
         if not isinstance(handle.data, dict) or 'items' not in handle.data:
             raise windowMessages.WindowApiError(50, 'menu has no item model')
         return handle.data
+    def modify(self, uc, menu, identifier, flags, itemId, text, wide):
+        owner, index, previous = self.locate(menu, identifier, bool(flags & 0x400))
+        item = {'id': itemId & 0xFFFFFFFF, 'type': flags & 0x6964, 'state': flags & 0x108B, 'submenu': itemId if flags & 0x10 else 0, 'checked': previous.get('checked', 0), 'unchecked': previous.get('unchecked', 0), 'data': text if flags & 0x100 else 0, 'bitmap': text if flags & 4 else 0, 'text': ''}
+        if item['submenu']:
+            ownerHandle = next((handle.value for handle in HandlesDict.values() if handle.type == HandleType.HMENU and handle.data is owner), menu)
+            self.checkSubmenu(ownerHandle, item['submenu'])
+        if not flags & 0x904 and text:
+            item['text'] = PathHelpers(self.em).read(uc, text, wide)
+        if flags & 0x800:
+            item.update(id=0, submenu=0, state=0, data=0, bitmap=0)
+        if previous['submenu'] and previous['submenu'] != item['submenu']:
+            self.destroy(previous['submenu'])
+        owner['items'][index] = item
+        return 1
+
+    def setDefault(self, menu, identifier, byPosition):
+        data = self.require(menu)
+        selected = None
+        if identifier != 0xFFFFFFFF:
+            if byPosition:
+                if identifier >= len(data['items']):
+                    raise windowMessages.WindowApiError(1456, 'default menu item was not found')
+                selected = data['items'][identifier]
+            else:
+                selected = next((item for item in data['items'] if item['id'] == identifier), None)
+                if selected is None:
+                    raise windowMessages.WindowApiError(1456, 'default menu item was not found')
+        for item in data['items']:
+            item['state'] = item['state'] & ~0x1000 | (0x1000 if item is selected else 0)
+        return 1
+
+    def getDefault(self, menu, byPosition, flags):
+        if flags & ~3:
+            raise windowMessages.WindowApiError(87, 'invalid default-menu query flags')
+        data, seen, result = self.require(menu), set(), 0xFFFFFFFF
+        while id(data) not in seen:
+            seen.add(id(data))
+            selected = next(((index, item) for index, item in enumerate(data['items']) if item['state'] & 0x1000 and (flags & 1 or not item['state'] & 3)), None)
+            if selected is None:
+                break
+            index, item = selected
+            result = index if byPosition else item['id']
+            if not flags & 2 or not item['submenu']:
+                break
+            data = self.require(item['submenu'])
+        return result
 
     def locate(self, value, identifier, byPosition):
         data = self.require(value)
@@ -5677,3 +5938,1367 @@ class WindowMenus:
                 continue
             seen.add(value)
             pending.extend(item['submenu'] for item in self.require(value)['items'] if item['submenu'])
+
+
+class DeferredWindowPositions:
+    def __init__(self, uc, em, capacity):
+        capacity = windowMessages.signedWindowValue(capacity)
+        if capacity < 0:
+            raise windowMessages.WindowApiError(87, 'negative deferred window capacity')
+        if capacity > 65536:
+            raise windowMessages.WindowApiError(8, 'deferred window capacity exceeds model limit')
+        self.uc, self.em = uc, em
+        self.thread = windowMessages.getWindowThread(uc, em)
+        self.access = WindowAccess(em)
+        self.desktop = self.access.desktop(uc)
+        self.entries = {}
+        self.parent = None
+        self.active = True
+        self.handle = Handle(HandleType.HDWP, data=self, name='DeferredWindowPositions')
+
+    @classmethod
+    def require(cls, uc, em, value):
+        handle = getHandle(value)
+        item = handle.data
+        if handle.type != HandleType.HDWP or not isinstance(item, cls) or item.em.process is not em.process or item.thread is not windowMessages.getWindowThread(uc, em) or not item.active:
+            raise windowMessages.WindowApiError(6, 'invalid deferred window position handle')
+        return item
+
+    def discard(self):
+        self.active = False
+        if HandlesDict.get(self.handle.value) is self.handle:
+            self.handle.forceHandleRelease()
+
+    def add(self, hwnd, after, x, y, width, height, flags):
+        try:
+            window = self.access.validatePosition(self.uc, hwnd, after, flags)
+            parent = self.access.parentHandle(self.desktop, window)
+            if self.parent is not None and parent != self.parent:
+                raise windowMessages.WindowApiError(87, 'deferred windows must have the same parent')
+            previous = self.entries.get(hwnd)
+            if previous is not None:
+                if flags & 1:
+                    width, height = previous[4:6]
+                if flags & 2:
+                    x, y = previous[2:4]
+                if flags & 4:
+                    after = previous[1]
+                flags = (previous[6] & flags & 0x71F) | ((previous[6] | flags) & ~0x71F)
+            if len(self.entries) >= 65536 and previous is None:
+                raise windowMessages.WindowApiError(8, 'deferred window count exceeds model limit')
+            self.entries[hwnd] = (hwnd, after, x, y, width, height, flags & 0xFFFF, window)
+            self.parent = parent
+            return self.handle.value
+        except BaseException:
+            self.discard()
+            raise
+
+    def finish(self):
+        records = []
+        self.discard()
+        try:
+            for entry in self.entries.values():
+                window = self.access.validatePosition(self.uc, entry[0], entry[1], entry[6])
+                if window is not entry[7] or self.access.parentHandle(self.desktop, window) != self.parent:
+                    raise windowMessages.WindowApiError(1400, 'deferred target changed before commit')
+            for entry in self.entries.values():
+                record = yield from self.access.preparePosition(self.uc, *entry[:7])
+                records.append(record)
+            for record in records:
+                window = self.access.validatePosition(self.uc, record['hwnd'], record['after'], record['flags'])
+                if window is not record['window'] or self.access.parentHandle(self.desktop, window) != self.parent:
+                    raise windowMessages.WindowApiError(1400, 'deferred target changed during notification')
+            for record in records:
+                self.access.applyPosition(self.uc, record)
+            for record in records:
+                yield from windowMessages.sendWindowOperation(self.uc, self.em, self.desktop, record['window'], 0x47, 0, record['address'], record['window'].get('wide', False))
+            return 1
+        finally:
+            for record in records:
+                windowMessages.releaseWindowScratch(self.uc, self.em, record['address'])
+
+class InputMethods:
+    propertyNames = {4: 'IGP_PROPERTY', 8: 'IGP_CONVERSION', 12: 'IGP_SENTENCE', 16: 'IGP_UI', 20: 'IGP_SETCOMPSTR', 24: 'IGP_SELECT', 0xFFFFFFFC: 'IGP_GETIMEVERSION'}
+    conversionNames = {0: 'IME_CMODE_ALPHANUMERIC', 1: 'IME_CMODE_NATIVE', 2: 'IME_CMODE_KATAKANA', 8: 'IME_CMODE_FULLSHAPE', 16: 'IME_CMODE_ROMAN', 32: 'IME_CMODE_CHARCODE', 256: 'IME_CMODE_HANJACONVERT', 512: 'IME_CMODE_SOFTKBD', 1024: 'IME_CMODE_NOCONVERSION', 2048: 'IME_CMODE_EUDC', 4096: 'IME_CMODE_SYMBOL', 8192: 'IME_CMODE_FIXED'}
+    sentenceNames = {0: 'IME_SMODE_NONE', 1: 'IME_SMODE_PLAURALCLAUSE', 2: 'IME_SMODE_SINGLECONVERT', 4: 'IME_SMODE_AUTOMATIC', 8: 'IME_SMODE_PHRASEPREDICT', 16: 'IME_SMODE_CONVERSATION'}
+    associationNames = {1: 'IACE_CHILDREN', 16: 'IACE_DEFAULT', 32: 'IACE_IGNORENOCONTEXT'}
+    notificationNames = {16: 'NI_OPENCANDIDATE', 17: 'NI_CLOSECANDIDATE', 18: 'NI_SELECTCANDIDATESTR', 19: 'NI_CHANGECANDIDATELIST', 20: 'NI_FINALIZECONVERSIONRESULT', 21: 'NI_COMPOSITIONSTR', 22: 'NI_SETCANDIDATE_PAGESTART', 23: 'NI_SETCANDIDATE_PAGESIZE', 24: 'NI_IMEMENUSELECTED'}
+    compositionActions = {1: 'CPS_COMPLETE', 2: 'CPS_CONVERT', 3: 'CPS_REVERT', 4: 'CPS_CANCEL'}
+    compositionNames = {1: 'GCS_COMPREADSTR', 2: 'GCS_COMPREADATTR', 4: 'GCS_COMPREADCLAUSE', 8: 'GCS_COMPSTR', 16: 'GCS_COMPATTR', 32: 'GCS_COMPCLAUSE', 128: 'GCS_CURSORPOS', 256: 'GCS_DELTASTART', 512: 'GCS_RESULTREADSTR', 1024: 'GCS_RESULTREADCLAUSE', 2048: 'GCS_RESULTSTR', 4096: 'GCS_RESULTCLAUSE'}
+    configureNames = {1: 'IME_CONFIG_GENERAL', 2: 'IME_CONFIG_REGISTERWORD', 3: 'IME_CONFIG_SELECTDICTIONARY'}
+    hotKeyNames = {16: 'IME_CHOTKEY_IME_NONIME_TOGGLE', 17: 'IME_CHOTKEY_SHAPE_TOGGLE', 18: 'IME_CHOTKEY_SYMBOL_TOGGLE', 48: 'IME_JHOTKEY_CLOSE_OPEN', 80: 'IME_KHOTKEY_SHAPE_TOGGLE', 81: 'IME_KHOTKEY_HANJACONVERT', 82: 'IME_KHOTKEY_ENGLISH', 112: 'IME_THOTKEY_IME_NONIME_TOGGLE', 113: 'IME_THOTKEY_SHAPE_TOGGLE', 114: 'IME_THOTKEY_SYMBOL_TOGGLE'}
+
+    def __init__(self, uc, em):
+        self.uc = uc
+        self.em = em
+        self.thread = windowMessages.getWindowThread(uc, em)
+        self.desktop = windowMessages.getWindowDesktop(uc, em)
+
+    def create(self, default=False):
+        data = {'process': self.em.process, 'thread': self.thread, 'default': default, 'open': False, 'conversion': 0, 'sentence': 0, 'acquired': {}}
+        handle = Handle(HandleType.HIMC, data, name='Input context')
+        handle.protectFromClose = True
+        return handle.value
+
+    def require(self, value):
+        handle = getHandle(value)
+        if handle.type != HandleType.HIMC or not isinstance(handle.data, dict) or handle.data.get('process') is not self.em.process:
+            raise HandleOperationError(0xC0000008, 'invalid input context', 6)
+        if handle.data['thread'] is not self.thread:
+            raise HandleOperationError(0xC0000022, 'input context belongs to another thread', 5)
+        return handle
+
+    def window(self, hwnd):
+        window = windowMessages.requireWindow(self.desktop, hwnd)
+        if window.get('thread') is not self.thread or window.get('process') is not self.em.process:
+            raise windowMessages.WindowApiError(5, 'input context window belongs to another thread or process')
+        return window
+
+    def default(self):
+        value = getattr(self.thread, 'inputMethodDefault', 0)
+        if value:
+            self.require(value)
+        else:
+            value = self.thread.inputMethodDefault = self.create(True)
+        return value
+
+    def context(self, window):
+        if 'inputMethodContext' not in window:
+            window['inputMethodContext'] = self.default()
+        value = window['inputMethodContext']
+        if value:
+            self.require(value)
+        return value
+
+    def acquire(self, hwnd):
+        value = self.context(self.window(hwnd))
+        if value:
+            acquired = self.require(value).data['acquired']
+            acquired[hwnd] = acquired.get(hwnd, 0) + 1
+        return value
+
+    def release(self, hwnd, value):
+        self.window(hwnd)
+        acquired = self.require(value).data['acquired']
+        count = acquired.get(hwnd, 0)
+        if not count:
+            raise HandleOperationError(0xC000000D, 'input context was not acquired for this window', 87)
+        if count == 1:
+            del acquired[hwnd]
+        else:
+            acquired[hwnd] = count - 1
+        return 1
+
+    def associate(self, hwnd, value, flags=None):
+        window = self.window(hwnd)
+        if flags is not None and flags & ~0x31:
+            raise HandleOperationError(0xC000000D, 'unsupported input context association flags', 87)
+        if flags is not None and flags & 16:
+            value = self.default()
+        elif value:
+            self.require(value)
+        if flags is not None and flags & 1:
+            targets = []
+            pending = list(window.get('children', []))
+            while pending:
+                child = pending.pop(0)
+                pending.extend(child.get('children', []))
+                if not child.get('destroyed') and child.get('thread') is self.thread and child.get('process') is self.em.process:
+                    targets.append(child)
+        else:
+            targets = [window]
+        previous = self.context(window) if flags is None else 0
+        for target in targets:
+            if flags is not None and flags & 32 and not self.context(target):
+                continue
+            target['inputMethodContext'] = value
+        return previous if flags is None else 1
+
+    def destroy(self, value):
+        handle = self.require(value)
+        if handle.data['default']:
+            raise HandleOperationError(0xC0000022, 'cannot destroy the thread default input context', 5)
+        if any(window.get('inputMethodContext') == value for window in self.desktop.allWindowData()):
+            raise HandleOperationError(0xC000000D, 'input context is still associated with a window', 170)
+        if handle.data['acquired']:
+            raise HandleOperationError(0xC000000D, 'input context has outstanding acquisitions', 170)
+        handle.forceHandleRelease()
+        return 1
+
+    def notify(self, value, message, wParam=0, lParam=0):
+        focus = getattr(self.thread, 'focusWindow', 0)
+        window = self.desktop.getWindowData(focus) if focus else None
+        if window is None or window.get('destroyed') or window.get('thread') is not self.thread or self.context(window) != value:
+            return
+        self.thread.windowQueue.post(focus, message, wParam, lParam, self.thread.windowTimer.currentTimeTicks() & 0xFFFFFFFF)
+
+    def install(self, fileName, layoutText):
+        from .sharem_filesystem import fileEntry
+        if not fileName or not layoutText:
+            raise HandleOperationError(0xC000000D, 'empty IME filename or layout text', 87)
+        fullPath, node, name, directory = fileEntry(self.em, fileName)
+        if directory:
+            raise HandleOperationError(0xC000000D, 'IME filename names a directory', 193)
+        raise HandleOperationError(0xC00000BB, 'IME driver installation is not modeled: ' + fullPath, 50)
+
+class RemoteAccess:
+    errorNames = {0: 'ERROR_SUCCESS', 6: 'ERROR_INVALID_HANDLE', 8: 'ERROR_NOT_ENOUGH_MEMORY', 50: 'ERROR_NOT_SUPPORTED', 87: 'ERROR_INVALID_PARAMETER', 122: 'ERROR_INSUFFICIENT_BUFFER', 603: 'ERROR_BUFFER_TOO_SMALL', 621: 'ERROR_CANNOT_OPEN_PHONEBOOK', 623: 'ERROR_CANNOT_FIND_PHONEBOOK_ENTRY', 632: 'ERROR_INVALID_SIZE', 633: 'ERROR_PORT_NOT_AVAILABLE', 998: 'ERROR_NOACCESS'}
+    errorText = {6: 'The connection handle is invalid.', 8: 'There is not enough memory.', 50: 'The requested operation is not supported.', 87: 'A parameter is invalid.', 122: 'The supplied buffer is too small.', 603: 'The supplied buffer is too small.', 621: 'The phone book could not be opened.', 623: 'The phone book entry was not found.', 632: 'The structure size is invalid.', 633: 'No remote access port is available.', 998: 'The memory buffer is inaccessible.'}
+    projectionNames = {0x10000: 'RASP_Amb', 0x803F: 'RASP_PppNbf', 0x802B: 'RASP_PppIpx', 0x8021: 'RASP_PppIp', 0x80FD: 'RASP_PppCcp', 0xC021: 'RASP_PppLcp', 0x8057: 'RASP_PppIpv6', 0x20000: 'RASP_Slip'}
+    notifierNames = {0: 'RasDialFunc', 1: 'RasDialFunc1', 2: 'RasDialFunc2', 0xFFFFFFFF: 'WM_RASDIALEVENT'}
+
+    def __init__(self, uc, em):
+        self.uc = uc
+        self.em = em
+
+    def dialParameters(self, address, wide):
+        checkVirtualBuffer(self.uc, self.em, address, 4, access=1)
+        size = int.from_bytes(self.uc.mem_read(address, 4), 'little')
+        baseSize = 2096 if wide else 1052
+        extended = baseSize + 4 + self.em.arch // 8
+        if size not in (baseSize, extended, extended + 4, extended + 4 + self.em.arch // 8):
+            raise HandleOperationError(0xC000000D, 'unrecognized RASDIALPARAMS version', 632)
+        checkVirtualBuffer(self.uc, self.em, address, size, access=1)
+        unit = 2 if wide else 1
+        encoding = 'utf-16-le' if wide else 'cp' + str(getattr(self.em, 'ansiCodePage', 1252) or 1252)
+        entry = bytes(self.uc.mem_read(address + 4, 257 * unit)).decode(encoding, errors='surrogatepass' if wide else 'surrogateescape')
+        phone = bytes(self.uc.mem_read(address + 4 + 257 * unit, 129 * unit)).decode(encoding, errors='surrogatepass' if wide else 'surrogateescape')
+        if '\0' not in entry or '\0' not in phone:
+            raise HandleOperationError(0xC000000D, 'unterminated RAS entry name or telephone number', 87)
+        return size, entry.split('\0', 1)[0], phone.split('\0', 1)[0]
+
+    def phonebook(self, name):
+        from .sharem_filesystem import fileEntry
+        try:
+            fullPath, node, leaf, directory = fileEntry(self.em, name)
+        except HandleOperationError as error:
+            if error.winError in (2, 3):
+                raise HandleOperationError(error.status, 'RAS phone book file does not exist', 621) from error
+            raise
+        if directory:
+            raise HandleOperationError(0xC000000D, 'RAS phone book path names a directory', 621)
+        raise HandleOperationError(0xC00000BB, 'RAS phone book dialing is not modeled: ' + fullPath, 50)
+
+    def enumerateConnections(self, output, sizeOutput, countOutput, wide):
+        checkVirtualBuffer(self.uc, self.em, sizeOutput, 4, access=3)
+        checkVirtualBuffer(self.uc, self.em, countOutput, 4, access=2)
+        capacity = int.from_bytes(self.uc.mem_read(sizeOutput, 4), 'little')
+        if output:
+            checkVirtualBuffer(self.uc, self.em, output, 4, access=1)
+            size = int.from_bytes(self.uc.mem_read(output, 4), 'little')
+            unit = 2 if wide else 1
+            baseSize = (4 + self.em.arch // 8 + 403 * unit + 3) & ~3
+            extended = baseSize + 260 * unit + 4
+            if size not in (baseSize, extended, extended + 16, extended + 28, extended + 44):
+                raise HandleOperationError(0xC000000D, 'unrecognized RASCONN version', 632)
+            if capacity < size:
+                self.uc.mem_write(sizeOutput, size.to_bytes(4, 'little'))
+                self.uc.mem_write(countOutput, bytes(4))
+                return 603
+        elif capacity:
+            raise HandleOperationError(0xC000000D, 'null RAS connection buffer has nonzero capacity', 87)
+        self.uc.mem_write(sizeOutput, bytes(4))
+        self.uc.mem_write(countOutput, bytes(4))
+        return 0
+
+class LocaleInformation:
+    @staticmethod
+    def values():
+        info = {1: '0409', 2: 'English (United States)', 3: 'ENU', 4: 'English', 5: '1', 6: 'United States', 7: 'USA', 8: 'United States', 9: '0409', 10: '1', 11: '437', 12: ',', 13: '1', 14: '.', 15: ',', 16: '3;0', 17: '2', 18: '1', 19: '0123456789', 20: '$', 21: 'USD', 22: '.', 23: ',', 24: '3;0', 25: '2', 26: '2', 27: '0', 28: '0', 29: '/', 30: ':', 31: 'M/d/yyyy', 32: 'dddd, MMMM d, yyyy', 33: '0', 34: '0', 35: '0', 36: '1', 37: '0', 38: '0', 39: '0', 40: 'AM', 41: 'PM', 80: '', 81: '-', 84: '1', 85: '0', 86: '1', 87: '0', 0x1004: '1252', 0x1003: 'h:mm:ss tt', 0x1005: '0', 0x1009: '1', 0x100B: '0', 0x100C: '6', 0x100D: '0', 0x100E: '', 0x100F: '', 0x59: 'en', 0x5A: 'US', 0x5C: 'en-US', 0x1001: 'English'}
+        months = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December')
+        days = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')
+        for index, name in enumerate(months):
+            info[0x38 + index] = name
+            info[0x44 + index] = name[:3]
+        for index, name in enumerate(days):
+            info[0x2A + index] = name
+            info[0x31 + index] = name[:3]
+        return {0x409: info}
+
+    @staticmethod
+    def number(kind, value):
+        numeric = {1, 5, 9, 10, 11, 13, 17, 18, 25, 26, 27, 28, 33, 34, 35, 36, 37, 38, 39, 84, 85, 86, 87, 0x1004, 0x1005, 0x1009, 0x100B, 0x100C, 0x100D}
+        return int(value, 16 if kind in (1, 9) else 10) if kind in numeric else None
+
+class SecurityDescriptors:
+    controlNames = {1: 'SE_OWNER_DEFAULTED', 2: 'SE_GROUP_DEFAULTED', 4: 'SE_DACL_PRESENT', 8: 'SE_DACL_DEFAULTED', 16: 'SE_SACL_PRESENT', 32: 'SE_SACL_DEFAULTED', 0x100: 'SE_DACL_AUTO_INHERIT_REQ', 0x200: 'SE_SACL_AUTO_INHERIT_REQ', 0x400: 'SE_DACL_AUTO_INHERITED', 0x800: 'SE_SACL_AUTO_INHERITED', 0x1000: 'SE_DACL_PROTECTED', 0x2000: 'SE_SACL_PROTECTED', 0x4000: 'SE_RM_CONTROL_VALID', 0x8000: 'SE_SELF_RELATIVE'}
+    aclRevisions = {2: 'ACL_REVISION', 4: 'ACL_REVISION_DS'}
+    aclInformation = {1: 'AclRevisionInformation', 2: 'AclSizeInformation'}
+
+    def __init__(self, uc, em):
+        self.uc = uc
+        self.em = em
+
+    def header(self, address):
+        data = processTokens.tokenBytes(self.uc, self.em, address, 4)
+        if data[0] != 1:
+            raise HandleOperationError(0xC0000058, 'invalid security descriptor revision', 1305)
+        return int.from_bytes(data[2:4], 'little')
+
+    def component(self, address, index, control):
+        width = 4 if control & 0x8000 else self.em.arch // 8
+        offset = 4 if width == 4 else 8
+        value = processTokens.tokenNumber(self.uc, self.em, address + offset + index * width, width)
+        if value and control & 0x8000:
+            if value < 20:
+                raise HandleOperationError(0xC0000079, 'invalid relative security descriptor offset', 1338)
+            value += address
+        return value
+
+    def acl(self, address):
+        data = processTokens.readTokenAcl(self.uc, self.em, address)
+        entries, position = [], 8
+        for index in range(int.from_bytes(data[4:6], 'little')):
+            size = int.from_bytes(data[position + 2:position + 4], 'little')
+            entries.append((position, data[position:position + size]))
+            position += size
+        return data, entries, position
+
+    def changeAcl(self, address, index, source=0, length=0, revision=2, delete=False):
+        data, entries, used = self.acl(address)
+        if delete:
+            if index >= len(entries):
+                raise HandleOperationError(0xC000000D, 'ACE index is out of range', 87)
+            del entries[index]
+            values = [value for offset, value in entries]
+        else:
+            if revision not in (2, 4):
+                raise HandleOperationError(0xC0000059, 'invalid ACL revision', 1306)
+            raw = processTokens.tokenBytes(self.uc, self.em, source, length) if length else b''
+            added, position = [], 0
+            while position < len(raw):
+                if position + 4 > len(raw):
+                    raise HandleOperationError(0xC000000D, 'truncated ACE header', 87)
+                size = int.from_bytes(raw[position + 2:position + 4], 'little')
+                if size < 4 or size % 4 or position + size > len(raw) or raw[position] > 0x15 or raw[position] in (5, 6, 7, 8, 11, 12, 15, 16) and revision != 4:
+                    raise HandleOperationError(0xC000000D, 'invalid ACE size, type, or revision', 87)
+                if raw[position] in (0, 1, 2, 17):
+                    if size < 16:
+                        raise HandleOperationError(0xC000000D, 'truncated SID in ACE', 87)
+                    processTokens.sidBytes(raw[position + 8:position + size])
+                added.append(raw[position:position + size])
+                position += size
+            index = min(index, len(entries))
+            values = [value for offset, value in entries]
+            values[index:index] = added
+        content = b''.join(values)
+        if 8 + len(content) > len(data) or len(values) > 0xFFFF:
+            raise HandleOperationError(0xC0000023, 'ACE list exceeds ACL capacity', 122)
+        result = bytearray(data)
+        result[0] = data[0] if delete else max(data[0], revision)
+        result[4:6] = len(values).to_bytes(2, 'little')
+        result[8:8 + len(content)] = content
+        result[8 + len(content):] = bytes(len(result) - 8 - len(content))
+        processTokens.tokenWrite(self.uc, self.em, address, bytes(result))
+        return 1
+
+class NlsEnumeration:
+    nations = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 49, 50, 51, 54, 55, 56, 57, 59, 61, 62, 63, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 77, 78, 80, 81, 84, 86, 87, 88, 89, 90, 91, 93, 94, 98, 99, 100, 101, 103, 104, 106, 108, 109, 110, 111, 113, 114, 116, 117, 118, 119, 121, 122, 124, 125, 126, 127, 129, 130, 131, 133, 134, 136, 137, 138, 139, 140, 141, 142, 143, 145, 146, 147, 148, 149, 151, 152, 154, 156, 157, 158, 159, 160, 162, 163, 164, 165, 166, 167, 168, 173, 174, 175, 176, 177, 178, 180, 181, 182, 183, 184, 185, 187, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 227, 228, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 244, 245, 246, 247, 248, 249, 251, 252, 253, 254, 258, 259, 260, 261, 263, 264, 269, 270, 271, 273, 300, 276, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 317, 318, 319, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 346, 347, 348, 349, 351, 352, 15126, 19618, 21242, 30967, 31706, 7299303, 9914689, 10028789, 161832015, 161832256, 161832258)
+    dateFlags = {1: 'DATE_SHORTDATE', 2: 'DATE_LONGDATE', 8: 'DATE_YEARMONTH', 0x80: 'DATE_MONTHDAY', 0x40000000: 'LOCALE_USE_CP_ACP'}
+    timeFlags = {2: 'TIME_NOSECONDS', 0x40000000: 'LOCALE_USE_CP_ACP'}
+    geoClasses = {16: 'GEOCLASS_NATION', 14: 'GEOCLASS_REGION'}
+
+    def __init__(self, uc, em):
+        self.uc = uc
+        self.em = em
+
+    def locale(self, value, named=False):
+        from ... import processResources
+        if named:
+            if not value:
+                lcid = processResources.ResourceLanguages.userLocale(self.em)
+            else:
+                name = PathHelpers(self.em).read(self.uc, value, True)
+                if name == '!x-sys-default-locale':
+                    lcid = processResources.ResourceLanguages.systemLocale(self.em)
+                elif name.casefold() in ('en-us', 'en', ''):
+                    lcid = 0x7F if not name else 0x409
+                else:
+                    raise windowMessages.WindowApiError(87, 'locale name is not modeled: ' + name)
+        else:
+            lcid = value & 0xFFFFFFFF
+            if lcid in (0, 0x400, 0xC00, 0x1400):
+                lcid = processResources.ResourceLanguages.userLocale(self.em)
+            elif lcid == 0x800:
+                lcid = processResources.ResourceLanguages.systemLocale(self.em)
+            elif lcid == 9:
+                lcid = 0x409
+        if lcid not in (0x409, 0x7F):
+            raise windowMessages.WindowApiError(87, 'locale identifier is not modeled: ' + hex(lcid))
+        return lcid
+
+    def formats(self, locale, flags, time=False, wide=False, extended=False):
+        choice = flags & ~0x40000000
+        if time:
+            if choice not in (0, 2) or choice == 2 and not wide:
+                raise windowMessages.WindowApiError(1004, 'invalid time enumeration flags')
+            return ('HH:mm', 'H:mm') if locale == 0x7F and choice else ('HH:mm:ss', 'H:mm:ss') if locale == 0x7F else ('h:mm tt', 'hh:mm tt', 'H:mm', 'HH:mm') if choice else ('h:mm:ss tt', 'hh:mm:ss tt', 'H:mm:ss', 'HH:mm:ss')
+        if choice not in ((0, 1, 2, 8, 0x80) if extended else (0, 1, 2, 8)):
+            raise windowMessages.WindowApiError(1004, 'invalid date enumeration flags')
+        defaults = LocaleInformation.values()[0x409]
+        if choice in (0, 1):
+            return ('MM/dd/yyyy', 'yyyy-MM-dd') if locale == 0x7F else tuple(dict.fromkeys((defaults[31], 'M/d/yy', 'MM/dd/yy', 'MM/dd/yyyy', 'yyyy-MM-dd')))
+        if choice == 2:
+            return ('dddd, dd MMMM yyyy', 'dd MMMM yyyy') if locale == 0x7F else (defaults[32], 'MMMM d, yyyy')
+        if choice == 8:
+            return ('yyyy MMMM',) if locale == 0x7F else ('MMMM yyyy',)
+        return ('MMMM dd',) if locale == 0x7F else ('MMMM d',)
+
+    def enumerate(self, callback, values, name, wide=False, suffix=(), numeric=False, codePage=1252):
+        address = 0
+        try:
+            if not numeric:
+                address = windowMessages.windowScratch(self.uc, self.em, b'')
+            for value in values:
+                if numeric:
+                    arguments = (value,)
+                else:
+                    data = (value + '\0').encode('utf-16-le' if wide else 'cp' + str(codePage), errors='replace')
+                    if len(data) > 0x1000:
+                        raise windowMessages.WindowApiError(87, 'enumeration value exceeds its callback buffer')
+                    self.uc.mem_write(address, data)
+                    arguments = (address,) + suffix
+                result = yield windowMessages.windowCallback(callback, arguments, name)
+                if not result & 0xFFFFFFFF:
+                    break
+            return 1
+        finally:
+            if address:
+                windowMessages.releaseWindowScratch(self.uc, self.em, address)
+
+class IoCompletion:
+    def __init__(self, em):
+        self.em = em
+        self.operations = {}
+
+    @classmethod
+    def forProcess(cls, em):
+        owner = em.process
+        if not hasattr(owner, 'ioCompletion'):
+            owner.ioCompletion = cls(em)
+        return owner.ioCompletion
+
+    @staticmethod
+    def fileState(handle):
+        if handle.type != HandleType.Socket and not hasattr(handle, 'fileAccess'):
+            raise HandleOperationError(0xC0000008, 'completion requires a file or socket', 6)
+        if not hasattr(handle, 'ioCompletionState'):
+            handle.ioCompletionState = {'port': None, 'key': 0, 'modes': 0}
+        return handle.ioCompletionState
+
+    @staticmethod
+    def port(value):
+        handle = getHandle(value)
+        if handle.type != HandleType.IoCompletion:
+            raise HandleOperationError(0xC0000024, 'handle is not an I/O completion port', 6)
+        return handle.data
+
+    def create(self, fileValue, portValue, key, concurrency):
+        from collections import deque
+        mask = (1 << self.em.arch) - 1
+        fileHandle = None if fileValue & mask == mask else getHandle(fileValue)
+        state = self.fileState(fileHandle) if fileHandle is not None else None
+        if state is not None and state['port'] is not None:
+            raise HandleOperationError(0xC000000D, 'file already has a completion port', 87)
+        if portValue:
+            port = self.port(portValue)
+            if fileHandle is None:
+                raise HandleOperationError(0xC000000D, 'existing port requires a file', 87)
+        else:
+            port = {'queue': deque(), 'concurrency': concurrency & 0xFFFFFFFF, 'references': 1, 'closed': False}
+            handle = Handle(HandleType.IoCompletion, data=port, name='I/O completion port', path='')
+            handle.onClose = IoCompletion.closePort
+            handle.onDuplicate = IoCompletion.duplicatePort
+            portValue = handle.value
+        if state is not None:
+            state['port'], state['key'] = port, key & mask
+        return portValue
+
+    @staticmethod
+    def closePort(handle):
+        handle.data['references'] -= 1
+        if not handle.data['references']:
+            handle.data['closed'] = True
+            handle.data['queue'].clear()
+
+    @staticmethod
+    def duplicatePort(handle):
+        handle.data['references'] += 1
+
+    def notificationModes(self, value, flags):
+        handle = getHandle(value)
+        flags &= 0xFF
+        if flags & ~3:
+            raise HandleOperationError(0xC000000D, 'invalid completion notification flags', 87)
+        if handle.type == HandleType.Socket and not handle.data['flags'] & 1 or handle.type != HandleType.Socket and not getattr(handle, 'fileFlags', 0) & 0x40000000:
+            raise HandleOperationError(0xC000000D, 'notification modes require an overlapped handle', 87)
+        self.fileState(handle)['modes'] |= flags
+        return 1
+
+    def post(self, value, count, key, overlapped):
+        port = self.port(value)
+        mask = (1 << self.em.arch) - 1
+        port['queue'].append((key & mask, overlapped & mask, 0, count & 0xFFFFFFFF, 0))
+        self.changed()
+        return 1
+
+    def changed(self):
+        from ... import processExecution
+        processExecution.getSchedulerProcess(self.em).em.processExecutionPending = True
+
+    @staticmethod
+    def error(uc, em, value):
+        from ... import processThreadState
+        processThreadState.setManagedLastError(uc, em, value)
+
+    @staticmethod
+    def statusFor(error):
+        return {0: 0, 5: 0xC0000022, 6: 0xC0000008, 38: 0xC0000011, 87: 0xC000000D, 109: 0xC000014B, 995: 0xC0000120, 998: 0xC0000005, 10040: 0x80000005, 10054: 0xC000020D, 10060: 0xC00000B5, 10061: 0xC0000236}.get(error, 0xC0000001)
+
+    @staticmethod
+    def errorFor(status):
+        return {0: 0, 0x103: 996, 0xC0000022: 5, 0xC0000008: 6, 0xC0000011: 38, 0xC000000D: 87, 0xC000014B: 109, 0xC0000120: 995, 0xC0000005: 998, 0x80000005: 10040, 0xC000020D: 10054, 0xC00000B5: 10060, 0xC0000236: 10061}.get(status, 31)
+
+    def prepare(self, uc, value, overlapped, kind, arguments, callback=0):
+        from ... import processExecution, processSync
+        handle = getHandle(value)
+        self.fileState(handle)
+        width = self.em.arch // 8
+        if not overlapped:
+            raise HandleOperationError(0xC000000D, 'OVERLAPPED is NULL', 87)
+        checkVirtualBuffer(uc, self.em, overlapped, width * 3 + 8, 3)
+        key = (id(handle), overlapped)
+        if key in self.operations and self.operations[key]['pending']:
+            raise HandleOperationError(0xC000000D, 'OVERLAPPED is still in use', 87)
+        event = int.from_bytes(uc.mem_read(overlapped + width * 2 + 8, width), 'little')
+        if event & ~1 and not callback:
+            processSync.getSyncObject(event & ~1, 'Event', 2)
+        operation = {'handle': handle, 'value': value, 'overlapped': overlapped, 'kind': kind, 'arguments': arguments, 'callback': callback, 'thread': processExecution.ensureInitialThread(uc, self.em), 'event': event, 'pending': True, 'deferred': False, 'error': 0, 'count': 0, 'flags': 0, 'uc': uc}
+        self.operations[key] = operation
+        uc.mem_write(overlapped, (0x103).to_bytes(width, 'little') + bytes(width))
+        if event & ~1 and not callback:
+            processSync.changeSyncEvent(uc, self.em, event & ~1, False)
+        if hasattr(handle, 'fileIoState'):
+            handle.fileIoState['signaled'] = False
+        return operation
+
+    def finish(self, operation, count, error=0, flags=0):
+        from ... import processApc, processSync
+        uc, handle, overlapped = operation['uc'], operation['handle'], operation['overlapped']
+        width = self.em.arch // 8
+        status = self.statusFor(error)
+        uc.mem_write(overlapped, status.to_bytes(width, 'little') + (count & 0xFFFFFFFF).to_bytes(width, 'little'))
+        operation.update(pending=False, error=error, count=count, flags=flags)
+        state = self.fileState(handle)
+        if operation['callback']:
+            arguments = (error, count, overlapped, flags)
+            if operation['thread'].state != 'completed':
+                processApc.enqueueThreadApc(operation['thread'], operation['callback'], arguments, source={'kind': 'winsockCompletion', 'apcQueued': True})
+        else:
+            event = operation['event']
+            if event & ~1:
+                processSync.changeSyncEvent(uc, self.em, event & ~1, True)
+            if hasattr(handle, 'fileIoState') and not state['modes'] & 2:
+                handle.fileIoState['signaled'] = True
+            port = state['port']
+            if port is not None and not port['closed'] and not event & 1 and not (state['modes'] & 1 and not operation['deferred'] and not error):
+                port['queue'].append((state['key'], overlapped, status, count & 0xFFFFFFFF, error))
+        self.changed()
+
+    def attempt(self, operation):
+        from .. import hookAPIs
+        from . import sharem_filesystem
+        handle, uc = operation['handle'], operation['uc']
+        if HandlesDict.get(operation['value']) is not handle or operation['thread'].state == 'completed':
+            self.finish(operation, 0, 995)
+            return True
+        try:
+            if operation['kind'] == 'file':
+                buffer, count, output, sending, offset = operation['arguments']
+                position = handle.filePos
+                try:
+                    handle.filePos = offset
+                    if sending:
+                        completed = sharem_filesystem.writeSimFileBytes(self.em, handle.value, bytes(uc.mem_read(buffer, count)))
+                    else:
+                        data = sharem_filesystem.readSimFileBytes(self.em, handle.value, count)
+                        if data is None:
+                            return False
+                        completed = len(data)
+                        if data:
+                            uc.mem_write(buffer, data)
+                        elif count and hasattr(handle, 'fileFlags') and not getattr(handle, 'simPipe', None):
+                            raise sharem_filesystem.FileOperationError(38, 'overlapped read reached end of file')
+                finally:
+                    handle.filePos = position
+                if output:
+                    uc.mem_write(output, (completed & 0xFFFFFFFF).to_bytes(4, 'little'))
+                self.finish(operation, completed)
+            else:
+                result = hookAPIs.WinsockExtensions.attempt(self.em, operation)
+                completed, flags = result[:2]
+                if completed is None:
+                    return False
+                self.finish(operation, completed, result[2] if len(result) > 2 else 0, flags)
+            return True
+        except (hookAPIs.WinsockOperationError, sharem_filesystem.FileOperationError, HandleOperationError) as error:
+            code = getattr(error, 'code', getattr(error, 'winError', 31))
+            if code in (10035, 997):
+                return False
+            if not operation['deferred']:
+                operation['pending'] = False
+                operation['error'] = code
+                uc.mem_write(operation['overlapped'], self.statusFor(code).to_bytes(self.em.arch // 8, 'little'))
+                raise
+            self.finish(operation, 0, code)
+            return True
+
+    def submit(self, operation):
+        if self.attempt(operation):
+            return 1
+        operation['deferred'] = True
+        self.error(operation['uc'], self.em, 997)
+        self.changed()
+        return 0
+
+    def poll(self):
+        for operation in tuple(self.operations.values()):
+            if operation['pending']:
+                self.attempt(operation)
+
+    def cancel(self, uc, value, overlapped=0, currentThread=False):
+        from ... import processExecution
+        handle = getHandle(value)
+        self.fileState(handle)
+        thread = processExecution.ensureInitialThread(uc, self.em)
+        selected = [operation for operation in self.operations.values() if operation['handle'] is handle and operation['pending'] and (not overlapped or operation['overlapped'] == overlapped) and (not currentThread or operation['thread'] is thread)]
+        if not selected and not currentThread:
+            raise HandleOperationError(0xC0000225, 'no matching pending I/O request', 1168)
+        for operation in selected:
+            self.finish(operation, 0, 995)
+        return 1
+
+    @classmethod
+    def pollAll(cls, primary):
+        from ... import state, processExecution
+        for process in tuple(state.processes.values()):
+            runtime = getattr(process, 'ioCompletion', None)
+            if runtime is not None and not getattr(process, 'exited', False):
+                if process is primary:
+                    runtime.poll()
+                elif process.execution is not None and any(operation['pending'] for operation in runtime.operations.values()):
+                    with processExecution.ProcessRuntimeScope(process.execution):
+                        runtime.poll()
+
+    def fileTransfer(self, uc, value, buffer, count, output, overlapped, sending):
+        from . import sharem_filesystem
+        handle, device = sharem_filesystem.getSimIoHandle(value)
+        count &= 0xFFFFFFFF
+        if not getattr(handle, 'fileFlags', 0) & 0x40000000 and device != 'PIPE':
+            raise sharem_filesystem.FileOperationError(87, 'OVERLAPPED requires an asynchronous file handle')
+        if output:
+            checkVirtualBuffer(uc, self.em, output, 4, 2)
+            uc.mem_write(output, bytes(4))
+        if count:
+            checkVirtualBuffer(uc, self.em, buffer, count, 1 if sending else 2)
+        checkVirtualBuffer(uc, self.em, overlapped, self.em.arch // 8 * 3 + 8, 3)
+        offset = int.from_bytes(uc.mem_read(overlapped + self.em.arch // 8 * 2, 8), 'little')
+        operation = self.prepare(uc, value, overlapped, 'file', (buffer, count, output, sending, offset))
+        return self.submit(operation)
+
+    def result(self, uc, value, overlapped, output, wait, flagsOut=0, socket=False, milliseconds=None, alertable=False):
+        from ... import processThreads
+        handle = getHandle(value)
+        self.fileState(handle)
+        width = self.em.arch // 8
+        checkVirtualBuffer(uc, self.em, overlapped, width * 3 + 8, 1)
+        checkVirtualBuffer(uc, self.em, output, 4, 2)
+        if socket:
+            checkVirtualBuffer(uc, self.em, flagsOut, 4, 2)
+        operation = self.operations.get((id(handle), overlapped))
+        if operation is not None and operation['pending']:
+            self.poll()
+        status = int.from_bytes(uc.mem_read(overlapped, width), 'little') & 0xFFFFFFFF
+        if status == 0x103:
+            if not wait:
+                self.error(uc, self.em, 996)
+                return 0
+            if milliseconds == 0:
+                self.error(uc, self.em, 258)
+                return 0
+            if socket and operation is not None and (operation['callback'] or not operation['event'] & ~1):
+                raise HandleOperationError(0xC000000D, 'Winsock result wait requires event notification', 87)
+            pending = IoCompletionWait(self, 'result', (value, overlapped, output, flagsOut, socket), milliseconds, alertable)
+            processThreads.beginFileReadWait(uc, self.em, pending)
+            pending.thread.waitRequest['deadline'] = pending.deadline
+            return 0
+        error = operation['error'] if operation is not None else self.errorFor(status)
+        if error:
+            self.error(uc, self.em, error)
+            return 0
+        count = int.from_bytes(uc.mem_read(overlapped + width, width), 'little') & 0xFFFFFFFF
+        uc.mem_write(output, count.to_bytes(4, 'little'))
+        if socket:
+            uc.mem_write(flagsOut, (operation['flags'] if operation is not None else 0).to_bytes(4, 'little'))
+        return 1
+
+    def dequeue(self, uc, port, output, count, removed, keyOut=0, overlappedOut=0):
+        width = self.em.arch // 8
+        extended = not overlappedOut
+        if port['closed']:
+            raise HandleOperationError(0xC0000008, 'completion port was closed during wait', 735)
+        if not port['queue']:
+            return None
+        if extended:
+            number = min(count, len(port['queue']))
+            checkVirtualBuffer(uc, self.em, output, number * width * 4, 2)
+            checkVirtualBuffer(uc, self.em, removed, 4, 2)
+            packets = list(port['queue'])[:number]
+            raw = b''.join(key.to_bytes(width, 'little') + overlapped.to_bytes(width, 'little') + status.to_bytes(width, 'little') + size.to_bytes(4, 'little') + bytes(width - 4) for key, overlapped, status, size, error in packets)
+            uc.mem_write(output, raw)
+            uc.mem_write(removed, number.to_bytes(4, 'little'))
+            for index in range(number):
+                port['queue'].popleft()
+            return 1
+        checkVirtualBuffer(uc, self.em, output, 4, 2)
+        checkVirtualBuffer(uc, self.em, keyOut, width, 2)
+        checkVirtualBuffer(uc, self.em, overlappedOut, width, 2)
+        key, overlapped, status, size, error = port['queue'][0]
+        uc.mem_write(output, size.to_bytes(4, 'little'))
+        uc.mem_write(keyOut, key.to_bytes(width, 'little'))
+        uc.mem_write(overlappedOut, overlapped.to_bytes(width, 'little'))
+        port['queue'].popleft()
+        if error:
+            self.error(uc, self.em, error)
+        return 0 if error else 1
+
+    def queueWait(self, uc, value, output, count, removed, milliseconds, alertable=False, keyOut=0, overlappedOut=0):
+        from ... import processThreads, processApc
+        port = self.port(value)
+        count &= 0xFFFFFFFF
+        milliseconds &= 0xFFFFFFFF
+        if not count or not output or not (removed or overlappedOut):
+            raise HandleOperationError(0xC000000D, 'invalid completion output', 87)
+        width = self.em.arch // 8
+        checkVirtualBuffer(uc, self.em, output, count * width * 4 if not overlappedOut else 4, 2)
+        checkVirtualBuffer(uc, self.em, removed or overlappedOut, 4 if removed else width, 2)
+        uc.mem_write(removed or overlappedOut, bytes(4 if removed else width))
+        if keyOut:
+            checkVirtualBuffer(uc, self.em, keyOut, width, 2)
+        self.poll()
+        result = self.dequeue(uc, port, output, count, removed, keyOut, overlappedOut)
+        if result is not None:
+            return result
+        if alertable and processApc.prepareAlertableApc(uc, self.em):
+            self.error(uc, self.em, 0xC0)
+            return 0
+        if not milliseconds:
+            self.error(uc, self.em, 258)
+            return 0
+        pending = IoCompletionWait(self, 'queue', (port, output, count, removed, keyOut, overlappedOut), None if milliseconds == 0xFFFFFFFF else milliseconds, alertable)
+        processThreads.beginFileReadWait(uc, self.em, pending)
+        pending.thread.waitRequest['deadline'] = pending.deadline
+        return 0
+
+
+class IoCompletionWait:
+    def __init__(self, runtime, kind, arguments, milliseconds, alertable):
+        from ... import processExecution
+        self.runtime, self.kind, self.arguments = runtime, kind, arguments
+        self.thread = processExecution.ensureInitialThread(runtime.em.process.uc, runtime.em)
+        self.deadline = None if milliseconds is None else runtime.em.currentTimeMs() + milliseconds
+        self.alertable = bool(alertable)
+        self.record = None
+
+    def ready(self):
+        if self.alertable and (self.thread.apcQueue or self.thread.specialApcQueue):
+            return True
+        if self.deadline is not None and self.runtime.em.currentTimeMs() >= self.deadline:
+            return True
+        if self.kind == 'queue':
+            return bool(self.arguments[0]['closed'] or self.arguments[0]['queue'])
+        value, overlapped = self.arguments[:2]
+        handle = HandlesDict.get(value)
+        if handle is None:
+            return True
+        operation = self.runtime.operations.get((id(handle), overlapped))
+        if operation is None:
+            return int.from_bytes(self.runtime.em.process.uc.mem_read(overlapped, self.runtime.em.arch // 8), 'little') & 0xFFFFFFFF != 0x103
+        return not operation['pending']
+
+    def complete(self, uc, em):
+        result = 0
+        try:
+            if self.kind == 'queue':
+                result = self.runtime.dequeue(uc, *self.arguments)
+            else:
+                value, overlapped, output, flagsOut, socket = self.arguments
+                result = self.runtime.result(uc, value, overlapped, output, False, flagsOut, socket)
+                if not result and emuSimVals.lastErrorCode == 996:
+                    result = None
+            if result is None:
+                if self.alertable and (self.thread.apcQueue or self.thread.specialApcQueue):
+                    self.thread.apcPending = True
+                    self.runtime.error(uc, em, 0xC0)
+                elif self.deadline is not None and em.currentTimeMs() >= self.deadline:
+                    self.runtime.error(uc, em, 258)
+                else:
+                    return None
+                result = 0
+        except HandleOperationError as error:
+            self.runtime.error(uc, em, error.winError)
+            result = 0
+        if self.record is not None:
+            self.record[2] = 'TRUE' if result else 'FALSE'
+            if result and self.kind == 'queue':
+                from .sharem_filesystem import fileLogFields
+                port, output, count, removed, keyOut, overlappedOut = self.arguments
+                width = em.arch // 8
+                if removed:
+                    number = int.from_bytes(uc.mem_read(removed, 4), 'little')
+                    self.record[4][3] = hex(removed) + ' -> ' + str(number)
+                    self.record[4][1] = [fileLogFields(uc, output + index * width * 4, [('ULONG_PTR', 'lpCompletionKey', 0, width, None), ('LPOVERLAPPED', 'lpOverlapped', width, width, None), ('ULONG_PTR', 'Internal', width * 2, width, None), ('DWORD', 'dwNumberOfBytesTransferred', width * 3, 4, None)]) for index in range(number)]
+                else:
+                    self.record[4][1] = hex(output) + ' -> ' + str(int.from_bytes(uc.mem_read(output, 4), 'little'))
+                    self.record[4][2] = hex(keyOut) + ' -> ' + hex(int.from_bytes(uc.mem_read(keyOut, width), 'little'))
+                    self.record[4][3] = hex(overlappedOut) + ' -> ' + hex(int.from_bytes(uc.mem_read(overlappedOut, width), 'little'))
+            elif result and self.kind == 'result':
+                self.record[4][2] = hex(self.arguments[2]) + ' -> ' + str(int.from_bytes(uc.mem_read(self.arguments[2], 4), 'little'))
+        return result
+
+
+class TimerResolution:
+    @staticmethod
+    def change(em, period, begin):
+        period &= 0xFFFFFFFF
+        if not 1 <= period <= 1000:
+            return 97
+        owner = em.process
+        if not hasattr(owner, 'timerResolutionRequests'):
+            owner.timerResolutionRequests = {}
+        requests = owner.timerResolutionRequests
+        if begin:
+            requests[period] = requests.get(period, 0) + 1
+        elif not requests.get(period):
+            return 97
+        elif requests[period] == 1:
+            del requests[period]
+        else:
+            requests[period] -= 1
+        owner.timerResolutionMs = min(requests, default=15.625)
+        return 0
+
+class BoundedStrings:
+    @staticmethod
+    def read(uc, em, address, count, wide=False):
+        width = 2 if wide else 1
+        data = bytearray()
+        while len(data) // width < count:
+            pointer = address + len(data)
+            size = min((count - len(data) // width) * width, 0x1000 - (pointer & 0xFFF))
+            size = max(width, size - size % width)
+            accessible = em.process.maps.getVirtualAccessSize(uc, em, pointer, size, 1)
+            size = accessible - accessible % width
+            if not size:
+                checkVirtualBuffer(uc, em, pointer, width, 1)
+                size = width
+            chunk = bytes(uc.mem_read(pointer, size))
+            for index in range(0, len(chunk), width):
+                unit = chunk[index:index + width]
+                if unit == bytes(width):
+                    return bytes(data)
+                data.extend(unit)
+        return bytes(data)
+
+    @staticmethod
+    def compare(uc, em, first, second, count, wide=False, ignoreCase=False):
+        from ..hookAPIs import _codepage_to_python_enc
+        count &= 0xFFFFFFFF
+        if count & 0x80000000:
+            raise HandleOperationError(0xC000000D, 'negative character count', 87)
+        values = [BoundedStrings.read(uc, em, address, count, wide) for address in (first, second)]
+        texts = [value.decode('utf-16-le' if wide else _codepage_to_python_enc(0), errors='surrogatepass' if wide else 'replace') for value in values]
+        if not all(values):
+            return int(bool(values[0])) - int(bool(values[1])), texts
+        width = 2 if wide else 1
+        result = WindowsText(em).compare(uc, 0x400, 1 if ignoreCase else 0, first, len(values[0]) // width, second, len(values[1]) // width, wide)
+        return result - 2, texts
+
+class KeyboardTranslation:
+    usSymbols = {0xBA: (';', ':'), 0xBB: ('=', '+'), 0xBC: (',', '<'), 0xBD: ('-', '_'), 0xBE: ('.', '>'), 0xBF: ('/', '?'), 0xC0: ('`', '~'), 0xDB: ('[', '{'), 0xDC: ('\\', '|'), 0xDD: (']', '}'), 0xDE: ("'", '"'), 0xE2: ('\\', '|')}
+    ukSymbols = {0xC0: ('`', '¬'), 0xDC: ('#', '~'), 0xDE: ("'", '@')}
+
+    @staticmethod
+    def translate(uc, em, key, scan, state, flags, layout=0, wide=False):
+        key, scan, flags = key & 0xFFFFFFFF, scan & 0xFFFFFFFF, flags & 0xFFFFFFFF
+        if flags & ~(7 if wide else 1):
+            raise HandleOperationError(0xC000000D, 'unsupported keyboard translation flags', 87)
+        thread = windowMessages.getWindowThread(uc, em)
+        if not layout:
+            layout = getattr(thread, 'keyboardLayout', 0x409)
+        layout &= 0xFFFFFFFF
+        language = layout & 0xFFFF
+        if language not in (0x409, 0x809) or layout >> 16 not in (0, language):
+            raise HandleOperationError(0xC00000BB, 'keyboard layout translation is not modeled', 50)
+        if state:
+            checkVirtualBuffer(uc, em, state, 256, 1)
+            keys = bytes(uc.mem_read(state, 256))
+        elif wide:
+            raise HandleOperationError(0xC000000D, 'missing keyboard state', 87)
+        else:
+            keys = bytearray(256)
+            for pressed in getattr(thread, 'keyboardKeys', ()):
+                if 0 <= pressed < 256:
+                    keys[pressed] = 0x80
+        if key > 255 or scan & 0x8000 and not (wide and flags & 2):
+            return ''
+        shift = bool(keys[0x10] & 0x80 or keys[0xA0] & 0x80 or keys[0xA1] & 0x80)
+        control = bool(keys[0x11] & 0x80 or keys[0xA2] & 0x80 or keys[0xA3] & 0x80)
+        alt = bool(keys[0x12] & 0x80 or keys[0xA4] & 0x80 or keys[0xA5] & 0x80)
+        if control and alt:
+            return '€' if language == 0x809 and key == 0x34 else ''
+        if control:
+            if 0x41 <= key <= 0x5A:
+                return chr(key - 0x40)
+            if key == 0x20 or shift and key == 0x32:
+                return '\0'
+            if shift and key == 0x36:
+                return '\x1e'
+            if shift and key == 0xBD:
+                return '\x1f'
+            return {0x08: '\x7f', 0x0D: '\n', 0x1B: '\x1b', 0xDB: '\x1b', 0xDC: '\x1c' if language == 0x409 else '', 0xDD: '\x1d', 0xE2: '\x1c'}.get(key, '')
+        if 0x41 <= key <= 0x5A:
+            return chr(key if shift != bool(keys[0x14] & 1) else key + 32)
+        if 0x30 <= key <= 0x39:
+            return (')!"£$%^&*(' if language == 0x809 else ')!@#$%^&*(')[key - 0x30] if shift else chr(key)
+        if 0x60 <= key <= 0x69:
+            return chr(key - 0x60 + 0x30)
+        symbols = KeyboardTranslation.usSymbols.copy()
+        if language == 0x809:
+            symbols.update(KeyboardTranslation.ukSymbols)
+        if key in symbols:
+            return symbols[key][int(shift)]
+        return {0x08: '\b', 0x09: '\t', 0x0D: '\r', 0x1B: '\x1b', 0x20: ' ', 0x6A: '*', 0x6B: '+', 0x6C: ',', 0x6D: '-', 0x6E: '.', 0x6F: '/'}.get(key, '')
+
+class GuidValues:
+    rpcStatus = {0: 'RPC_S_OK', 14: 'RPC_S_OUT_OF_MEMORY', 87: 'RPC_S_INVALID_ARG', 1705: 'RPC_S_INVALID_STRING_UUID', 1824: 'RPC_S_UUID_LOCAL_ONLY'}
+
+    def __init__(self, em):
+        self.em = em
+        self.strings = set()
+        self.lastTime = 0
+        self.node = None
+        self.sequence = 0
+
+    @classmethod
+    def forProcess(cls, em):
+        if not hasattr(em.process, 'guidValues'):
+            em.process.guidValues = cls(em)
+        return em.process.guidValues
+
+    @staticmethod
+    def read(uc, em, address):
+        from uuid import UUID
+        if not address:
+            return UUID(int=0)
+        checkVirtualBuffer(uc, em, address, 16, 1)
+        return UUID(bytes_le=bytes(uc.mem_read(address, 16)))
+
+    def create(self, sequential=False):
+        import secrets
+        from uuid import UUID
+        if not sequential:
+            return UUID(bytes=secrets.token_bytes(16), version=4), 0
+        if self.node is None:
+            self.node = secrets.randbits(48) | 0x010000000000
+            self.sequence = secrets.randbits(14)
+        timestamp = max(self.lastTime + 1, self.em.currentTimeNs() // 100 + 5748192000000000)
+        self.lastTime = timestamp
+        fields = (timestamp & 0xFFFFFFFF, timestamp >> 32 & 0xFFFF, timestamp >> 48 & 0xFFF, self.sequence >> 8, self.sequence & 0xFF, self.node)
+        return UUID(fields=fields, version=1), 1824
+
+    def allocateString(self, uc, text, wide=False):
+        data = (text + '\0').encode('utf-16-le' if wide else 'ascii')
+        address = self.em.crt.malloc(uc, len(data), self.em.process.maps, emuSimVals, label='RPC string')
+        if not address:
+            raise MemoryError('RPC string allocation failed')
+        try:
+            uc.mem_write(address, data)
+        except Exception:
+            self.em.crt.free(address)
+            raise
+        self.strings.add(address)
+        return address
+
+    def freeString(self, address):
+        if address:
+            if address not in self.strings:
+                raise HandleOperationError(0xC000000D, 'string is not owned by the RPC runtime', 87)
+            self.em.crt.free(address)
+            self.strings.remove(address)
+
+    @staticmethod
+    def parse(uc, em, address, wide=False):
+        import re
+        from uuid import UUID
+        if not address:
+            return UUID(int=0)
+        width = 2 if wide else 1
+        raw = bytearray()
+        for index in range(37):
+            checkVirtualBuffer(uc, em, address + index * width, width, 1)
+            unit = bytes(uc.mem_read(address + index * width, width))
+            if unit == bytes(width):
+                break
+            raw.extend(unit)
+        value = raw.decode('utf-16-le' if wide else 'ascii')
+        if not re.fullmatch('[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}', value):
+            raise ValueError('invalid UUID string')
+        return UUID(value)
+
+class NativeCompression:
+    formats = {0: 'COMPRESSION_FORMAT_NONE', 1: 'COMPRESSION_FORMAT_DEFAULT', 2: 'COMPRESSION_FORMAT_LZNT1', 3: 'COMPRESSION_FORMAT_XPRESS', 4: 'COMPRESSION_FORMAT_XPRESS_HUFF'}
+    engines = {0: 'COMPRESSION_ENGINE_STANDARD', 0x100: 'COMPRESSION_ENGINE_MAXIMUM', 0x200: 'COMPRESSION_ENGINE_HIBER'}
+
+    @staticmethod
+    def validate(formatValue, engine=False):
+        formatValue &= 0xFFFF
+        algorithm = formatValue & 0xFF
+        if algorithm in (0, 1):
+            raise HandleOperationError(0xC000000D, 'invalid compression format', 87)
+        if algorithm != 2 or engine and formatValue & 0xFF00 not in (0, 0x100):
+            raise HandleOperationError(0xC000025F, 'unsupported compression format or engine', 50)
+        return formatValue
+
+    @staticmethod
+    def tokenLayout(position):
+        shift = 12
+        while shift > 4 and position > 1 << (16 - shift):
+            shift -= 1
+        return shift, (1 << shift) - 1
+
+    @staticmethod
+    def expandChunk(data):
+        output = bytearray()
+        position = 0
+        while position < len(data):
+            flags = data[position]
+            position += 1
+            for bit in range(8):
+                if position >= len(data):
+                    break
+                if flags & 1 << bit:
+                    if position + 2 > len(data):
+                        raise HandleOperationError(0xC0000242, 'truncated LZNT1 token', 24)
+                    token = int.from_bytes(data[position:position + 2], 'little')
+                    position += 2
+                    shift, mask = NativeCompression.tokenLayout(len(output))
+                    distance = (token >> shift) + 1
+                    length = (token & mask) + 3
+                    if distance > len(output) or len(output) + length > 4096:
+                        raise HandleOperationError(0xC0000242, 'invalid LZNT1 back reference', 24)
+                    for index in range(length):
+                        output.append(output[-distance])
+                else:
+                    if len(output) == 4096:
+                        raise HandleOperationError(0xC0000242, 'LZNT1 chunk exceeds 4096 bytes', 24)
+                    output.append(data[position])
+                    position += 1
+        return bytes(output)
+
+    @staticmethod
+    def decompress(data, capacity, offset=0, fragment=False):
+        position = 0
+        logical = 0
+        output = bytearray()
+        while position + 2 <= len(data):
+            header = int.from_bytes(data[position:position + 2], 'little')
+            position += 2
+            if not header:
+                return bytes(output)
+            size = (header & 0xFFF) + 1
+            if header & 0x7000 != 0x3000 or position + size > len(data):
+                raise HandleOperationError(0xC0000242, 'invalid LZNT1 chunk header or length', 24)
+            block = data[position:position + size]
+            position += size
+            block = NativeCompression.expandChunk(block) if header & 0x8000 else block
+            nextHeader = int.from_bytes(data[position:position + 2], 'little') if position + 2 <= len(data) else 0
+            if nextHeader and len(block) < 4096:
+                block += bytes(4096 - len(block))
+            start = max(0, offset - logical)
+            if start < len(block):
+                selected = block[start:]
+                remaining = capacity - len(output)
+                if len(selected) > remaining and not fragment:
+                    raise HandleOperationError(0xC0000242, 'decompression output is too small', 24)
+                output.extend(selected[:remaining])
+            logical += len(block)
+            if fragment and len(output) == capacity:
+                return bytes(output)
+        if position < len(data) and len(data) - position == 1:
+            raise HandleOperationError(0xC0000242, 'truncated LZNT1 header', 24)
+        return bytes(output)
+
+    @staticmethod
+    def compressChunk(data):
+        output = bytearray()
+        positions = {}
+        position = 0
+        while position < len(data):
+            flagAt = len(output)
+            output.append(0)
+            for bit in range(8):
+                if position == len(data):
+                    break
+                shift, mask = NativeCompression.tokenLayout(position)
+                maximum = min(mask + 3, len(data) - position)
+                candidates = positions.get(data[position:position + 3], ())
+                length, distance = 0, 0
+                for candidate in reversed(candidates[-64:]):
+                    current = 3
+                    gap = position - candidate
+                    if gap > 1 << (16 - shift):
+                        continue
+                    while current < maximum and data[position + current] == data[position + current - gap]:
+                        current += 1
+                    if current > length:
+                        length, distance = current, gap
+                    if current == maximum:
+                        break
+                if length >= 3:
+                    output[flagAt] |= 1 << bit
+                    output.extend((((distance - 1) << shift) | (length - 3)).to_bytes(2, 'little'))
+                    step = length
+                else:
+                    output.append(data[position])
+                    step = 1
+                for index in range(position, position + step):
+                    if index + 3 <= len(data):
+                        positions.setdefault(data[index:index + 3], []).append(index)
+                position += step
+        return bytes(output)
+
+    @staticmethod
+    def compress(data):
+        output = bytearray()
+        for position in range(0, len(data), 4096):
+            raw = data[position:position + 4096]
+            encoded = NativeCompression.compressChunk(raw)
+            compressed = len(encoded) < len(raw)
+            body = encoded if compressed else raw
+            output.extend(((0xB000 if compressed else 0x3000) | (len(body) - 1)).to_bytes(2, 'little'))
+            output.extend(body)
+        return bytes(output)
+
+class ShellItems:
+    folderIid = '000214e6-0000-0000-c000-000000000046'
+
+    def __init__(self, em):
+        self.em = em
+        self.desktop = 0
+
+    @classmethod
+    def forProcess(cls, em):
+        if not hasattr(em.process, 'shellItems'):
+            em.process.shellItems = cls(em)
+        return em.process.shellItems
+
+    @staticmethod
+    def error(error):
+        return 0x8007000E if isinstance(error, MemoryError) else 0x80070000 | (getattr(error, 'winError', 87) & 0xFFFF)
+
+    def allocate(self, uc, path, relative=False):
+        data = b'BSP1' + bytes([int(relative)]) + (path + '\0').encode('utf-16-le')
+        if len(data) + 2 > 0xFFFF:
+            raise HandleOperationError(0xC0000023, 'shell item is too large', 206)
+        raw = (len(data) + 2).to_bytes(2, 'little') + data + b'\0\0'
+        pointer = ComAllocator.forProcess(self.em).allocate(uc, len(raw))
+        if not pointer:
+            raise MemoryError('shell item allocation failed')
+        uc.mem_write(pointer, raw)
+        return pointer
+
+    def raw(self, uc, pointer):
+        if not pointer:
+            raise HandleOperationError(0xC000000D, 'null shell item', 87)
+        output = bytearray()
+        while len(output) < 0x10000:
+            checkVirtualBuffer(uc, self.em, pointer + len(output), 2, 1)
+            count = int.from_bytes(uc.mem_read(pointer + len(output), 2), 'little')
+            if not count:
+                return bytes(output) + b'\0\0'
+            if count < 2 or len(output) + count > 0xFFFF:
+                raise HandleOperationError(0xC000000D, 'invalid shell item length', 87)
+            checkVirtualBuffer(uc, self.em, pointer + len(output), count, 1)
+            output.extend(uc.mem_read(pointer + len(output), count))
+        raise HandleOperationError(0xC000000D, 'unterminated shell item list', 87)
+
+    def path(self, uc, pointer, parent=''):
+        data = self.raw(uc, pointer)
+        if data == b'\0\0':
+            return parent or PathHelpers(self.em).specialFolder(0, False)
+        count = int.from_bytes(data[:2], 'little')
+        if count + 2 != len(data) or data[2:6] != b'BSP1' or data[6] not in (0, 1) or count < 9 or (count - 7) % 2 or data[count - 2:count] != b'\0\0':
+            raise HandleOperationError(0xC00000BB, 'unrecognized shell item format', 50)
+        text = data[7:count - 2].decode('utf-16-le')
+        if '\0' in text:
+            raise HandleOperationError(0xC000000D, 'invalid shell item path', 87)
+        if data[6]:
+            if not parent:
+                raise HandleOperationError(0xC000000D, 'relative shell item needs a parent folder', 87)
+            text = ntpath.join(parent, text)
+        return text
+
+    def attributes(self, path):
+        from .sharem_filesystem import fileEntry, fileMetadata
+        full, node, name, directory = fileEntry(self.em, path)
+        metadata = fileMetadata(node, name, directory)
+        attributes = 0x40000000 | (0x20000000 if directory else 0)
+        attributes |= 0x80000000 if directory and node.childrenDir else 0
+        attributes |= 0x40000 if metadata.get('attributes', 0) & 1 else 0
+        attributes |= 0x80000 if metadata.get('attributes', 0) & 2 else 0
+        return attributes
+
+    def parse(self, uc, text, parent=''):
+        from .sharem_filesystem import fileEntry
+        path = ntpath.join(parent, text) if parent and not ntpath.isabs(text) else text
+        full, node, name, directory = fileEntry(self.em, path)
+        relative = bool(parent)
+        return self.allocate(uc, ntpath.relpath(full, parent) if relative else full, relative), full
+
+    def interface(self, uc, runtime, path=''):
+        import sys
+        method = sys.modules[type(runtime).__module__].ComMethod
+        if runtime.iidBytes(self.folderIid) not in runtime.interfaces:
+            runtime.registerInterface(self.folderIid, 'IShellFolder', (method('ParseDisplayName', ('HWND', 'IBindCtx *', 'LPWSTR', 'ULONG *', 'PIDLIST_RELATIVE *', 'SFGAOF *'), ('hwnd', 'pbc', 'pszDisplayName', 'pchEaten', 'ppidl', 'pdwAttributes'), self.parseDisplayName), method('EnumObjects', ('HWND', 'SHCONTF', 'IEnumIDList **'), ('hwnd', 'grfFlags', 'ppenumIDList'), self.unsupportedOutput), method('BindToObject', ('PCUIDLIST_RELATIVE', 'IBindCtx *', 'REFIID', 'void **'), ('pidl', 'pbc', 'riid', 'ppv'), self.bindToObject), method('BindToStorage', ('PCUIDLIST_RELATIVE', 'IBindCtx *', 'REFIID', 'void **'), ('pidl', 'pbc', 'riid', 'ppv'), self.unsupportedOutput), method('CompareIDs', ('LPARAM', 'PCUIDLIST_RELATIVE', 'PCUIDLIST_RELATIVE'), ('lParam', 'pidl1', 'pidl2'), self.compareIds), method('CreateViewObject', ('HWND', 'REFIID', 'void **'), ('hwndOwner', 'riid', 'ppv'), self.unsupportedOutput), method('GetAttributesOf', ('UINT', 'PCUITEMID_CHILD_ARRAY', 'SFGAOF *'), ('cidl', 'apidl', 'rgfInOut'), self.getAttributes), method('GetUIObjectOf', ('HWND', 'UINT', 'PCUITEMID_CHILD_ARRAY', 'REFIID', 'UINT *', 'void **'), ('hwndOwner', 'cidl', 'apidl', 'riid', 'rgfReserved', 'ppv'), self.unsupportedOutput), method('GetDisplayNameOf', ('PCUITEMID_CHILD', 'SHGDNF', 'STRRET *'), ('pidl', 'uFlags', 'pName'), self.displayName), method('SetNameOf', ('HWND', 'PCUITEMID_CHILD', 'LPCWSTR', 'SHGDNF', 'PITEMID_CHILD *'), ('hwnd', 'pidl', 'pszName', 'uFlags', 'ppidlOut'), self.unsupportedOutput)))
+        if path:
+            return runtime.createObject(self.folderIid, data={'path': path})
+        if self.desktop not in runtime.views:
+            self.desktop = runtime.createObject(self.folderIid, data={'path': ''})
+        runtime.addRef(runtime.getObject(self.desktop), [])
+        return self.desktop
+
+    def parseDisplayName(self, runtime, state, args):
+        try:
+            hwnd, context, source, eaten, output, attributes = args
+            runtime.writePointer(output, 0)
+            if eaten:
+                runtime.writeMemory(eaten, bytes(4))
+            if context:
+                return 0x80004001
+            if attributes:
+                runtime.checkMemory(attributes, 4, 3)
+            text = PathHelpers(self.em).read(runtime.uc, source, True)
+            pointer, full = self.parse(runtime.uc, text, state['data']['path'])
+            runtime.writePointer(output, pointer)
+            if eaten:
+                runtime.writeMemory(eaten, (len(text.encode('utf-16-le')) // 2).to_bytes(4, 'little'))
+            if attributes:
+                requested = int.from_bytes(runtime.readMemory(attributes, 4), 'little')
+                runtime.writeMemory(attributes, (requested & self.attributes(full)).to_bytes(4, 'little'))
+            return 0
+        except (HandleOperationError, MemoryError, UnicodeError) as error:
+            return self.error(error)
+
+    def bindToObject(self, runtime, state, args):
+        from .sharem_filesystem import fileEntry
+        try:
+            pidl, context, iid, output = args
+            runtime.writePointer(output, 0)
+            if context:
+                return 0x80004001
+            requested = runtime.readMemory(iid, 16)
+            if requested not in (runtime.iidBytes(self.folderIid), runtime.iidBytes('00000000-0000-0000-c000-000000000046')):
+                return 0x80004002
+            path = self.path(runtime.uc, pidl, state['data']['path'])
+            full, node, name, directory = fileEntry(self.em, path)
+            if not directory:
+                return 0x8007010B
+            pointer = self.interface(runtime.uc, runtime, full)
+            runtime.writePointer(output, runtime.getObject(pointer)['interfaces'][requested])
+            return 0
+        except (HandleOperationError, MemoryError, UnicodeError) as error:
+            return self.error(error)
+
+    def compareIds(self, runtime, state, args):
+        try:
+            flags, first, second = args
+            if flags & 0xFFFF:
+                return 0x80070057
+            left = self.path(runtime.uc, first, state['data']['path']).casefold()
+            right = self.path(runtime.uc, second, state['data']['path']).casefold()
+            return ((left > right) - (left < right)) & 0xFFFF
+        except (HandleOperationError, UnicodeError) as error:
+            return self.error(error)
+
+    def getAttributes(self, runtime, state, args):
+        try:
+            count, array, output = args
+            count &= 0xFFFFFFFF
+            runtime.checkMemory(output, 4, 3)
+            result = int.from_bytes(runtime.readMemory(output, 4), 'little')
+            if count:
+                runtime.checkMemory(array, count * runtime.ptrSize, 1)
+            for index in range(count):
+                pointer = int.from_bytes(runtime.readMemory(array + index * runtime.ptrSize, runtime.ptrSize), 'little')
+                result &= self.attributes(self.path(runtime.uc, pointer, state['data']['path']))
+            if not count:
+                result &= self.attributes(state['data']['path'] or PathHelpers(self.em).specialFolder(0, False))
+            runtime.writeMemory(output, result.to_bytes(4, 'little'))
+            return 0
+        except (HandleOperationError, UnicodeError) as error:
+            return self.error(error)
+
+    def displayName(self, runtime, state, args):
+        try:
+            pidl, flags, output = args
+            if flags & ~0xD001:
+                return 0x80070057
+            path = self.path(runtime.uc, pidl, state['data']['path'])
+            text = path if flags & 0x8000 and not flags & 1 else ntpath.basename(path.rstrip('\\'))
+            data = (text + '\0').encode('utf-16-le')
+            runtime.checkMemory(output, 272 if runtime.arch == 64 else 264, 2)
+            pointer = ComAllocator.forProcess(self.em).allocate(runtime.uc, len(data))
+            if not pointer:
+                raise MemoryError('shell display name allocation failed')
+            runtime.writeMemory(pointer, data)
+            runtime.writeMemory(output, bytes(272 if runtime.arch == 64 else 264))
+            runtime.writePointer(output + (8 if runtime.arch == 64 else 4), pointer)
+            return 0
+        except (HandleOperationError, MemoryError, UnicodeError) as error:
+            return self.error(error)
+
+    def unsupportedOutput(self, runtime, state, args):
+        if args[-1]:
+            runtime.writePointer(args[-1], 0)
+        return 0x80004001
+
+class CrtImportedData:
+    names = {'_HUGE', '__mb_cur_max', '_pctype', '_pwctype', '_iob'}
+
+    @classmethod
+    def accepts(cls, owner, name):
+        owner = ntpath.basename(str(owner)).lower()
+        name = name.decode('ascii', 'ignore') if isinstance(name, bytes) else str(name)
+        return owner.startswith(('msvcr', 'crtdll')) and name in cls.names
+
+    @classmethod
+    def resolve(cls, uc, owner, name):
+        owner = ntpath.basename(str(owner)).lower()
+        name = name.decode('ascii', 'ignore') if isinstance(name, bytes) else str(name)
+        process = getattr(uc, 'beastProcess', None)
+        if process is None or getattr(process, 'em', None) is None:
+            raise RuntimeError('CRT data import requires its registered process')
+        em = process.em
+        previous = getattr(em, 'activeApiExport', None)
+        em.activeApiExport = {'dllName': str(owner).lower(), 'apiName': name}
+        try:
+            if name == '_iob':
+                return em.crt.getInternalState(uc).standardArray()
+            locale = em.crt.getLocaleState(uc)
+            if name == '_HUGE':
+                return locale.runtimeGlobalPointer('huge', 0x7FF0000000000000, 8)
+            field = {'__mb_cur_max': 'mbCurMax', '_pctype': 'pctype', '_pwctype': 'pwctype'}[name]
+            return locale.localeGlobalPointer(field)
+        finally:
+            em.activeApiExport = previous

@@ -1975,6 +1975,9 @@ def getFileOverlappedResult(uc, em, value, overlapped, output, wait):
     from .handles import getHandle
     from beast.beast import processThreads
     from beast.beast.DLLs import hookAPIs
+    runtime = getattr(em.process, 'ioCompletion', None)
+    if runtime is not None:
+        return runtime.result(uc, value, overlapped, output, bool(wait))
     handle = getHandle(value)
     if not hasattr(handle, 'fileAccess'):
         fileFailure(0xC0000008, 'overlapped result requires a file handle', 6)
@@ -1990,7 +1993,6 @@ def getFileOverlappedResult(uc, em, value, overlapped, output, wait):
         errors = {0xC0000023: 122, 0xC000000D: 87, 0xC0000010: 1, 0xC0000022: 5, 0xC0000008: 6, 0xC00000BB: 50}
         fileFailure(status, 'overlapped I/O failed', errors.get(status, 31))
     return 1
-
 def fileLogFields(uc, address, fields, available=None):
     from beast.beast import processNative
     from beast.beast.DLLs import hookAPIs
@@ -2549,12 +2551,16 @@ def simFileContents(handle):
         raise TypeError("unsupported file-data type: " + type(data).__name__)
     return bytes(data)
 
+
 def readSimFile(uc, hFile, bufferVa, count, countVa, overlappedVa, em=None, allowPending=True):
     from ... import processThreads
     from ...helper import emuHelpers
     if em is None:
         from ... import sharemu
         em = sharemu.em
+    if overlappedVa:
+        from .emuSubsystems import IoCompletion
+        return IoCompletion.forProcess(em).fileTransfer(uc, hFile, bufferVa, count, countVa, overlappedVa, False)
     handle, device = getSimIoHandle(hFile)
     if overlappedVa or getattr(handle, 'fileFlags', 0) & 0x40000000:
         raise FileOperationError(50, 'overlapped ReadFile is not implemented')
@@ -2575,9 +2581,11 @@ def readSimFile(uc, hFile, bufferVa, count, countVa, overlappedVa, em=None, allo
     uc.mem_write(countVa, pack('<I', len(data)))
     return 1
 
-
 def writeSimFile(uc, em, hFile, bufferVa, count, countVa, overlappedVa):
     from ...helper import emuHelpers
+    if overlappedVa:
+        from .emuSubsystems import IoCompletion
+        return IoCompletion.forProcess(em).fileTransfer(uc, hFile, bufferVa, count, countVa, overlappedVa, True)
     handle, device = getSimIoHandle(hFile)
     if overlappedVa or getattr(handle, 'fileFlags', 0) & 0x40000000:
         raise FileOperationError(50, 'overlapped WriteFile is not implemented')
@@ -2592,16 +2600,16 @@ def writeSimFile(uc, em, hFile, bufferVa, count, countVa, overlappedVa):
     return 1
 
 
-
 def createSimPipePair(em, inherit=False, size=0):
     pipe = SimPipeBuffer(size)
     created = []
     try:
-        for kind, access, suffix in ((HandleType.ReadPipe, 0x80000000, 'R'), (HandleType.WritePipe, 0x40000000, 'W')):
+        for kind, access, suffix in ((HandleType.ReadPipe, 0x80000100, 'R'), (HandleType.WritePipe, 0x40000080, 'W')):
             handle = Handle(kind, data={'fileType': FILE_TYPE_PIPE}, name='AnonPipe_' + str(Handle.nextValue) + '_' + suffix)
             created.append(handle)
             handle.path = '\\\\.\\pipe\\' + handle.name
             handle.simPipe = pipe
+            handle.pipeState = {'mode': 0}
             handle.fileAccess = access
             handle.fileIoState = {'signaled': True}
             handle.inherit = bool(inherit)
@@ -2614,6 +2622,7 @@ def createSimPipePair(em, inherit=False, size=0):
             handle.forceHandleRelease()
         raise
 
+
 def readSimFileBytes(em, hFile, count, pipeEof=False):
     from .. import hookAPIs
     handle, device = getSimIoHandle(hFile)
@@ -2624,6 +2633,8 @@ def readSimFileBytes(em, hFile, count, pipeEof=False):
             raise FileOperationError(5, 'pipe endpoint was not opened for reading')
         if count and not handle.simPipe.data and not handle.simPipe.writeHandles and not pipeEof:
             raise FileOperationError(109, 'pipe writer has closed')
+        if count and not handle.simPipe.data and handle.simPipe.writeHandles and getattr(handle, 'pipeState', {}).get('mode', 0) & 1:
+            raise FileOperationError(232, 'nonblocking pipe has no data')
         return handle.simPipe.read(count)
     if device == 'CONIN$':
         console, handle, device = SimConsoleInput.forHandle(em, hFile, True)

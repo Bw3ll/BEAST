@@ -85,7 +85,7 @@ class ProcessExecution:
         self.availMem = process.maps.allocationCursor or (0x25000000 if process.em.arch == 32 else 0x444444444000)
         self.environment = getattr(process.em, 'envManager', None) or structures.EmuEnvManager()
         startup = getattr(process, 'startup', {})
-        self.environment.envVars = dict(getattr(process.em, 'envManager', self.environment).envVars if hasattr(process.em, 'envManager') else startup.get('environment', structures.envManager.envVars))
+        self.environment.envVars = dict(getattr(process.em, 'envManager', self.environment).envVars if hasattr(process.em, 'envManager') else startup.get('environment', self.environment.envVars))
         if 'environment' not in startup and not hasattr(process.em, 'envManager'):
             self.environment.envVars['PROCESSOR_ARCHITECTURE'] = 'x86' if process.em.arch == 32 else 'AMD64'
         self.fileSystem = copy.copy(sharemu.SimFileSystem)
@@ -514,13 +514,14 @@ def installProcessHooks(execution):
             process.uc.hook_del(hook)
         execution.hooks.clear()
         raise
+
 def runProcessSlice(uc, em, begin, until, thread):
     from unicorn import UC_ERR_FETCH_UNMAPPED, UC_ERR_FETCH_PROT, UC_MEM_FETCH_UNMAPPED, UC_MEM_FETCH_PROT
     from unicorn.x86_const import UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_RDX
     delivery = None
     while True:
         try:
-            uc.emu_start(begin, until)
+            uc.emu_start(begin, until if until else (1 << em.arch) - 1)
             return
         except UcError as error:
             if error.errno not in (UC_ERR_FETCH_UNMAPPED, UC_ERR_FETCH_PROT):
@@ -965,12 +966,15 @@ def finishThreadWait(thread, result):
         else:
             record[2] = {0: 'WAIT_OBJECT_0', 0xC0: 'WAIT_IO_COMPLETION', 0x102: 'WAIT_TIMEOUT'}.get(result, hex(result))
 
+
 def settleThreadWaits(primary):
     from .processThreads import evaluateThreadWait
     from . import processApc
 
     from . import processServices
     from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
+    from .DLLs.emu_helpers.emuSubsystems import IoCompletion
+    IoCompletion.pollAll(primary)
     CallbackTasks.pollAll(primary)
     processServices.pollServiceState(primary)
     processApc.timerWaitDeadlines(primary)

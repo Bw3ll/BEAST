@@ -1184,12 +1184,20 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     # print ("catch_windows_api funcAddress", funcAddress, "Ret", hex(ret), "size", size)
 
 
+
     funcAddress = int(funcAddress, 16) if isinstance(funcAddress, str) and funcAddress.startswith("0x") else int(funcAddress)
+    apiEntry = st.liveExportDict.get(funcAddress)
     if not isApiHookTarget(funcAddress):
-        print(f"[API ROUTING ERROR] target 0x{funcAddress:X} is not a modeled API export")
-        stopProcess = True
-        uc.emu_stop()
+        print(f"[UNRESOLVED API] skipping 0x{funcAddress:X}")
+        ret += size
+        if bPushReturn and valInstruction and "call" in valInstruction:
+            push(uc, em.arch, ret)
+        regWriteEax(uc, em, 0)
+        cleanBytes = 0
+        extraAddrDoCleanup = False
+        regWriteIP(uc, em, EXTRA_ADDR)
         return ret
+
 
     isCall = bool(valInstruction and "call" in valInstruction)
     isJmp  = bool(valInstruction and "jmp" in valInstruction)
@@ -1207,7 +1215,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         funcAddress = int(funcAddress, 16) if isinstance(funcAddress, str) and funcAddress.startswith("0x") else int(funcAddress)
         # print ("we are trying funcAddress", hex(funcAddress))
 
-        entry = st.liveExportDict.get(funcAddress)
+        # entry = st.liveExportDict.get(funcAddress)
+        entry = apiEntry
         em.activeApiExport = entry
 
         # print ("we are trying entry", entry)
@@ -1239,11 +1248,13 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         if not foundAlready:
             logged_dlls.append(dll)
 
-    except Exception as e:
-        funcName = "funcname: DID NOT FIND address - " + hex(funcAddress)
-        print (red,"finding funcname", yel,hex(funcAddress),res)
-        print(traceback.format_exc())
 
+    except Exception as e:
+        print("Unable to export:", hex(funcAddress), repr(e))
+        print(traceback.format_exc())
+        # stopProcess = True
+        # uc.emu_stop()
+        # return ret
     try:
         # print ("we are trying addr", hex(addr))
         hookName = getApiHookName(funcName, em.arch)
@@ -1311,7 +1322,9 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 #     exit()
                 # print(yel,"[API HOOK ERROR]",res, funcName, gre,repr(e2),res)
                 # print(whi,traceback.format_exc(),res)
-                print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
+                # print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
+                apiTraceDiagnostic(em, red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
+
                 # funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
                 funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, funcName, addr)
 
@@ -3666,7 +3679,9 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     try:
         codeLen = len(code)
         try:
-            mu.mem_map(0x00000000, 0x23050000)
+            # mu.mem_map(0x00000000, 0x23050000)
+            mu.mem_map(0x00001000, 0x2304F000)
+
             # if mode == UC_MODE_64:
             #	 mu.mem_map(0xFFFF000000000000, 0xFFFF00000000FFFF)
             # else:

@@ -4367,6 +4367,9 @@ def shouldResolveImportedDataTarget(info, ownerDll, importName):
     name = name.strip()
     if not name:
         return False
+    from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
+    if CrtImportedData.accepts(ownerDll, name):
+        return True
     try:
         if name in getattr(info, "crtDataGlobalSpecs", {}):
             return True
@@ -4379,6 +4382,8 @@ def shouldResolveImportedDataTarget(info, ownerDll, importName):
     except Exception:
         pass
     return False
+
+
 def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa, ptrSize):
     if not funcName:
         return int(targetVa)
@@ -4386,8 +4391,14 @@ def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa,
         return targetVa
 
     ownerDll = str(ownerDll).lower()
-    funcName = str(funcName)
+    funcName = funcName.decode(errors="ignore") if isinstance(funcName, bytes) else str(funcName)
     ptrSize = int(ptrSize)
+
+    from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
+    if CrtImportedData.accepts(ownerDll, funcName):
+        backingVa = CrtImportedData.resolve(mu, ownerDll, funcName)
+        info.importedDataGlobals[(ownerDll, funcName)] = {'iatTarget': backingVa, 'exportRva': int(exportRva), 'known': True, 'initialized': True}
+        return backingVa
 
     spec = None
     try:
@@ -4459,6 +4470,7 @@ def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa,
         pass
 
     return int(backingVa)
+
 
 
 def dumpImportedDataGlobals(info, limit=None):
