@@ -88,6 +88,7 @@ def getApcReturnAddress(thread):
 
 
 def dispatchThreadApc(uc, em, thread, address):
+    from unicorn.x86_const import UC_X86_REG_R9
     execution = thread.process.execution
     returning = bool(thread.apcFrames and execution is not None and address == getattr(execution, 'apcReturnAddress', None))
     if returning:
@@ -162,7 +163,7 @@ def dispatchThreadApc(uc, em, thread, address):
         from unicorn.x86_const import UC_X86_REG_EDI
         uc.reg_write(UC_X86_REG_EDI, contextAddress)
     if width == 8:
-        for register, value in zip((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8), arguments):
+        for register, value in zip((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9), arguments):
             uc.reg_write(register, value)
     uc.reg_write(stackRegister, callbackStack)
     uc.reg_write(pointerRegister, routine)
@@ -189,7 +190,7 @@ def enqueueThreadApc(thread, routine, arguments, special=False, callbackContext=
     arch = thread.process.em.arch
     if thread.state not in ('running', 'ready', 'waiting', 'suspended') or getattr(thread.process, 'exited', False):
         raise HandleOperationError(0xC000004B, 'APC target thread is terminating', 31)
-    if len(arguments) not in (1, 3) or any(not isinstance(value, int) or not 0 <= value < 1 << arch for value in (routine, *arguments)):
+    if len(arguments) not in ((1, 3, 4) if isinstance(source, dict) and source.get('kind') == 'winsockCompletion' else (1, 3)) or any(not isinstance(value, int) or not 0 <= value < 1 << arch for value in (routine, *arguments)):
         raise HandleOperationError(0xC000000D, 'invalid APC routine or argument')
     if (special or callbackContext) and arch != 64:
         raise HandleOperationError(0xC00000BB, 'special and context APC flags require a native x64 process', 50)
@@ -208,7 +209,7 @@ def enqueueThreadApc(thread, routine, arguments, special=False, callbackContext=
     thread.provenanceApcQueues[special].append(event)
     if thread.owner is not None:
         thread.owner.em.processExecutionPending = True
-
+        
 def queueNativeApcEx(uc, em, threadHandle, reserveHandle, flags, routine, arguments, extended=False):
     from .DLLs.emu_helpers.handles import getHandle, HandleType
     flags &= 0xFFFFFFFF

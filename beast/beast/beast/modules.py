@@ -321,6 +321,7 @@ def allocateWinStructs32(mu: Uc, mods):
     global wa
 
     from .DLLs.emu_helpers.sim_values import emuSimVals
+    from .processCreation import processEnvironmentManager
 
     wa = Win32Addresses()
     # Put location of PEB at FS:30 and TIB at FS:18
@@ -347,7 +348,7 @@ def allocateWinStructs32(mu: Uc, mods):
     CommandLine = create_wstring(cmd_text)
     CommandLine.Buffer = cmdW
 
-    envBlock, *_ = envManager.ensureEnvBlockW(mu, maps=maps)
+    envBlock, *_ = processEnvironmentManager(EMU()).ensureEnvBlockW(mu, maps=maps)
 
     process_parameters = RTL_USER_PROCESS_PARAMETERS.ARCH32(
         MaximumLength = sizeof(RTL_USER_PROCESS_PARAMETERS.ARCH32),
@@ -444,6 +445,7 @@ def allocateWinStructs64(mu: Uc, mods):
     global wa
 
     from .DLLs.emu_helpers.sim_values import emuSimVals
+    from .processCreation import processEnvironmentManager
 
     wa = Win64Addresses()
     # Put location of PEB at GS:60
@@ -465,7 +467,7 @@ def allocateWinStructs64(mu: Uc, mods):
     CommandLine = create_wstring(cmd_text)
     CommandLine.Buffer = cmdW
 
-    envBlock, *_ = envManager.ensureEnvBlockW(mu, maps=maps)
+    envBlock, *_ = processEnvironmentManager(EMU()).ensureEnvBlockW(mu, maps=maps)
 
     process_parameters = RTL_USER_PROCESS_PARAMETERS.ARCH64(
         MaximumLength = sizeof(RTL_USER_PROCESS_PARAMETERS.ARCH64),
@@ -552,6 +554,7 @@ def allocateWinStructs64(mu: Uc, mods):
             currentDLL.allocate(mu, nextDLL.ILO_entry, prevDLL.ILO_entry, nextDLL.IMO_entry, prevDLL.IMO_entry, nextDLL.IIO_entry, prevDLL.IIO_entry)
 
     return wa
+
 
 class WinDLL:
     def __init__(self, dllName, d32, d64):

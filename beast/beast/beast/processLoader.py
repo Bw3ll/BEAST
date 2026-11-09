@@ -554,6 +554,8 @@ class ProcessLoader:
         self.process.uc.mem_write(address, int(value).to_bytes(self.process.em.arch // 8, 'little'))
 
     def initializeStructures(self):
+        from .processCreation import processEnvironmentManager
+
         arch = self.process.em.arch
         width = arch // 8
         block = self.mapRange('process:structures', 0x40000, 0x11000000)
@@ -593,7 +595,7 @@ class ProcessLoader:
         versionOffset = 0xA4 if arch == 32 else 0x118
         self.process.uc.mem_write(self.pebAddress + versionOffset, struct.pack('<IIHHI', major, minor, build, 0, 2))
         startup = getattr(self.process, 'startup', {})
-        environment = dict(startup.get('environment', envManager.envVars))
+        environment = dict(processEnvironmentManager(self.process.em).envVars)
         if 'environment' not in startup:
             environment['PROCESSOR_ARCHITECTURE'] = 'x86' if arch == 32 else 'AMD64'
         environmentData = ('\0'.join(key + '=' + str(value) for key, value in sorted(environment.items())) + '\0\0').encode('utf-16-le')
@@ -625,6 +627,7 @@ class ProcessLoader:
         self.initializeSegments()
         self.initializeTls()
         wa.const_addr = self.structureCursor
+
 
     def initializeSegments(self):
         from .sharemu import buildCodeSegment, buildDataSegment, enterUsermode

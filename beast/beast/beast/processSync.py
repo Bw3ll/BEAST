@@ -115,6 +115,17 @@ def openSyncObject(kind, name, access, inherit=False, insensitive=False):
         raise HandleOperationError(0xC0000024, 'name belongs to a different synchronization object type')
     return newSyncHandle(obj, access, inherit)
 
+def pulseSyncEvent(uc, em, value, previousOut=0, native=False):
+    obj = getSyncObject(value, 'Event', 2)
+    if previousOut:
+        processThreads.checkThreadBuffer(uc, em, previousOut, 4)
+        uc.mem_write(previousOut, int(obj['signaled']).to_bytes(4, 'little'))
+    obj['signaled'] = True
+    try:
+        wakeSyncWaiters(em)
+    finally:
+        obj['signaled'] = False
+    return 0 if native else 1
 
 def signedSyncCount(value):
     value &= 0xFFFFFFFF

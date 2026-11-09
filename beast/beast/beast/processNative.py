@@ -779,8 +779,10 @@ def processParameterStrings(parameters):
     return [parameters.CurrentDirectory.DosPath] + [getattr(parameters, name) for name in ('DllPath', 'ImagePathName', 'CommandLine', 'WindowTitle', 'DesktopInfo', 'ShellInfo', 'RuntimeData', 'RedirectionDllName', 'HeapPartitionName')]
 
 def readParameterEnvironment(uc, em, address):
+    from .processCreation import processEnvironmentManager
+
     if not address:
-        return ('\0'.join(key + '=' + str(value) for key, value in sorted(structures.envManager.envVars.items())) + '\0\0').encode('utf-16le')
+        return ('\0'.join(key + '=' + str(value) for key, value in sorted(processEnvironmentManager(em).envVars.items())) + '\0\0').encode('utf-16le')
     data = bytearray()
     for offset in range(0, 0x100000, 2):
         processThreads.checkThreadBuffer(uc, em, address + offset, 2, 1)

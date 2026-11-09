@@ -1682,6 +1682,29 @@ def isExceptHandler3(uc, handler_va: int, frame: int = 0, em=None) -> bool:
                     return True
         except Exception:
             pass
+    return False
+
+
+def isExceptHandler3Old(uc, handler_va: int, frame: int = 0, em=None) -> bool:
+    info   = exceptionStack[-1]
+    eh3_va = getEH3VA()
+    if eh3_va and handler_va == eh3_va:
+        info.is_eh3 = True
+        return True
+    if eh3_va:
+        try:
+            stub = bytes(uc.mem_read(handler_va, 6))
+            if stub[0] == 0xFF and stub[1] == 0x25:
+                iat_slot = int.from_bytes(stub[2:6], 'little')
+                target   = int.from_bytes(bytes(uc.mem_read(iat_slot, 4)), 'little')
+                if target == eh3_va:
+                    eh4_va = getEH4VA()
+                    if eh4_va and target == eh4_va:
+                        return False
+                    info.is_eh3 = True
+                    return True
+        except Exception:
+            pass
     if frame:
         try:
             raw_scope = int.from_bytes(bytes(uc.mem_read(frame + 0x08, 4)), 'little')
@@ -2807,4 +2830,3 @@ def lookupRuntimeFunctionCallback(uc, em, table, rip, imageBaseOutput, pVals):
     uc.mem_write(imageBaseOutput, struct.pack('<Q', table.BaseAddress))
     pVals[1] = hex(imageBaseOutput) + ' -> ' + hex(table.BaseAddress)
     return address
-                

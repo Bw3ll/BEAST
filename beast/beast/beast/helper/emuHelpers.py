@@ -768,7 +768,7 @@ def createStackOutput(arch):
     # print (instructLine)
     stackFile2.write(instructLine)
     stackFile2.close()
-    
+
 def giveStack(uc, arch):
     instructLine = "\n "
     if arch == 32:
@@ -1591,7 +1591,7 @@ def tryDictLocate(dictName, dll):
     return {}
 
 class ApiTraceCall:
-    __slots__ = ('owner', 'address', 'name', 'dll', 'visible', 'result', 'completed', 'cycle', 'generation')
+    __slots__ = ('owner', 'address', 'name', 'dll', 'visible', 'result', 'completed', 'cycle', 'generation', 'diagnostics')
 
     def __init__(self, owner, address, name, dll):
         self.owner = owner
@@ -1603,7 +1603,7 @@ class ApiTraceCall:
         self.completed = False
         self.cycle = 0
         self.generation = owner.generation
-
+        self.diagnostics = []
 
 class ApiTrace:
     def __init__(self, settings=None, colors=('', '', '', '', ''), pid=None):
@@ -1683,8 +1683,21 @@ class ApiTrace:
         for call in missing:
             flags = destinations & ~call.visible
             self._entry(call, flags)
+            for text in call.diagnostics:
+                self.writeDiagnostic(text, flags)
             if call.completed:
                 self._return(call, flags)
+                
+    def diagnostic(self, call, text):
+        call.diagnostics.append(text)
+        self.writeDiagnostic(text, call.visible & self._destinations())
+
+    def writeDiagnostic(self, text, destinations):
+        if destinations & 1:
+            self._write(text, 1)
+        if destinations & 2:
+            from .finalResults import BeastResults
+            self._write(BeastResults.cleanText(text), 2)
 
     def finish(self):
         if self.hidden:
@@ -1774,6 +1787,12 @@ def finishApiTrace(em):
         trace.finish()
         trace.pending.clear()
 
+def apiTraceDiagnostic(em, *values):
+    trace = getattr(em, 'apiTrace', None)
+    if trace is not None and trace.pending:
+        trace.diagnostic(trace.pending[-1], ' '.join(str(value) for value in values))
+    elif trace is None or trace.console:
+        print(*values)
 
 def apiTraceBoundary(function):
     import functools
