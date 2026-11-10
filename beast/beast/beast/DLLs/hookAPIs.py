@@ -38093,7 +38093,7 @@ class CustomWinAPIs():
         logged_calls = ('GetLongPathNameW', hex(callAddr), hex(retVal), 'DWORD', pVals, pTypes, pNames, False)
         return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
-     def GetShortPathNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+    def GetShortPathNameA(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         pTypes = ['LPCSTR', 'LPSTR', 'DWORD']
         pNames = ['lpszLongPath', 'lpszShortPath', 'cchBuffer']
         stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
