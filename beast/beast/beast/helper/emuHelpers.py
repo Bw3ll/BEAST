@@ -1133,11 +1133,20 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
             expr = re.sub(r"^(byte|word|dword|qword) ptr \[", "", expr, flags=re.I)
             expr = expr.replace("]", "")
 
+            regs_32bit = (em.arch == 32) # indicates whether 32 bit registers are used, if arch is 32 bit then we know for certain that it is used
+
             if em.arch == 64 and re.search(r"\brip\b", expr, re.I):
                 nextRip = insnAddr + insnSize
                 expr = re.sub(r"\brip\b", str(nextRip), expr, flags=re.I)
             else:
                 regs = re.findall(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", expr, re.I)
+
+                # on 64 bit, check whether 32 bit registers are being used
+                if em.arch == 64:
+                    for reg in regs:
+                        if reg in {"eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eip"}:
+                            regs_32bit = True
+                            break
 
                 for i in range(len(regs)):
                     regs[i] = constConvert(uc, regs[i])
@@ -1146,6 +1155,11 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
                 expr = re.sub(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", callback, expr, flags=re.I)
 
             address = eval(expr)
+
+            if regs_32bit:
+                address &= 0xFFFF_FFFF
+            else:
+                address &= 0xFFFF_FFFF_FFFF_FFFF
 
             if ptrType == "qword":
                 address = unpack("<Q", uc.mem_read(address, 8))[0]
