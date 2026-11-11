@@ -2062,9 +2062,9 @@ def hook_code(uc, address, size, user_data):
     usesCrtFromDll = False
     # print ("hook_code stopProcessCC", stopProcessCC, hex(address))
 
-    if address < 0x1000:
-        raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION, address=address)
-        return
+    # if address < 0x1000:
+    #     raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION, address=address)
+    #     return
 
     if address==ourAutomaticEnd:
          stopProcess=True
@@ -2566,8 +2566,8 @@ def hook_code(uc, address, size, user_data):
     if loopBroken:
         jumpAddr = -1
 
-    if 0 <= jumpAddr <= 0x1000:
-        raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION, address=address)
+    # if 0 <= jumpAddr <= 0x1000:
+    #     raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION, address=address)
   
     if jumpAddr in runtimeThunkNames:
         thunkName = runtimeThunkNames[int(jumpAddr)]
