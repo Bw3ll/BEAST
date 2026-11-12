@@ -4151,7 +4151,7 @@ class CustomWinAPIs():
         try:
             manager = processSync.CriticalSections.forProcess(em)
             section = manager.require(uc, pVals[0])
-            from beast.beast import processExecutionf
+            from beast.beast import processExecution
             retVal = section.enter(processExecution.ensureInitialThread(uc, em))
             pVals[0] = makeStructVals(uc, section.refresh(), pVals[0])
         except (HandleOperationError, UcError) as error:
