@@ -280,10 +280,19 @@ def releaseSyncMutex(uc, em, value, previousOut=0, native=False):
 
 def syncObjectReady(obj, thread):
     if obj['syncKind'] == 'Event':
+        if 'directoryWatch' in obj:
+            obj['signaled'] = obj['directoryWatch'].poll()
         return obj['signaled']
     if obj['syncKind'] == 'Semaphore':
         return obj['count'] > 0
     return obj['owner'] is None or obj['owner'] is thread
+
+def registerEventSource(uc, em, arguments, kind, native, wide=True):
+    from .DLLs.emu_helpers.emuSubsystems import EventLogging, PathHelpers
+    reader = PathHelpers(em)
+    server = reader.read(uc, arguments[0], wide) if arguments[0] else ''
+    source = reader.read(uc, arguments[1], wide)
+    return EventLogging(em).register(server, source)
 
 
 def consumeSyncObject(obj, thread):
@@ -336,3 +345,104 @@ def queryNativeSync(uc, em, arguments, kind):
     if returnLength:
         uc.mem_write(returnLength, (8).to_bytes(4, 'little'))
     return 0
+
+class CriticalSection:
+    def __init__(self, manager, uc, address, spin, flags):
+        self.manager, self.uc, self.address = manager, uc, address
+        self.spin, self.flags = spin, flags
+        self.owner, self.recursion, self.waiters = None, 0, []
+
+    def refresh(self):
+        from .helper.emuHelpers import checkVirtualBuffer
+        from .DLLs.emu_helpers.structures import newCriticalSection
+        self.waiters = [thread for thread in self.waiters if thread.state != 'completed' and (thread.waitRequest or {}).get('criticalSection') is self]
+        value = newCriticalSection(self.manager.em, self.spin)
+        value.LockCount = self.recursion - 1 + len(self.waiters)
+        value.RecursionCount = self.recursion
+        value.OwningThread = self.owner.threadId if self.owner is not None else 0
+        checkVirtualBuffer(self.uc, self.manager.em, self.address, len(bytes(value)), access=3)
+        self.uc.mem_write(self.address, bytes(value))
+        value.types = ['PVOID', 'LONG', 'LONG', 'ULONG_PTR', 'HANDLE', 'ULONG_PTR']
+        value.lookUps = {}
+        return value
+
+    def acquire(self, thread):
+        if self.owner is not None and self.owner is not thread:
+            return False
+        self.owner = thread
+        self.recursion += 1
+        self.waiters = [item for item in self.waiters if item is not thread]
+        self.refresh()
+        return True
+
+    def enter(self, thread, tryOnly=False):
+        if self.acquire(thread):
+            return 1 if tryOnly else 0
+        if tryOnly:
+            return 0
+        if thread.waitRequest is not None:
+            raise RuntimeError('critical section enter would replace an active thread wait')
+        thread.waitRequest = {'criticalSection': self, 'objects': [], 'all': False, 'deadline': None, 'native': True, 'record': None, 'alertable': False, 'thread': thread}
+        thread.pendingWait = True
+        self.waiters.append(thread)
+        self.refresh()
+        processExecution.getSchedulerProcess(self.manager.em).em.processExecutionPending = True
+        return 0x103
+
+    def leave(self, thread):
+        if self.owner is not thread or not self.recursion:
+            raise HandleOperationError(0xC0000264, 'critical section is not owned by this thread', 288)
+        self.recursion -= 1
+        if not self.recursion:
+            self.owner = None
+        self.refresh()
+        if self.owner is None and self.waiters:
+            wakeSyncWaiters(self.manager.em)
+        return 0
+
+    def setSpin(self, spin):
+        previous = self.spin
+        self.spin = spin & 0x7FFFFFFF
+        self.refresh()
+        return previous
+
+    def delete(self):
+        self.refresh()
+        if self.owner is not None or self.waiters:
+            raise HandleOperationError(0xC000000D, 'critical section is still in use', 170)
+        self.uc.mem_write(self.address, bytes(40 if self.manager.em.arch == 64 else 24))
+        self.manager.sections.pop(self.address)
+        return 0
+
+class CriticalSections:
+    flags = {0: '0', 0x01000000: 'CRITICAL_SECTION_NO_DEBUG_INFO'}
+
+    def __init__(self, em):
+        self.em, self.sections = em, {}
+
+    @classmethod
+    def forProcess(cls, em):
+        owner = em.process if em.process is not None else em
+        manager = getattr(owner, 'criticalSections', None)
+        if manager is None:
+            manager = cls(em)
+            owner.criticalSections = manager
+        return manager
+
+    def initialize(self, uc, address, spin=0, flags=0):
+        from .helper.emuHelpers import checkVirtualBuffer
+        checkVirtualBuffer(uc, self.em, address, 40 if self.em.arch == 64 else 24, access=3)
+        if flags & ~0x01000000 or address in self.sections:
+            raise HandleOperationError(0xC000000D, 'invalid flags or critical section already initialized', 87)
+        section = CriticalSection(self, uc, address, spin & 0x7FFFFFFF, flags)
+        section.refresh()
+        self.sections[address] = section
+        return section
+
+    def require(self, uc, address):
+        from .helper.emuHelpers import checkVirtualBuffer
+        checkVirtualBuffer(uc, self.em, address, 40 if self.em.arch == 64 else 24, access=3)
+        section = self.sections.get(address)
+        if section is None:
+            raise HandleOperationError(0xC0000008, 'critical section was not initialized', 6)
+        return section

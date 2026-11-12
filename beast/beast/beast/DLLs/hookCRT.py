@@ -21730,6 +21730,9 @@ class CustomCRTs:
         result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
         loggedCalls = ('_FCbuild', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
         return loggedCalls, 0
+
+
+    @add_alias('_cabs')
     @add_alias('cabsl')
     def cabs(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['_Dcomplex']

@@ -161,6 +161,21 @@ class SystemTimer:
     @start_time.setter
     def start_time(self, value):
         self.clockState.startTimeNs = value
+        
+    def fileTimeToDosDateTime(self, value):
+        from datetime import datetime, timedelta
+        try:
+            seconds, remainder = divmod(value, 10000000)
+            seconds += int(remainder >= 10000)
+            seconds += seconds & 1
+            moment = datetime(1601, 1, 1) + timedelta(seconds=seconds)
+        except (OverflowError, ValueError) as error:
+            raise ValueError('FILETIME is outside the DOS timestamp range') from error
+        if moment.year < 1980 or moment.year > 2107:
+            raise ValueError('FILETIME is outside the DOS timestamp range')
+        date = ((moment.year - 1980) << 9) | (moment.month << 5) | moment.day
+        time = (moment.hour << 11) | (moment.minute << 5) | (moment.second // 2)
+        return date, time
 
     @property
     def sleep_time(self):

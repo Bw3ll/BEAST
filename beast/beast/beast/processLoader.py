@@ -4,7 +4,7 @@ import ntpath
 import os
 import struct
 from pathlib import Path
-
+from .modules import Win32Addresses, Win64Addresses, WinDLL, forwardedExport, getLoaderModuleNames
 import pefile
 from unicorn.x86_const import UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS, UC_X86_REG_FS, UC_X86_REG_GDTR, UC_X86_REG_GS_BASE
 
@@ -224,6 +224,13 @@ class ProcessLoader:
                 pass
             except ValueError as error:
                 raise HandleOperationError(0xC000007B, str(error), 193) from error
+        explicit = getattr(self.process, 'dllSearchDirectory', None)
+        if explicit:
+            try:
+                path, data = SimFileSystem.readFileBytes(ntpath.join(explicit, name))
+                return data, path, False, 0
+            except FileNotFoundError:
+                pass
         directories = []
         if importer and not importer.systemWin and importer.path:
             directories.append(os.path.dirname(importer.path))
@@ -364,9 +371,10 @@ class ProcessLoader:
         table = self.exports.setdefault(info.modName, {})
         public = self.process.reverseExportsByName.setdefault(info.modName, {})
         symbols = getattr(getattr(info.pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', [])
+        namedRvas = {int(symbol.address) for symbol in symbols if symbol.name and not symbol.forwarder and symbol.address}
         nativeNames = {}
         for symbol in symbols:
-            if not symbol.forwarder and symbol.address:
+            if not symbol.forwarder and symbol.address and (symbol.name or int(symbol.address) not in namedRvas):
                 nativeNames.setdefault(int(symbol.address), set()).add(symbol.name.decode('latin-1') if symbol.name else 'ord_' + str(symbol.ordinal))
         for symbol in symbols:
             name = symbol.name.decode('latin-1') if symbol.name else 'ord_' + str(symbol.ordinal)
@@ -397,7 +405,7 @@ class ProcessLoader:
                 self.process.forwardedExports[key] = forwarding
             else:
                 existing = self.process.liveExportDict.get(record['va'])
-                if existing is None or existing.get('dllName', '').lower() != info.modName.lower() or existing.get('apiName') not in nativeNames[offset]:
+                if (symbol.name or offset not in namedRvas) and (existing is None or existing.get('dllName', '').lower() != info.modName.lower() or existing.get('apiName') not in nativeNames[offset]):
                     self.process.liveExportDict[record['va']] = record.copy()
             table[name] = record
             table[ordinal] = record
@@ -787,6 +795,7 @@ class ProcessLoader:
         self.initializationOrder = ordered
         return ordered            
 
+
     def initializeModuleLists(self):
         arch = self.process.em.arch
         width = arch // 8
@@ -814,8 +823,9 @@ class ProcessLoader:
             self.writePointer(entry + (0x1C if arch == 32 else 0x38), info.emBase + info.entryPoint if info.entryPoint else 0)
             self.process.uc.mem_write(entry + (0x20 if arch == 32 else 0x40), struct.pack('<I', info.sizeOfImage))
             fullName = self.processPath if info is main else (info.path or ntpath.join(r'C:\Windows\System32', info.modName))
+            fullName, baseName = getLoaderModuleNames(fullName, info.modName)
             self.process.uc.mem_write(entry + (0x24 if arch == 32 else 0x48), bytes(self.writeUnicode(fullName)))
-            self.process.uc.mem_write(entry + (0x2C if arch == 32 else 0x58), bytes(self.writeUnicode(info.modName)))
+            self.process.uc.mem_write(entry + (0x2C if arch == 32 else 0x58), bytes(self.writeUnicode(baseName)))
             self.process.uc.mem_write(entry + (0x38 if arch == 32 else 0x6C), struct.pack('<H', 0xFFFF if getattr(info, 'loaderPinned', False) else min(0xFFFE, int(getattr(info, 'loaderReferences', 1)))))
             info.ldrAddress = entry
             module = self.process.globalMods.get(ntpath.splitext(info.modName)[0])
@@ -863,6 +873,8 @@ class ProcessLoader:
                 directories.append((ntpath.dirname(self.processPath), False))
             if self.imagePath:
                 directories.append((os.path.dirname(os.path.abspath(self.imagePath)), False))
+        if flags & 0x408 and getattr(self.process, 'dllSearchDirectory', None):
+            directories.append((self.process.dllSearchDirectory, False))
         if flags & 0x408:
             directories.extend((str(directory), False) for directory in self.dllDirectories)
         if flags & 0x808:

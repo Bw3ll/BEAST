@@ -18,7 +18,7 @@ import threading
 from . import state
 from collections import defaultdict
 from .dllResolver import getDllResolver, isApiContract
-
+import ntpath
 from typing import overload, Literal, Union
 
 
@@ -136,6 +136,19 @@ def create_const_wstring(uc: Uc, arch: int, string: str) -> Union[UNICODE_STRING
     )
 
 
+def getLoaderModuleNames(fullName, baseName):
+    fullName = str(fullName)
+    baseName = ntpath.basename(str(baseName))
+    pathName = ntpath.basename(fullName)
+    sameName = pathName.casefold() == baseName.casefold()
+    missingExtension = not ntpath.splitext(pathName)[1] and pathName.casefold() == ntpath.splitext(baseName)[0].casefold()
+    if sameName:
+        baseName = pathName
+    if baseName.casefold() == 'kernel32.dll':
+        baseName = 'KERNEL32.DLL'
+    if sameName or missingExtension:
+        fullName = fullName[:-len(pathName)] + baseName
+    return fullName, baseName
 
 # This struct can have up to 0x58 total bytes depending on Windows version
 class PEB_LDR_DATA32():
@@ -166,12 +179,15 @@ class LDR_Module32():
         self.Entry_Point = entry_point
         self.Reserved = reserved
 
-        full_dll_name = full_dll_name.encode("utf-16-le") + b"\x00"
+        full_dll_name, base_dll_name = getLoaderModuleNames(full_dll_name, base_dll_name)
+        full_dll_name = full_dll_name.encode("utf-16-le") + b"\x00\x00"
+        self.fullDllNameLength = len(full_dll_name) - 2
         mu.mem_write(wa.const_addr, full_dll_name)
         self.Full_Dll_Name = wa.const_addr
         wa.const_addr += len(full_dll_name)
 
-        base_dll_name = base_dll_name.encode("utf-16-le") + b"\x00"
+        base_dll_name = base_dll_name.encode("utf-16-le") + b"\x00\x00"
+        self.baseDllNameLength = len(base_dll_name) - 2
         mu.mem_write(wa.const_addr, base_dll_name)
         self.Base_Dll_Name = wa.const_addr
         wa.const_addr += len(base_dll_name)
@@ -186,9 +202,9 @@ class LDR_Module32():
         mu.mem_write(self.Addr+0x18, pack("<I", self.DLL_Base))
         mu.mem_write(self.Addr+0x1c, pack("<I", self.Entry_Point))
 
-        mu.mem_write(self.Addr+0x24, pack("<I", 0x007e007c))
+        mu.mem_write(self.Addr+0x24, pack("<HH", self.fullDllNameLength, self.fullDllNameLength + 2))
         mu.mem_write(self.Addr+0x28, pack("<I", self.Full_Dll_Name))
-        mu.mem_write(self.Addr+0x2c, pack("<I", 0x001c001a))
+        mu.mem_write(self.Addr+0x2c, pack("<HH", self.baseDllNameLength, self.baseDllNameLength + 2))
         mu.mem_write(self.Addr+0x30, pack("<I", self.Base_Dll_Name))
 
 class PEB_LDR_DATA64():
@@ -218,25 +234,29 @@ class LDR_Module64():
         self.Entry_Point = entry_point
         self.Reserved = reserved
 
-        full_dll_name = full_dll_name.encode("utf-16-le") + b"\x00"
+        full_dll_name, base_dll_name = getLoaderModuleNames(full_dll_name, base_dll_name)
+        full_dll_name = full_dll_name.encode("utf-16-le") + b"\x00\x00"
+        self.fullDllNameLength = len(full_dll_name) - 2
         mu.mem_write(wa.const_addr, full_dll_name)
         self.Full_Dll_Name = wa.const_addr
         wa.const_addr += len(full_dll_name)
 
-        base_dll_name = base_dll_name.encode("utf-16-le") + b"\x00"
+        base_dll_name = base_dll_name.encode("utf-16-le") + b"\x00\x00"
+        self.baseDllNameLength = len(base_dll_name) - 2
         mu.mem_write(wa.const_addr, base_dll_name)
         self.Base_Dll_Name = wa.const_addr
         wa.const_addr += len(base_dll_name)
+
     def allocate(self, mu, ilo_flink, ilo_blink, imo_flink, imo_blink, iio_flink, iio_blink):
         mu.mem_write(self.Addr, pack("<Q", ilo_flink) + pack("<Q", ilo_blink))
         mu.mem_write(self.Addr+0x10, pack("<Q", imo_flink) + pack("<Q", imo_blink))
         mu.mem_write(self.Addr+0x20, pack("<Q", iio_flink) + pack("<Q", iio_blink))
         mu.mem_write(self.Addr+0x30, pack("<Q", self.DLL_Base))
         mu.mem_write(self.Addr+0x38, pack("<Q", self.Entry_Point))
-        mu.mem_write(self.Addr+0x48, pack("<Q", 0x0000007e0000007c))
+        mu.mem_write(self.Addr+0x48, pack("<HHI", self.fullDllNameLength, self.fullDllNameLength + 2, 0))
         mu.mem_write(self.Addr+0x50, pack("<Q", self.Full_Dll_Name))
-        mu.mem_write(self.Addr+0x58, pack("<Q", 0x0000001c0000001a))
-        mu.mem_write(self.Addr+0x58, pack("<Q", self.Base_Dll_Name))       
+        mu.mem_write(self.Addr+0x58, pack("<HHI", self.baseDllNameLength, self.baseDllNameLength + 2, 0))
+        mu.mem_write(self.Addr+0x60, pack("<Q", self.Base_Dll_Name))       
         
 def getTIBAddr(arch:int):
     return wa.tib_addr
@@ -1623,6 +1643,7 @@ def processReverseRVADict(dllName):
         dllDict = {}
         st.reverseExportsByName[dllKey] = dllDict
 
+    namedRvas = {int(getattr(exp, 'address', 0) or 0) for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols if getattr(exp, 'name', None)}
     count = 0
     for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
         apiName = exp.name.decode(errors="ignore") if getattr(exp, "name", None) else f"ord_{exp.ordinal}"
@@ -1631,7 +1652,8 @@ def processReverseRVADict(dllName):
         va = emBase + rva
         if ordinal == 437:
             print(f"[processReverseRVADict] FOUND ordinal 437: apiName={apiName} rva=0x{rva:x} va=0x{va:x}")
-        st.liveExportDict[va] = {"dllName": dllNameExact, "apiName": apiName, "rva": rva, "ordinal": ordinal}
+        if getattr(exp, 'name', None) or rva not in namedRvas:
+            st.liveExportDict[va] = {"dllName": dllNameExact, "apiName": apiName, "rva": rva, "ordinal": ordinal}
         if apiName not in dllDict:
             dllDict[apiName] = {"va": va, "rva": rva, "dllName": dllNameExact, "apiName": apiName, "ordinal": ordinal}
         count += 1
