@@ -411,13 +411,28 @@ def readRarBytes(rarPath, password=None):
     raise RuntimeError("RAR archive contains no PE files: " + str(rarPath))
 
 def getPeBitsFromBytes(data):
-    peOff = struct.unpack_from("<I", data, 0x3C)[0]
-    magic = struct.unpack_from("<H", data, peOff + 0x18)[0]
+    with pefile.PE(data=data, fast_load=True) as pe:
+        return getPeBitsFromHeaders(pe)
+def getPeBitsFromHeaders(pe):
+    machine = int(pe.FILE_HEADER.Machine)
+    magic = int(pe.OPTIONAL_HEADER.Magic)
+    bits = {(0x14C, 0x10B): 32, (0x8664, 0x20B): 64}.get((machine, magic))
+    if bits is None:
+        raise ValueError(f'unsupported or inconsistent PE architecture: Machine=0x{machine:X}, Magic=0x{magic:X}')
+    fileSize = len(pe.__data__)
+    for section in pe.sections:
+        rawOffset = int(section.get_PointerToRawData_adj())
+        rawSize = int(section.SizeOfRawData)
+        if rawOffset and rawSize and rawOffset + rawSize > fileSize:
+            name = section.Name.rstrip(b'\0').decode('ascii', errors='replace')
+            print(f'[PE INPUT] {name}: raw data ends at 0x{rawOffset + rawSize:X}, beyond file size 0x{fileSize:X}; continuing with available bytes. Missing bytes are not recovered; use the original sample if this file was trimmed.')
+    return bits
 
-    if magic == 0x20B:
-        return 64
 
-    return 32
+def getPeBitsFromFile(path):
+    with pefile.PE(path, fast_load=True) as pe:
+        return getPeBitsFromHeaders(pe)
+
 
 unzippedPeBytes=None
 def CliParser(args: Namespace):
@@ -529,6 +544,9 @@ def CliParser(args: Namespace):
 
         try:
             unzippedPeBytes, innerName = readZippedPeBytes(archivePath, archivePassword)
+            bits = getPeBitsFromBytes(unzippedPeBytes)
+            bit32 = bits == 32
+            genPeInfo.bits = bit32
         
         except Exception as e:
             print("Archive load failed:", e)
@@ -594,29 +612,19 @@ def CliParser(args: Namespace):
 
     elif args.pe:
 
-        if platformType == "Windows":
-            with disable_file_system_redirection():
-                fullPath = os.path.normpath(os.path.abspath(args.pe))
-                binType  = win32file.GetBinaryType(fullPath)
-                appName = os.path.basename(fullPath)
-        else:
-            fullPath = os.path.normpath(os.path.abspath(args.pe))
-            binType  = None
-
-        # bitness (Windows only)
-        if platformType == "Windows":
-            if binType == 6:
-                # print("64 bit file", fullPath)
-                bit32 = False
-                genPeInfo.bits=False
-
+        fullPath = os.path.normpath(os.path.abspath(args.pe))
+        try:
+            if platformType == "Windows":
+                with disable_file_system_redirection():
+                    bits = getPeBitsFromFile(fullPath)
             else:
-                # print("32 bit")
-                bit32 = True
-                genPeInfo.bits=True
-
-        else:
-            bit32 = True
+                bits = getPeBitsFromFile(fullPath)
+        except (OSError, pefile.PEFormatError, ValueError) as error:
+            print("PE input load failed:", fullPath, error)
+            sys.exit(1)
+        appName = os.path.basename(fullPath)
+        bit32 = bits == 32
+        genPeInfo.bits = bit32
 
         # dir + name from the absolute path
         gName      = os.path.basename(fullPath)
@@ -705,23 +713,22 @@ def CliParser(args: Namespace):
                     # print("Found file", myFullPath    , isPE(myFullPath    ))
                     if isPE(myFullPath    ):
                         # print("isPE returned", isPE(myFullPath    ), myFullPath    )
-                        if platformType == "Windows":
-                            if win32file.GetBinaryType(myFullPath    ) == 6:
-                                bit32 = False
-                                list_of_pe64.append(myFullPath    )
-
+                        try:
+                            if platformType == "Windows":
+                                with disable_file_system_redirection():
+                                    bits = getPeBitsFromFile(myFullPath)
                             else:
-                                bit32 = True
-                                list_of_pe32.append(myFullPath    )
-
-                            peName = myFullPath    
-                            gName = path
-
+                                bits = getPeBitsFromFile(myFullPath)
+                        except (OSError, pefile.PEFormatError, ValueError) as error:
+                            print("PE input skipped:", myFullPath, error)
+                            continue
+                        bit32 = bits == 32
+                        if bit32:
+                            list_of_pe32.append(myFullPath)
                         else:
-                            bit32 = True
-                            list_of_pe32.append(myFullPath    )
-                            peName = myFullPath    
-                            gName = path
+                            list_of_pe64.append(myFullPath)
+                        peName = myFullPath
+                        gName = path
 
                     else:
                         if not known_arch:

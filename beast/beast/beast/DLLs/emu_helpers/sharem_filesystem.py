@@ -72,6 +72,78 @@ class Directory_system:
         self.currentDirPath = self.setCurrentDir(self.currentDir, 1)
         self.seedFiles()
 
+    def resolveMountPath(self, path):
+        full = ntpath.normpath(ntpath.join(self.currentDirPath.rstrip('\\') + '\\', path))
+        mounts = getattr(self, 'volumeMounts', {})
+        for index in range(16):
+            key = next((key for key in sorted(mounts, key=len, reverse=True) if full.casefold().startswith(key) or full.casefold() == key.rstrip('\\')), None)
+            if key is None:
+                return full
+            full = ntpath.normpath(ntpath.join(mounts[key], full[len(key):]))
+        raise HandleOperationError(0xC000000D, 'volume mount cycle', 87)
+
+    def shortName(self, node, name):
+        names = list(node.childrenDir) + list(node.files)
+        if name not in names:
+            return name
+        assigned = getattr(node, 'shortNames', None)
+        if assigned is None:
+            assigned = node.shortNames = {}
+        for removed in list(assigned):
+            if removed not in names:
+                del assigned[removed]
+        occupied = {value.upper() for value in names} | {value.upper() for value in assigned.values()}
+        allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$%'-_@~`!(){}^#&"
+        for entry in names:
+            if entry in assigned:
+                continue
+            stem, separator, extension = entry.upper().rpartition('.')
+            if not separator:
+                stem, extension = entry.upper(), ''
+            simple = 1 <= len(stem) <= 8 and len(extension) <= 3 and all(char in allowed for char in stem + extension)
+            if simple:
+                assigned[entry] = entry.upper()
+                continue
+            stem = ''.join(char for char in stem if char in allowed) or '_'
+            extension = ''.join(char for char in extension if char in allowed)[:3]
+            number = 1
+            while True:
+                tail = '~' + str(number)
+                if len(tail) > 7:
+                    raise HandleOperationError(0xC0000035, 'short-name namespace exhausted', 183)
+                candidate = stem[:8 - len(tail)] + tail + ('.' + extension if extension else '')
+                if candidate not in occupied:
+                    break
+                number += 1
+            assigned[entry] = candidate
+            occupied.add(candidate)
+        return assigned[name]
+
+    def resolvePathNames(self, path, short=False):
+        drive, tail = ntpath.splitdrive(path)
+        if self.rootDir is None or drive.casefold() != self.rootDir.name.rstrip('\\').casefold():
+            return path
+        node = self.rootDir
+        parts = tail.split('\\')
+        result = []
+        for part in parts:
+            if not part:
+                result.append(part)
+                continue
+            if node is None:
+                result.append(part)
+                continue
+            names = list(node.childrenDir) + list(node.files)
+            selected = next((name for name in names if name.casefold() == part.casefold()), None)
+            if selected is None:
+                selected = next((name for name in names if self.shortName(node, name).casefold() == part.casefold()), None)
+            if selected is None:
+                result.append(part)
+                node = None
+                continue
+            result.append(self.shortName(node, selected) if short else selected)
+            node = node.childrenDir.get(selected)
+        return drive.upper() + '\\'.join(result)
 
     def ensureImageFile(self, em, path):
         from ... import peInfo
@@ -139,7 +211,6 @@ class Directory_system:
     def seedFiles(self):
         loader = SimFileSeedLoader(self)
         self.seedReport = loader.load()
-
     def resolveFileEntry(self, path):
 
         if not path or "\x00" in path:
@@ -156,7 +227,7 @@ class Directory_system:
         currentPath = self.currentDirPath
         if currentPath.endswith(":"):
             currentPath += "\\"
-        fullPath = ntpath.normpath(ntpath.join(currentPath, path))
+        fullPath = self.resolveMountPath(path)
         drive, tail = ntpath.splitdrive(fullPath)
         if drive.casefold() != self.rootDir.name.rstrip("\\").casefold():
             return fullPath, None, "", 3
@@ -173,7 +244,8 @@ class Directory_system:
         if any(name.casefold() == parts[-1].casefold() for name in node.childrenDir):
             return fullPath, None, parts[-1], 5
         fileName = next((name for name in node.files if name.casefold() == parts[-1].casefold()), parts[-1])
-        return fullPath, node, fileName, 0        
+        return fullPath, node, fileName, 0
+
     def CreateUsers(self,usersDir):
         usersFolder = {}
         usersFolder.update(self.CreateNewFolder('Default',usersDir))
@@ -211,6 +283,7 @@ class Directory_system:
     ################################
     ## Api Functions
     ################################
+
     def readFileBytes(self, path):
 
         if not path or "\x00" in path:
@@ -218,7 +291,7 @@ class Directory_system:
         path = path.replace("/", "\\")
         if path.startswith("\\\\?\\"):
             path = path[4:]
-        fullPath = ntpath.normpath(ntpath.join(self.currentDirPath, path))
+        fullPath = self.resolveMountPath(path)
         drive, tail = ntpath.splitdrive(fullPath)
         if drive.casefold() != self.rootDir.name.rstrip("\\").casefold():
             raise FileNotFoundError(fullPath)
@@ -508,6 +581,7 @@ class Directory_system:
             if not any(name.casefold() == fileName.casefold() for name in node.files) and not any(name.casefold() == fileName.casefold() for name in node.childrenDir):
                 return ntpath.join(directory, fileName)
 
+
     def writeFileBytes(self, path, data, failIfExists=False, validateOnly=False):
 
         if not path or "\x00" in path:
@@ -520,6 +594,7 @@ class Directory_system:
         if path.endswith("\\"):
             raise IsADirectoryError(path)
         fullPath = ntpath.normpath(ntpath.join(self.currentDirPath, path))
+        fullPath = self.resolvePathNames(fullPath)
         drive, tail = ntpath.splitdrive(fullPath)
         if drive.casefold() != self.rootDir.name.rstrip("\\").casefold():
             raise FileNotFoundError(fullPath)
@@ -767,22 +842,11 @@ class Directory_system:
                 count = count + 1
         return count
 
+
+
     def altFileName(self, filename, node):
-        n = self.countDuplicateFiles(node, filename)
-        filenameUpper = filename.upper()
-        filenamestr = filenameUpper.split('.')
-        baseFilename = filenamestr[0]
-        fileExt = filenamestr[1] if len(filenamestr) > 1 else ''
-        if len(baseFilename) > 8:
-            if n > 9:
-                hex_n = format(n, "04X")
-                n = 1
-                newName = baseFilename[0:2] + str(hex_n) + "~" + str(n) + "." + fileExt
-                return newName
-            else:
-                newName = baseFilename[0:6] + "~" + str(n) + "." + fileExt
-                return newName
-        return filenameUpper
+        return self.shortName(node, filename)
+
 
     ################################
     ## Output Functions
@@ -1129,7 +1193,6 @@ def fileSystemFor(em):
 #     from beast.beast.DLLs import hookAPIs
 #     runtime = getattr(getattr(em, 'process', None), 'execution', None)
 #     return hookAPIs.SimFileSystem if getattr(runtime, 'primary', False) else getattr(runtime, 'fileSystem', hookAPIs.SimFileSystem)
-
 def fileFullPath(em, path):
     import ntpath
     fs = fileSystemFor(em)
@@ -1142,7 +1205,7 @@ def fileFullPath(em, path):
             break
     if path.startswith('\\\\'):
         fileFailure(0xC00000BB, 'UNC shares are not modeled', 50)
-    fullPath = ntpath.normpath(ntpath.join(fs.currentDirPath.rstrip('\\') + '\\', path))
+    fullPath = fs.resolveMountPath(path) 
     drive, tail = ntpath.splitdrive(fullPath)
     if drive.casefold() != fs.rootDir.name.rstrip('\\').casefold():
         fileFailure(0xC000003A, 'drive is not present', 3)
@@ -1702,7 +1765,23 @@ def queryDriveStrings(uc, em, capacity, output, wide):
     return count - 1
 
 def openFileDevice(em, path, access, share, disposition, flags, security, transaction):
-    normalized = path.replace('/', '\\').upper()
+    from .emuSubsystems import DeviceInterfaces
+    interfacePath = DeviceInterfaces.storagePath(path)
+    normalized = (interfacePath or path).replace('/', '\\').upper()
+    if normalized.startswith('\\\\.\\MAILSLOT\\'):
+        from .emuSubsystems import Mailslots
+        return Mailslots(em).open(path, access, disposition, flags)
+    serial = normalized.removeprefix('\\\\.\\').rstrip(':')
+    if serial.startswith('COM') and serial[3:].isdigit() and int(serial[3:]) > 0:
+        ports = getattr(em, 'serialPorts', ())
+        if serial not in ports:
+            fileFailure(0xC0000034, 'serial port is not configured', 2)
+        if disposition != 3 or transaction is not None:
+            fileFailure(0xC000000D, 'serial device requires OPEN_EXISTING', 87)
+        handle = Handle(HandleType.CreateFileW, data={'device': serial, 'fileType': 2}, name=serial, path=path)
+        handle.fileDevice, handle.fileAccess, handle.fileShare, handle.fileFlags = serial, access, share, flags
+        handle.commBreak, handle.fileIoState = False, {'signaled': True}
+        return handle.value
     if not normalized.startswith(('\\\\.\\', '\\DEVICE\\')) and normalized != 'PHYSICALDRIVE0':
         return None
     drive = fileVolume(em)['root'][:2]
@@ -2306,7 +2385,6 @@ def describeFileFlags(value, names):
 
 def fileAccessBits(access):
     return bool(access & 0x90000001), bool(access & 0x50000006), bool(access & 0x10010000)
-
 def createSimDirectory(uc, pathVa, wide, security, em=None):
     from .. import hookAPIs
     fs = fileSystemFor(em) if em is not None else hookAPIs.SimFileSystem
@@ -2327,7 +2405,7 @@ def createSimDirectory(uc, pathVa, wide, security, em=None):
     currentPath = fs.currentDirPath
     if currentPath.endswith(":"):
         currentPath += "\\"
-    fullPath = ntpath.normpath(ntpath.join(currentPath, path))
+    fullPath = fs.resolveMountPath(path)
     drive, tail = ntpath.splitdrive(fullPath)
     if drive.casefold() != fs.rootDir.name.rstrip("\\").casefold():
         raise FileOperationError(3, "directory drive is not present: " + fullPath)
@@ -2517,7 +2595,6 @@ def createSimFile(uc, em, pVals, wide, security, transaction=None, inputPath=Non
     handle.filePos = 0
     handle.inherit = bool(security.bInheritHandle) if security is not None else False
     return handle.value
-
 def getSimIoHandle(value):
     handle = getHandle(value)
     if handle is None:
@@ -2526,6 +2603,8 @@ def getSimIoHandle(value):
         return handle, "CONOUT$"
     if handle.type == HandleType.StdInput:
         return handle, "CONIN$"
+    if handle.type == HandleType.Mailslot:
+        return handle, 'MAILSLOT'
     if hasattr(handle, 'simPipe'):
         return handle, 'PIPE'
     if getattr(handle, 'fileDirectory', False):
@@ -2622,19 +2701,19 @@ def createSimPipePair(em, inherit=False, size=0):
             handle.forceHandleRelease()
         raise
 
-
 def readSimFileBytes(em, hFile, count, pipeEof=False):
     from .. import hookAPIs
     handle, device = getSimIoHandle(hFile)
     if not fileAccessBits(getattr(handle, "fileAccess", 0xC0000000))[0] or handle.type in (HandleType.StdOutput, HandleType.StdError):
         raise FileOperationError(5, "handle was not opened for reading")
+    if device == 'MAILSLOT':
+        from .emuSubsystems import Mailslots
+        return Mailslots(em).read(hFile, count)
     if device == 'PIPE':
         if handle.type not in (HandleType.ReadPipe, HandleType.ReadWritePipe):
             raise FileOperationError(5, 'pipe endpoint was not opened for reading')
         if count and not handle.simPipe.data and not handle.simPipe.writeHandles and not pipeEof:
             raise FileOperationError(109, 'pipe writer has closed')
-        if count and not handle.simPipe.data and handle.simPipe.writeHandles and getattr(handle, 'pipeState', {}).get('mode', 0) & 1:
-            raise FileOperationError(232, 'nonblocking pipe has no data')
         return handle.simPipe.read(count)
     if device == 'CONIN$':
         console, handle, device = SimConsoleInput.forHandle(em, hFile, True)
@@ -2663,6 +2742,9 @@ def writeSimFileBytes(em, hFile, data):
         raise FileOperationError(5, "handle was not opened for writing")
     if count > fileMaxBytes:
         raise FileOperationError(112, "write exceeds BEAST fileMaxBytes")
+    if device == 'MAILSLOT':
+        from .emuSubsystems import Mailslots
+        return Mailslots(em).write(hFile, data)
     if device == 'PIPE':
         if handle.type not in (HandleType.WritePipe, HandleType.ReadWritePipe):
             raise FileOperationError(5, 'pipe endpoint was not opened for writing')
@@ -2687,7 +2769,6 @@ def writeSimFileBytes(em, hFile, data):
         hookAPIs.art.path_artifacts.append(handle.path)
         hookAPIs.art.file_artifacts.append(handle.name)
     return count
-
 
 def simFileSeek(value, distance, method, maxPosition):
     handle, device = getSimIoHandle(value)
@@ -3462,10 +3543,13 @@ class SimConsoleInput:
         if device not in (('CONIN$',) if inputOnly else ('CONIN$', 'CONOUT$')):
             raise FileOperationError(6, 'handle is not a console handle')
         state = getattr(handle, 'simConsole', None) or cls.forProcess(em)
+        if not getattr(state, 'attached', True):
+            raise FileOperationError(6, 'console has been detached')
         handle.simConsole = state
         if not hasattr(handle, 'fileIoState'):
             handle.fileIoState = {'signaled': True}
         return state, handle, device
+
 
     def ready(self):
         return bool(self.pending or self.records)

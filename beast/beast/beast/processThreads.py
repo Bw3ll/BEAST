@@ -420,7 +420,6 @@ def resolveThreadWaitObjects(uc, em, values):
         else:
             raise HandleOperationError(0xC00000BB, 'this object type has no scheduler completion state')
     return objects
-
 def evaluateThreadWait(request, em):
     from .DLLs.emu_helpers.handles import isHandleSignaled
     from .processSync import syncObjectReady, consumeSyncObject
@@ -442,11 +441,16 @@ def evaluateThreadWait(request, em):
             data = item.data or {}
             due = data.get('due_time_ms')
             ready.append(bool(data.get('signaled')) or due is not None and em.currentTimeMs() >= due)
+    if 'messageWait' in request:
+        from .DLLs.emu_helpers.emuSubsystems import MessageWait
+        ready.append(MessageWait.ready(thread, request['messageWait'], request.get('inputAvailable', False)))
     selected = list(range(len(ready))) if request['all'] and all(ready) else [ready.index(True)] if not request['all'] and any(ready) else []
     if not selected:
         return None
     abandoned = []
     for index in selected:
+        if index == len(request['objects']):
+            continue
         item = request['objects'][index]
         if isinstance(item, Handle):
             if hasattr(item, 'fileIoState'):
@@ -461,7 +465,7 @@ def evaluateThreadWait(request, em):
     if abandoned:
         return 0x80 if request['all'] else 0x80 + abandoned[0]
     return 0 if request['all'] else selected[0]
-    
+
 def waitForThreadObjects(uc, em, values, milliseconds, waitAll=False, alertable=0, native=False):
     if not values or len(values) > 64 or len(set(values)) != len(values):
         raise HandleOperationError(0xC000000D, 'invalid wait handle list')

@@ -958,7 +958,9 @@ def finishThreadWait(thread, result):
     thread.state = 'suspended' if thread.suspendCount else 'ready'
     record = request.get('record')
     if record is not None:
-        if request['native']:
+        if request.get('criticalSection') and record[3] == 'void' and result == 0:
+            record[2] = 'None'
+        elif request['native']:
             from .DLLs.hookAPIs import getLookUpVal, ReverseLookUps
             record[2] = getLookUpVal(result, ReverseLookUps.NTSTATUS)
         elif request.get('sleep') and result == 0:
@@ -973,14 +975,19 @@ def settleThreadWaits(primary):
 
     from . import processServices
     from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
-    from .DLLs.emu_helpers.emuSubsystems import IoCompletion
-    IoCompletion.pollAll(primary)
     CallbackTasks.pollAll(primary)
     processServices.pollServiceState(primary)
     processApc.timerWaitDeadlines(primary)
     waiting = [thread for process in st.processes.values() for thread in process.threads.values() if thread.owner is primary and thread.waitRequest is not None and not thread.pendingWait]
     for thread in waiting:
         request = thread.waitRequest
+        if request.get('criticalSection') is not None:
+            try:
+                if request['criticalSection'].acquire(thread):
+                    finishThreadWait(thread, 0)
+            except HandleOperationError as error:
+                raise RuntimeError('critical section storage became invalid while a thread was waiting') from error
+            continue
         if 'poolDrain' in request:
             if all(worker.state == 'completed' for worker in request['poolDrain']):
                 finishThreadWait(thread, request['result'])
@@ -1052,6 +1059,10 @@ def advanceThreadWaits(primary, waiting):
                 for timer in thread.windowTimer.pending_timers.values():
                     if timer.active and (allowed is None or timer.hwnd in allowed):
                         deadlines.append(max(0, timer.target_time_ms - now))
+        if 'messageWait' in request and request['messageWait'] & 0x10:
+            for timer in thread.windowTimer.pending_timers.values():
+                if timer.active and (request.get('inputAvailable') or (timer.timer_id, timer.target_time_ms) not in getattr(thread, 'observedMessageTimers', set())):
+                    deadlines.append(max(0, timer.target_time_ms - now))
         if request['deadline'] is not None:
             deadlines.append(max(0, request['deadline'] - now))
         for item in request['objects']:

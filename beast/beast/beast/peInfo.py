@@ -1992,7 +1992,10 @@ class MemoryMap:
         protect &= 0xFFFFFFFF
         if regionSize <= 0 or regionSize >= limit or baseAddress < 0 or baseAddress >= limit:
             raise HandleOperationError(0xC000000D, 'invalid allocation address or size')
-        if allocationType & ~0x103000 or not allocationType & 0x3000:
+        physical = bool(allocationType & 0x400000)
+        if physical and (allocationType & 0x3000 != 0x2000 or protect != 4):
+            raise HandleOperationError(0xC000000D, 'AWE requires MEM_RESERVE and PAGE_READWRITE', winError=87)
+        if allocationType & ~0x503000 or not allocationType & 0x3000:
             raise HandleOperationError(0xC000000D, 'unsupported allocation flags')
         if zeroBits:
             raise HandleOperationError(0xC00000BB, 'ZeroBits constraints are not implemented')
@@ -2045,6 +2048,8 @@ class MemoryMap:
             entry = None
         else:
             entry = self.containsAddr(allocLoc)
+            if entry is not None and entry.get('physical'):
+                raise HandleOperationError(0xC000000D, 'AWE pages require MapUserPhysicalPages', winError=87)
             if entry is None or entry.get('kind') != 'private' or allocLoc + alignedSize > entry['end']:
                 position = allocLoc
                 for begin, last, permissions in committedRegions:
@@ -2098,7 +2103,7 @@ class MemoryMap:
                 mappedRanges.append((begin, size))
             if reserve:
                 entry = self.add(source.lower() + '_' + format(allocLoc, 'x'), allocLoc, alignedSize)
-                entry.update(kind='private', memoryType=0x20000, allocationProtect=protect, source=source)
+                entry.update(kind='private', memoryType=0x20000, allocationProtect=protect, source=source, physical=physical)
             for begin, size in recoveredRanges:
                 recovered = self.add(source.lower() + '_existing_' + format(begin, 'x'), begin, size)
                 recovered.update(kind='private', memoryType=0x20000, allocationProtect=protect, source=source)
@@ -2141,8 +2146,6 @@ class MemoryMap:
             processProvenance.recordRange(uc, 'memoryCommit', source, allocLoc, alignedSize, allocationType=allocationType, protection=protect)
         return allocLoc, alignedSize
 
-
-
     def freeVirtualMemory(self, uc, em, baseAddress, regionSize, freeType):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
         freeType &= 0xFFFFFFFF
@@ -2166,6 +2169,13 @@ class MemoryMap:
             alignedSize = self.alignUp(baseAddress + regionSize, 0x1000) - alignedBase
             if alignedBase + alignedSize > entry['end']:
                 raise HandleOperationError(0xC000000D, 'decommit crosses a reservation boundary')
+        if entry.get('physical'):
+            if freeType != 0x8000:
+                raise HandleOperationError(0xC000000D, 'AWE reservations require MEM_RELEASE', winError=87)
+            for page in getattr(em.process, 'physicalPages', {}).values():
+                if alignedBase <= page['address'] < alignedBase + alignedSize:
+                    page['data'] = bytes(uc.mem_read(page['address'], 4096))
+                    page['address'] = 0
         captureEventIds = processProvenance.captureBeforeRelease(uc, alignedBase, alignedSize, 'MEM_RELEASE' if freeType == 0x8000 else 'MEM_DECOMMIT')
         for begin, last, permissions in list(uc.mem_regions()):
             start = max(begin, alignedBase)
@@ -2178,7 +2188,6 @@ class MemoryMap:
         if freeType == 0x8000:
             self.removeByName(entry['name'])
         return alignedBase, alignedSize
-
 
 
     def protectVirtualMemory(self, uc, em, baseAddress, regionSize, protect, source):
@@ -2194,6 +2203,8 @@ class MemoryMap:
         alignedBase = baseAddress & ~0xFFF
         alignedSize = self.alignUp(baseAddress + regionSize, 0x1000) - alignedBase
         entry = self.containsAddr(alignedBase)
+        if entry is not None and entry.get('physical'):
+            raise HandleOperationError(0xC000000D, 'AWE protections cannot be changed', winError=87)
         if entry is not None and entry.get('kind') == 'mapped' and self.perms._protectToPermBits(protect) & 7 & ~entry['viewAccess']:
             raise HandleOperationError(0xC000004E, 'protection exceeds mapped-view access', winError=5)
         if entry is not None and alignedBase + alignedSize > entry['end']:
