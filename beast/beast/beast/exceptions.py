@@ -1353,11 +1353,13 @@ def continueUnhandledFilter64(uc, em):
             restoreContext(uc, ctx, em.arch)
     elif ret_val == 0:  # EXCEPTION_CONTINUE_SEARCH
         log(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
+        print(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
         em.unhandled_terminate = True
         exceptionStack.pop()
         uc.emu_stop()
     else:               # EXCEPTION_EXECUTE_HANDLER
         log(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
+        print(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
         em.unhandled_terminate = True
         exceptionStack.pop()
         uc.emu_stop()
@@ -1488,11 +1490,13 @@ def continueSEH32(uc, em):
 
             elif ret_val == 0x0:
                 log("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
+                print("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 exceptionStack.pop()
                 em.unhandled_terminate = True
                 uc.emu_stop()
             else:
                 log(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
+                print(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 exceptionStack.pop()
                 em.unhandled_terminate = True
                 uc.emu_stop()
@@ -1564,6 +1568,7 @@ def continueSEH32(uc, em):
                     callSEHHandler(uc, em, next_reg.Handler)
         else:
             log(f"[SEH] unexpected return value: 0x{ret_val:x} - stopping")
+            print(f"[SEH] unexpected return value: 0x{ret_val:x} - stopping")
 
     except Exception as e:
         log(f"[SEH] continueSEH32 EXCEPTION: {e}")
@@ -1954,6 +1959,7 @@ def dispatchUnhandled(uc, em) -> bool:
     log(f"[SEH] dispatchUnhandled called from RIP=0x{rip:016X}")
     if em.unhandled_exception_filter == 0:
         log("[SEH] no UnhandledExceptionFilter registered - stopping")
+        print("[SEH] no UnhandledExceptionFilter registered - stopping")
         exceptionStack.pop()
         recordPostExceptionCoverage(uc, em, rip, False)
         em.unhandled_terminate = True

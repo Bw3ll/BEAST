@@ -2061,6 +2061,11 @@ def hook_code(uc, address, size, user_data):
        return
     usesCrtFromDll = False
     # print ("hook_code stopProcessCC", stopProcessCC, hex(address))
+
+    # if address < 0x1000:
+    #     raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION, address=address)
+    #     return
+
     if address==ourAutomaticEnd:
          stopProcess=True
          print ("special end", hex(address))
@@ -2110,9 +2115,6 @@ def hook_code(uc, address, size, user_data):
                     exp.cached_security_cookie = struct.unpack("<I", data)[0]
             except Exception as e:
                 print("[SEH] Failed to read security cookie:", e)
-    if address == 0:
-        raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION)
-        return
 
     if address == em.timer.TIMER_RETURN_ADDR or address == em.timer.TIMER_RETURN_ADDR_64:
         resetStackCleanup()
@@ -2562,7 +2564,10 @@ def hook_code(uc, address, size, user_data):
             # dumpRspWindow(uc)
 
     if loopBroken:
-        jumpAddr = -1      
+        jumpAddr = -1
+
+    # if 0 <= jumpAddr <= 0x1000:
+    #     raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION, address=address)
   
     if jumpAddr in runtimeThunkNames:
         thunkName = runtimeThunkNames[int(jumpAddr)]
@@ -3849,6 +3854,9 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
 
     #CHANGE IF YOU WANT TO START SOMEWHERE ELSE
     # print(hex(ourEntryPoint))
+
+    mu.ctl_exits_enabled(True) # this prevents unicorn from adding an automatic exit for the end address
+
     currentStart = ourEntryPoint
     em.stack_overflow = False
     em.unhandled_terminate = False
