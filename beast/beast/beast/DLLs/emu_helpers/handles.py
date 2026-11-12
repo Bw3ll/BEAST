@@ -80,6 +80,14 @@ class HandleType(Enum):
     WaitCompletionPacket = auto()
     PowerNotify = auto()
     IoCompletion = auto()
+    EventLog = auto()
+    UserRegistry = auto()
+    CertificateStore = auto()
+    CryptMessage = auto()
+    PropertySheetPage = auto()
+    VolumeEnumeration = auto()
+    Mailslot = auto()
+    TrustState = auto()
 
     SendMessageA = auto()
     # Mutex
@@ -122,10 +130,13 @@ class HandleType(Enum):
     HMENU = auto()
     HDWP = auto()
     HIMC = auto()
-
+    NetworkEnumeration = auto()
     Semaphore = auto()
     MemoryReserve = auto()
     FindFile = auto()
+    HRGN = auto()
+    HWINEVENTHOOK = auto()
+    Printer = auto()
 
     HCURSOR = auto()
     HBITMAP = auto()

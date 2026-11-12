@@ -6064,6 +6064,43 @@ def getWSAData(uc, address: int, em):
     buf = uc.mem_read(address, C.sizeof(T))
     return T.from_buffer_copy(buf)
 
+class OFSTRUCT(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['BYTE', 'BYTE', 'WORD', 'WORD', 'WORD', 'CHAR[128]']
+    lookUps = {}
+    cBytes: UBYTE
+    fFixedDisk: UBYTE
+    nErrCode: WORD
+    Reserved1: WORD
+    Reserved2: WORD
+    szPathName: CHAR * 128
+
+class DOCINFO32(C.Structure):
+    _fields_ = [('cbSize', C.c_int32), ('lpszDocName', C.c_uint32), ('lpszOutput', C.c_uint32), ('lpszDatatype', C.c_uint32), ('fwType', C.c_uint32)]
+    types = ['int', 'LPCSTR', 'LPCSTR', 'LPCSTR', 'DWORD']
+    lookUps = {4: {0: '0', 1: 'DI_APPBANDING', 2: 'DI_ROPS_READ_DESTINATION'}}
+
+class DOCINFO64(C.Structure):
+    _fields_ = [('cbSize', C.c_int32), ('lpszDocName', C.c_uint64), ('lpszOutput', C.c_uint64), ('lpszDatatype', C.c_uint64), ('fwType', C.c_uint32)]
+    types = ['int', 'LPCSTR', 'LPCSTR', 'LPCSTR', 'DWORD']
+    lookUps = {4: {0: '0', 1: 'DI_APPBANDING', 2: 'DI_ROPS_READ_DESTINATION'}}
+
+
+class SP_DEVICE_INTERFACE_DATA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['DWORD', 'GUID', 'DWORD', 'ULONG_PTR']
+        lookUps = {2: {1: 'SPINT_ACTIVE', 2: 'SPINT_DEFAULT', 4: 'SPINT_REMOVED'}}
+        cbSize: DWORD
+        InterfaceClassGuid: GUID
+        Flags: DWORD
+        Reserved: ULONG_PTR_32BIT
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['DWORD', 'GUID', 'DWORD', 'ULONG_PTR']
+        lookUps = {2: {1: 'SPINT_ACTIVE', 2: 'SPINT_DEFAULT', 4: 'SPINT_REMOVED'}}
+        cbSize: DWORD
+        InterfaceClassGuid: GUID
+        Flags: DWORD
+        Reserved: ULONG_PTR_64BIT
 
 
 class EmuEnvManager:
@@ -6193,7 +6230,7 @@ class MSG:
         wParam: WPARAM_32BIT
         lParam: LPARAM_32BIT
         time: DWORD
-        pt: POINT_32BIT
+        pt: POINT
         lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
@@ -6209,11 +6246,12 @@ class MSG:
         wParam: WPARAM_64BIT
         lParam: LPARAM_64BIT
         time: DWORD
-        pt: POINT_64BIT
+        pt: POINT
         lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
+
 
 
 #------------------------------------------------------------------------
@@ -9738,6 +9776,40 @@ class SHFILEINFOW(C.Structure):
 def get_SHFILEINFOW(uc, address, em):
     return SHFILEINFOW.from_buffer_copy(uc.mem_read(address, C.sizeof(SHFILEINFOW)))
 
+class MSGBOXPARAMS32(C.Structure):
+    types = ['UINT', 'HWND', 'HINSTANCE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPCWSTR', 'DWORD_PTR', 'MSGBOXCALLBACK', 'DWORD']
+    lookUps = {}
+    _fields_ = [
+        ('cbSize', C.c_uint32),
+        ('hwndOwner', C.c_uint32),
+        ('hInstance', C.c_uint32),
+        ('lpszText', C.c_uint32),
+        ('lpszCaption', C.c_uint32),
+        ('dwStyle', C.c_uint32),
+        ('lpszIcon', C.c_uint32),
+        ('dwContextHelpId', C.c_uint32),
+        ('lpfnMsgBoxCallback', C.c_uint32),
+        ('dwLanguageId', C.c_uint32),
+    ]
+
+
+class MSGBOXPARAMS64(C.Structure):
+    types = ['UINT', 'HWND', 'HINSTANCE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPCWSTR', 'DWORD_PTR', 'MSGBOXCALLBACK', 'DWORD']
+    lookUps = {}
+    _fields_ = [
+        ('cbSize', C.c_uint32),
+        ('hwndOwner', C.c_uint64),
+        ('hInstance', C.c_uint64),
+        ('lpszText', C.c_uint64),
+        ('lpszCaption', C.c_uint64),
+        ('dwStyle', C.c_uint32),
+        ('lpszIcon', C.c_uint64),
+        ('dwContextHelpId', C.c_uint64),
+        ('lpfnMsgBoxCallback', C.c_uint64),
+        ('dwLanguageId', C.c_uint32),
+    ]
+
+
 class MSGBOXPARAMSW(C.Structure):
     types = ['UINT', 'HWND', 'HINSTANCE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPCWSTR', 'DWORD_PTR', 'MSGBOXCALLBACK', 'DWORD']
     lookUps = {}
@@ -9755,7 +9827,10 @@ class MSGBOXPARAMSW(C.Structure):
     ]
 
 def get_MSGBOXPARAMSW(uc, address, em):
-    return MSGBOXPARAMSW.from_buffer_copy(uc.mem_read(address, C.sizeof(MSGBOXPARAMSW)))
+    kind = MSGBOXPARAMS64 if em.arch == 64 else MSGBOXPARAMS32
+    return kind.from_buffer_copy(uc.mem_read(address, C.sizeof(kind)))
+
+
 
 # Struct CREATEFILE2_EXTENDED_PARAMETERS
 # Alias Names: _CREATEFILE2_EXTENDED_PARAMETERS
