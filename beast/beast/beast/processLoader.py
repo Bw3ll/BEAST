@@ -371,9 +371,10 @@ class ProcessLoader:
         table = self.exports.setdefault(info.modName, {})
         public = self.process.reverseExportsByName.setdefault(info.modName, {})
         symbols = getattr(getattr(info.pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', [])
+        namedRvas = {int(symbol.address) for symbol in symbols if symbol.name and not symbol.forwarder and symbol.address}
         nativeNames = {}
         for symbol in symbols:
-            if not symbol.forwarder and symbol.address:
+            if not symbol.forwarder and symbol.address and (symbol.name or int(symbol.address) not in namedRvas):
                 nativeNames.setdefault(int(symbol.address), set()).add(symbol.name.decode('latin-1') if symbol.name else 'ord_' + str(symbol.ordinal))
         for symbol in symbols:
             name = symbol.name.decode('latin-1') if symbol.name else 'ord_' + str(symbol.ordinal)
@@ -404,7 +405,7 @@ class ProcessLoader:
                 self.process.forwardedExports[key] = forwarding
             else:
                 existing = self.process.liveExportDict.get(record['va'])
-                if existing is None or existing.get('dllName', '').lower() != info.modName.lower() or existing.get('apiName') not in nativeNames[offset]:
+                if (symbol.name or offset not in namedRvas) and (existing is None or existing.get('dllName', '').lower() != info.modName.lower() or existing.get('apiName') not in nativeNames[offset]):
                     self.process.liveExportDict[record['va']] = record.copy()
             table[name] = record
             table[ordinal] = record
