@@ -1643,6 +1643,7 @@ def processReverseRVADict(dllName):
         dllDict = {}
         st.reverseExportsByName[dllKey] = dllDict
 
+    namedRvas = {int(getattr(exp, 'address', 0) or 0) for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols if getattr(exp, 'name', None)}
     count = 0
     for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
         apiName = exp.name.decode(errors="ignore") if getattr(exp, "name", None) else f"ord_{exp.ordinal}"
@@ -1651,7 +1652,8 @@ def processReverseRVADict(dllName):
         va = emBase + rva
         if ordinal == 437:
             print(f"[processReverseRVADict] FOUND ordinal 437: apiName={apiName} rva=0x{rva:x} va=0x{va:x}")
-        st.liveExportDict[va] = {"dllName": dllNameExact, "apiName": apiName, "rva": rva, "ordinal": ordinal}
+        if getattr(exp, 'name', None) or rva not in namedRvas:
+            st.liveExportDict[va] = {"dllName": dllNameExact, "apiName": apiName, "rva": rva, "ordinal": ordinal}
         if apiName not in dllDict:
             dllDict[apiName] = {"va": va, "rva": rva, "dllName": dllNameExact, "apiName": apiName, "ordinal": ordinal}
         count += 1
