@@ -430,8 +430,53 @@ def getPeBitsFromHeaders(pe):
 
 
 def getPeBitsFromFile(path):
-    with pefile.PE(path, fast_load=True) as pe:
-        return getPeBitsFromHeaders(pe)
+    try:
+        with pefile.PE(path, fast_load=True) as pe:
+            return getPeBitsFromHeaders(pe)
+    except pefile.PEFormatError as error:
+        import hashlib
+        digest = hashlib.sha256()
+        size = 0
+        header = b''
+        with open(path, 'rb') as source:
+            block = source.read(1024 * 1024)
+            while block:
+                if not size:
+                    header = block[:16]
+                digest.update(block)
+                size += len(block)
+                block = source.read(1024 * 1024)
+        kind = 'unrecognized non-PE data'
+        hint = 'This input cannot be classified as x86 or x64 PE. Check that this is the intended, fully decoded sample.'
+        if not size:
+            kind = 'empty file'
+            hint = 'The sample file contains no bytes.'
+        elif header.startswith((b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08')):
+            kind = 'ZIP archive'
+            hint = 'Use -z with -p PASSWORD for an encrypted archive, or use -pe with the extracted PE payload. Archive mode reads the member in memory.'
+        elif header.startswith(b'Rar!\x1a\x07'):
+            kind = 'RAR archive'
+            hint = 'Use the existing -z archive input with -p PASSWORD, or use -pe with the extracted PE payload.'
+        elif header.startswith(b'7z\xbc\xaf\x27\x1c'):
+            kind = '7-Zip archive'
+            hint = 'The existing archive reader supports ZIP/RAR. Supply the contained PE payload or repackage it as ZIP.'
+        elif header.startswith(b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'):
+            kind = 'OLE compound-file container, possibly an MSI or Office file'
+            hint = 'The container is not itself a PE image. MSI input requires installer/custom-action handling, or separate analysis of its extracted PE payload. Do not load the container as raw shellcode.'
+        elif header.startswith(b'MSCF'):
+            kind = 'CAB archive'
+            hint = 'Supply the executable payload contained in the CAB archive.'
+        elif header.startswith(b'\x1f\x8b'):
+            kind = 'gzip-compressed data'
+            hint = 'Supply the decompressed PE payload.'
+        elif header.startswith(b'\x7fELF'):
+            kind = 'ELF image'
+            hint = 'This is not a Windows PE image.'
+        elif header.startswith(b'MZ'):
+            kind = 'MZ input with invalid or incomplete PE headers'
+            hint = 'The parser error above describes the PE-header failure. Do not infer x86 or x64 from the filename.'
+        raise pefile.PEFormatError(f'{error} Input kind: {kind}; size: {size} bytes; first 16 bytes: {header.hex(" ") or "<empty>"}; SHA256: {digest.hexdigest()}. {hint}') from error
+
 
 
 unzippedPeBytes=None
@@ -1711,6 +1756,7 @@ def Extraction2():
         # initialize per-image variables
         image_base = myPE.OPTIONAL_HEADER.ImageBase
         peDict[n].setPe(myPE)
+        peDict[n].setIsDLL(bool(myPE.FILE_HEADER.Characteristics & 0x2000))
         peDict[n].setImageBase(image_base)
         peDict[n].setEntryPoint(myPE.OPTIONAL_HEADER.AddressOfEntryPoint)
         peDict[n].sections = []          # reset just in case

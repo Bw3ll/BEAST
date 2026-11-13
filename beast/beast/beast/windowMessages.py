@@ -352,7 +352,7 @@ def sendWindowOperation(uc, em, desktop, window, message, wParam, lParam, wide, 
 
 def retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, remove, blocking, record):
     from .DLLs import hookAPIs
-    from .DLLs.emu_helpers.emuSubsystems import WinEvents
+    from .DLLs.emu_helpers.emuSubsystems import WinEvents, WindowAccess
     thread = getWindowThread(uc, em)
     while True:
         yield from WinEvents(uc, em).drain()
@@ -372,6 +372,8 @@ def retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, rem
                     if not remove:
                         selectWindowMessage(thread, desktop, hwnd, minimum, maximum, True)
                     continue
+            if remove and message.message in (256, 257, 260, 261):
+                WindowAccess(em).keyboardMessage(uc, message)
             value = hookAPIs.MSG.ARCH64() if em.arch == 64 else hookAPIs.MSG.ARCH32()
             value.hwnd, value.message, value.wParam, value.lParam, value.time = message.hwnd, message.message, message.wparam, message.lparam, message.time_ms & 0xFFFFFFFF
             point = getattr(message, 'point', getattr(thread, 'cursorPosition', (0, 0)))
@@ -387,6 +389,7 @@ def retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, rem
         if not blocking:
             return 0
         yield {'wait': {'kind': 'get', 'desktop': desktop, 'hwnd': hwnd, 'minimum': minimum, 'maximum': maximum}}
+
 
 
 def deliverWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide, sender=None, direct=False):
@@ -672,6 +675,11 @@ def destroyWindowOperation(uc, em, desktop, window):
     if cancelled:
         return 0
     window['destroying'] = True
+    from .DLLs.emu_helpers.emuSubsystems import WindowDrawing
+    WindowDrawing.release(desktop, window['hWnd'].value)
+    clipboard = getattr(desktop, 'clipboardState', None)
+    if clipboard is not None:
+        yield from clipboard.destroyOwner(uc, em, window)
     for child in list(window.get('children', [])):
         yield from destroyWindowOperation(uc, em, desktop, child)
     yield from deliverWindowMessage(uc, em, desktop, window, 2, 0, 0, window.get('wide', False), getWindowThread(uc, em))
@@ -695,8 +703,13 @@ def releaseThreadWindows(thread):
     desktop = getattr(primary.em, 'windowDesktop', None) if primary is not None else None
     if desktop is None:
         return
+    clipboard = getattr(desktop, 'clipboardState', None)
+    if clipboard is not None:
+        clipboard.releaseThread(thread)
     for window in desktop.allWindowData():
         if window.get('thread') is thread:
+            from .DLLs.emu_helpers.emuSubsystems import WindowDrawing
+            WindowDrawing.release(desktop, window['hWnd'].value)
             desktop.removeOpenWindow(window['hWnd'].value)
     for hook in desktop.windowHooks:
         if hook.get('ownerThread') is thread:
