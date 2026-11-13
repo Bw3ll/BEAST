@@ -390,6 +390,9 @@ class CriticalSection:
         return 0x103
 
     def leave(self, thread):
+        if self.owner is None and not self.recursion:
+            self.refresh()
+            return 0
         if self.owner is not thread or not self.recursion:
             raise HandleOperationError(0xC0000264, 'critical section is not owned by this thread', 288)
         self.recursion -= 1
@@ -399,6 +402,7 @@ class CriticalSection:
         if self.owner is None and self.waiters:
             wakeSyncWaiters(self.manager.em)
         return 0
+
 
     def setSpin(self, spin):
         previous = self.spin
@@ -432,17 +436,26 @@ class CriticalSections:
     def initialize(self, uc, address, spin=0, flags=0):
         from .helper.emuHelpers import checkVirtualBuffer
         checkVirtualBuffer(uc, self.em, address, 40 if self.em.arch == 64 else 24, access=3)
-        if flags & ~0x01000000 or address in self.sections:
-            raise HandleOperationError(0xC000000D, 'invalid flags or critical section already initialized', 87)
-        section = CriticalSection(self, uc, address, spin & 0x7FFFFFFF, flags)
+        section = self.sections.get(address)
+        if section is not None:
+            section.spin = spin & 0x7FFFFFFF
+            section.flags = flags & 0xFFFFFFFF
+            section.refresh()
+            return section
+        section = CriticalSection(self, uc, address, spin & 0x7FFFFFFF, flags & 0xFFFFFFFF)
         section.refresh()
         self.sections[address] = section
         return section
+        
 
     def require(self, uc, address):
         from .helper.emuHelpers import checkVirtualBuffer
         checkVirtualBuffer(uc, self.em, address, 40 if self.em.arch == 64 else 24, access=3)
         section = self.sections.get(address)
         if section is None:
-            raise HandleOperationError(0xC0000008, 'critical section was not initialized', 6)
+            from .DLLs.emu_helpers.structures import getCriticalSection
+            value = getCriticalSection(uc, address, self.em)
+            if value.OwningThread or value.RecursionCount:
+                raise HandleOperationError(0xC0000008, 'untracked critical section has an owner', 6)
+            section = self.initialize(uc, address, value.SpinCount)
         return section

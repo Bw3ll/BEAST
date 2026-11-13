@@ -9106,6 +9106,22 @@ class tagMINMAXINFO:
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
+            
+class DCB(C.LittleEndianStructure):
+    _fields_ = [('DCBlength', C.c_uint32), ('BaudRate', C.c_uint32), ('Flags', C.c_uint32), ('wReserved', C.c_uint16), ('XonLim', C.c_uint16), ('XoffLim', C.c_uint16), ('ByteSize', C.c_ubyte), ('Parity', C.c_ubyte), ('StopBits', C.c_ubyte), ('XonChar', C.c_char), ('XoffChar', C.c_char), ('ErrorChar', C.c_char), ('EofChar', C.c_char), ('EvtChar', C.c_char), ('wReserved1', C.c_uint16)]
+    types = ['DWORD', 'DWORD', 'DWORD', 'WORD', 'WORD', 'WORD', 'BYTE', 'BYTE', 'BYTE', 'CHAR', 'CHAR', 'CHAR', 'CHAR', 'CHAR', 'WORD']
+    lookUps = {7: {0: 'NOPARITY', 1: 'ODDPARITY', 2: 'EVENPARITY', 3: 'MARKPARITY', 4: 'SPACEPARITY'}, 8: {0: 'ONESTOPBIT', 1: 'ONE5STOPBITS', 2: 'TWOSTOPBITS'}}
+
+def get_DCB(uc: Uc, address: int, em: EMU):
+    return DCB.from_buffer_copy(uc.mem_read(address, C.sizeof(DCB)))
+
+class COMMTIMEOUTS(C.LittleEndianStructure):
+    _fields_ = [('ReadIntervalTimeout', C.c_uint32), ('ReadTotalTimeoutMultiplier', C.c_uint32), ('ReadTotalTimeoutConstant', C.c_uint32), ('WriteTotalTimeoutMultiplier', C.c_uint32), ('WriteTotalTimeoutConstant', C.c_uint32)]
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {}
+
+def get_COMMTIMEOUTS(uc: Uc, address: int, em: EMU):
+    return COMMTIMEOUTS.from_buffer_copy(uc.mem_read(address, C.sizeof(COMMTIMEOUTS)))
 
 
 # Struct _SHELLEXECUTEINFOA
@@ -11114,6 +11130,33 @@ class WindowCbtCreate64(ctypes.LittleEndianStructure):
     _fields_ = [('lpcs', ctypes.c_uint64), ('hwndInsertAfter', ctypes.c_uint64)]
     types = ['CREATESTRUCT *', 'HWND']
     lookUps = {}
+    
+class ActivationContext32(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('dwFlags', C.c_uint32), ('lpSource', C.c_uint32), ('wProcessorArchitecture', C.c_uint16), ('wLangId', C.c_uint16), ('lpAssemblyDirectory', C.c_uint32), ('lpResourceName', C.c_uint32), ('lpApplicationName', C.c_uint32), ('hModule', C.c_uint32)]
+    names = [field[0] for field in _fields_]
+    types = ['ULONG', 'DWORD', 'LPVOID', 'USHORT', 'LANGID', 'LPVOID', 'LPVOID', 'LPVOID', 'HMODULE']
+    lookUps = {}
+
+
+class ActivationContext64(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('dwFlags', C.c_uint32), ('lpSource', C.c_uint64), ('wProcessorArchitecture', C.c_uint16), ('wLangId', C.c_uint16), ('lpAssemblyDirectory', C.c_uint64), ('lpResourceName', C.c_uint64), ('lpApplicationName', C.c_uint64), ('hModule', C.c_uint64)]
+    names = [field[0] for field in _fields_]
+    types = ActivationContext32.types
+    lookUps = {}
+
+
+class DllVersionInfo(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('dwMajorVersion', C.c_uint32), ('dwMinorVersion', C.c_uint32), ('dwBuildNumber', C.c_uint32), ('dwPlatformID', C.c_uint32)]
+    names = [field[0] for field in _fields_]
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {4: {1: 'DLLVER_PLATFORM_WINDOWS', 2: 'DLLVER_PLATFORM_NT'}}
+
+
+class DllVersionInfo2(C.LittleEndianStructure):
+    _fields_ = DllVersionInfo._fields_ + [('dwFlags', C.c_uint32), ('ullVersion', C.c_uint64)]
+    names = [field[0] for field in _fields_]
+    types = DllVersionInfo.types + ['DWORD', 'ULONGLONG']
+    lookUps = DllVersionInfo.lookUps
 
 
 class WindowCommonControls(ctypes.LittleEndianStructure):

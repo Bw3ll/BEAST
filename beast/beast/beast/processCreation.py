@@ -251,8 +251,6 @@ def discardCreatedProcess(processId, threadId, name, previousNamedProcess):
     for path in paths:
         if path:
             Path(path).unlink(missing_ok=True)
-
-
 def prepareCreatedProcessEntry(process, activate=False):
     loader = process.loader
     uc = process.uc
@@ -290,6 +288,7 @@ def prepareCreatedProcessEntry(process, activate=False):
     if loader.startupEntryRegister:
         target = uc.reg_read(x86_const.UC_X86_REG_EAX if width == 4 else x86_const.UC_X86_REG_RCX)
         argument = uc.reg_read(x86_const.UC_X86_REG_EBX if width == 4 else x86_const.UC_X86_REG_RDX)
+    loader.startupMainDll = bool(startupMain.isDLL and startupMain.entryPoint and target == startupMain.emBase + startupMain.entryPoint)
     loader.startupContext.reg_write(pc, target)
     if width == 8:
         loader.startupContext.reg_write(x86_const.UC_X86_REG_RCX, argument)
@@ -300,7 +299,7 @@ def prepareCreatedProcessEntry(process, activate=False):
             continue
         tls = loader.readTlsDirectory(info, callbacksOnly=True)
         moduleCallbacks = [(info, info.emBase + offset, False) for offset in tls.get('callbacks', ())]
-        if info is not startupMain and info.isDLL and info.entryPoint:
+        if (info is not startupMain or loader.startupMainDll) and info.isDLL and info.entryPoint:
             moduleCallbacks.append((info, info.emBase + info.entryPoint, True))
         for index, (module, address, checkResult) in enumerate(moduleCallbacks):
             callbacks.append((module, address, checkResult, index == len(moduleCallbacks) - 1))
@@ -311,7 +310,7 @@ def prepareCreatedProcessEntry(process, activate=False):
     if width == 8:
         code.extend(b'\x48\x83\xEC\x28')
     for info, address, checkResult, last in callbacks:
-        reserved = loader.pebAddress if checkResult else 0
+        reserved = loader.pebAddress if checkResult and info is not startupMain else 0
         if width == 8:
             code.extend(b'\x48\xB9' + struct.pack('<Q', info.emBase) + b'\xBA\x01\x00\x00\x00\x49\xB8' + struct.pack('<Q', reserved) + b'\x48\xB8' + struct.pack('<Q', address) + b'\xFF\xD0')
         else:
@@ -368,6 +367,9 @@ def hookProcessInitialization(uc, address, size, loader):
         uc.hook_del(loader.startupHook)
         loader.startupHook = None
         uc.context_restore(loader.startupContext)
+        if loader.startupMainDll:
+            processExecution.terminateCurrentThread(uc, loader.process.em, 0)
+            return
         pc = x86_const.UC_X86_REG_EIP if loader.process.em.arch == 32 else x86_const.UC_X86_REG_RIP
         uc.reg_write(pc, loader.startupContext.reg_read(pc))
         return
@@ -377,6 +379,7 @@ def hookProcessInitialization(uc, address, size, loader):
         return
     loader.initializationLog.append((info.modName, kind, address))
     info.loaderState = 'initialized' if last else 'initializing'
+
 
 
 def createManagedProcess(uc, em, arguments, wide, options=None):
