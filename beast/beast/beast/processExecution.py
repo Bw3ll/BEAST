@@ -406,7 +406,6 @@ def queueProcessThread(primary, thread):
     thread.owner = primary
     if thread.state == 'ready':
         primary.em.processExecutionPending = True
-
 def processExecutionBoundary(uc, em):
     from . import sharemu
 
@@ -950,37 +949,30 @@ def terminateCurrentProcess(uc, em, exitCode):
     em.processExecutionYielded = True
     uc.emu_stop()    
 
-def finishThreadWait(thread, result):
-    request = thread.waitRequest
-    thread.waitRequest = None
-    thread.pendingWait = False
-    thread.wakeResult = result
-    thread.state = 'suspended' if thread.suspendCount else 'ready'
-    record = request.get('record')
-    if record is not None:
-        if request.get('criticalSection') and record[3] == 'void' and result == 0:
-            record[2] = 'None'
-        elif request['native']:
-            from .DLLs.hookAPIs import getLookUpVal, ReverseLookUps
-            record[2] = getLookUpVal(result, ReverseLookUps.NTSTATUS)
-        elif request.get('sleep') and result == 0:
-            record[2] = 'None' if record[3] == 'void' else '0'
-        else:
-            record[2] = {0: 'WAIT_OBJECT_0', 0xC0: 'WAIT_IO_COMPLETION', 0x102: 'WAIT_TIMEOUT'}.get(result, hex(result))
-
-
 def settleThreadWaits(primary):
     from .processThreads import evaluateThreadWait
     from . import processApc
 
     from . import processServices
     from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
+    from .DLLs.emu_helpers.emuSubsystems import IoCompletion
+    IoCompletion.pollAll(primary)
     CallbackTasks.pollAll(primary)
+
     processServices.pollServiceState(primary)
     processApc.timerWaitDeadlines(primary)
     waiting = [thread for process in st.processes.values() for thread in process.threads.values() if thread.owner is primary and thread.waitRequest is not None and not thread.pendingWait]
     for thread in waiting:
         request = thread.waitRequest
+        if request.get('timingPoll') is not None:
+            timer = thread.process.em.timer
+            try:
+                unchanged = request['timingPoll'].unchanged(thread.process.uc, getattr(thread, 'context', None))
+            except UcError:
+                unchanged = False
+            if not unchanged or timer.clockState is not request['clockState'] or thread.process.em.debug or getattr(thread.process.em, 'beginCoverage', False) or getattr(thread.process.em, 'handling_exception', False) or getattr(thread, 'exceptionStack', ()) or timer.clockState.executedInstructions != request['clockInstructions'] or thread.process.em.currentTimeNs() != request['clockNs'] or thread.specialApcQueue or not getattr(thread.process.em, 'accelerateTimingLoops', True):
+                finishThreadWait(thread, None)
+            continue
         if request.get('criticalSection') is not None:
             try:
                 if request['criticalSection'].acquire(thread):
@@ -1039,11 +1031,39 @@ def settleThreadWaits(primary):
             finishThreadWait(thread, result)
     return [thread for thread in waiting if thread.waitRequest is not None]
 
+def finishThreadWait(thread, result):
+    request = thread.waitRequest
+    thread.waitRequest = None
+    thread.pendingWait = False
+    thread.wakeResult = None if request.get('timingPoll') is not None else result
+    if request.get('timingPoll') is not None:
+        plan = request['timingPoll']
+        advanced = request.get('advancedNs', 0)
+        if advanced:
+            message = '[TIMING POLL] clock=' + plan.api['name'] + ' loop=' + hex(plan.start) + '-' + hex(plan.end) + ' timeoutMs=' + str(plan.goal) + ' advancedNs=' + str(advanced)
+            print(message)
+            thread.process.outFile.write(message + '\n')
+    thread.state = 'suspended' if thread.suspendCount else 'ready'
+    record = request.get('record')
+    if record is not None:
+        if request.get('criticalSection') and record[3] == 'void' and result == 0:
+            record[2] = 'None'
+        elif request['native']:
+            from .DLLs.hookAPIs import getLookUpVal, ReverseLookUps
+            record[2] = getLookUpVal(result, ReverseLookUps.NTSTATUS)
+        elif request.get('sleep') and result == 0:
+            record[2] = 'None' if record[3] == 'void' else '0'
+
+        else:
+            record[2] = {0: 'WAIT_OBJECT_0', 0xC0: 'WAIT_IO_COMPLETION', 0x102: 'WAIT_TIMEOUT'}.get(result, hex(result))
+
 def advanceThreadWaits(primary, waiting):
     from .processApc import timerWaitDeadlines
     from .processServices import pollServiceState
     from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
     deadlines = timerWaitDeadlines(primary) + pollServiceState(primary) + CallbackTasks.pollAll(primary)
+    if any(thread.waitRequest is not None and thread.waitRequest.get('timingPoll') is not None for thread in waiting):
+        deadlines.extend(timingPollDeadlines(primary))
     if any(thread.state == 'ready' and not thread.suspendCount for thread in getattr(primary.em, 'pendingProcessThreads', ())):
         return True
     for thread in waiting:
@@ -1077,6 +1097,9 @@ def advanceThreadWaits(primary, waiting):
 
     elapsed = min(deadlines)
     primary.em.emuSleep(elapsed * 1000000)
+    for thread in waiting:
+        if thread.waitRequest is not None and thread.waitRequest.get('timingPoll') is not None:
+            thread.waitRequest['advancedNs'] += elapsed * 1000000
     return True
 
 def setManagedThreadArguments(thread, arguments):
@@ -1122,3 +1145,82 @@ def restoreThreadEmulationState(thread, previous, capture):
             thread.emValues[key] = getattr(thread.process.em, key)
         setattr(thread.process.em, key, value)
     previous.clear()        
+
+def prepareTimingPoll(uc, em, state, address, size, target):
+    tick = getattr(em, 'timingPollTick', None)
+    if tick is None or not target <= tick[0] < address or not getattr(em, 'accelerateTimingLoops', True):
+        return False
+    if not 0 < address + size - target <= 768 or state.get('timingRetry', 0) > state['total']:
+        return False
+    thread = activeExecution.thread if activeExecution is not None else getattr(getattr(em, 'process', None), 'initialThread', None)
+    if thread is None or em.debug or getattr(em, 'beginCoverage', False) or getattr(em, 'handling_exception', False) or getattr(thread, 'exceptionStack', ()) or thread.apcFrames or getattr(thread, 'serviceFrames', ()) or getattr(thread, 'windowFrames', ()) or thread.specialApcQueue or thread.pendingSuspend or thread.suspendCount or thread.waitRequest is not None:
+        state.pop('timingSample', None)
+        return False
+    from .helper.systemevents import TimingPollPlan
+    from .sharemu import single_disasm
+    from unicorn import UcError
+
+    try:
+        raw = bytes(uc.mem_read(target, address + size - target))
+        cached = state.get('timingCode')
+        if cached is None or cached[0] != raw:
+            cached = (raw, TimingPollPlan.decode(raw, target, single_disasm))
+            state['timingCode'] = cached
+            state.pop('timingSample', None)
+        if cached[1] is None:
+            return False
+        api = {'address': tick[0], 'target': tick[1], 'name': tick[2], 'value': tick[3]}
+        plan = TimingPollPlan(uc, em, thread, target, address, raw, cached[1], api)
+        if tick[3] != int(em.currentTimeTicks()) & ((1 << plan.width) - 1):
+            state.pop('timingSample', None)
+            return False
+        cleanup = em.programCounter - tick[4] - (len(plan.instructions) - plan.callIndex - 1)
+        if cleanup not in (0, 1):
+            state.pop('timingSample', None)
+            return False
+        perLap = len(plan.instructions) + cleanup
+        identity = (plan.signature, id(thread), thread.contextSwitches, id(em.timer.clockState), perLap)
+        previous = state.get('timingSample')
+        state['timingSample'] = (identity, state['total'], em.programCounter)
+        if previous is None or previous[0] != identity or state['total'] - previous[1] != 64 or em.programCounter - previous[2] != 64 * perLap:
+            return False
+        remaining = plan.remainingNs()
+        if remaining <= 0:
+            return False
+        now = int(em.currentTimeNs())
+        thread.waitRequest = {'timingPoll': plan, 'deadline': (now + remaining + 999999) // 1000000, 'objects': [], 'all': False, 'alertable': False, 'native': False, 'clockInstructions': em.timer.clockState.executedInstructions, 'clockState': em.timer.clockState, 'clockNs': now, 'advancedNs': 0}
+        thread.pendingWait = True
+        state.pop('timingSample', None)
+        return True
+    except (ValueError, UcError):
+        state['timingRetry'] = state['total'] + 4096
+        state.pop('timingSample', None)
+        return False
+
+
+def timingPollDeadlines(primary):
+    from .DLLs.emu_helpers.handles import HandlesDict, HandleType
+
+    deadlines = []
+    seen = set()
+    for handle in tuple(HandlesDict.values()):
+        if handle.type != HandleType.Timer or id(handle.data) in seen:
+            continue
+        data = handle.data
+        seen.add(id(data))
+        timerEm = data.get('timerEm')
+        due = data.get('due_time_ms')
+        if data.get('timerOwner') is primary and timerEm is not None and due is not None and due > timerEm.currentTimeMs():
+            deadlines.append(due - timerEm.currentTimeMs())
+    for process in st.processes.values():
+        for thread in process.threads.values():
+            if thread.owner is not primary:
+                continue
+            now = process.em.currentTimeMs()
+            windowTimer = getattr(thread, 'windowTimer', process.em.timer if thread.isInitial else None)
+            if windowTimer is None:
+                continue
+            for timer in windowTimer.pending_timers.values():
+                if timer.active and timer.target_time_ms > now:
+                    deadlines.append(timer.target_time_ms - now)
+    return deadlines

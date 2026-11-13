@@ -1756,6 +1756,7 @@ def Extraction2():
         # initialize per-image variables
         image_base = myPE.OPTIONAL_HEADER.ImageBase
         peDict[n].setPe(myPE)
+        peDict[n].setIsDLL(bool(myPE.FILE_HEADER.Characteristics & 0x2000))
         peDict[n].setImageBase(image_base)
         peDict[n].setEntryPoint(myPE.OPTIONAL_HEADER.AddressOfEntryPoint)
         peDict[n].sections = []          # reset just in case

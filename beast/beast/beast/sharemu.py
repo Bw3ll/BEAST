@@ -30,7 +30,7 @@ from .DLLs.emu_helpers.sharem_artifacts import Artifacts_regex
 from .peInfo import *
 from .crtFuncs import *
 from . import state as st
-from .processExecution import processExecutionBoundary, runProcessEmulation
+from .processExecution import processExecutionBoundary, runProcessEmulation, prepareTimingPoll
 from dataclasses import dataclass
 from typing import Iterable, Iterator, Sequence
 from . import exceptions as exp
@@ -513,7 +513,6 @@ def stagnantFilePositions(em, state):
         state['stagnant'] = 0
         return False
     return True
-
 def breakLoop2(uc, em, jmpFlag, jmpType, addr, size, jumpAddr=-1):
     try:
         if jumpAddr == -1:
@@ -584,6 +583,8 @@ def breakLoop2(uc, em, jmpFlag, jmpType, addr, size, jumpAddr=-1):
 
         if not em.debug and em.pollLoopBreakHotkey():
             reason = "manual"
+        elif state["total"] & 63 == 0 and prepareTimingPoll(uc, em, state, addr, size, jumpAddr):
+            return False
         elif em.breakOutOfLoops:
             if stagnantLimit > 0 and state["stagnant"] >= stagnantLimit and stagnantFilePositions(em, state):
                reason = "stagnant"
@@ -1169,7 +1170,6 @@ def getApiHookName(funcName, arch=None):
             return ntName
 
     return funcName
-
 def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPushReturn=True):
     global outFile
     # print ("catch_windows_api", hex(ret), size)
@@ -1177,6 +1177,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     global cleanBytes
     global extraAddrDoCleanup
     apiTraceCall = None
+    timingApiModeled = False
+    em.timingPollTick = None
 
     #sys.stdout.reconfigure(line_buffering=False) # Disable flushing on newline. Instead flush everything at once at the end
     # print ("catch_windows_api")
@@ -1264,6 +1266,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             pass
         # print("HOOK CHECK:", hookName, hasattr(WinAPI, hookName), type(WinAPI).__name__)            
         funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
+        timingApiModeled = True
         if cleanBytes is not None:
             cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
         logName = hookName if funcName.startswith("Zw") and hookName.startswith("Nt") else funcName
@@ -1302,6 +1305,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 # print("[API ALIAS]", funcName2, "->", hookName)
                 pass
             funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
+            timingApiModeled = True
             if cleanBytes is not None:
                 cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
             if funcName2 in apiHookArchAliases:
@@ -1326,6 +1330,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
                 apiTraceDiagnostic(em, red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
 
                 # funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
+                timingApiModeled = False
                 funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, funcName, addr)
 
                 if cleanBytes is not None:
@@ -1345,6 +1350,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     retVal=uc.reg_read(UC_X86_REG_EAX) if em.arch == 32 else uc.reg_read(UC_X86_REG_RAX)
     # returnreg = "eax" if em.arch == 32 else "rax"
     # print(cya,f"\treturn val:", yel, hex(retVal),res)
+    if timingApiModeled and isCall and funcName in ('GetTickCount', 'GetTickCount64', 'NtGetTickCount', 'ZwGetTickCount') and dllName.casefold() in ('kernel32.dll', 'kernelbase.dll', 'ntdll.dll'):
+        em.timingPollTick = (addr, funcAddress, funcName, retVal, em.programCounter)
     endApiTrace(apiTraceCall, retVal)
     fRaw.add(funcAddress, funcName)
     if exitAPI(funcName) and (funcName != 'TerminateProcess' or getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):

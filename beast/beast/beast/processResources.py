@@ -1668,3 +1668,135 @@ class ResourceUpdateSession:
     def rejectDuplicate(self, handle):
         handle.onClose = None
         raise resourceError(6, 'resource update sessions are private to their creating process')
+
+class ImageExtraction:
+    def __init__(self, uc, em):
+        self.uc, self.em = uc, em
+
+    def create(self, address, size, icon, version, width=0, height=0, flags=0):
+        import hashlib
+        from .helper.emuHelpers import checkVirtualBuffer
+        if version != 0x30000:
+            raise resourceError(50 if 0x20000 <= version < 0x30000 else 87, 'only the Windows 3.x icon resource format is modeled')
+        if flags & ~0x8041 or width & 0x80000000 or height & 0x80000000 or not 0 < size <= 0x1000000:
+            raise resourceError(87, 'invalid icon resource parameters')
+        checkVirtualBuffer(self.uc, self.em, address, size, access=1)
+        raw = bytes(self.uc.mem_read(address, size))
+        hotspot = (0, 0)
+        if not icon:
+            if len(raw) < 4:
+                raise resourceError(13, 'cursor resource has no hotspot')
+            hotspot, raw = struct.unpack_from('<HH', raw), raw[4:]
+        data = self.decode(raw, 1 if icon else 2, width, height, flags, hotspot)
+        key = ('resourceBits', bool(icon), hashlib.sha256(raw).digest(), width, height, flags, hotspot)
+        if flags & 0x8000:
+            for handle in HandlesDict.values():
+                if getattr(handle, 'resourceImage', False) and getattr(handle, 'imageShared', False) and getattr(handle, 'imageKey', None) == key and emuSimVals.currentProcess in handle.owners:
+                    return handle.value
+        return imageHandle(self.uc, self.em, data, 'Resource icon' if icon else 'Resource cursor', bool(flags & 0x8000), key)
+
+    def decode(self, raw, kind, width, height, flags=0, hotspot=(0, 0)):
+        if raw.startswith(b'\x89PNG\r\n\x1a\n'):
+            if len(raw) < 33 or raw[12:16] != b'IHDR':
+                raise resourceError(13, 'invalid PNG icon header')
+        elif len(raw) < 12 or int.from_bytes(raw[:4], 'little') not in (12, 40, 52, 56, 108, 124):
+            raise resourceError(13, 'invalid icon bitmap header')
+        data = imageDecode(raw, kind, width, height, flags, hotspot)
+        if not data['sourceWidth'] or not data['sourceHeight'] or data['sourceWidth'] > 8192 or data['sourceHeight'] > 8192 or data['width'] > 8192 or data['height'] > 8192:
+            raise resourceError(13, 'invalid icon dimensions')
+        if kind == 2:
+            data['hotspot'] = (hotspot[0] * data['width'] // data['sourceWidth'], hotspot[1] * data['height'] // data['sourceHeight'])
+        if flags & 1:
+            data['simulatedReason'] = (data['simulatedReason'] + '; ' if data['simulatedReason'] else '') + 'monochrome appearance approximated by existing image backend'
+        return data
+
+    def fileGroups(self, data):
+        import pefile
+        if data[:4] == b'\0\0\1\0':
+            if imageGroupEntry(data, 1, 0, 0, True) is None:
+                raise resourceError(13, 'icon file has no images')
+            return [(0, data, None)]
+        try:
+            pe = pefile.PE(data=data, fast_load=True)
+            pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_RESOURCE']])
+        except pefile.PEFormatError as error:
+            raise resourceError(193, 'file is not an icon or a valid PE image') from error
+        result, components = [], {}
+        try:
+            for kind in getattr(getattr(pe, 'DIRECTORY_ENTRY_RESOURCE', None), 'entries', ()):
+                if kind.id not in (3, 14):
+                    continue
+                for item in getattr(getattr(kind, 'directory', None), 'entries', ()):
+                    languages = getattr(getattr(item, 'directory', None), 'entries', ())
+                    language = next((entry for entry in languages if entry.id == 0), languages[0] if languages else None)
+                    if language is None or not hasattr(language, 'data'):
+                        continue
+                    record = language.data.struct
+                    if record.Size > 0x1000000:
+                        raise resourceError(13, 'icon resource exceeds the size limit')
+                    raw = pe.get_data(record.OffsetToData, record.Size)
+                    if len(raw) != record.Size:
+                        raise resourceError(13, 'icon resource is truncated')
+                    if kind.id == 3:
+                        components[item.id] = raw
+                    else:
+                        result.append((item.id if item.id is not None else str(item.name), raw, components))
+            return result
+        finally:
+            pe.close()
+
+    def extract(self, path, index, large, small, count):
+        from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
+        from .helper.emuHelpers import checkVirtualBuffer
+        try:
+            full, raw = fileSystemFor(self.em).readFileBytes(path)
+        except FileNotFoundError as error:
+            raise resourceError(2, 'icon file is absent from the simulated filesystem') from error
+        except ValueError as error:
+            raise resourceError(87, str(error)) from error
+        groups = self.fileGroups(raw)
+        index = index & 0xFFFFFFFF
+        index = index - 0x100000000 if index & 0x80000000 else index
+        if index == -1 and not large and not small:
+            return len(groups)
+        if not large and not small or not count:
+            return 0
+        if count > 65536:
+            raise resourceError(87, 'icon output count exceeds the limit')
+        if index < 0:
+            start = next((offset for offset, entry in enumerate(groups) if entry[0] == -index), len(groups))
+        else:
+            start = index
+        chosen = groups[start:start + count]
+        for pointer in (large, small):
+            if pointer:
+                checkVirtualBuffer(self.uc, self.em, pointer, count * (self.em.arch // 8), access=2)
+        created, writes = [], []
+        try:
+            for offset, (identifier, directory, components) in enumerate(chosen):
+                for output, dimension in ((large, 32), (small, 16)):
+                    if not output:
+                        continue
+                    entry = imageGroupEntry(directory, 1, dimension, dimension, components is None)
+                    if entry is None:
+                        raise resourceError(13, 'invalid group icon directory')
+                    if components is None:
+                        size, position = struct.unpack_from('<II', directory, entry + 8)
+                        if position < 6 or position + size > len(directory):
+                            raise resourceError(13, 'icon image is outside its file')
+                        data = directory[position:position + size]
+                    else:
+                        component = struct.unpack_from('<H', directory, entry + 12)[0]
+                        data = components.get(component)
+                        if data is None:
+                            raise resourceError(1814, 'group icon component is missing')
+                    handle = imageHandle(self.uc, self.em, self.decode(data, 1, dimension, dimension), full + ':' + str(identifier))
+                    created.append(handle)
+                    writes.append((output + offset * (self.em.arch // 8), handle.to_bytes(self.em.arch // 8, 'little')))
+            for pointer, data in writes:
+                self.uc.mem_write(pointer, data)
+        except Exception:
+            for value in created:
+                HandlesDict[value].forceHandleRelease()
+            raise
+        return len(chosen)

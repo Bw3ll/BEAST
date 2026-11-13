@@ -435,3 +435,238 @@ class ScrollManager:
         em.msgQueue.post(0, sysEvents.WM_VSCROLL, 0, 0, now)
         em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, ((-sysEvents.WHEEL_DELTA) << 16) & 0xFFFFFFFF, 0, now)
 
+
+class TimingPollPlan:
+    clockNames = frozenset(('GetTickCount', 'GetTickCount64', 'NtGetTickCount', 'ZwGetTickCount'))
+
+    @staticmethod
+    def decode(raw, start, decodeInstruction):
+        instructions = []
+        offset = 0
+        while offset < len(raw) and len(instructions) < 128:
+            address, size, mnemonic, operands = decodeInstruction(raw[offset:offset + 15], start + offset)
+            if not 0 < size <= len(raw) - offset or mnemonic not in ('nop', 'mov', 'sub', 'cmp', 'test', 'call', 'jb', 'jbe', 'ja', 'jae', 'je', 'jne', 'jmp'):
+                return None
+            instructions.append((address, size, mnemonic, tuple(part.strip() for part in operands.split(',')) if operands else ()))
+            offset += size
+        if offset != len(raw) or len(instructions) < 2:
+            return None
+        return tuple(instructions)
+
+    def __init__(self, uc, em, thread, start, end, raw, instructions, api):
+        self.uc = uc
+        self.em = em
+        self.thread = thread
+        self.start = start
+        self.end = end
+        self.raw = raw
+        self.instructions = instructions
+        self.registers = {}
+        self.memory = {}
+        self.inputs = {}
+        self.writes = set()
+        self.readMemory = {}
+        self.writeMemory = set()
+        self.stack = int(uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP))
+        self.api = api
+        self.callAddress = None
+        self.callIndex = None
+        self.comparison = None
+        self.inclusive = False
+        self.width = 64 if api['name'] == 'GetTickCount64' and em.arch == 64 else 32
+        if api['name'] == 'GetTickCount64' and em.arch != 64:
+            raise ValueError('split tick result')
+        terminal = instructions[-1]
+        if len(terminal[3]) != 1 or int(terminal[3][0], 0) != start or terminal[0] != end:
+            raise ValueError('back edge')
+        if terminal[2] in ('jb', 'jbe', 'je'):
+            predicate = terminal
+            self.inclusive = terminal[2] in ('jbe', 'je')
+        elif terminal[2] == 'jmp' and len(instructions) >= 3:
+            predicate = instructions[-2]
+            if predicate[2] not in ('jae', 'ja', 'jne') or len(predicate[3]) != 1 or int(predicate[3][0], 0) <= end:
+                raise ValueError('exit edge')
+            self.inclusive = predicate[2] in ('ja', 'jne')
+        else:
+            raise ValueError('unsigned elapsed predicate')
+        zeroOnly = predicate[2] in ('je', 'jne')
+        subtraction = None
+        previous = None
+        for index, instruction in enumerate(instructions):
+            address, size, mnemonic, operands = instruction
+            if instruction is predicate:
+                if previous == 'sub':
+                    if not zeroOnly or self.comparison is not None:
+                        raise ValueError('subtraction flags')
+                    self.comparison = subtraction
+                if previous not in ('cmp', 'test', 'sub') or self.comparison is None:
+                    raise ValueError('comparison flags')
+            elif instruction is terminal:
+                pass
+            elif mnemonic == 'nop' and not operands:
+                pass
+            elif mnemonic == 'call':
+                if self.callAddress is not None or address != api['address'] or len(operands) != 1:
+                    raise ValueError('extra or unmodeled call')
+                target = self.readOperand(instruction, operands[0], callTarget=True)
+                if target[0] != 'constant' or target[2] != api['target']:
+                    raise ValueError('clock call target')
+                self.callAddress = address
+                self.callIndex = index
+                volatile = ('rax', 'rcx', 'rdx', 'r8', 'r9', 'r10', 'r11') if em.arch == 64 else ('eax', 'ecx', 'edx')
+                for register in volatile:
+                    self.registers[register] = None
+                    self.writes.add(register)
+                self.registers['rax' if em.arch == 64 else 'eax'] = ('clock', self.width, 0)
+            elif mnemonic == 'mov' and len(operands) == 2:
+                self.writeOperand(instruction, operands[0], self.readOperand(instruction, operands[1]))
+            elif mnemonic == 'sub' and len(operands) == 2:
+                left = self.readOperand(instruction, operands[0])
+                right = self.readOperand(instruction, operands[1])
+                if left[0] != 'clock' or right[0] != 'constant' or left[1] != self.width:
+                    raise ValueError('non-clock arithmetic')
+                subtraction = (right[2] & ((1 << self.width) - 1), 0)
+                self.writeOperand(instruction, operands[0], ('elapsed', self.width, subtraction[0]))
+            elif mnemonic in ('cmp', 'test') and len(operands) == 2:
+                if self.comparison is not None:
+                    raise ValueError('extra comparison')
+                left = self.readOperand(instruction, operands[0])
+                right = self.readOperand(instruction, operands[1])
+                if mnemonic == 'test' and left[0] == 'elapsed' and left[1] == self.width and right == left:
+                    self.comparison = (left[2], 0)
+                elif mnemonic == 'cmp' and left[0] == 'elapsed' and left[1] == self.width and right[0] == 'constant':
+                    self.comparison = (left[2], right[2] & ((1 << self.width) - 1))
+                elif mnemonic == 'cmp' and zeroOnly and left[0] == 'clock' and left[1] == self.width and right[0] == 'constant':
+                    self.comparison = (right[2] & ((1 << self.width) - 1), 0)
+                elif mnemonic == 'cmp' and zeroOnly and right[0] == 'clock' and right[1] == self.width and left[0] == 'constant':
+                    self.comparison = (left[2] & ((1 << self.width) - 1), 0)
+                else:
+                    raise ValueError('non-clock comparison')
+            else:
+                raise ValueError('unsupported loop instruction')
+            if mnemonic not in ('mov', 'nop'):
+                previous = mnemonic
+        if self.callAddress is None or self.comparison is None or set(self.inputs) & self.writes:
+            raise ValueError('loop-carried register dependency')
+        for address, width in self.writeMemory:
+            if any(address < other + count and other < address + width for other, count in self.readMemory):
+                raise ValueError('loop-carried memory dependency')
+        self.baseline, self.limit = self.comparison
+        if zeroOnly and self.limit != 0:
+            raise ValueError('nonzero equality timeout')
+        self.goal = self.limit + int(self.inclusive)
+        if not 0 < self.goal <= 0x7FFFFFFF:
+            raise ValueError('ambiguous or unbounded timeout')
+        self.signature = (start, end, raw, api['name'], api['target'], self.width, self.baseline, self.goal, self.stack, tuple(sorted(self.inputs.items())), tuple(sorted(self.readMemory.items())))
+    def registerRoot(self, name):
+        if name in ('eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp'):
+            return 'r' + name[1:] if self.em.arch == 64 else name
+        if self.em.arch == 64 and name in ('rax', 'rbx', 'rcx', 'rdx', 'rsi', 'rdi', 'rbp', 'rsp', 'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15'):
+            return name
+        if self.em.arch == 64 and name in ('r8d', 'r9d', 'r10d', 'r11d', 'r12d', 'r13d', 'r14d', 'r15d'):
+            return name[:-1]
+        raise ValueError('partial or special register')
+
+    def readRegister(self, name, width):
+        root = self.registerRoot(name)
+        if root in self.registers:
+            value = self.registers[root]
+            if value is None:
+                raise ValueError('volatile register dependency')
+            if value[0] != 'constant' and width < value[1]:
+                raise ValueError('truncated clock value')
+            return value if value[0] != 'constant' else ('constant', width, value[2] & ((1 << width) - 1))
+        value = int(self.uc.reg_read(globals()['UC_X86_REG_' + root.upper()]))
+        self.inputs[root] = value
+        return ('constant', width, value & ((1 << width) - 1))
+
+    def operand(self, text):
+        import re
+
+        if re.fullmatch(r'-?(?:0x[0-9a-f]+|[0-9]+)', text):
+            return 'immediate', self.em.arch, int(text, 0)
+        if 'ptr' not in text:
+            self.registerRoot(text)
+            return 'register', 64 if text.startswith('r') and not text.endswith('d') else 32, text
+        match = re.fullmatch(r'(dword|qword) ptr \[([a-z][a-z0-9]*|0x[0-9a-f]+)(?: ([+-]) (0x[0-9a-f]+|[0-9]+))?\]', text)
+        if match is None:
+            raise ValueError('unsupported memory operand')
+        kind, base, sign, amount = match.groups()
+        displacement = int(amount, 0) * (-1 if sign == '-' else 1) if amount else 0
+        if base.startswith('0x'):
+            displacement += int(base, 0)
+            base = ''
+        return 'memory', 64 if kind == 'qword' else 32, (base, displacement)
+
+    def memoryAddress(self, instruction, operand, callTarget=False):
+        kind, width, (base, displacement) = operand
+        if callTarget and base in ('rip', 'eip'):
+            return instruction[0] + instruction[1] + displacement
+        if callTarget and not base:
+            return displacement & ((1 << self.em.arch) - 1)
+        if base not in ('rsp', 'rbp', 'esp', 'ebp'):
+            raise ValueError('non-stack data')
+        address = self.readRegister(base, self.em.arch)[2] + displacement
+        if not self.stack <= address or address + width // 8 > self.thread.stackBase or address < self.thread.stackLimit:
+            raise ValueError('outside active stack')
+        if self.em.arch == 64 and address < self.stack + 32:
+            raise ValueError('callee shadow space')
+        return address
+
+    def readOperand(self, instruction, text, callTarget=False):
+        operand = self.operand(text)
+        kind, width, value = operand
+        if kind == 'immediate':
+            return ('constant', width, value & ((1 << width) - 1))
+        if kind == 'register':
+            return self.readRegister(value, width)
+        address = self.memoryAddress(instruction, operand, callTarget)
+        key = (address, width // 8)
+        if key in self.memory:
+            return self.memory[key]
+        if any(address < other + count and other < address + width // 8 for other, count in self.writeMemory):
+            raise ValueError('overlapping spill')
+        data = bytes(self.uc.mem_read(address, width // 8))
+        self.readMemory[key] = data
+        return ('constant', width, int.from_bytes(data, 'little'))
+
+    def writeOperand(self, instruction, text, value):
+        operand = self.operand(text)
+        kind, width, name = operand
+        if value[0] != 'constant' and width < value[1]:
+            raise ValueError('output width')
+        if value[0] == 'constant':
+            value = ('constant', width, value[2] & ((1 << width) - 1))
+        if kind == 'register':
+            name = self.registerRoot(name)
+            if name in ('rsp', 'rbp', 'esp', 'ebp'):
+                raise ValueError('stack adjustment')
+            self.registers[name] = value
+            self.writes.add(name)
+        elif kind == 'memory':
+            address = self.memoryAddress(instruction, operand)
+            key = (address, width // 8)
+            if any(address < other + count and other < address + width // 8 and key != (other, count) for other, count in self.writeMemory):
+                raise ValueError('overlapping spill')
+            self.memory[key] = value
+            self.writeMemory.add(key)
+        else:
+            raise ValueError('output operand')
+
+    def unchanged(self, uc, context=None):
+        registers = context if context is not None else uc
+        if int(registers.reg_read(UC_X86_REG_RIP if self.em.arch == 64 else UC_X86_REG_EIP)) != self.start:
+            return False
+        if bytes(uc.mem_read(self.start, len(self.raw))) != self.raw:
+            return False
+        if int(registers.reg_read(UC_X86_REG_RSP if self.em.arch == 64 else UC_X86_REG_ESP)) != self.stack:
+            return False
+        if any(int(registers.reg_read(globals()['UC_X86_REG_' + name.upper()])) != value for name, value in self.inputs.items()):
+            return False
+        return all(bytes(uc.mem_read(address, width)) == value for (address, width), value in self.readMemory.items())
+
+    def remainingNs(self):
+        elapsed = (int(self.em.currentTimeTicks()) - self.baseline) & ((1 << self.width) - 1)
+        if elapsed >= self.goal:
+            return 0
+        return (self.goal - elapsed) * 1000000 - int(self.em.currentTimeSinceBootNs()) % 1000000
