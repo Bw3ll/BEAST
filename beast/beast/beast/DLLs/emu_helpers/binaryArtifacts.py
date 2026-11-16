@@ -1,3 +1,4 @@
+from beast.beast import peDiagnostics
 import json
 import ntpath
 import os
@@ -55,7 +56,7 @@ def saveRunArtifacts(em, binaryPath):
     try:
         archivePath = exportBinaryArtifacts(reportPaths.textDirectory(), binaryPath=binaryPath, outputIsDirectory=True)
     except Exception as error:
-        print('[ARTIFACTS] Could not save the ZIP in', reportPaths.textDirectory(), '-', error)
+        print('* Could not save the ZIP in', reportPaths.textDirectory(), '-', error)
     else:
         print('Artifacts ZIP:', archivePath)
 
@@ -83,6 +84,7 @@ def recordBinaryArtifact(data, fileName="", **metadata):
     return captureId
 
 
+@peDiagnostics.measured("ZIP export")
 def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, binaryData=None, *, outputIsDirectory=False):
     if guestFiles is None:
         return None
@@ -147,7 +149,8 @@ def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, b
             raise
         fileCount = sum(item['member'].startswith('files/') for item in manifest)
         memoryCount = sum(item['member'].startswith('memory/') for item in manifest)
-        print(f'[ARTIFACTS] Archived {fileCount} guest files, {memoryCount} memory objects, {len(manifest) - fileCount - memoryCount} other entries.')
+        if peDiagnostics.current() is not None:
+            print(f'* Archived {fileCount} guest files, {memoryCount} memory objects, {len(manifest) - fileCount - memoryCount} other entries.')
         return outputPath
     except Exception as error:
         print(error, traceback.format_exc())

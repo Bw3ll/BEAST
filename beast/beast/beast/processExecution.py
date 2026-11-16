@@ -1,3 +1,4 @@
+from beast.beast import peDiagnostics
 import io
 import copy
 import ntpath
@@ -690,7 +691,11 @@ def runProcessEmulation(uc, em, begin, until=0):
         settleThreadWaits(primary)
         for thread in tuple(pending):
             if thread.state == 'ready' and thread.suspendCount == 0:
-                runProcessThread(thread)
+                profile = peDiagnostics.current()
+                if profile is not None and thread.process is not primary:
+                    profile.call('child execution', runProcessThread, thread)
+                else:
+                    runProcessThread(thread)
                 settleThreadWaits(primary)
                 if thread.state not in ('ready', 'suspended', 'waiting'):
                     print('[ProcessExecution] pid=' + str(thread.process.processInfo.getProcessID()) + ' tid=' + str(thread.threadId) + ' state=' + thread.state + ' exit=' + str(thread.exitCode) + ' instructions=' + str(thread.instructions) + (' log=' + str(thread.process.execution.logPath) if thread.process.execution.logPath else ''))
