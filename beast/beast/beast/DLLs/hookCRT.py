@@ -40,68 +40,78 @@ class CustomCRTs:
                 first = emuHelpers.readPointer(uc, sp + 4, 4)
                 last = emuHelpers.readPointer(uc, sp + 8, 4)
                 pVals = [first, last]
-            print('\n[INITTERM_E] entered')
-            print('[INITTERM_E] callAddr:', hex(int(callAddr)))
-            print('[INITTERM_E] arch:', em.arch)
-            print('[INITTERM_E] First:', hex(int(first)))
-            print('[INITTERM_E] Last :', hex(int(last)))
+            traceInit = not getattr(hookAPIs.outFile, 'discardChildLog', False)
+            if traceInit:
+                print('\n[INITTERM_E] entered')
+                print('[INITTERM_E] callAddr:', hex(int(callAddr)))
+                print('[INITTERM_E] arch:', em.arch)
+                print('[INITTERM_E] First:', hex(int(first)))
+                print('[INITTERM_E] Last :', hex(int(last)))
             callbacks = []
             slotRows = []
             if first and last and (last >= first):
                 count = int((last - first) // ptrSize)
-                print('[INITTERM_E] slot count:', count)
+                if traceInit:
+                    print('[INITTERM_E] slot count:', count)
                 i = 0
                 while i < count:
                     slot = first + i * ptrSize
                     try:
                         target = emuHelpers.readPointer(uc, slot, ptrSize)
-                        owner = None
-                        try:
-                            owner = peInfo.maps.containsAddr(int(target))
-                        except Exception:
+                        if traceInit:
                             owner = None
-                        ownerName = owner['name'] if owner else 'none'
-                        slotRows.append((i, slot, target, ownerName))
-                        if target != 0:
-                            print('[INITTERM_E] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
+                            try:
+                                owner = peInfo.maps.containsAddr(int(target))
+                            except Exception:
+                                owner = None
+                            ownerName = owner['name'] if owner else 'none'
+                            slotRows.append((i, slot, target, ownerName))
+                            if target != 0:
+                                print('[INITTERM_E] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
                         if target != 0:
                             callbacks.append(target)
                     except Exception as slotError:
                         print('[INITTERM_E] slot read failed', i, hex(int(slot)), slotError)
                     i += 1
-            else:
+            elif traceInit:
                 print('[INITTERM_E] invalid or empty range')
             pVals[0] = hex(first)
             pVals[1] = hex(last)
             retVal = 0
             retValStr = hex(retVal)
-            try:
-                hookAPIs.outFile.write('\n\t[INITTERM_E] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
-                for i, slot, target, ownerName in slotRows:
-                    hookAPIs.outFile.write('\n\t[INITTERM_E] slot ' + str(i) + ' slotVa=' + hex(int(slot)) + ' target=' + hex(int(target)) + ' owner=' + str(ownerName))
-            except Exception:
-                pass
+            if traceInit:
+                try:
+                    hookAPIs.outFile.write('\n\t[INITTERM_E] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
+                    for i, slot, target, ownerName in slotRows:
+                        hookAPIs.outFile.write('\n\t[INITTERM_E] slot ' + str(i) + ' slotVa=' + hex(int(slot)) + ' target=' + hex(int(target)) + ' owner=' + str(ownerName))
+                except Exception:
+                    pass
             if not callbacks:
-                print('[INITTERM_E] no nonzero callbacks; returning 0 normally')
+                if traceInit:
+                    print('[INITTERM_E] no nonzero callbacks; returning 0 normally')
                 regWriteEax(uc, em, retVal)
                 logged_calls = ('_initterm_e', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
                 return (logged_calls, 0)
             sp = emuHelpers.getStackPointer(uc, em)
             origRet = emuHelpers.readPointer(uc, sp, ptrSize)
-            print('[INITTERM_E] original return:', hex(int(origRet)))
+            if traceInit:
+                print('[INITTERM_E] original return:', hex(int(origRet)))
             em.inittermState = {'kind': '_initterm_e', 'callbacks': callbacks, 'index': 0, 'returnAddress': origRet, 'shadowActive': False}
             if not hasattr(em, 'inittermContinueVa') or int(getattr(em, 'inittermContinueVa', 0) or 0) == 0:
                 em.inittermContinueVa = crtCore.initInittermContinueThunk(uc, em)
-            print('[INITTERM_E] continue thunk:', hex(int(em.inittermContinueVa)))
-            print('[INITTERM_E] dispatching first callback:', hex(int(callbacks[0])))
+            if traceInit:
+                print('[INITTERM_E] continue thunk:', hex(int(em.inittermContinueVa)))
+            if traceInit:
+                print('[INITTERM_E] dispatching first callback:', hex(int(callbacks[0])))
             crtCore.dispatchInittermCallback(uc, em, callbacks[0])
-            if em.arch == 64:
-                nextIp = uc.reg_read(UC_X86_REG_RIP)
-                nextSp = uc.reg_read(UC_X86_REG_RSP)
-            else:
-                nextIp = uc.reg_read(UC_X86_REG_EIP)
-                nextSp = uc.reg_read(UC_X86_REG_ESP)
-            print('[INITTERM_E] after dispatch IP:', hex(int(nextIp)), 'SP:', hex(int(nextSp)))
+            if traceInit:
+                if em.arch == 64:
+                    nextIp = uc.reg_read(UC_X86_REG_RIP)
+                    nextSp = uc.reg_read(UC_X86_REG_RSP)
+                else:
+                    nextIp = uc.reg_read(UC_X86_REG_EIP)
+                    nextSp = uc.reg_read(UC_X86_REG_ESP)
+                print('[INITTERM_E] after dispatch IP:', hex(int(nextIp)), 'SP:', hex(int(nextSp)))
             em.api_control_transferred = True
             logged_calls = ['_initterm_e', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False]
             em.inittermState['logRecord'] = logged_calls
@@ -223,65 +233,75 @@ class CustomCRTs:
                 first = emuHelpers.readPointer(uc, sp + 4, 4)
                 last = emuHelpers.readPointer(uc, sp + 8, 4)
                 pVals = [first, last]
-            print('\n[INITTERM] entered')
-            print('[INITTERM] callAddr:', hex(int(callAddr)))
-            print('[INITTERM] arch:', em.arch)
-            print('[INITTERM] First:', hex(int(first)))
-            print('[INITTERM] Last :', hex(int(last)))
+            traceInit = not getattr(hookAPIs.outFile, 'discardChildLog', False)
+            if traceInit:
+                print('\n[INITTERM] entered')
+                print('[INITTERM] callAddr:', hex(int(callAddr)))
+                print('[INITTERM] arch:', em.arch)
+                print('[INITTERM] First:', hex(int(first)))
+                print('[INITTERM] Last :', hex(int(last)))
             callbacks = []
             slotRows = []
             if first and last and (last >= first):
                 count = int((last - first) // ptrSize)
-                print('[INITTERM] slot count:', count)
+                if traceInit:
+                    print('[INITTERM] slot count:', count)
                 i = 0
                 while i < count:
                     slot = first + i * ptrSize
                     try:
                         target = emuHelpers.readPointer(uc, slot, ptrSize)
-                        owner = None
-                        try:
-                            owner = peInfo.maps.containsAddr(int(target))
-                        except Exception:
+                        if traceInit:
                             owner = None
-                        ownerName = owner['name'] if owner else 'none'
-                        slotRows.append((i, slot, target, ownerName))
-                        if target != 0:
-                            print('[INITTERM] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
+                            try:
+                                owner = peInfo.maps.containsAddr(int(target))
+                            except Exception:
+                                owner = None
+                            ownerName = owner['name'] if owner else 'none'
+                            slotRows.append((i, slot, target, ownerName))
+                            if target != 0:
+                                print('[INITTERM] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
                         if target != 0:
                             callbacks.append(target)
                     except Exception as slotError:
                         print('[INITTERM] slot read failed', i, hex(int(slot)), slotError)
                     i += 1
-            else:
+            elif traceInit:
                 print('[INITTERM] invalid or empty range')
             pVals[0] = hex(first)
             pVals[1] = hex(last)
-            try:
-                hookAPIs.outFile.write('\n\t[INITTERM] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
-                for i, slot, target, ownerName in slotRows:
-                    hookAPIs.outFile.write('\n\t[INITTERM] slot ' + str(i) + ' slotVa=' + hex(int(slot)) + ' target=' + hex(int(target)) + ' owner=' + str(ownerName))
-            except Exception:
-                pass
+            if traceInit:
+                try:
+                    hookAPIs.outFile.write('\n\t[INITTERM] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
+                    for i, slot, target, ownerName in slotRows:
+                        hookAPIs.outFile.write('\n\t[INITTERM] slot ' + str(i) + ' slotVa=' + hex(int(slot)) + ' target=' + hex(int(target)) + ' owner=' + str(ownerName))
+                except Exception:
+                    pass
             if not callbacks:
-                print('[INITTERM] no nonzero callbacks; returning normally')
+                if traceInit:
+                    print('[INITTERM] no nonzero callbacks; returning normally')
                 logged_calls = ('_initterm', hex(callAddr), 'NONE', 'VOID', pVals, pTypes, pNames, False)
                 return (logged_calls, 0)
             sp = emuHelpers.getStackPointer(uc, em)
             origRet = emuHelpers.readPointer(uc, sp, ptrSize)
-            print('[INITTERM] original return:', hex(int(origRet)))
+            if traceInit:
+                print('[INITTERM] original return:', hex(int(origRet)))
             em.inittermState = {'kind': '_initterm', 'callbacks': callbacks, 'index': 0, 'returnAddress': origRet, 'shadowActive': False}
             if not hasattr(em, 'inittermContinueVa') or int(getattr(em, 'inittermContinueVa', 0) or 0) == 0:
                 em.inittermContinueVa = crtCore.initInittermContinueThunk(uc, em)
-            print('[INITTERM] continue thunk:', hex(int(em.inittermContinueVa)))
-            print('[INITTERM] dispatching first callback:', hex(int(callbacks[0])))
+            if traceInit:
+                print('[INITTERM] continue thunk:', hex(int(em.inittermContinueVa)))
+            if traceInit:
+                print('[INITTERM] dispatching first callback:', hex(int(callbacks[0])))
             crtCore.dispatchInittermCallback(uc, em, callbacks[0])
-            if em.arch == 64:
-                nextIp = uc.reg_read(UC_X86_REG_RIP)
-                nextSp = uc.reg_read(UC_X86_REG_RSP)
-            else:
-                nextIp = uc.reg_read(UC_X86_REG_EIP)
-                nextSp = uc.reg_read(UC_X86_REG_ESP)
-            print('[INITTERM] after dispatch IP:', hex(int(nextIp)), 'SP:', hex(int(nextSp)))
+            if traceInit:
+                if em.arch == 64:
+                    nextIp = uc.reg_read(UC_X86_REG_RIP)
+                    nextSp = uc.reg_read(UC_X86_REG_RSP)
+                else:
+                    nextIp = uc.reg_read(UC_X86_REG_EIP)
+                    nextSp = uc.reg_read(UC_X86_REG_ESP)
+                print('[INITTERM] after dispatch IP:', hex(int(nextIp)), 'SP:', hex(int(nextSp)))
             em.api_control_transferred = True
             logged_calls = ('_initterm', hex(callAddr), 'NONE', 'VOID', pVals, pTypes, pNames, False)
             return (logged_calls, 0)

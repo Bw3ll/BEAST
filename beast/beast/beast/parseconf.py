@@ -235,6 +235,8 @@ class Configuration(metaclass=Singleton):
 		conf.read(_path)
 		self.config = conf
 		self.args = args[0]
+		for name in ('enable_check_divide_by_zero', 'enable_process_provenance', 'save_binary_artifacts', 'capture_memory_artifacts', 'verbose_child_logs'):
+			self.config.set('beast EMULATION', name, str(self.args.get(name, self.config.getboolean('beast EMULATION', name, fallback=False))))
 
 		self.comments = self.config.getboolean("CONFIG","include_comments_in_this_file")
 
@@ -481,6 +483,11 @@ class Configuration(metaclass=Singleton):
 		emuObj.verbose = self.emulation_timeless_debugging
 		
 		em = EMU()
+		em.enableCheckDivideByZero = conr.getboolean('beast EMULATION', 'enable_check_divide_by_zero', fallback=False)
+		em.enableProcessProvenance = conr.getboolean('beast EMULATION', 'enable_process_provenance', fallback=False)
+		em.saveBinaryArtifacts = conr.getboolean('beast EMULATION', 'save_binary_artifacts', fallback=False)
+		em.captureMemoryArtifacts = conr.getboolean('beast EMULATION', 'capture_memory_artifacts', fallback=False)
+		em.verboseChildLogs = conr.getboolean('beast EMULATION', 'verbose_child_logs', fallback=False)
 		self.apiTraceConf(conr, em)
 		em.maxCounter = self.emulation_max_num_of_instr
 		em.maxLoop = self.emulation_iterations_before_break

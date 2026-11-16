@@ -203,10 +203,11 @@ def enqueueThreadApc(thread, routine, arguments, special=False, callbackContext=
     thread.apcMetadataQueues[special].append({'callbackContext': callbackContext, 'reserve': reserve, 'source': source})
     if reserve is not None:
         reserve.data['inUse'] = True
-    event = processProvenance.recordThread(thread, 'apcQueued', 'queueThreadApc', routine, special=special, arguments=list(arguments))
-    if not hasattr(thread, 'provenanceApcQueues'):
-        thread.provenanceApcQueues = {False: [], True: []}
-    thread.provenanceApcQueues[special].append(event)
+    if thread.process.em.enableProcessProvenance:
+        event = processProvenance.recordThread(thread, 'apcQueued', 'queueThreadApc', routine, special=special, arguments=list(arguments))
+        if not hasattr(thread, 'provenanceApcQueues'):
+            thread.provenanceApcQueues = {False: [], True: []}
+        thread.provenanceApcQueues[special].append(event)
     if thread.owner is not None:
         thread.owner.em.processExecutionPending = True
         

@@ -20487,6 +20487,11 @@ def modConf():
     configOptions['windows_release_osbuild'] = em.winSP
     configOptions['windows_syscall_code'] = emuSyscallCode
     configOptions['timeless_debugging_stack'] = em.timeless_debugging_stack
+    configOptions['enable_check_divide_by_zero'] = em.enableCheckDivideByZero
+    configOptions['enable_process_provenance'] = em.enableProcessProvenance
+    configOptions['save_binary_artifacts'] = getattr(em, 'saveBinaryArtifacts', False)
+    configOptions['capture_memory_artifacts'] = getattr(em, 'captureMemoryArtifacts', False)
+    configOptions['verbose_child_logs'] = getattr(em, 'verboseChildLogs', False)
     configOptions['ccc_stack_amount_to_save_for_each_ccc_object'] =  em.codeCoverageStackAmt
     configOptions['ccc_write_to_temp_file_slower'] = str(em.writeToTempFile) 
     configOptions['stop_executing_after_revisiting_previously_traversed_instructions_if_emu_restarted_by_ccc'] = em.StopExecutingAfterTraversed
@@ -20539,6 +20544,11 @@ def emulationConf(conr):
     em.timeless_debugging_stack = conr.getboolean('beast EMULATION','timeless_debugging_stack')
 
     em.codeCoverage = conr.getboolean('beast EMULATION',"complete_code_coverage")
+    em.enableCheckDivideByZero = conr.getboolean('beast EMULATION', 'enable_check_divide_by_zero', fallback=False)
+    em.enableProcessProvenance = conr.getboolean('beast EMULATION', 'enable_process_provenance', fallback=False)
+    em.saveBinaryArtifacts = conr.getboolean('beast EMULATION', 'save_binary_artifacts', fallback=False)
+    em.captureMemoryArtifacts = conr.getboolean('beast EMULATION', 'capture_memory_artifacts', fallback=False)
+    em.verboseChildLogs = conr.getboolean('beast EMULATION', 'verbose_child_logs', fallback=False)
 
     em.winVersion = conr['beast EMULATION']['windows_version']
     em.winSP = conr['beast EMULATION']['windows_release_osbuild']
@@ -21193,6 +21203,9 @@ def emulationSubmenu():
         elif choice == "w":
             print ("\tPrint style of artifacts changed.\n")
             emulation_multiline = not emulation_multiline
+        elif choice == "y":
+            em.hybridExecution = not getattr(em, 'hybridExecution', False)
+            print("PE execution mode:", "hybrid mode" if em.hybridExecution else "instruction")
         elif choice == "b":
             if em.breakOutOfLoops == False:
                 em.breakOutOfLoops = True
