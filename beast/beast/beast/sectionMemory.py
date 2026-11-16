@@ -1,3 +1,4 @@
+from beast.beast import peDiagnostics
 from unicorn import UcError, UC_ARCH_X86, UC_ERR_ARCH, UC_ERR_VERSION, UC_HOOK_MEM_WRITE, uc_version, version_bind
 from unicorn.unicorn_py3.arch.intel import UcIntel
 
@@ -79,8 +80,12 @@ class SectionUc(UcIntel):
                 return callback(cpu, *args)
         gate = getattr(getattr(callback, '__self__', None), 'chainGate', None)
         name = getattr(callback, '__name__', '')
+        if htype == UC_HOOK_MEM_WRITE and name == 'hook_mem_access':
+            nativeCallback = peDiagnostics.callback('ordinary write callbacks', nativeCallback)
+        if htype == UC_HOOK_BLOCK and name in ('enterBlock', 'profileBlock'):
+            nativeCallback = peDiagnostics.callback('block entry', nativeCallback)
         if gate is not None and gate.library is not None and user_data is None and ((htype == UC_HOOK_BLOCK and name in ('enterBlock', 'profileBlock')) or (htype == UC_HOOK_CODE and name == 'enterPrecise')):
-            handle = gate.install(self, htype, callback, begin, end, htype == UC_HOOK_BLOCK)
+            handle = gate.install(self, htype, nativeCallback, begin, end, htype == UC_HOOK_BLOCK)
         elif (self.beastReadFilter is not None and htype == UC_HOOK_MEM_READ and begin == 1 and end == 0
               and callback is self.beastReadFilter[0] and user_data is self.beastReadFilter[1]):
             _, _, gate, cell = self.beastReadFilter
