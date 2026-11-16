@@ -14,6 +14,8 @@ class EmulationState:
         self.maxCounter = 500000
         self.arch = 32
         self.debug = False
+        self.enableCheckDivideByZero = False
+        self.enableProcessProvenance = False
         self.breakOutOfLoops = True
         self.maxLoop = 500000
         self.useBreakLoop2 = False
@@ -268,6 +270,42 @@ class EmulationState:
     def seedScrollActivity(self):
         self.scroll.seedScrollActivity(self)
 
+    def _readGuardPage(self):
+        try:
+            return self.__dict__['guard_page_addr']
+        except KeyError:
+            raise AttributeError('guard_page_addr') from None
+
+    def _writeGuardPage(self, address):
+        self.__dict__['guard_page_addr'] = address
+        cell = self.__dict__.get('_nativeReadGuard')
+        if cell is not None:
+            cell[0] = address or 0
+            cell[1] = int(address is not None)
+
+    def _deleteGuardPage(self):
+        if 'guard_page_addr' not in self.__dict__:
+            raise AttributeError('guard_page_addr')
+        del self.__dict__['guard_page_addr']
+        cell = self.__dict__.get('_nativeReadGuard')
+        if cell is not None:
+            cell[1] = 0
+
+    def nativeReadGuard(self):
+        # A gate holds the array for the life of its Unicorn hook. Every CPU
+        # sharing this emulation state sees guard changes immediately.
+        from array import array
+        if getattr(type(self), 'guard_page_addr', None) is not EmulationState.guard_page_addr:
+            return None
+        cell = self.__dict__.get('_nativeReadGuard')
+        if cell is None:
+            guard = getattr(self, 'guard_page_addr', None)
+            cell = array('Q', (guard or 0, int(guard is not None)))
+            self.__dict__['_nativeReadGuard'] = cell
+        return cell
+
+    guard_page_addr = property(_readGuardPage, _writeGuardPage, _deleteGuardPage)
+
 
 class EMU(EmulationState, metaclass=Singleton):
     pass
@@ -281,7 +319,7 @@ class ProcessEMU(EmulationState):
     
         if settings is not None:
             for name in (
-                'arch', 'maxCounter', 'debug', 'breakOutOfLoops', 'maxLoop',
+                'arch', 'maxCounter', 'debug', 'breakOutOfLoops', 'maxLoop', 'enableCheckDivideByZero', 'enableProcessProvenance',                      
                 'useBreakLoop2', 'stagnantLoopLimit', 'useBreakOutLifetimeLimit',
                 'loopBreakHotkey',
                 'breakLoopLifetimeLimit', 'maxMultiplier', 'verbose',

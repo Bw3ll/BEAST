@@ -62,6 +62,14 @@ class ProcessThread:
         self.apcPending = False
         self.ownedMutexes = []
 
+
+
+class QuietChildLog(io.TextIOBase):
+    discardChildLog = True
+
+    def write(self, text):
+        return len(text)
+
 class ProcessExecution:
     def __init__(self, process, logDirectory):
         from . import sharemu
@@ -129,6 +137,15 @@ class ProcessExecution:
                 self.values['_StdHandles'] = {role: HandlesDict.get(value, value) for role, value in zip(('stdin', 'stdout', 'stderr'), startup['standardHandles'])}
 
     def openLogs(self):
+        rootEmulator = self.schedulerProcess.em
+        childEmulator = self.process.em
+        childEmulator.verbose = bool(getattr(rootEmulator, 'childTraceEnabled', False))
+        childEmulator.timeless_debugging_stack = childEmulator.verbose and rootEmulator.timeless_debugging_stack
+        self.values['verbose'] = childEmulator.verbose
+        if not childEmulator.verbose:
+            self.process.outFile = QuietChildLog()
+            self.process.stackFile = self.process.outFile
+            return
         if self.logPath is not None:
             return
         self.logDirectory.mkdir(parents=True, exist_ok=True)
@@ -139,6 +156,7 @@ class ProcessExecution:
             try:
                 self.process.outFile = path.open('x', encoding='utf-8', buffering=1)
                 self.logPath = str(path)
+                self.schedulerProcess.em.childTraceFiles += 1
                 break
             except FileExistsError:
                 continue
@@ -151,6 +169,8 @@ class ProcessExecution:
             self.process.stackFile = io.StringIO()
 
     def writeEvent(self, event):
+        if not self.primary and self.logPath is None:
+            return
         self.process.outFile.write('[ProcessExecution pid=' + str(self.process.processInfo.getProcessID()) + ' process=' + ntpath.basename(self.process.processInfo.getName()) + ' image=' + ntpath.basename(self.process.loader.processPath) + '] ' + event + '\n')
 
 
@@ -406,14 +426,23 @@ def queueProcessThread(primary, thread):
     thread.owner = primary
     if thread.state == 'ready':
         primary.em.processExecutionPending = True
-def processExecutionBoundary(uc, em):
+        
+def processExecutionBoundary(uc, em, address=None):
     from . import sharemu
 
-    address = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
+    if address is None:
+        address = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
     if address == sharemu.EXTRA_ADDR:
         return False
+    refreshPrimary = False
     thread = activeExecution.thread if activeExecution is not None else getattr(em.process, 'initialThread', None)
     if thread is not None:
+        if thread.state == 'completed' and activeExecution is None and getattr(em, 'completedDllReplayThread', None) is thread:
+            # The primary DLL has returned. Only the restored guest path is executing.
+            if thread.pendingSuspend or thread.pendingWait:
+                uc.emu_stop()
+                return True
+            return False
         if getattr(thread, 'pendingFileRead', None) is not None:
            from .processThreads import completeFileRead
            completeFileRead(uc, em, thread)
@@ -454,6 +483,7 @@ def processExecutionBoundary(uc, em):
             if thread.sliceInstructions & 0x3FF == 0 and getattr(em.process, 'callbackTasks', None) is not None:
                 from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
                 CallbackTasks.boundary(em)
+                refreshPrimary = True
             if not thread.isInitial or any(item.state == 'ready' and not item.suspendCount for item in getattr(primary.em, 'pendingProcessThreads', [])):
                 thread.state = 'ready'
                 em.processExecutionYielded = True
@@ -462,7 +492,8 @@ def processExecutionBoundary(uc, em):
         thread.sliceInstructions += 1
         if not thread.isInitial and thread.process.execution.primary:
             thread.instructions += 1
-    primary = getSchedulerProcess(em)
+    if thread is None or refreshPrimary:
+        primary = getSchedulerProcess(em)
     if getattr(primary.em, 'processExecutionPending', False) and not sharemu.stopProcess and not sharemu.stopProcessCC:
         primary.em.processExecutionPending = False
         if thread is not None:
@@ -471,7 +502,6 @@ def processExecutionBoundary(uc, em):
         uc.emu_stop()
         return True
     return False
-
 
 
 def hookProcessInstruction(uc, address, size, execution):
@@ -500,8 +530,13 @@ def installProcessHooks(execution):
     if execution.hooks:
         return
     process = execution.process
+    controller = None
     try:
-        execution.hooks.append(process.uc.hook_add(UC_HOOK_CODE, hookProcessInstruction, execution))
+        if getattr(execution.schedulerProcess.uc, 'beastHybridHooks', None) is not None:
+            controller = sharemu.HybridExecutionHooks()
+            controller.install(process.uc, process.em, hookProcessInstruction, execution)
+        else:
+            execution.hooks.append(process.uc.hook_add(UC_HOOK_CODE, hookProcessInstruction, execution))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, sharemu.hook_mem_access, process.em))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_MEM_INVALID, exceptions.hook_invalid_mem, process.em))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_INTR, exceptions.hook_interrupt, process.em))
@@ -511,7 +546,10 @@ def installProcessHooks(execution):
     except BaseException:
         for hook in reversed(execution.hooks):
             process.uc.hook_del(hook)
+
         execution.hooks.clear()
+        if controller is not None:
+            controller.close(process.uc)
         raise
 
 def runProcessSlice(uc, em, begin, until, thread):
@@ -520,7 +558,11 @@ def runProcessSlice(uc, em, begin, until, thread):
     delivery = None
     while True:
         try:
-            uc.emu_start(begin, until if until else (1 << em.arch) - 1)
+            controller = getattr(uc, 'beastHybridHooks', None)
+            if controller is None:
+                uc.emu_start(begin, until if until else (1 << em.arch) - 1)
+            else:
+                controller.run(uc, begin, until if until else (1 << em.arch) - 1, thread)
             return
         except UcError as error:
             if error.errno not in (UC_ERR_FETCH_UNMAPPED, UC_ERR_FETCH_PROT):
@@ -651,7 +693,7 @@ def runProcessEmulation(uc, em, begin, until=0):
                 runProcessThread(thread)
                 settleThreadWaits(primary)
                 if thread.state not in ('ready', 'suspended', 'waiting'):
-                    print('[ProcessExecution] pid=' + str(thread.process.processInfo.getProcessID()) + ' tid=' + str(thread.threadId) + ' state=' + thread.state + ' exit=' + str(thread.exitCode) + ' instructions=' + str(thread.instructions) + ' log=' + str(thread.process.execution.logPath))
+                    print('[ProcessExecution] pid=' + str(thread.process.processInfo.getProcessID()) + ' tid=' + str(thread.threadId) + ' state=' + thread.state + ' exit=' + str(thread.exitCode) + ' instructions=' + str(thread.instructions) + (' log=' + str(thread.process.execution.logPath) if thread.process.execution.logPath else ''))
             if thread.state not in ('ready', 'suspended', 'waiting') and thread in pending:
                 pending.remove(thread)
         waiting = settleThreadWaits(primary)
@@ -726,6 +768,9 @@ def closeProcessExecution(process):
     for hook in reversed(execution.hooks):
         process.uc.hook_del(hook)
     execution.hooks.clear()
+    controller = getattr(process.uc, 'beastHybridHooks', None)
+    if controller is not None:
+        controller.close(process.uc)
     finishApiTrace(process.em)
     if not execution.primary:
         for stream in (process.outFile, process.stackFile):

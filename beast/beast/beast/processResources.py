@@ -1653,8 +1653,9 @@ class ResourceUpdateSession:
                 raise resourceError(3, 'resource update parent directory no longer exists') from error
             except (IsADirectoryError, PermissionError) as error:
                 raise resourceError(5, 'resource update target cannot be written') from error
-            from .DLLs.emu_helpers.binaryArtifacts import recordBinaryArtifact
-            recordBinaryArtifact(output, ntpath.basename(self.path), sourcePath=self.path, reason='EndUpdateResource', resourceUpdates=len(self.pending), deleteExisting=self.deleteExisting, processId=emuSimVals.currentProcess)
+            from .DLLs.emu_helpers import binaryArtifacts
+            if binaryArtifacts.guestFiles is not None:
+                binaryArtifacts.recordBinaryArtifact(output, ntpath.basename(self.path), sourcePath=self.path, reason='EndUpdateResource', resourceUpdates=len(self.pending), deleteExisting=self.deleteExisting, processId=emuSimVals.currentProcess)
         self.handle.forceHandleRelease()
         return 1
 

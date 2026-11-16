@@ -3,6 +3,7 @@ from tkinter import Variable
 import ntpath
 from beast.beast.parseconf import Configuration
 from .handles import Handle,HandleType,HandlesDict
+from . import binaryArtifacts
 from .sharem_artifacts import Artifacts_regex
 import re
 import urllib3
@@ -359,11 +360,15 @@ class Directory_system:
             hashedData = hashlib.md5(fileData)
             hashedData = hashedData.hexdigest()
             folderNode.files.update({fileName: hashedData})
+        if binaryArtifacts.guestFiles is not None:
+            binaryArtifacts.rememberGuestFile(folderNode, fileName)
         
     def writeFile(self,path,fileName,fileData = 'EMPTY'):
         path = self.convertPath(path)
         folderNode = self.findAndCreateFolder(path)
         folderNode.files.update({fileName:fileData})
+        if binaryArtifacts.guestFiles is not None:
+            binaryArtifacts.rememberGuestFile(folderNode, fileName)
 
     def moveFile(self,origin,destination,replace):
         #overwrite the file in the destination folder.
@@ -1076,6 +1081,8 @@ def endFileTransaction(transaction, commit, automatic=False):
 				getattr(node, 'fileMetadata', {}).pop(name, None)
 			else:
 				node.files[name] = shadow.files[name]
+				if binaryArtifacts.guestFiles is not None:
+					binaryArtifacts.rememberGuestFile(node, name)
 				if not hasattr(node, 'fileAttributes'):
 					node.fileAttributes = {}
 				node.fileAttributes[name] = shadow.fileAttributes.get(name, 0x80)
@@ -1303,6 +1310,8 @@ def touchFileMetadata(node, name, writing=False, created=False):
         metadata['creation'] = stamp
         metadata['access'] = stamp
     if writing:
+        if binaryArtifacts.guestFiles is not None:
+            binaryArtifacts.rememberGuestFile(node, name)
         metadata['write'] = stamp
         metadata['change'] = stamp
     else:
@@ -2277,6 +2286,8 @@ def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=
             for section in Handle.sectionObjects.values():
                 if section.get('fileNode') is sourceNode and section.get('fileName') == sourceName:
                     section['fileNode'], section['fileName'], section['filePath'] = targetNode, targetName, targetPath
+    if not directory and binaryArtifacts.guestFiles is not None:
+        binaryArtifacts.rememberGuestFile(targetNode, targetName)
     hookAPIs.art.path_artifacts.extend((sourcePath, targetPath))
     (hookAPIs.art.files_copy if copying else hookAPIs.art.files_move).append((sourcePath, targetPath))
     return 1
@@ -2766,6 +2777,8 @@ def writeSimFileBytes(em, hFile, data):
         handle.filePos = end
         if not getattr(handle, "preserveWriteTime", False):
             touchFileMetadata(handle.data, handle.name, True)
+        elif binaryArtifacts.guestFiles is not None:
+            binaryArtifacts.rememberGuestFile(handle.data, handle.name)
         hookAPIs.art.path_artifacts.append(handle.path)
         hookAPIs.art.file_artifacts.append(handle.name)
     return count
@@ -2840,6 +2853,8 @@ def completeSimFileEx(uc, em, value, buffer, count, overlapped, routine, write=F
         hookAPIs.art.files_access.append(handle.name)
     if transferred and not getattr(handle, 'preserveWriteTime' if write else 'preserveAccessTime', False):
         touchFileMetadata(handle.data, handle.name, write)
+    elif transferred and write and binaryArtifacts.guestFiles is not None:
+        binaryArtifacts.rememberGuestFile(handle.data, handle.name)
     handle.fileIoState = {'signaled': True}
     uc.mem_write(overlapped, bytes(width) + transferred.to_bytes(width, 'little'))
     processApc.enqueueThreadApc(thread, routine, (0, transferred, overlapped))
@@ -3012,6 +3027,8 @@ def nativeFileIo(uc, em, args, writing):
         handle.filePos = position + transferred
     if transferred and not getattr(handle, "preserveWriteTime" if writing else "preserveAccessTime", False):
         touchFileMetadata(handle.data, handle.name, writing)
+    elif transferred and writing and binaryArtifacts.guestFiles is not None:
+        binaryArtifacts.rememberGuestFile(handle.data, handle.name)
     handle.fileIoState = {"signaled": True}
     writeNativeIoStatus(uc, em, ioStatus, status, transferred)
     if event is not None:
