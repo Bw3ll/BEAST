@@ -321,21 +321,23 @@ def TlsSetValueHelper(uc, arch, index, value):
 
 def getHeapAddr(uc, arch: int) -> int:
     ptr_size    = 8 if arch == 64 else 4
-    ptr_address = wa.procheap_addr
+    addresses = getattr(getattr(uc, 'beastProcess', None), 'winStructs', None) or wa
+    ptr_address = addresses.procheap_addr
     raw         = bytes(uc.mem_read(ptr_address, ptr_size))
     return int.from_bytes(raw, 'little')
 
 def setWinDebugState(mu: Uc, arch:int, debugged: bool):
     #Update if the same offset regardless of arch
-    heapAddr = 0x00500000
-    setHeapDebugState(mu, 0x00500000, arch, debugged) #HeapFlags
+    addresses = getattr(getattr(mu, 'beastProcess', None), 'winStructs', None) or wa
+    setHeapDebugState(mu, getHeapAddr(mu, arch), arch, debugged) #HeapFlags
     #Set up offsets for different archs if any
 
     #Set values based on debug state
     if debugged:
-        mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x1)) #BeingDebugged
+        mu.mem_write(addresses.peb_addr+0x2, pack("<B", 0x1)) #BeingDebugged
     else:
-        mu.mem_write(wa.peb_addr+0x2, pack("<B", 0x0)) #BeingDebugged
+        mu.mem_write(addresses.peb_addr+0x2, pack("<B", 0x0)) #BeingDebugged
+
 
 def allocateWinStructs32(mu: Uc, mods):
     global wa
@@ -421,6 +423,9 @@ def allocateWinStructs32(mu: Uc, mods):
 
     #Add heap flags
     heapAddr = 0x00500000
+    process = getattr(mu, 'beastProcess', None)
+    if process is not None and process.maps.firstConflict(heapAddr, 0x10000) is not None:
+        heapAddr, _ = process.maps.allocateVirtualMemory(mu, process.em, 0, 0x10000, 0x3000, 0x04, 'PrimaryProcessHeap')
     writeHeap(mu, heapAddr, 32)
     mu.mem_write(wa.procheap_addr, pack("<I", heapAddr))
 

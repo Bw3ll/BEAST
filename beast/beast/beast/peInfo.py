@@ -2405,7 +2405,8 @@ class MemoryMap:
                 self.perms.addRegion(entry['name'], baseAddr, mappedSize, entry['allocationProtect'], label=obj['objectName'] or source, kind='mapped', source=source)
             obj['views'][viewKey] = entry
             obj['viewCount'] = len(obj['views'])
-            obj.setdefault('viewHistory', []).append({'baseAddress': baseAddr, 'viewSize': mappedSize, 'sectionOffset': sectionOffset, 'initialProtection': entry['allocationProtect'], 'api': source, 'processId': processId, 'processName': processName})
+            if sectionHelpers.binaryArtifacts.captureMemory:
+                obj.setdefault('viewHistory', []).append({'baseAddress': baseAddr, 'viewSize': mappedSize, 'sectionOffset': sectionOffset, 'initialProtection': entry['allocationProtect'], 'api': source, 'processId': processId, 'processName': processName})
         except Exception:
             if image and baseAddr in uc.beastSectionWriteHooks:
                 uc.removeSectionWriteHook(baseAddr)

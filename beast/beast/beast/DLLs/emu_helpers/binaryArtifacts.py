@@ -2,9 +2,62 @@ import json
 import ntpath
 import os
 import traceback
+from itertools import chain
 from datetime import datetime
 from beast.beast.DLLs.emu_helpers.handles import Handle
 
+
+guestFiles = None
+captureMemory = False
+
+
+def runWithArtifactCapture(run, data, vb, fullPath, PE_path, n, sBy, em):
+    global guestFiles, captureMemory
+    Handle.binaryArtifacts.clear()
+    guestFiles = {} if getattr(em, 'saveBinaryArtifacts', False) else None
+    captureMemory = guestFiles is not None and getattr(em, 'captureMemoryArtifacts', False)
+    try:
+        return run(data, vb, fullPath, PE_path, n, sBy, em)
+    finally:
+        guestFiles = None
+        captureMemory = False
+
+
+
+def withArtifactCapture(run):
+    from functools import partial, update_wrapper
+    return update_wrapper(partial(runWithArtifactCapture, run), run)
+
+
+
+def rememberGuestFile(node, name):
+    if guestFiles is None or getattr(node, 'transactionVersion', None) is not None:
+        return
+    data = node.files.get(name)
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return
+    parts = [name]
+    while node.parentDir is not None:
+        parts.append(node.name)
+        node = node.parentDir
+    path = ntpath.join(node.name.rstrip('\\') + '\\', *reversed(parts))
+    if not isWindowsPath(path):
+        guestFiles[ntpath.normcase(path)] = {'fileName': name, 'sourcePath': path, 'artifactType': 'guestFile', 'data': data if isinstance(data, bytes) else bytes(data)}
+
+
+
+def saveRunArtifacts(em, binaryPath):
+    if guestFiles is None:
+        return
+    from beast.beast.reportPaths import ReportPaths
+    results = getattr(em, 'finalResults', None)
+    reportPaths = ReportPaths(getattr(results, 'sourcePath', None) or binaryPath, getattr(results, 'reportRoot', None))
+    try:
+        archivePath = exportBinaryArtifacts(reportPaths.textDirectory(), binaryPath=binaryPath, outputIsDirectory=True)
+    except Exception as error:
+        print('[ARTIFACTS] Could not save the ZIP in', reportPaths.textDirectory(), '-', error)
+    else:
+        print('Artifacts ZIP:', archivePath)
 
 def isWindowsPath(path):
     try:
@@ -19,6 +72,8 @@ def isWindowsPath(path):
 
 
 def recordBinaryArtifact(data, fileName="", **metadata):
+    if guestFiles is None:
+        return None
     if isWindowsPath(metadata.get("sourcePath") or fileName):
         return None
     data = bytes(data)
@@ -28,7 +83,9 @@ def recordBinaryArtifact(data, fileName="", **metadata):
     return captureId
 
 
-def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, binaryData=None):
+def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, binaryData=None, *, outputIsDirectory=False):
+    if guestFiles is None:
+        return None
     try:
         import pyzipper
         outputPath = os.path.abspath(outputPath)
@@ -37,7 +94,7 @@ def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, b
             raise ValueError("pass binaryPath with the filename of the binary being analyzed")
         binaryName = ntpath.splitext(binaryName)[0]
         timestamp = datetime.now().strftime("%d%m%Y_%H%M%S")
-        if outputPath.lower().endswith(".zip"):
+        if not outputIsDirectory and outputPath.lower().endswith(".zip"):
             parent = os.path.dirname(outputPath)
         else:
             parent = outputPath
@@ -59,25 +116,38 @@ def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, b
                 archive.setencryption(pyzipper.WZ_AES, nbits=256)
                 manifest = []
                 usedMembers = set()
-                for captureId, entry in Handle.binaryArtifacts.items():
+                resourceFiles = {ntpath.normcase(ntpath.normpath(entry['sourcePath'])): entry['data'] for entry in Handle.binaryArtifacts.values() if entry.get('reason') == 'EndUpdateResource' and entry.get('sourcePath')}
+                files = ((None, entry) for path, entry in guestFiles.items() if entry['data'] != resourceFiles.get(path))
+                for captureId, entry in chain(Handle.binaryArtifacts.items(), files):
                     original = ntpath.basename(entry.get("fileName") or "artifact.bin")
                     safeName = "".join(char if char.isalnum() or char in "._-" else "_" for char in original)[:120] or "artifact.bin"
-                    member = safeName
+                    safeName = safeName.strip('. ') or 'artifact.bin'
+                    kind = entry.get('artifactType')
+                    if kind == 'guestFile' or entry.get('reason') == 'EndUpdateResource':
+                        folder = 'files/'
+                    elif kind == 'executionProvenance':
+                        folder = 'other/'
+                    else:
+                        folder = 'memory/'
+                    member = folder + safeName
                     number = 2
-                    while member in usedMembers:
+                    while member.casefold() in usedMembers:
                         name, extension = ntpath.splitext(safeName)
-                        member = name + "_" + str(number) + extension
+                        member = folder + name + "_" + str(number) + extension
                         number += 1
-                    usedMembers.add(member)
+                    usedMembers.add(member.casefold())
                     data = memoryview(entry["data"])
                     with archive.open(member, "w", force_zip64=True) as captured:
                         for offset in range(0, len(data), 1024 * 1024):
                             captured.write(data[offset:offset + 1024 * 1024])
                     manifest.append({"captureId": captureId, "member": member, "size": len(data), **{key: value for key, value in entry.items() if key != "data"}})
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=True, indent=2).encode("utf-8"))
-        except Exception:
+        except BaseException:
             os.remove(outputPath)
             raise
+        fileCount = sum(item['member'].startswith('files/') for item in manifest)
+        memoryCount = sum(item['member'].startswith('memory/') for item in manifest)
+        print(f'[ARTIFACTS] Archived {fileCount} guest files, {memoryCount} memory objects, {len(manifest) - fileCount - memoryCount} other entries.')
         return outputPath
     except Exception as error:
         print(error, traceback.format_exc())

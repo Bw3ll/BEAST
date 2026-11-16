@@ -231,11 +231,7 @@ def lookupExceptCode(except_code: int) -> str:
 # VEH  –  arch-agnostic (same handler list on x86 and x64)
 # ════════════════════════════════════════════════════════════════════════════
 
-def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
-                except_address: int = 0,
-                exception_information: list = None,
-                resume_eip: int = None,
-                parent_record: int = 0):
+def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address: int = 0, exception_information: list = None, resume_eip: int = None, parent_record: int = 0):
     handlers = em.vehHandlers
     is64 = (em.arch == 64)
     if em.verbose_exceptions:
@@ -266,6 +262,9 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         h = HandlesDict.get(hv)
         if h is None:
             continue
+        refs = getattr(em, 'replayHandlerRefs', None)
+        if refs is not None and hv not in refs:
+            refs[hv] = h, h.data["refCount"]
         h.data["refCount"] += 1
         fn = h.data["handlerFunc"]
         log(f"[VEH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
@@ -367,6 +366,7 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0,
         log(f"[VEH]   dispatchVEH EXCEPTION: {e}")
         log(traceback.format_exc())
         return False
+
 
 
 def vehCallNext(uc, em):
@@ -472,6 +472,9 @@ def dispatchVCH(uc, em):
         h = HandlesDict.get(hv)
         if h is None:
             continue
+        refs = getattr(em, 'replayHandlerRefs', None)
+        if refs is not None and hv not in refs:
+            refs[hv] = h, h.data["refCount"]
         h.data["refCount"] += 1
         fn = h.data["handlerFunc"]
         log(f"[VCH]   handler[{i}] = handle=0x{hv:08X}  func=0x{fn:08X}")
@@ -2533,20 +2536,6 @@ def validateSEHChain(uc, em):
                 log(f"[SEH] frame 0x{frame:x} out of stack range "
                     f"[0x{stack_bottom:x}, 0x{stack_top:x}) and not a recognized "
                     f"sentinel — chain corrupted, terminating")
-                from . import sharemu
-                from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
-                cs_local = Cs(CS_ARCH_X86, CS_MODE_64 if em.arch == 64 else CS_MODE_32)
-                try:
-                    insn = next(cs_local.disasm(bytes(uc.mem_read(except_address, 15)), except_address), None)
-                except Exception:
-                    insn = None
-                if insn is not None:
-                    post_exception_addr = except_address + insn.size
-                    cvg1 = sharemu.Coverage(uc, post_exception_addr)
-                    cvg1.createdFrom = except_address
-                    cvg1.createdWhy = "post-exception"
-                    sharemu.coverage_num += 1
-                    sharemu.coverage_objects.append(cvg1)
                 em.unhandled_terminate = True
                 uc.emu_stop()
                 return False, f"frame 0x{frame:x} corrupted (out of range, non-sentinel)"
@@ -2567,7 +2556,6 @@ def validateSEHChain(uc, em):
     return False, f"chain walk exceeded {max_hops} hops"
 
 
-
 # ════════════════════════════════════════════════════════════════════════════
 # hooks
 # ════════════════════════════════════════════════════════════════════════════
@@ -2579,6 +2567,13 @@ def hook_interrupt(uc, intnum, user_data):
     eip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
     log(f"[SEH] hook_interrupt: intnum=0x{intnum:x}  "
           f"{'RIP' if is64 else 'EIP'}=0x{eip:x}")
+
+    if intnum in (0, 5, 6, 13, 14, 17):
+        recordPostExceptionCoverage(uc, em, eip)
+    elif intnum == 3:
+        recordPostExceptionCoverage(uc, em, eip - 1, nextAddress=eip)
+    elif intnum == 4:
+        recordPostExceptionCoverage(uc, em, eip, False)
 
     if intnum == 0:       # DE divide by zero
         # dispatchVEH(uc, em, except_code=STATUS_INTEGER_DIVIDE_BY_ZERO,
@@ -2592,7 +2587,7 @@ def hook_interrupt(uc, intnum, user_data):
                     except_address=eip)
         if not handled:
             eflags |= 0x100
-            uc.reg_write(UC_X86_REG_EFLAGS)
+            uc.reg_write(UC_X86_REG_EFLAGS, eflags)
 
     elif intnum == 3:     # BP breakpoint (INT3 / 0xCC)
         dispatchVEH(uc, em, except_code=STATUS_BREAKPOINT,
@@ -2651,7 +2646,7 @@ def hook_interrupt(uc, intnum, user_data):
     elif intnum == 0x29:  # __fastfail
         ecx = uc.reg_read(UC_X86_REG_ECX)
         log(f"[FASTFAIL] code=0x{ecx:x} at {'RIP' if is64 else 'EIP'}=0x{eip:x} — terminating")
-        recordPostExceptionCoverage(uc, em, eip)
+        recordPostExceptionCoverage(uc, em, eip, False)
         em.unhandled_terminate = True
         uc.emu_stop()
 
@@ -2659,9 +2654,12 @@ def hook_interrupt(uc, intnum, user_data):
         log(f"[SEH] unhandled interrupt: 0x{intnum:x}")
 
 def hook_invalid_mem(uc, access, address, size, value, user_data):
-    from unicorn import UC_MEM_WRITE_PROT, UC_MEM_FETCH_PROT
+    from unicorn import UC_MEM_WRITE_PROT, UC_MEM_FETCH_PROT, UC_MEM_FETCH_UNMAPPED
     from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP
     em = user_data
+    if getattr(em, 'codeCoverage', False) and access not in (UC_MEM_FETCH_PROT, UC_MEM_FETCH_UNMAPPED):
+        ip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+        recordPostExceptionCoverage(uc, em, ip)
     process = getattr(em, 'process', None)
     memory = getattr(process, 'maps', None)
     if memory is not None and memory.consumeGuardPage(uc, address):
@@ -2681,29 +2679,84 @@ def consumeMemoryFault(em, error):
     return error
 
 
-def recordPostExceptionCoverage(uc, em, faulting_addr, progress_ip = True):
+
+def recordPostExceptionCoverage(uc, em, faulting_addr, progress_ip = True, nextAddress=None):
+    if not em.codeCoverage or not getattr(em, 'includePostExceptionInCC', True) or exceptionStack:
+        return
     from . import sharemu
     from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
-    if em.codeCoverage == True:
-        cs_local = Cs(CS_ARCH_X86, CS_MODE_64 if em.arch == 64 else CS_MODE_32)
-        try:
-            insn = next(cs_local.disasm(bytes(uc.mem_read(faulting_addr, 15)), faulting_addr))
-        except Exception as e:
-            log("Code Coverage: Instruction Disassembly failed")
-            log(traceback.format_exc())
-            insn = None
-        if insn is not None:
+    from unicorn import UC_PROT_EXEC
+    try:
+        if nextAddress is None and progress_ip:
+            decoder = getattr(uc, 'beastExceptionDecoder', None)
+            if decoder is None:
+                decoder = uc.beastExceptionDecoder = Cs(CS_ARCH_X86, CS_MODE_64 if em.arch == 64 else CS_MODE_32)
+            devices = getattr(uc, '_mmio_callbacks', {})
+            if any(lo < faulting_addr + 15 and faulting_addr < hi for lo, hi in devices):
+                return
+            count = min(15, 4096 - (faulting_addr & 4095))
+            raw = bytes(uc.mem_read(faulting_addr, count))
+            insn = next(decoder.disasm_lite(raw, faulting_addr, count=1), None)
+            if insn is None and count < 15:
+                raw += bytes(uc.mem_read(faulting_addr + count, 15 - count))
+                insn = next(decoder.disasm_lite(raw, faulting_addr, count=1), None)
+            if insn is None:
+                return
+            nextAddress = faulting_addr + insn[1]
+        elif nextAddress is None:
+            nextAddress = faulting_addr
+        if nextAddress in sharemu.traversedAdds or nextAddress in sharemu.coverageAdds or nextAddress in sharemu.skipForCoverage:
+            return
+        if any(lo <= nextAddress < hi for lo, hi in getattr(uc, '_mmio_callbacks', {})):
+            return
+        if not any(lo <= nextAddress <= hi and perms & UC_PROT_EXEC for lo, hi, perms in uc.mem_regions()):
+            return
+        cvg1 = sharemu.Coverage(uc, nextAddress)
+        cvg1.createdFrom = faulting_addr
+        cvg1.createdWhy = "post-exception"
+        sharemu.coverage_num += 1
+        sharemu.coverage_objects.append(cvg1)
+        log("Code Coverage - Post-Exception Address: " + hex(nextAddress))
+    except Exception:
+        log(traceback.format_exc())
+
+def dispatchReplayFault(uc, em, error):
+    from unicorn import UC_ERR_EXCEPTION, UC_ERR_INSN_INVALID, UC_ERR_READ_UNMAPPED, UC_ERR_READ_PROT, UC_ERR_WRITE_UNMAPPED, UC_ERR_WRITE_PROT, UC_ERR_FETCH_UNMAPPED, UC_ERR_FETCH_PROT
+    from unicorn import UC_MEM_READ_UNMAPPED, UC_MEM_READ_PROT, UC_MEM_WRITE_UNMAPPED, UC_MEM_WRITE_PROT, UC_MEM_FETCH_UNMAPPED, UC_MEM_FETCH_PROT
+    ip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+    fault = getattr(em, 'last_mem_fault', None)
+    em.last_mem_fault = None
+    if error.errno in (UC_ERR_READ_PROT, UC_ERR_WRITE_PROT, UC_ERR_FETCH_PROT):
+        error = consumeMemoryFault(em, error)
+    info = None
+    if isinstance(error, WindowsException):
+        code = error.errno
+        ip = error.fault_address or ip
+        info = error.exception_information
+        if code == STATUS_ILLEGAL_INSTRUCTION:
+            recordPostExceptionCoverage(uc, em, ip)
+    elif error.errno in (UC_ERR_INSN_INVALID, UC_ERR_EXCEPTION):
+        code = STATUS_ILLEGAL_INSTRUCTION
+        if error.errno == UC_ERR_EXCEPTION:
             try:
-                log(("Code Coverage:" + str(insn)))
-                post_exception_addr = faulting_addr + insn.size if progress_ip else faulting_addr 
-                cvg1 = sharemu.Coverage(uc, post_exception_addr)
-                cvg1.createdFrom = faulting_addr
-                cvg1.createdWhy = "post-exception"
-                sharemu.coverage_num += 1
-                log("Code Coverage - Post-Exception Address: " + hex(post_exception_addr))
-                sharemu.coverage_objects.append(cvg1)
-            except Exception as e:
-                log(traceback.format_exc())
+                first = bytes(uc.mem_read(ip, 1))
+                if first == b'\xcc':
+                    code = STATUS_BREAKPOINT
+                elif first != b'\x0f' or bytes(uc.mem_read(ip + 1, 1)) != b'\x0b':
+                    return False
+            except UcError:
+                return False
+        recordPostExceptionCoverage(uc, em, ip)
+    else:
+        accesses = {UC_ERR_READ_UNMAPPED: (UC_MEM_READ_UNMAPPED, 0), UC_ERR_READ_PROT: (UC_MEM_READ_PROT, 0),
+                    UC_ERR_WRITE_UNMAPPED: (UC_MEM_WRITE_UNMAPPED, 1), UC_ERR_WRITE_PROT: (UC_MEM_WRITE_PROT, 1),
+                    UC_ERR_FETCH_UNMAPPED: (UC_MEM_FETCH_UNMAPPED, 8), UC_ERR_FETCH_PROT: (UC_MEM_FETCH_PROT, 8)}
+        access = accesses.get(error.errno)
+        if access is None or not fault or fault['access'] != access[0]:
+            return False
+        code = STATUS_ACCESS_VIOLATION
+        info = [access[1], fault['address']]
+    return dispatchVEH(uc, em, except_code=code, except_address=ip, exception_information=info)
 
 class UnwindContextPointers(C.Structure):
     _fields_ = [('FloatingContext', C.c_uint64 * 16), ('IntegerContext', C.c_uint64 * 16)]

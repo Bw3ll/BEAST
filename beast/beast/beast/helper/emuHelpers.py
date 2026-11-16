@@ -1270,9 +1270,12 @@ def retEndingOld(uc, mnemonic):
     else:
         return False
 
-def retEnding(uc, mnemonic,em):
+def retEnding(uc, mnemonic,em, retTarget=None):
     if mnemonic != "ret":
         return False
+
+    if retTarget is not None:
+        return retTarget == 0x1000
 
     if em.arch == 64:
         rsp = uc.reg_read(UC_X86_REG_RSP)
@@ -1280,12 +1283,29 @@ def retEnding(uc, mnemonic,em):
 
     esp = reg_read_simple(uc, UC_X86_REG_ESP)
     return unpack("<I", mem_read_fast(uc, esp, 4))[0] == 0x1000
+
+class RegisterReadBuffer:
+    def __init__(self, regIds, arch):
+        self.regIds = tuple(regIds)
+        self.count = len(self.regIds)
+        self.regList = (C.c_int * self.count)(*self.regIds)
+        valueType = C.c_uint64 if arch == 64 else C.c_uint32
+        self.values = (valueType * self.count)()
+        self.pointers = (C.c_void_p * self.count)(*(C.addressof(self.values) + index * C.sizeof(valueType) for index in range(self.count)))
+
+    def read(self, uc):
+        status = uc._do_reg_read_batch(self.regList, self.pointers, self.count)
+        if status != UC_ERR_OK:
+            raise UcError(status)
+        return tuple(self.values)
+
+
 def boolFollowJump(jmpFlag, jmpType, eflags, uc=None, arch=None):
 # def boolFollowJump(jmpFlag, jmpType, eflags, uc=None):
     # from unicorn import reg_read
 
     # print ("boolFollowJump jmpFlag", jmpFlag, "jmpType", jmpType )
-    myEcx=uc.reg_read(UC_X86_REG_ECX)
+    # myEcx=uc.reg_read(UC_X86_REG_ECX)
     # ZF Flag
     if jmpFlag == "zf":
         zf = getBit(eflags, 6)
@@ -1783,6 +1803,8 @@ class ApiTrace:
 
 
 def beginApiTrace(em, address, name, dll, output=None, colors=('', '', '', '', ''), thread=None):
+    if getattr(output, 'discardChildLog', False) or getattr(getattr(getattr(em, 'process', None), 'outFile', None), 'discardChildLog', False):
+        return None
     trace = getattr(em, 'apiTrace', None)
     if trace is None:
         trace = ApiTrace(getattr(em, 'apiTraceSettings', None), colors, getattr(em, 'pid', None))
@@ -1802,6 +1824,8 @@ def finishApiTrace(em):
         trace.pending.clear()
 
 def apiTraceDiagnostic(em, *values):
+    if getattr(getattr(getattr(em, 'process', None), 'outFile', None), 'discardChildLog', False):
+        return
     trace = getattr(em, 'apiTrace', None)
     if trace is not None and trace.pending:
         trace.diagnostic(trace.pending[-1], ' '.join(str(value) for value in values))
