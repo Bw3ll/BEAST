@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 from __future__ import annotations
 from __future__ import print_function
+from beast.beast import peDiagnostics
 from . import processProvenance
 from . import sectionMemory
 from beast.beast.helper.variable import Variables
@@ -1311,6 +1312,7 @@ def getApiHookName(funcName, arch=None):
             return ntName
 
     return funcName
+@peDiagnostics.measured("Windows API handling")
 def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPushReturn=True):
     global outFile
     # print ("catch_windows_api", hex(ret), size)
@@ -1398,95 +1400,50 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         # stopProcess = True
         # uc.emu_stop()
         # return ret
-    try:
-        # print ("we are trying addr", hex(addr))
-        hookName = getApiHookName(funcName, em.arch)
-
-        if hookName != funcName:
-            # print("[API ALIAS]", funcName, "->", hookName)
-            pass
-        # print("HOOK CHECK:", hookName, hasattr(WinAPI, hookName), type(WinAPI).__name__)            
-        funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
-        timingApiModeled = True
-        if cleanBytes is not None:
-            cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
-        logName = hookName if funcName.startswith("Zw") and hookName.startswith("Nt") else funcName
-        if funcName in apiHookArchAliases:
-            funcInfo = (funcName,) + funcInfo[1:]
-        logCall(logName, funcInfo)
-        if getattr(em, "api_control_transferred", False):
-            endApiTrace(apiTraceCall)
-            em.api_control_transferred = False
-            return ret
-
-        # print ("funcName", funcName)
-        # print ("funcName", funcName)
-    except BdbQuit as e: # allow breakpoints to quit for debugging reasons
-        raise e
-    except:
-       
-
+    if funcName.startswith('Nt'):
+        candidates = (funcName, 'Zw' + funcName[2:])
+    elif funcName.startswith('Zw'):
+        candidates = (funcName, 'Nt' + funcName[2:])
+    else:
+        candidates = (funcName,)
+    previousHook = None
+    customHookFound = False
+    for candidate in candidates:
+        hookName = getApiHookName(candidate, em.arch)
+        if hookName == previousHook:
+            continue
+        previousHook = hookName
+        hook = getattr(WinAPI, hookName, None)
+        if hook is None:
+            continue
+        customHookFound = True
         try:
-            funcName2 = funcName
-            foundNTtZw=False
-            if funcName.startswith("Nt"):
-                funcName2="Zw" + funcName[2:]
-                foundNTtZw=True
-
-            elif funcName.startswith("Zw"):
-                funcName2="Nt" + funcName[2:]
-                foundNTtZw=True
-
-                
-            if foundNTtZw:
-                print ("we are trying funcName2", funcName2)
-    
-            hookName = getApiHookName(funcName2,em.arch)
-            if hookName != funcName2:
-                # print("[API ALIAS]", funcName2, "->", hookName)
-                pass
-            funcInfo, cleanBytes = getattr(WinAPI, hookName)(uc, eip, esp, st.liveExportDict, addr, em)
-            timingApiModeled = True
+            result = hook(uc, eip, esp, st.liveExportDict, addr, em)
+            if result is None:
+                continue
+            funcInfo, cleanBytes = result
             if cleanBytes is not None:
                 cleanBytes = adjustStackCleanBytes(hookName, cleanBytes, dllName)
-            if funcName2 in apiHookArchAliases:
-                funcInfo = (funcName2,) + funcInfo[1:]                
-            logCall(funcName2, funcInfo)
-            if getattr(em, "api_control_transferred", False):
-                endApiTrace(apiTraceCall)
-                em.api_control_transferred = False
-                return ret
-
-        except BdbQuit as e: # allow breakpoints to quit for debugging reasons
-            raise e
-        except Exception as e2:
-            try:
-                # if funcName in ("CreateStreamOnHGlobal", "SHCreateMemStream"):
-                #     print("[API HOOK ERROR]", funcName, repr(e2))
-                #     print(traceback.format_exc())
-                #     exit()
-                # print(yel,"[API HOOK ERROR]",res, funcName, gre,repr(e2),res)
-                # print(whi,traceback.format_exc(),res)
-                # print(red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
-                apiTraceDiagnostic(em, red,"hook_default", mag, "["+yel+hex(funcAddress)+mag+"]", blu,funcName,res)
-
-                # funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, st.liveExportDict[funcAddress]["apiName"], addr)
-                timingApiModeled = False
-                funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, funcName, addr)
-
-                if cleanBytes is not None:
-                    cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
-                # logCall(funcName, funcInfo)
-                if getattr(em, "api_control_transferred", False):
-                    endApiTrace(apiTraceCall)                    
-                    print("[API CONTROL TRANSFERRED]", funcName)
-                    em.api_control_transferred = False
-                    return ret
-
-            except Exception as e:
-                print(e)
-                print(traceback.format_exc())
-                print("\n\tHook failed at " + str(funcAddress) + ".")
+            if candidate in apiHookArchAliases:
+                funcInfo = (candidate,) + funcInfo[1:]
+            logName = hookName if candidate == funcName and candidate.startswith('Zw') and hookName.startswith('Nt') else candidate
+            logCall(logName, funcInfo)
+        except BdbQuit:
+            raise
+        except Exception:
+            print(traceback.format_exc(), end='')
+            continue
+        timingApiModeled = True
+        break
+    else:
+        funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, funcName, addr,
+                                            customHookFound=customHookFound)
+        if funcInfo is not None and em.arch == 32:
+            cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
+    if getattr(em, "api_control_transferred", False):
+        endApiTrace(apiTraceCall)
+        em.api_control_transferred = False
+        return ret
 
     retVal=uc.reg_read(UC_X86_REG_EAX) if em.arch == 32 else uc.reg_read(UC_X86_REG_RAX)
     # returnreg = "eax" if em.arch == 32 else "rax"
@@ -3020,124 +2977,42 @@ def cleanStack(uc, em, numBytes, debug=False):
 
 
 
-def findDict(funcAddress, funcName, dll=None,debug=False):
+def findDict(funcAddress, funcName, dll=None, debug=False):
     global usesCrtFromDll
-    print (cya,"findDict",res, funcName, dll)
-    if dll==None:
-        dll= dllNameFromVA(maps, funcAddress)
-    # print ("findDict", dll)
-    # print ("funcAddress",hex(funcAddress))
-    # print ("finddict dll", funcName, dll)
-    try:
-        global cleanBytes
-        if dll == None:
-            entry = st.liveExportDict.get(funcAddress)
-            dllName = entry["dllName"]
-            dll = dllName[0:-4]
-            print ("dll check", dll, dllName)
-            input()
-        paramVals = []
+    if not dll:
+        dll = dllNameFromVA(maps, funcAddress)
+        if not dll:
+            entry = st.liveExportDict.get(funcAddress) or {}
+            dll = entry.get('dllName') or ''
+            if dll.lower().endswith('.dll'):
+                dll = dll[:-4]
 
-        dict4 = tryDictLocate('dict4', dll)
-        dict2 = tryDictLocate('dict2', dll)
-        dict5 = tryDictLocate('dict5', dll)
-        dict6 = tryDictLocate('dict6', dll)
-        dict3 = tryDictLocate('dict3', dll)
-        dict1 = tryDictLocate('dict', dll)
-        dict7 = tryDictLocate('dict7', dll)
-
-        # Log usage of DLL
-        dllL=dll.lower()
-        foundAlready=False
-        
-        debug=True
-
-        for each in logged_dlls:
-            if dll == each or dllL == each.lower():
-                foundAlready=True
-        if not foundAlready:
+    if dll:
+        module = dll.casefold().removesuffix('.dll')
+        if not any(name.casefold().removesuffix('.dll') == module for name in logged_dlls):
             logged_dlls.append(dll)
-        # debug=True
 
-        if funcName in dict6:
-            if debug:
-                print (gre,"FOUND in dict6",res)
-            return dict6[funcName], 'dict6', dll
-        if funcName in dict5:
-            if debug:
-                print (gre,"FOUND in dict5",res)
-            return dict5[funcName], 'dict5', dll
+    for kind in ('dict6', 'dict5', 'dict2', 'dict4', 'dict3', 'dict3_w32', 'dict7', 'dict1'):
+        if kind == 'dict3_w32':
+            table = dict3_w32
+        else:
+            table = tryDictLocate('dict' if kind == 'dict1' else kind, dll)
+        signature = table.get(funcName)
+        if signature is not None:
+            return signature, kind, dll
 
-        # Use dict2 if we can't find the API in dict1
-        if funcName in dict2:
-            if debug:
-                print (gre,"FOUND in dict2",res)
-            return dict2[funcName], 'dict2', dll
+    prototype = st.prototypeDictByAPI.get(funcName)
+    if prototype is not None:
+        return prototype[0], prototype[1], dll
 
-        # Use dict four (WINE) if we find a record for it
-        if funcName in dict4:
-            if debug:
-                print (gre,"FOUND in dict4",res)
-            return dict4[funcName], 'dict4', dll
+    if funcName.startswith('__'):
+        usesCrtFromDll = True
+        count = crtCleanupByName.get(funcName)
+        if count is not None:
+            count = int(count)
+            return (count, ['DWORD'] * count, ['arg' + str(i+1) for i in range(count)], 'DWORD'), 'crtCleanupByName', dll
 
-        
-        if funcName in dict3:
-            if debug:
-                print (gre,"FOUND in dict3",res)
-            return dict5[funcName], 'dict3', dll
-
-        if funcName in dict3_w32:
-            if debug:
-                print (gre,"FOUND in dict3_w32",res)
-            return dict3_w32[funcName], 'dict3_w32', dll
-
-        # debug=True
-        if funcName in dict7:
-            if debug:
-                print (gre,"FOUND in dict7",res)
-            return dict7[funcName], 'dict7', dll
-
-        # If all else fails, use dict 1
-        if funcName in dict1:
-            if debug:
-                print (gre,"FOUND in dict1",res)
-            return dict1[funcName], 'dict1', dll
-        
-        print ("checking funcname",mag,funcName,res)
-        # print(st.prototypeDictByAPI)
-        # exit()
-        if funcName in st.prototypeDictByAPI:
-            if debug:
-                print (cya,"FOUND in prototypeDictByAPI",res)
-            out =st.prototypeDictByAPI[funcName]
-            signature=out[0]
-            dictName=out[1]
-            return signature,dictName, dll
-
-
-        if str(funcName).startswith("__"):
-            crtParamCount = crtCleanupByName.get(funcName, None)
-            usesCrtFromDll=True
-            if crtParamCount is not None:
-                crtParamCount = int(crtParamCount)
-                crtParamTypes = []
-                crtParamNames = []
-
-                for i in range(crtParamCount):
-                    crtParamTypes.append("DWORD")
-                    crtParamNames.append("arg" + str(i + 1))
-
-                if debug:
-                    print(gre, "FOUND in crtCleanupByName", res)
-
-                return (crtParamCount, crtParamTypes, crtParamNames, "DWORD"), "crtCleanupByName", dll
-
-        return None, None, dll
-    
-        # print(red,funcName + " from "  + dll + " was not found in dictionaries.",res)
-        return None,None, dll
-    except Exception as e:
-        print("Oh no!!!  findDict-->", yel,e,red,traceback.format_exc(),res)
+    return None, None, dll
 
 def dllNameFromVA(maps, va):
     entry = maps.containsAddr(va)
@@ -3210,87 +3085,43 @@ def getParams(uc, esp, apiDict, dictName):
 
 # If we haven't manually implemented the function, we send it to this function
 # This function will simply find parameters, then log the call in our dictionary
-def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False):
-    global usesCrtFromDll
-    print (mag,"hook_default",blu,funcName,res)
-
+def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False, *, customHookFound=False):
     logDefault(funcName)
-
     try:
-        dictName = apiDict = ""
-        # print ("funcName1",funcName)
-        dllName= dllNameFromVA(maps, funcAddress)
-        print ("dllName", dllName)
-        tried_names = [funcName]	   
-        dn = str(dllName).lower()
+        apiDict, dictName, dll = findDict(funcAddress, funcName)
+        module = dll.casefold().removesuffix('.dll')
+        if apiDict is None and module == 'ntdll' and funcName.startswith(('Nt', 'Zw')):
+            alias = ('Zw' if funcName.startswith('Nt') else 'Nt') + funcName[2:]
+            apiDict, dictName, dll = findDict(funcAddress, alias, dll)
+        if apiDict is None and module == 'wsock32':
+            apiDict, dictName, dll = findDict(funcAddress, funcName, 'ws2_32')
 
-        # print ("dn",dn)
-        if "ntdll" in dn:
-            if funcName.startswith("Nt"):
-                tried_names.append("Zw" + funcName[2:])
-            elif funcName.startswith("Zw"):
-                tried_names.append("Nt" + funcName[2:])
-        dn = str(dllName).lower()
-        if "ntdll" in dn:
-            if funcName.startswith("Nt"):
-                tried_names.append("Zw" + funcName[2:])
-            elif funcName.startswith("Zw"):
-                tried_names.append("Nt" + funcName[2:])
-
-        apiDict = None
-        dictName = "none"
-        dll = dllName
-        # print ("tried_names",tried_names)
-        for name in tried_names:
-            apiDict, dictName, dll = findDict(funcAddress, name, dllName, debug)
-            if apiDict != None:
-                # funcName = name
-                break
-
-        # apiDict, dictName, dll = findDict(funcAddress, funcName,dllName)	
-        if apiDict == None and dll == "wsock32":
-            # print ("funcName2",funcName)
-
-            apiDict, dictName, dll = findDict(funcAddress, funcName, "ws2_32", debug)
-            # bprint("", apiDict, dictName, dll)
-
-        # print ("dictName",dictName, apiDict)
-        paramVals = getParams(uc, esp, apiDict, dictName)
-        # print (blu,"paramVals", res,paramVals)
-
-        if dictName != 'dict1':
-            paramTypes = apiDict[1]
-            paramNames = apiDict[2]
+        if apiDict is None:
+            if not customHookFound:
+                print(f"{cya}{funcName} is unimplemented - no signature exists.{res}")
+            paramVals, paramTypes, paramNames = [], [], []
         else:
-            paramTypes = ['DWORD'] * len(paramVals)
-            paramNames = ['arg'] * len(paramVals)
-
-        if em.arch == 32:
-            cleanBytes = len(paramVals) * 4
-        else:
-            cleanBytes = 0
-
-        try:
-            dictR1 = globals()['dictRS_' + dll]
-        except:
-            dictR1 = {}
-        retVal, retValStr = findRetVal(funcName, dictR1)
-        # bprint("returnVal", funcName, retVal)
-        # uc.reg_write(UC_X86_REG_EAX, retVal)
+            paramVals = getParams(uc, esp, apiDict, dictName)
+            if dictName == 'dict1':
+                paramTypes = ['DWORD'] * len(paramVals)
+                paramNames = ['arg'] * len(paramVals)
+            else:
+                paramTypes, paramNames = apiDict[1], apiDict[2]
+        cleanBytes = len(paramVals) * 4 if em.arch == 32 else 0
+        retVal, retValStr = findRetVal(funcName, globals().get('dictRS_' + dll, {}))
         regWriteEax(uc, em, retVal)
-        
-        # retValStr = getRetVal(retVal)
         if retValStr == 32:
             funcInfo = (funcName, hex(callLoc), hex(retValStr), 'INT', paramVals, paramTypes, paramNames, False)
         else:
-            funcInfo = (funcName, hex(callLoc), (retValStr), '', paramVals, paramTypes, paramNames, False)
+            funcInfo = (funcName, hex(callLoc), retValStr, '', paramVals, paramTypes, paramNames, False)
         funcInfo = DefaultResultCall(funcInfo)
-
         logCall(funcName, funcInfo)
         return funcInfo, cleanBytes
-    except Exception as e:
-        print("Error!", e)
-        print(traceback.format_exc())
+    except BdbQuit:
+        raise
+    except Exception:
+        print(traceback.format_exc(), end='')
+        return None, 0
 
 
 def logSysCall(syscallName, syscallInfo):
@@ -4188,7 +4019,8 @@ class HybridExecutionHooks:
             now = self.progressClock()
             if now >= self.nextProgress:
                 self.nextProgress = now + 15
-                print(f"[PE PROGRESS] primary {now - self.progressStart:.1f}s pc={address:#x} instructions={self.em.programCounter:,} queued={len(coverage_objects) if self.em.codeCoverage else 0} coverage={'on' if self.em.codeCoverage else 'off'} counted={self.loopInstructions:,} bursts={self.loopBursts:,}", flush=True)
+                if peDiagnostics.current() is not None:
+                    print(f"* primary {now - self.progressStart:.1f}s pc={address:#x} instructions={self.em.programCounter:,} queued={len(coverage_objects) if self.em.codeCoverage else 0} coverage={'on' if self.em.codeCoverage else 'off'} counted={self.loopInstructions:,} bursts={self.loopBursts:,}", flush=True)
         if address == self.loopHead:
             if self.checkCountedLoop(uc, address):
                 return True
@@ -4603,7 +4435,7 @@ class HybridExecutionHooks:
 
     def install(self, uc, em, instruction, instructionData):
         if getattr(uc, 'beastHybridHooks', None) is not None:
-            raise RuntimeError('Hybrid execution hooks are already installed on this engine')
+            raise RuntimeError('Execution hooks are already installed on this engine')
         from bisect import bisect_left, bisect_right
         self.left, self.right = bisect_left, bisect_right
         self.ip = UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP
@@ -4654,7 +4486,8 @@ class HybridExecutionHooks:
             if em.arch == 64:
                 self.registers = self.registers.union(('sil', 'dil', 'bpl', 'spl'),
                     ('r%d%s' % (n, suffix) for n in range(8, 16) for suffix in ('b', 'w')))
-            print('* register batching enabled')
+            if peDiagnostics.current() is not None:
+                print('* register batching enabled')
 
         self.imageStart = self.imageEnd = 0
         main = peDict.get('main')
@@ -4691,10 +4524,11 @@ class HybridExecutionHooks:
             raise
 
     def beforeReplay(self, uc):
-        print(f"* counted-loop instructions={self.loopInstructions}; native runs={self.loopBursts}")
-        print(f"*  read bursts={self.guardReadBursts}; guest read operands in those bursts={self.guardReadOperands}")
-        print(f"*  pointer-loop instructions={self.pointerLoopInstructions}; pointer bursts={self.pointerLoopBursts}")
-        print(f"*  with ordinary hooks={max(0.0, self.ordinaryTime - self.loopCheckTime):.3f} s; loop validation={self.loopCheckTime:.3f} s; burst setup/restore={self.loopSwitchTime:.3f} s; inside Unicorn bursts={self.loopNativeTime:.3f} s; buffer-write instructions={self.writeLoopInstructions}; buffer-write bursts={self.writeLoopBursts}")
+        if peDiagnostics.current() is not None:
+            print(f"* counted-loop instructions={self.loopInstructions}; native runs={self.loopBursts}")
+            print(f"* read bursts={self.guardReadBursts}; guest read operands in those bursts={self.guardReadOperands}")
+            print(f"* pointer-loop instructions={self.pointerLoopInstructions}; pointer bursts={self.pointerLoopBursts}")
+            print(f"* with ordinary hooks={max(0.0, self.ordinaryTime - self.loopCheckTime):.3f} s; loop validation={self.loopCheckTime:.3f} s; burst setup/restore={self.loopSwitchTime:.3f} s; inside Unicorn bursts={self.loopNativeTime:.3f} s; buffer-write instructions={self.writeLoopInstructions}; buffer-write bursts={self.writeLoopBursts}")
         if self.spans or self.discoveringBlocks:
             if self.discoveringBlocks:
                 self.plans.clear()
@@ -4811,7 +4645,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
             return self.decoder.disasm_lite(raw, 0)
         rows = self.decodedBlocks.get(raw)
         if rows is None:
-            rows = tuple(self.decoder.disasm_lite(raw, 0))
+            rows = peDiagnostics.decodeShortBlock(self.decoder, raw)
             if len(self.decodedBlocks) >= 256:
                 self.decodedBlocks.clear()
             self.decodedBlocks[raw] = rows
@@ -5343,7 +5177,6 @@ class HybridCoverageHooks(HybridExecutionHooks):
         return True
 
     def install(self, uc, em, instruction, instructionData):
-        from os import getenv
         self.blockObservers = getattr(uc, 'beastBlockObservers', None)
         if hasattr(uc, 'createDirectChainGate'):
             self.chainGate = uc.createDirectChainGate()
@@ -5352,8 +5185,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
                 self.readTransfer = getattr(self.chainGate, 'readTransfer', None)
                 self.checkMixed = getattr(self.chainGate, 'checkMixed', None)
         self.countEnabled = (instructionData is None and
-                             self.checkMixed is not None and getattr(self.chainGate, 'beginCount', None) is not None and
-                             getenv('BEAST_HYBRID_PROFILE') != '1')
+                             self.checkMixed is not None and getattr(self.chainGate, 'beginCount', None) is not None)
         self.mixedEnabled = (self.countEnabled and getattr(uc, 'beastObserveMixed', False) and
                              hasattr(self.chainGate, 'installGuardRead'))
         if self.countEnabled:
@@ -5362,28 +5194,23 @@ class HybridCoverageHooks(HybridExecutionHooks):
             self.ordinaryPages = getattr(uc, 'beastOrdinaryPages', None)
         self.profileLoopReasons = None
         self.profileCurrent = None
-        if getenv('BEAST_HYBRID_PROFILE') == '1':
-            self.profileLoopReasons = {}
-            self.profileBlocks = {}
-            self.profileLayouts = {}
-            self.profileShapes = {}
-            self.profileOverflow = [0.0, 0, 0, 0]
-            self.profileHandler = instruction
-            instruction = self.profileInstruction
-            self.enterBlock = self.profileBlock
         super().install(uc, em, instruction, instructionData)
         if self.chainState is not None:
-            print("Native direct-chain helper ready", flush=True)
-            print("Native transfer reader", "ready" if self.readTransfer is not None else "unavailable; using Python transfer checks", flush=True)
+            if peDiagnostics.current() is not None:
+                print("* Native direct-chain helper ready", flush=True)
+                print("* Native transfer reader", "ready" if self.readTransfer is not None else "unavailable; using Python transfer checks", flush=True)
         else:
             reason = self.chainGate.status if self.chainGate is not None else ("directChain.py unavailable" if hasattr(uc, 'createDirectChainGate') else "engine has no direct-chain hook support")
-            print(f"Native direct-chain helper unavailable ({reason}). Using ordinary hybrid hooks.", flush=True)
+            if peDiagnostics.current() is not None:
+                print(f"* Native direct-chain helper unavailable ({reason}). Using ordinary instruction hooks.", flush=True)
         if self.countEnabled:
             if self.mixedEnabled and self.memoryHook is not None:
                 uc.enableNativeReads(self, hook_mem_access, em)
-            print("Native instruction counting ready", flush=True)
+            if peDiagnostics.current() is not None:
+                print("* Native instruction counting ready", flush=True)
             if self.mixedEnabled:
-                print("Native mixed blocks ready", flush=True)
+                if peDiagnostics.current() is not None:
+                    print("* Native mixed blocks ready", flush=True)
         elif not em.codeCoverage:
             print("Using ordinary hybrid instruction checks", flush=True)
         if callable(getattr(uc, '_do_reg_read_batch', None)):
@@ -5407,42 +5234,48 @@ class HybridCoverageHooks(HybridExecutionHooks):
         if self.profileLoopReasons is not None:
             self.reportProfileBlocks()
         self.primaryPrefixSkips = self.chainState.prefixSkipped if self.chainState is not None else 0
-        if _showHybridStats:
+        if (peDiagnostics.current() is not None):
             print(f"short-block visits deferred={self.coldVisits}; blocks promoted={self.coldPromotions}")
         if self.em.codeCoverage:
             self.primaryCoverageCount = self.nativeCounted
-            if _showHybridStats:
-                print(f"primary previously visited instructions counted in C={self.primaryCoverageCount}")
+            if (peDiagnostics.current() is not None):
+                if peDiagnostics.current() is not None:
+                    print(f"* primary previously visited instructions counted in C={self.primaryCoverageCount}")
         self.primaryChains = self.chainRuns, self.chainBlocks, self.chainInstructions
-        if _showHybridStats:
-            print(f"primary direct chains={self.chainRuns}; blocks in chains={self.chainBlocks}; instructions in chains={self.chainInstructions}; ordinary prefix callbacks skipped={self.primaryPrefixSkips}")
-            print(f"primary native transfer checks={self.nativeTransfers}; short prefixes handled at block entry={self.shortHeadHits}")
-            print(f"primary native branch checks={self.nativeBranches}; short branch prefixes handled at block entry={self.shortBranchHeads}")
-            print(f"mixed-block validator={'ready' if self.checkMixed is not None else 'unavailable'}; primary mixed groups validated={self.mixedRuns}")
-            print(f"primary short block decodes={self.blockDecodeMisses}; reused decodes={self.blockDecodeHits}; chain searches rejected before lookahead={self.chainHeadRejects}")
+        if (peDiagnostics.current() is not None):
+            if peDiagnostics.current() is not None:
+                print(f"* primary direct chains={self.chainRuns}; blocks in chains={self.chainBlocks}; instructions in chains={self.chainInstructions}; ordinary prefix callbacks skipped={self.primaryPrefixSkips}")
+                print(f"* primary native transfer checks={self.nativeTransfers}; short prefixes handled at block entry={self.shortHeadHits}")
+                print(f"* primary native branch checks={self.nativeBranches}; short branch prefixes handled at block entry={self.shortBranchHeads}")
+                print(f"* mixed-block validator={'ready' if self.checkMixed is not None else 'unavailable'}; primary mixed groups validated={self.mixedRuns}")
+                print(f"* primary short block decodes={self.blockDecodeMisses}; reused decodes={self.blockDecodeHits}; chain searches rejected before lookahead={self.chainHeadRejects}")
             mixedSkips = self.chainState.mixedSkipped if self.countEnabled else 0
-            print(f"ordinary instructions counted in C={self.nativeCounted}; mixed arithmetic callbacks counted in C={mixedSkips}; individual memory checks={self.singleAccessCounts}")
+            if peDiagnostics.current() is not None:
+                print(f"* ordinary instructions counted in C={self.nativeCounted}; mixed arithmetic callbacks counted in C={mixedSkips}; individual memory checks={self.singleAccessCounts}")
             ordinaryReads = (self.chainGate.priorReads + sum(hook.ordinaryReads for hook in self.chainGate.readCounters.values())
                              if self.mixedEnabled else 0)
-            print(f"native mixed blocks={self.mixedBlocksRun}; instructions in mixed blocks={self.mixedInstructions}; observed memory handoffs={self.mixedEventHandoffs}; ordinary write callbacks={self.mixedStoreHandoffs}; ordinary reads handled in C={ordinaryReads}")
-            print(f"primary conditional chains={self.conditionalRuns}; blocks completed={self.conditionalBlocks}; alternate exits={self.conditionalExits}")
+            if peDiagnostics.current() is not None:
+                print(f"* native mixed blocks={self.mixedBlocksRun}; instructions in mixed blocks={self.mixedInstructions}; observed memory handoffs={self.mixedEventHandoffs}; ordinary write callbacks={self.mixedStoreHandoffs}; ordinary reads handled in C={ordinaryReads}")
+                print(f"* primary conditional chains={self.conditionalRuns}; blocks completed={self.conditionalBlocks}; alternate exits={self.conditionalExits}")
         self.primaryTransfers = self.internalCalls, self.internalReturns
-        if _showHybridStats:
-            print(f"primary internal calls={self.internalCalls}; internal returns={self.internalReturns}")
-            print(f"primary repeat block routes={self.routeHits}")
-            print(f"primary register jumps handled={self.registerJumps}")
+        if (peDiagnostics.current() is not None):
+            if peDiagnostics.current() is not None:
+                print(f"* primary internal calls={self.internalCalls}; internal returns={self.internalReturns}")
+                print(f"* primary repeat block routes={self.routeHits}")
+                print(f"* primary register jumps handled={self.registerJumps}")
         self.primaryBatched = self.batched
         self.primaryCoveredCallbacks = self.coveredCallbacks
         if not self.em.codeCoverage:
             self.retired = True
             self.setRanges(uc)
             uc.ctl_flush_tb()
-        if _showHybridStats:
-            print(f"counted-loop instructions={self.loopInstructions}; native runs={self.loopBursts}")
-            print(f"read bursts={self.guardReadBursts}; guest read operands in those bursts={self.guardReadOperands}")
-            print(f"pointer-loop instructions={self.pointerLoopInstructions}; pointer bursts={self.pointerLoopBursts}")
-            print(f"with ordinary hooks={max(0.0, self.ordinaryTime - self.loopCheckTime):.3f} s; loop validation={self.loopCheckTime:.3f} s; burst setup/restore={self.loopSwitchTime:.3f} s; inside Unicorn bursts={self.loopNativeTime:.3f} s; buffer-write instructions={self.writeLoopInstructions}; buffer-write bursts={self.writeLoopBursts}")
-            print(f"primary precise range requests={self.rangeRequests}; active hot block prefixes={len(self.hotPrefixes)}; prefix hook changes={self.prefixChanges}")
+        if (peDiagnostics.current() is not None):
+            if peDiagnostics.current() is not None:
+                print(f"* counted-loop instructions={self.loopInstructions}; native runs={self.loopBursts}")
+                print(f"* read bursts={self.guardReadBursts}; guest read operands in those bursts={self.guardReadOperands}")
+                print(f"* pointer-loop instructions={self.pointerLoopInstructions}; pointer bursts={self.pointerLoopBursts}")
+                print(f"* with ordinary hooks={max(0.0, self.ordinaryTime - self.loopCheckTime):.3f} s; loop validation={self.loopCheckTime:.3f} s; burst setup/restore={self.loopSwitchTime:.3f} s; inside Unicorn bursts={self.loopNativeTime:.3f} s; buffer-write instructions={self.writeLoopInstructions}; buffer-write bursts={self.writeLoopBursts}")
+                print(f"* primary precise range requests={self.rangeRequests}; active hot block prefixes={len(self.hotPrefixes)}; prefix hook changes={self.prefixChanges}")
 
 
     def setRanges(self, uc):
@@ -6295,16 +6128,18 @@ def test_i386PEBlock(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
     hooks = uc.beastHybridHooks
     hooks.beforeReplay(uc)
     if isinstance(hooks, HybridCoverageHooks):
-        print(f"* primary blocks={hooks.blocks}; primary batched instructions={hooks.primaryBatched}; native instruction callbacks avoided={hooks.primaryBatched - hooks.primaryCoveredCallbacks}; newly visited in batches={hooks.newCoverage}; pending alternatives reached in batches={hooks.prunedCoverage}; precise range updates={hooks.rangeRequests}")
+        if peDiagnostics.current() is not None:
+            print(f"* primary blocks={hooks.blocks}; primary batched instructions={hooks.primaryBatched}; native instruction callbacks avoided={hooks.primaryBatched - hooks.primaryCoveredCallbacks}; newly visited in batches={hooks.newCoverage}; pending alternatives reached in batches={hooks.prunedCoverage}; precise range updates={hooks.rangeRequests}")
         return uc
     if not em.codeCoverage:
         firstBlock = hex(hooks.blockStartAddress) if hooks.blockStartAddress is not None else 'none'
         print(f"* Block observation began at {firstBlock}. Primary block counts below start there.")
-    print(f"* primary blocks={hooks.blocks}; batched instructions={hooks.batched}; batches={hooks.fastRuns}; hook rebuilds={hooks.rebuilds}; return-site visits={hooks.returnVisits}")
-    print(f"* primary blocks={hooks.blocks}; batched instructions={hooks.batched}; "
-          f"batches={hooks.fastRuns}; hook rebuilds={hooks.rebuilds}; return-site visits={hooks.returnVisits}; "
-          f"branch arms prepared={hooks.plannedArms}; newly visited in batches={hooks.newCoverage}; "
-          f"pending alternatives reached in batches={hooks.prunedCoverage}")    
+    if peDiagnostics.current() is not None:
+        print(f"* primary blocks={hooks.blocks}; batched instructions={hooks.batched}; batches={hooks.fastRuns}; hook rebuilds={hooks.rebuilds}; return-site visits={hooks.returnVisits}")
+        print(f"* primary blocks={hooks.blocks}; batched instructions={hooks.batched}; "
+              f"batches={hooks.fastRuns}; hook rebuilds={hooks.rebuilds}; return-site visits={hooks.returnVisits}; "
+              f"branch arms prepared={hooks.plannedArms}; newly visited in batches={hooks.newCoverage}; "
+              f"pending alternatives reached in batches={hooks.prunedCoverage}")    
     return uc
 
 
@@ -6571,6 +6406,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
     mu.ctl_exits_enabled(True) # this prevents unicorn from adding an automatic exit for the end address
 
     currentStart = ourEntryPoint
+    peDiagnostics.phase("primary execution")
     pePrimaryStart = _peWallClock()
 
     em.stack_overflow = False
@@ -6734,10 +6570,13 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
                 #breakpoint()
                 break
     pePrimarySeconds = _peWallClock() - pePrimaryStart
+    peDiagnostics.phase("primary finalization")
     mu.beastPrimaryWallSeconds = pePrimarySeconds
-    print(f"[PE TIME] Primary execution (coverage {'on' if em.codeCoverage else 'off'}): {pePrimarySeconds:.3f} s")
+    if peDiagnostics.current() is not None:
+        print(f"* Primary execution (coverage {'on' if em.codeCoverage else 'off'}): {pePrimarySeconds:.3f} s")
     if hasattr(mu, 'coverageMapScans'):
-        print(f"[CC STACK] Primary: partial window reads={mu.coveragePartialReads}; full region scans={mu.coverageMapScans}")
+        if peDiagnostics.current() is not None:
+            print(f"* Primary: partial window reads={mu.coveragePartialReads}; full region scans={mu.coverageMapScans}")
     findArtifacts()
     return mu
 
@@ -7212,16 +7051,18 @@ def restartEmu(mu, mode, code):
             missing = saved.missingRestoreWindow(mu)
             if missing is None:
                 break
+            peDiagnostics.replayCount("unrestorable snapshots skipped")
             label, address, length, hole = missing
             failures = getattr(mu, 'beastRestoreFailures', None)
             if failures is None:
                 failures = mu.beastRestoreFailures = {}
             failures[missing] = failures.get(missing, 0) + 1
-            owner = next((site for lo, hi, site in reversed(getattr(mu, 'beastUnmappedWindows', ())) if lo <= hole < hi), 'unknown')
-            message = f"[CC RESTORE] snapshot={saved.coverage_num} branch={getattr(saved, 'createdFrom', 0):#x} destination={startLoc:#x} {label}={address:#x} bytes={length} firstUnmapped={hole:#x} lastUnmap={owner}"
-            if em.showCCDebugInfo or (failures[missing] == 1 and len(failures) <= 3):
-                print(message)
-            outFile.write(message + "\n")
+            if peDiagnostics.current() is not None:
+                owner = next((site for lo, hi, site in reversed(getattr(mu, 'beastUnmappedWindows', ())) if lo <= hole < hi), 'unknown')
+                message = f"* snapshot={saved.coverage_num} branch={getattr(saved, 'createdFrom', 0):#x} destination={startLoc:#x} {label}={address:#x} bytes={length} firstUnmapped={hole:#x} lastUnmap={owner}"
+                if em.showCCDebugInfo or (failures[missing] == 1 and len(failures) <= 3):
+                    print(message)
+                outFile.write(message + "\n")
             coverageLiveAdds.discard(startLoc)
             coverageAdds.discard(startLoc)
             del coverage_objects[0]
@@ -7229,6 +7070,7 @@ def restartEmu(mu, mode, code):
     if em.showCCDebugInfo and pruned > 0:
         print(cya + "\t[*] Pruned " + str(pruned) + " stale coverage objects before restart" + res)
 
+    peDiagnostics.replayCount("stale snapshots pruned", pruned)
     if len(coverage_objects) == 0:
         return False
     try:
@@ -8754,6 +8596,7 @@ def runSigs(patSigs, peDict):
 
 from beast.beast.DLLs.emu_helpers import binaryArtifacts
 @binaryArtifacts.withArtifactCapture
+@peDiagnostics.forRun
 def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     global traversedAdds
     global traversedAddsTotalSizepu
@@ -8833,8 +8676,10 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     elif em.arch == 64:
         mu = peRunner(UC_MODE_64, data,fullPath, PE_path,ourEntryPoint,em)
     # print (red,"done startEmuPE",res)
+    peDiagnostics.phase("coverage preparation and replay")
     peReplayStart = _peWallClock()
-    print(f"[PE TIME] From PE start through primary return: {peReplayStart - peStarted:.3f} s")    
+    if peDiagnostics.current() is not None:
+        print(f"* From PE start through primary return: {peReplayStart - peStarted:.3f} s")    
     runs = 0
     # maps.perms.show()
 
@@ -8875,10 +8720,13 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     peRestartStart = _peWallClock()
     peHasReplay = bool(em.codeCoverage and coverage_objects)
     if peHasReplay:
-        print(f"[PE TIME] Before first coverage restart: {peRestartStart - peStarted:.3f} s from PE start; primary execution: {mu.beastPrimaryWallSeconds:.3f} s; queued={len(coverage_objects)}", flush=True)
+        if peDiagnostics.current() is not None:
+            print(f"* Before first coverage restart: {peRestartStart - peStarted:.3f} s from PE start; primary execution: {mu.beastPrimaryWallSeconds:.3f} s; queued={len(coverage_objects)}", flush=True)
 
+    peDiagnostics.replayCount("stale snapshots pruned", pruned)
     while len(coverage_objects) > 0 and em.codeCoverage == True:
         i = 0
+        counterBeforeRestart = programCounter
         ## Some of our backup pruning - hopefully this is done earlier -- eliminates content that should not be in here.
         
    
@@ -8890,6 +8738,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         elif em.arch == 64:
             didRestart=restartEmu(mu,UC_MODE_64, data)
 
+        if didRestart:
+            peDiagnostics.replayCount("restarts with guest progress" if programCounter != counterBeforeRestart else "restarts with no guest progress")
         if runs > 10000:
             didRestart=print ("break right here!!!")
             break
@@ -8898,26 +8748,34 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
       
     failures = getattr(mu, 'beastRestoreFailures', None)
     if failures:
-        print(f"[CC RESTORE] {sum(failures.values())} snapshots could not be restored across {len(failures)} missing windows; details in the emulation log.")
+        if peDiagnostics.current() is not None:
+            print(f"* {sum(failures.values())} snapshots could not be restored across {len(failures)} missing windows; details in the emulation log.")
 
     controller = getattr(mu, 'beastHybridHooks', None)
     if em.codeCoverage and isinstance(controller, HybridCoverageHooks):
-        print(f"* primary batched instructions={controller.batched - controller.replayBatched}; replay batched instructions={controller.replayBatched}; replay native instruction callbacks avoided={controller.replayBatched - (controller.coveredCallbacks - controller.primaryCoveredCallbacks)}; replay blocks={controller.replayBlocks}; precise range updates={controller.rangeRequests}")
-        print(f"* replay previously visited instructions counted in C={controller.nativeCounted - controller.primaryCoverageCount}")
-        print(f"* replay internal calls={controller.internalCalls - controller.primaryTransfers[0]}; internal returns={controller.internalReturns - controller.primaryTransfers[1]}")
-        print(f"* replay direct chains={controller.chainRuns - controller.primaryChains[0]}; blocks in chains={controller.chainBlocks - controller.primaryChains[1]}; instructions in chains={controller.chainInstructions - controller.primaryChains[2]}; ordinary prefix callbacks skipped={controller.chainState.prefixSkipped - controller.primaryPrefixSkips if controller.chainState is not None else 0}")
+        if peDiagnostics.current() is not None:
+            print(f"* primary batched instructions={controller.batched - controller.replayBatched}; replay batched instructions={controller.replayBatched}; replay native instruction callbacks avoided={controller.replayBatched - (controller.coveredCallbacks - controller.primaryCoveredCallbacks)}; replay blocks={controller.replayBlocks}; precise range updates={controller.rangeRequests}")
+            print(f"* replay previously visited instructions counted in C={controller.nativeCounted - controller.primaryCoverageCount}")
+            print(f"* replay internal calls={controller.internalCalls - controller.primaryTransfers[0]}; internal returns={controller.internalReturns - controller.primaryTransfers[1]}")
+            print(f"* replay direct chains={controller.chainRuns - controller.primaryChains[0]}; blocks in chains={controller.chainBlocks - controller.primaryChains[1]}; instructions in chains={controller.chainInstructions - controller.primaryChains[2]}; ordinary prefix callbacks skipped={controller.chainState.prefixSkipped - controller.primaryPrefixSkips if controller.chainState is not None else 0}")
+    peDiagnostics.phase("reports and cleanup")
     peReportStart = _peWallClock()
     if em.codeCoverage:
-        print(f"[PE TIME] Coverage replay (including queue preparation): {peReportStart - peReplayStart:.3f} s; pending={len(coverage_objects)}")
+        if peDiagnostics.current() is not None:
+            print(f"* Coverage replay (including queue preparation): {peReportStart - peReplayStart:.3f} s; pending={len(coverage_objects)}")
 
     def printPeEndTime():
         finished = _peWallClock()
-        print(f"[PE TIME] Primary execution: {mu.beastPrimaryWallSeconds:.3f} s")
+        if peDiagnostics.current() is not None:
+            print(f"* Primary execution: {mu.beastPrimaryWallSeconds:.3f} s")
         if peHasReplay:
-            print(f"[PE TIME] Before first coverage restart: {peRestartStart - peStarted:.3f} s from PE start; restart loop: {peReportStart - peRestartStart:.3f} s")
+            if peDiagnostics.current() is not None:
+                print(f"* Before first coverage restart: {peRestartStart - peStarted:.3f} s from PE start; restart loop: {peReportStart - peRestartStart:.3f} s")
         else:
-            print("[PE TIME] Coverage replay: not run")
-        print(f"[PE TIME] Reports and cleanup: {finished - peReportStart:.3f} s; total PE time: {finished - peStarted:.3f} s")        
+            if peDiagnostics.current() is not None:
+                print("* Coverage replay: not run")
+        if peDiagnostics.current() is not None:
+            print(f"* Reports and cleanup: {finished - peReportStart:.3f} s; total PE time: {finished - peStarted:.3f} s")        
     if binaryArtifacts.captureMemory:
         maps.finalizeSectionArtifacts(mu)
     maps.clearSectionViews(mu)  
@@ -8934,7 +8792,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         totalPaddingZeros, zeroRanges = countZeroBytesInRuns2(data, imageBase+VirtualAdd,minRunLen=3)
     if advancedAnalytics:
         totalInt3Bytes, int3Ranges = countInt3BytesInRuns(data, imageBase+VirtualAdd, 2)
-    print('[CHILD LOGS]', 'verbose' if em.childTraceEnabled else 'off', '| new child trace files:', em.childTraceFiles)
+    if peDiagnostics.current() is not None:
+        print('*', 'verbose' if em.childTraceEnabled else 'off', '| new child trace files:', em.childTraceFiles)
     if binaryArtifacts.guestFiles is not None:
         binaryArtifacts.saveRunArtifacts(em, peDict['main'].peName)
     if not em.codeCoverage:

@@ -20489,6 +20489,7 @@ def modConf():
     configOptions['timeless_debugging_stack'] = em.timeless_debugging_stack
     configOptions['enable_check_divide_by_zero'] = em.enableCheckDivideByZero
     configOptions['enable_process_provenance'] = em.enableProcessProvenance
+    configOptions['execution_diagnostics'] = getattr(em, 'executionDiagnostics', False)
     configOptions['save_binary_artifacts'] = getattr(em, 'saveBinaryArtifacts', False)
     configOptions['capture_memory_artifacts'] = getattr(em, 'captureMemoryArtifacts', False)
     configOptions['verbose_child_logs'] = getattr(em, 'verboseChildLogs', False)
@@ -20546,6 +20547,7 @@ def emulationConf(conr):
     em.codeCoverage = conr.getboolean('beast EMULATION',"complete_code_coverage")
     em.enableCheckDivideByZero = conr.getboolean('beast EMULATION', 'enable_check_divide_by_zero', fallback=False)
     em.enableProcessProvenance = conr.getboolean('beast EMULATION', 'enable_process_provenance', fallback=False)
+    em.executionDiagnostics = conr.getboolean('beast EMULATION', 'execution_diagnostics', fallback=False)
     em.saveBinaryArtifacts = conr.getboolean('beast EMULATION', 'save_binary_artifacts', fallback=False)
     em.captureMemoryArtifacts = conr.getboolean('beast EMULATION', 'capture_memory_artifacts', fallback=False)
     em.verboseChildLogs = conr.getboolean('beast EMULATION', 'verbose_child_logs', fallback=False)
@@ -21205,7 +21207,7 @@ def emulationSubmenu():
             emulation_multiline = not emulation_multiline
         elif choice == "y":
             em.hybridExecution = not getattr(em, 'hybridExecution', False)
-            print("PE execution mode:", "hybrid mode" if em.hybridExecution else "instruction")
+            print('* PE execution mode:', "hybrid mode" if em.hybridExecution else "instruction")
         elif choice == "b":
             if em.breakOutOfLoops == False:
                 em.breakOutOfLoops = True
