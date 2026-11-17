@@ -13,4 +13,4 @@ def registerDict3():
 	# print ("after dict3",len(st.prototypeDict))
 
 registerDict3()
-print ("prototypeDictByAPI 3", len(st.prototypeDictByAPI))
+# print ("prototypeDictByAPI 3", len(st.prototypeDictByAPI))

@@ -21,6 +21,8 @@ REQUIREMENTS = [
     "unicorn>=3.0.0",
     "textwrap3>=0.9.2",
     "dnspython>=2.6.1",
+    "cryptography>=50.0.2",
+    "asn1crypto>=1.5.1",
     # "mini-racer>=0.14.1",   #### need version of python for this....
     "urllib3"
 

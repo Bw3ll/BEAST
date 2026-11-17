@@ -1,3 +1,4 @@
+from beast.beast import peDiagnostics
 import io
 import copy
 import ntpath
@@ -62,6 +63,14 @@ class ProcessThread:
         self.apcPending = False
         self.ownedMutexes = []
 
+
+
+class QuietChildLog(io.TextIOBase):
+    discardChildLog = True
+
+    def write(self, text):
+        return len(text)
+
 class ProcessExecution:
     def __init__(self, process, logDirectory):
         from . import sharemu
@@ -85,7 +94,7 @@ class ProcessExecution:
         self.availMem = process.maps.allocationCursor or (0x25000000 if process.em.arch == 32 else 0x444444444000)
         self.environment = getattr(process.em, 'envManager', None) or structures.EmuEnvManager()
         startup = getattr(process, 'startup', {})
-        self.environment.envVars = dict(getattr(process.em, 'envManager', self.environment).envVars if hasattr(process.em, 'envManager') else startup.get('environment', structures.envManager.envVars))
+        self.environment.envVars = dict(getattr(process.em, 'envManager', self.environment).envVars if hasattr(process.em, 'envManager') else startup.get('environment', self.environment.envVars))
         if 'environment' not in startup and not hasattr(process.em, 'envManager'):
             self.environment.envVars['PROCESSOR_ARCHITECTURE'] = 'x86' if process.em.arch == 32 else 'AMD64'
         self.fileSystem = copy.copy(sharemu.SimFileSystem)
@@ -129,6 +138,15 @@ class ProcessExecution:
                 self.values['_StdHandles'] = {role: HandlesDict.get(value, value) for role, value in zip(('stdin', 'stdout', 'stderr'), startup['standardHandles'])}
 
     def openLogs(self):
+        rootEmulator = self.schedulerProcess.em
+        childEmulator = self.process.em
+        childEmulator.verbose = bool(getattr(rootEmulator, 'childTraceEnabled', False))
+        childEmulator.timeless_debugging_stack = childEmulator.verbose and rootEmulator.timeless_debugging_stack
+        self.values['verbose'] = childEmulator.verbose
+        if not childEmulator.verbose:
+            self.process.outFile = QuietChildLog()
+            self.process.stackFile = self.process.outFile
+            return
         if self.logPath is not None:
             return
         self.logDirectory.mkdir(parents=True, exist_ok=True)
@@ -139,6 +157,7 @@ class ProcessExecution:
             try:
                 self.process.outFile = path.open('x', encoding='utf-8', buffering=1)
                 self.logPath = str(path)
+                self.schedulerProcess.em.childTraceFiles += 1
                 break
             except FileExistsError:
                 continue
@@ -151,6 +170,8 @@ class ProcessExecution:
             self.process.stackFile = io.StringIO()
 
     def writeEvent(self, event):
+        if not self.primary and self.logPath is None:
+            return
         self.process.outFile.write('[ProcessExecution pid=' + str(self.process.processInfo.getProcessID()) + ' process=' + ntpath.basename(self.process.processInfo.getName()) + ' image=' + ntpath.basename(self.process.loader.processPath) + '] ' + event + '\n')
 
 
@@ -182,6 +203,7 @@ class ProcessRuntimeScope:
                 raise RuntimeError('the primary process uses its existing execution path')
             self.savedSimulation = (emuSimVals.currentProcess, emuSimVals.currentThread, emuSimVals.lastErrorCode, emuSimVals.availMem)
             self.savedVariables = (sharemu.vars, sharemu.vars.emu, sharemu.vars.art, sharemu.vars.logged_syscalls)
+            sharemu.finishApiTrace(sharemu.em)
             thread = self.execution.thread
             values = dict(self.execution.values)
             values.update(thread.runtimeValues)
@@ -239,6 +261,8 @@ class ProcessRuntimeScope:
 
     def restore(self, capture):
         from .DLLs.emu_helpers.handles import HandlesDict, HandleType
+        from .helper.emuHelpers import finishApiTrace
+        finishApiTrace(self.execution.process.em)
 
         for name in set(sys.modules) - self.initialModules:
             module = sys.modules.get(name)
@@ -403,14 +427,23 @@ def queueProcessThread(primary, thread):
     thread.owner = primary
     if thread.state == 'ready':
         primary.em.processExecutionPending = True
-def processExecutionBoundary(uc, em):
+        
+def processExecutionBoundary(uc, em, address=None):
     from . import sharemu
 
-    address = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
+    if address is None:
+        address = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
     if address == sharemu.EXTRA_ADDR:
         return False
+    refreshPrimary = False
     thread = activeExecution.thread if activeExecution is not None else getattr(em.process, 'initialThread', None)
     if thread is not None:
+        if thread.state == 'completed' and activeExecution is None and getattr(em, 'completedDllReplayThread', None) is thread:
+            # The primary DLL has returned. Only the restored guest path is executing.
+            if thread.pendingSuspend or thread.pendingWait:
+                uc.emu_stop()
+                return True
+            return False
         if getattr(thread, 'pendingFileRead', None) is not None:
            from .processThreads import completeFileRead
            completeFileRead(uc, em, thread)
@@ -448,6 +481,10 @@ def processExecutionBoundary(uc, em):
             return True
         primary = getSchedulerProcess(em)
         if thread.sliceInstructions >= getattr(primary.em, 'threadTimeSlice', 1024):
+            if thread.sliceInstructions & 0x3FF == 0 and getattr(em.process, 'callbackTasks', None) is not None:
+                from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
+                CallbackTasks.boundary(em)
+                refreshPrimary = True
             if not thread.isInitial or any(item.state == 'ready' and not item.suspendCount for item in getattr(primary.em, 'pendingProcessThreads', [])):
                 thread.state = 'ready'
                 em.processExecutionYielded = True
@@ -456,7 +493,8 @@ def processExecutionBoundary(uc, em):
         thread.sliceInstructions += 1
         if not thread.isInitial and thread.process.execution.primary:
             thread.instructions += 1
-    primary = getSchedulerProcess(em)
+    if thread is None or refreshPrimary:
+        primary = getSchedulerProcess(em)
     if getattr(primary.em, 'processExecutionPending', False) and not sharemu.stopProcess and not sharemu.stopProcessCC:
         primary.em.processExecutionPending = False
         if thread is not None:
@@ -465,7 +503,6 @@ def processExecutionBoundary(uc, em):
         uc.emu_stop()
         return True
     return False
-
 
 
 def hookProcessInstruction(uc, address, size, execution):
@@ -494,8 +531,13 @@ def installProcessHooks(execution):
     if execution.hooks:
         return
     process = execution.process
+    controller = None
     try:
-        execution.hooks.append(process.uc.hook_add(UC_HOOK_CODE, hookProcessInstruction, execution))
+        if getattr(execution.schedulerProcess.uc, 'beastHybridHooks', None) is not None:
+            controller = sharemu.HybridExecutionHooks()
+            controller.install(process.uc, process.em, hookProcessInstruction, execution)
+        else:
+            execution.hooks.append(process.uc.hook_add(UC_HOOK_CODE, hookProcessInstruction, execution))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, sharemu.hook_mem_access, process.em))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_MEM_INVALID, exceptions.hook_invalid_mem, process.em))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_INTR, exceptions.hook_interrupt, process.em))
@@ -505,8 +547,63 @@ def installProcessHooks(execution):
     except BaseException:
         for hook in reversed(execution.hooks):
             process.uc.hook_del(hook)
+
         execution.hooks.clear()
+        if controller is not None:
+            controller.close(process.uc)
         raise
+
+def runProcessSlice(uc, em, begin, until, thread):
+    from unicorn import UC_ERR_FETCH_UNMAPPED, UC_ERR_FETCH_PROT, UC_MEM_FETCH_UNMAPPED, UC_MEM_FETCH_PROT
+    from unicorn.x86_const import UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_RDX
+    delivery = None
+    while True:
+        try:
+            controller = getattr(uc, 'beastHybridHooks', None)
+            if controller is None:
+                uc.emu_start(begin, until if until else (1 << em.arch) - 1)
+            else:
+                controller.run(uc, begin, until if until else (1 << em.arch) - 1, thread)
+            return
+        except UcError as error:
+            if error.errno not in (UC_ERR_FETCH_UNMAPPED, UC_ERR_FETCH_PROT):
+                raise
+            ip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+            fault = getattr(em, 'last_mem_fault', None)
+            em.last_mem_fault = None
+            expected = UC_MEM_FETCH_PROT if error.errno == UC_ERR_FETCH_PROT else UC_MEM_FETCH_UNMAPPED
+            address = fault['address'] if fault and fault['access'] == expected else ip
+            code = exceptions.STATUS_ACCESS_VIOLATION
+            info = [8, address]
+            guard = getattr(em, 'pendingGuardException', None)
+            if guard is not None and error.errno == UC_ERR_FETCH_PROT:
+                em.pendingGuardException = None
+                code = guard.errno
+                info = guard.exception_information
+            sp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
+            cx = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+            dx = uc.reg_read(UC_X86_REG_RDX if em.arch == 64 else UC_X86_REG_EDX)
+            exceptions.log(f'[FETCH] tid={thread.threadId} ip={ip:#x} address={info[1]:#x} operation={info[0]} status={code:#010x} sp={sp:#x} cx={cx:#x} dx={dx:#x}')
+            progress = em.timer.clockState.executedInstructions
+            marker = (progress, ip, address, code)
+            if marker == delivery:
+                exceptions.log('[FETCH] exception handler cannot execute; no instruction ran between delivery attempts')
+                handled = False
+            else:
+                delivery = marker
+                handled = exceptions.dispatchVEH(uc, em, except_code=code, except_address=ip, exception_information=info, resume_eip=ip)
+            if not handled or em.unhandled_terminate:
+                em.unhandled_terminate = True
+                thread.state = 'faulted'
+                thread.faultKind = 'windows'
+                thread.faultCode = code
+                thread.error = f'unhandled execute fault at {ip:#x} (address {info[1]:#x})'
+                process = getattr(em, 'process', None)
+                if thread is getattr(process, 'initialThread', None) and process.loader is not None:
+                    process.loader.failInitialization(thread.error)
+                return
+            begin = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+
 def runProcessThread(thread):
     from .exceptions import WindowsException
 
@@ -547,7 +644,7 @@ def runProcessThread(thread):
             begin = process.uc.reg_read(UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP)
             thread.contextSwitches = int(getattr(thread, 'contextSwitches', 0)) + 1
             thread.sliceStartInstructions = process.em.timer.clockState.executedInstructions
-            process.uc.emu_start(begin, 0)
+            runProcessSlice(process.uc, process.em, begin, 0, thread)
             if thread.state == 'running':
                 thread.state = 'stopped'
                 thread.error = 'existing hook stopped execution before the thread returned'
@@ -594,10 +691,14 @@ def runProcessEmulation(uc, em, begin, until=0):
         settleThreadWaits(primary)
         for thread in tuple(pending):
             if thread.state == 'ready' and thread.suspendCount == 0:
-                runProcessThread(thread)
+                profile = peDiagnostics.current()
+                if profile is not None and thread.process is not primary:
+                    profile.call('child execution', runProcessThread, thread)
+                else:
+                    runProcessThread(thread)
                 settleThreadWaits(primary)
                 if thread.state not in ('ready', 'suspended', 'waiting'):
-                    print('[ProcessExecution] pid=' + str(thread.process.processInfo.getProcessID()) + ' tid=' + str(thread.threadId) + ' state=' + thread.state + ' exit=' + str(thread.exitCode) + ' instructions=' + str(thread.instructions) + ' log=' + str(thread.process.execution.logPath))
+                    print('[ProcessExecution] pid=' + str(thread.process.processInfo.getProcessID()) + ' tid=' + str(thread.threadId) + ' state=' + thread.state + ' exit=' + str(thread.exitCode) + ' instructions=' + str(thread.instructions) + (' log=' + str(thread.process.execution.logPath) if thread.process.execution.logPath else ''))
             if thread.state not in ('ready', 'suspended', 'waiting') and thread in pending:
                 pending.remove(thread)
         waiting = settleThreadWaits(primary)
@@ -606,6 +707,7 @@ def runProcessEmulation(uc, em, begin, until=0):
                 releaseCompletedThread(thread)
         if initial.state in ('running', 'ready') and not initial.suspendCount and (initial.waitRequest is None or getattr(initial, 'apcInterruptedWait', False)):
             uc.context_restore(initial.context)
+            processThreadState.bindThreadSegments(initial)
             if initial.wakeResult is not None:
                 uc.reg_write(UC_X86_REG_EAX, initial.wakeResult)
                 initial.wakeResult = None
@@ -619,7 +721,7 @@ def runProcessEmulation(uc, em, begin, until=0):
             initial.contextSwitches = int(getattr(initial, 'contextSwitches', 0)) + 1
             initial.sliceStartInstructions = em.timer.clockState.executedInstructions
             try:
-                uc.emu_start(begin, until)
+                runProcessSlice(uc, em, begin, until, initial)
             except UcError as error:
                 dispatchable = isinstance(error, exceptions.WindowsException) or error.errno in (UC_ERR_EXCEPTION, UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_UNMAPPED, UC_ERR_READ_PROT, UC_ERR_WRITE_PROT, UC_ERR_FETCH_PROT)
                 if not dispatchable and primary.loader is not None:
@@ -650,6 +752,8 @@ def runProcessEmulation(uc, em, begin, until=0):
 
         
 def closeProcessExecution(process):
+    from .helper.emuHelpers import finishApiTrace
+
     execution = getattr(process, 'execution', None)
     if execution is None or execution.closed:
         return
@@ -669,6 +773,10 @@ def closeProcessExecution(process):
     for hook in reversed(execution.hooks):
         process.uc.hook_del(hook)
     execution.hooks.clear()
+    controller = getattr(process.uc, 'beastHybridHooks', None)
+    if controller is not None:
+        controller.close(process.uc)
+    finishApiTrace(process.em)
     if not execution.primary:
         for stream in (process.outFile, process.stackFile):
             if stream is not None:
@@ -891,32 +999,41 @@ def terminateCurrentProcess(uc, em, exitCode):
     em.processExecutionYielded = True
     uc.emu_stop()    
 
-def finishThreadWait(thread, result):
-    request = thread.waitRequest
-    thread.waitRequest = None
-    thread.pendingWait = False
-    thread.wakeResult = result
-    thread.state = 'suspended' if thread.suspendCount else 'ready'
-    record = request.get('record')
-    if record is not None:
-        if request['native']:
-            from .DLLs.hookAPIs import getLookUpVal, ReverseLookUps
-            record[2] = getLookUpVal(result, ReverseLookUps.NTSTATUS)
-        elif request.get('sleep') and result == 0:
-            record[2] = 'None' if record[3] == 'void' else '0'
-        else:
-            record[2] = {0: 'WAIT_OBJECT_0', 0xC0: 'WAIT_IO_COMPLETION', 0x102: 'WAIT_TIMEOUT'}.get(result, hex(result))
-
 def settleThreadWaits(primary):
     from .processThreads import evaluateThreadWait
     from . import processApc
 
     from . import processServices
+    from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
+    from .DLLs.emu_helpers.emuSubsystems import IoCompletion
+    IoCompletion.pollAll(primary)
+    CallbackTasks.pollAll(primary)
+
     processServices.pollServiceState(primary)
     processApc.timerWaitDeadlines(primary)
     waiting = [thread for process in st.processes.values() for thread in process.threads.values() if thread.owner is primary and thread.waitRequest is not None and not thread.pendingWait]
     for thread in waiting:
-        request = thread.waitRequest         
+        request = thread.waitRequest
+        if request.get('timingPoll') is not None:
+            timer = thread.process.em.timer
+            try:
+                unchanged = request['timingPoll'].unchanged(thread.process.uc, getattr(thread, 'context', None))
+            except UcError:
+                unchanged = False
+            if not unchanged or timer.clockState is not request['clockState'] or thread.process.em.debug or getattr(thread.process.em, 'beginCoverage', False) or getattr(thread.process.em, 'handling_exception', False) or getattr(thread, 'exceptionStack', ()) or timer.clockState.executedInstructions != request['clockInstructions'] or thread.process.em.currentTimeNs() != request['clockNs'] or thread.specialApcQueue or not getattr(thread.process.em, 'accelerateTimingLoops', True):
+                finishThreadWait(thread, None)
+            continue
+        if request.get('criticalSection') is not None:
+            try:
+                if request['criticalSection'].acquire(thread):
+                    finishThreadWait(thread, 0)
+            except HandleOperationError as error:
+                raise RuntimeError('critical section storage became invalid while a thread was waiting') from error
+            continue
+        if 'poolDrain' in request:
+            if all(worker.state == 'completed' for worker in request['poolDrain']):
+                finishThreadWait(thread, request['result'])
+            continue         
         if request.get('fileRead') is not None:
            from .processThreads import settleFileReadWait
            settleFileReadWait(thread)
@@ -964,10 +1081,41 @@ def settleThreadWaits(primary):
             finishThreadWait(thread, result)
     return [thread for thread in waiting if thread.waitRequest is not None]
 
+def finishThreadWait(thread, result):
+    request = thread.waitRequest
+    thread.waitRequest = None
+    thread.pendingWait = False
+    thread.wakeResult = None if request.get('timingPoll') is not None else result
+    if request.get('timingPoll') is not None:
+        plan = request['timingPoll']
+        advanced = request.get('advancedNs', 0)
+        if advanced:
+            message = '[TIMING POLL] clock=' + plan.api['name'] + ' loop=' + hex(plan.start) + '-' + hex(plan.end) + ' timeoutMs=' + str(plan.goal) + ' advancedNs=' + str(advanced)
+            print(message)
+            thread.process.outFile.write(message + '\n')
+    thread.state = 'suspended' if thread.suspendCount else 'ready'
+    record = request.get('record')
+    if record is not None:
+        if request.get('criticalSection') and record[3] == 'void' and result == 0:
+            record[2] = 'None'
+        elif request['native']:
+            from .DLLs.hookAPIs import getLookUpVal, ReverseLookUps
+            record[2] = getLookUpVal(result, ReverseLookUps.NTSTATUS)
+        elif request.get('sleep') and result == 0:
+            record[2] = 'None' if record[3] == 'void' else '0'
+
+        else:
+            record[2] = {0: 'WAIT_OBJECT_0', 0xC0: 'WAIT_IO_COMPLETION', 0x102: 'WAIT_TIMEOUT'}.get(result, hex(result))
+
 def advanceThreadWaits(primary, waiting):
     from .processApc import timerWaitDeadlines
     from .processServices import pollServiceState
-    deadlines = timerWaitDeadlines(primary) + pollServiceState(primary)
+    from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
+    deadlines = timerWaitDeadlines(primary) + pollServiceState(primary) + CallbackTasks.pollAll(primary)
+    if any(thread.waitRequest is not None and thread.waitRequest.get('timingPoll') is not None for thread in waiting):
+        deadlines.extend(timingPollDeadlines(primary))
+    if any(thread.state == 'ready' and not thread.suspendCount for thread in getattr(primary.em, 'pendingProcessThreads', ())):
+        return True
     for thread in waiting:
         request = thread.waitRequest
 
@@ -981,6 +1129,10 @@ def advanceThreadWaits(primary, waiting):
                 for timer in thread.windowTimer.pending_timers.values():
                     if timer.active and (allowed is None or timer.hwnd in allowed):
                         deadlines.append(max(0, timer.target_time_ms - now))
+        if 'messageWait' in request and request['messageWait'] & 0x10:
+            for timer in thread.windowTimer.pending_timers.values():
+                if timer.active and (request.get('inputAvailable') or (timer.timer_id, timer.target_time_ms) not in getattr(thread, 'observedMessageTimers', set())):
+                    deadlines.append(max(0, timer.target_time_ms - now))
         if request['deadline'] is not None:
             deadlines.append(max(0, request['deadline'] - now))
         for item in request['objects']:
@@ -995,6 +1147,9 @@ def advanceThreadWaits(primary, waiting):
 
     elapsed = min(deadlines)
     primary.em.emuSleep(elapsed * 1000000)
+    for thread in waiting:
+        if thread.waitRequest is not None and thread.waitRequest.get('timingPoll') is not None:
+            thread.waitRequest['advancedNs'] += elapsed * 1000000
     return True
 
 def setManagedThreadArguments(thread, arguments):
@@ -1040,3 +1195,82 @@ def restoreThreadEmulationState(thread, previous, capture):
             thread.emValues[key] = getattr(thread.process.em, key)
         setattr(thread.process.em, key, value)
     previous.clear()        
+
+def prepareTimingPoll(uc, em, state, address, size, target):
+    tick = getattr(em, 'timingPollTick', None)
+    if tick is None or not target <= tick[0] < address or not getattr(em, 'accelerateTimingLoops', True):
+        return False
+    if not 0 < address + size - target <= 768 or state.get('timingRetry', 0) > state['total']:
+        return False
+    thread = activeExecution.thread if activeExecution is not None else getattr(getattr(em, 'process', None), 'initialThread', None)
+    if thread is None or em.debug or getattr(em, 'beginCoverage', False) or getattr(em, 'handling_exception', False) or getattr(thread, 'exceptionStack', ()) or thread.apcFrames or getattr(thread, 'serviceFrames', ()) or getattr(thread, 'windowFrames', ()) or thread.specialApcQueue or thread.pendingSuspend or thread.suspendCount or thread.waitRequest is not None:
+        state.pop('timingSample', None)
+        return False
+    from .helper.systemevents import TimingPollPlan
+    from .sharemu import single_disasm
+    from unicorn import UcError
+
+    try:
+        raw = bytes(uc.mem_read(target, address + size - target))
+        cached = state.get('timingCode')
+        if cached is None or cached[0] != raw:
+            cached = (raw, TimingPollPlan.decode(raw, target, single_disasm))
+            state['timingCode'] = cached
+            state.pop('timingSample', None)
+        if cached[1] is None:
+            return False
+        api = {'address': tick[0], 'target': tick[1], 'name': tick[2], 'value': tick[3]}
+        plan = TimingPollPlan(uc, em, thread, target, address, raw, cached[1], api)
+        if tick[3] != int(em.currentTimeTicks()) & ((1 << plan.width) - 1):
+            state.pop('timingSample', None)
+            return False
+        cleanup = em.programCounter - tick[4] - (len(plan.instructions) - plan.callIndex - 1)
+        if cleanup not in (0, 1):
+            state.pop('timingSample', None)
+            return False
+        perLap = len(plan.instructions) + cleanup
+        identity = (plan.signature, id(thread), thread.contextSwitches, id(em.timer.clockState), perLap)
+        previous = state.get('timingSample')
+        state['timingSample'] = (identity, state['total'], em.programCounter)
+        if previous is None or previous[0] != identity or state['total'] - previous[1] != 64 or em.programCounter - previous[2] != 64 * perLap:
+            return False
+        remaining = plan.remainingNs()
+        if remaining <= 0:
+            return False
+        now = int(em.currentTimeNs())
+        thread.waitRequest = {'timingPoll': plan, 'deadline': (now + remaining + 999999) // 1000000, 'objects': [], 'all': False, 'alertable': False, 'native': False, 'clockInstructions': em.timer.clockState.executedInstructions, 'clockState': em.timer.clockState, 'clockNs': now, 'advancedNs': 0}
+        thread.pendingWait = True
+        state.pop('timingSample', None)
+        return True
+    except (ValueError, UcError):
+        state['timingRetry'] = state['total'] + 4096
+        state.pop('timingSample', None)
+        return False
+
+
+def timingPollDeadlines(primary):
+    from .DLLs.emu_helpers.handles import HandlesDict, HandleType
+
+    deadlines = []
+    seen = set()
+    for handle in tuple(HandlesDict.values()):
+        if handle.type != HandleType.Timer or id(handle.data) in seen:
+            continue
+        data = handle.data
+        seen.add(id(data))
+        timerEm = data.get('timerEm')
+        due = data.get('due_time_ms')
+        if data.get('timerOwner') is primary and timerEm is not None and due is not None and due > timerEm.currentTimeMs():
+            deadlines.append(due - timerEm.currentTimeMs())
+    for process in st.processes.values():
+        for thread in process.threads.values():
+            if thread.owner is not primary:
+                continue
+            now = process.em.currentTimeMs()
+            windowTimer = getattr(thread, 'windowTimer', process.em.timer if thread.isInitial else None)
+            if windowTimer is None:
+                continue
+            for timer in windowTimer.pending_timers.values():
+                if timer.active and timer.target_time_ms > now:
+                    deadlines.append(timer.target_time_ms - now)
+    return deadlines

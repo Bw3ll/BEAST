@@ -1,5 +1,6 @@
 import struct
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandleType, HandlesDict, HandleOperationError, getHandle, checkOutputBuffer, describeHandleFlags
+from . import binaryArtifacts
 from beast.beast.DLLs.emu_helpers.binaryArtifacts import isWindowsPath, recordBinaryArtifact
 import ctypes
 import hashlib
@@ -159,6 +160,8 @@ def getSectionArtifactName(obj, views):
 
 
 def finalizeSectionArtifact(obj, reason):
+    if not binaryArtifacts.captureMemory:
+        return None
     if isWindowsPath(obj.get('filePath') or '') or obj.get('viewBacking') is None:
         return None
 
@@ -206,6 +209,8 @@ def finalizeSectionArtifact(obj, reason):
     return captureId
 
 def captureSectionContents(obj, reason):
+    if not binaryArtifacts.captureMemory:
+        return None
     if isWindowsPath(obj['filePath']) or obj.get('viewBacking') is None:
         return None
     data = ctypes.string_at(obj['viewBackingAddress'], obj['maxSize'])
@@ -511,6 +516,8 @@ def allocateImageViewBacking(obj, sectionOffset, mappedSize):
         raise SectionOperationError(0xC0000017, 'cannot allocate private image view backing') from error
 
 def captureImageView(uc, obj, entry, reason):
+    if not binaryArtifacts.captureMemory:
+        return None
     if isWindowsPath(obj.get('filePath') or '') or not entry.get('imagePrivatePages'):
         return None
     data = bytes(uc.mem_read(entry['base'], entry['size']))
@@ -652,9 +659,21 @@ def createFileMapping(uc, em, args, wide, display, ansiEncoding="cp1252"):
     if not fileValue and args[0] & mask != mask:
         raise SectionOperationError(0xC0000008, "NULL is not a pagefile handle in CreateFileMapping")
     apiName = "CreateFileMappingW" if wide else "CreateFileMappingA"
-    handle, exists = createSectionObject(getFileMappingName(name), ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF), protect & 0xFF, protect & 0xFFFFFF00, fileValue, 0xF001F, inherit, HandleType.CreateFileMappingW if wide else HandleType.CreateFileMappingA, True, apiName=apiName)
+    try:
+        handle, exists = createSectionObject(getFileMappingName(name), ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF), protect & 0xFF, protect & 0xFFFFFF00, fileValue, 0xF001F, inherit, HandleType.CreateFileMappingW if wide else HandleType.CreateFileMappingA, True, apiName=apiName)
+    except SectionOperationError as error:
+        detail = str(error)
+        if fileValue and error.status not in (0xC0000008, 0xC0000024):
+            fileHandle = getHandle(fileValue)
+            data = fileHandle.data.files.get(fileHandle.name) if hasattr(fileHandle.data, "files") else None
+            storage = "unknown legacy placeholder" if isinstance(data, str) and data == "EMPTY" else "missing storage" if data is None else str(len(data.encode("utf-8", errors="surrogateescape"))) + " bytes (text storage)" if isinstance(data, str) else str(len(data)) + " bytes" if isinstance(data, (bytes, bytearray, memoryview)) else "unsupported " + type(data).__name__
+            display[0] = hex(fileValue) + " (" + str(fileHandle.path or fileHandle.name) + "; backing=" + storage + "; section error=" + detail + ")"
+        else:
+            display[0] += " (section error=" + detail + ")"
+        raise
     emuSimVals.setLastErrorCode(183 if exists else 0)
     return handle.value
+
 
 
 def openFileMapping(uc, em, args, wide, display, ansiEncoding="cp1252"):
@@ -704,6 +723,8 @@ def openSection(uc, em, args, display):
     return 0
 
 def captureSectionFile(obj, data, apiName):
+    if not binaryArtifacts.captureMemory:
+        return None
     if isWindowsPath(obj.get('filePath') or ''):
         return None
     digest = hashlib.sha256(data).hexdigest()

@@ -1005,6 +1005,7 @@ def emulatorUI(emuObj, em1,emulation_multiline, emulation_verbose):
 	text += "  {}{:>13}       [{}]\n".format(cya + "a"+res+" -"+yel+"  CPU Architecture"+ res, "", cya + str(arch)+ res)
 	# text += "\t{}\n".format(whi + "* x86_64"+whi + " Under Development" + res)
 	text += "  {}{:>7} [{}]\n".format(cya + "b"+res+" -"+yel+"  Break out of infinite loops."+ res, "", cya + bloopTog+ res)
+	text += "  y - PE execution mode. [%s]\n" % ("block" if getattr(em1, "hybridExecution", False) else "instruction")
 
 	text += "  {}{:>1} [{}]\n".format(cya + "n"+res+" -"+yel+"  Number of iterations before break."+ res, "", cya + str(bloop)+ res)
 

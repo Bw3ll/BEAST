@@ -395,10 +395,13 @@ class CRT:
         return allocation
 
     def globalRelease(self, value):
-        from .handles import HandlesDict
+        from .handles import HandlesDict, HandleOperationError
+
         if not value:
             return 0
         allocation = self.globalLookup(value)
+        if allocation.get('clipboardOwned'):
+            raise HandleOperationError(0xC0000022, 'memory is owned by the clipboard', 5)
         self.free(allocation['address'])
         if allocation['movable']:
             HandlesDict.pop(value, None)
@@ -409,6 +412,8 @@ class CRT:
         from .handles import HandlesDict, HandleOperationError
         from .sim_values import emuSimVals
         allocation = self.globalLookup(value)
+        if allocation.get('clipboardOwned'):
+            raise HandleOperationError(0xC0000022, 'memory is owned by the clipboard', 5)
         flags &= 0xFFFFFFFF
         if flags & ~0x7FF2 or size > 0x20000000:
             raise HandleOperationError(0xC000000D, 'invalid global reallocation flags or size', 87)

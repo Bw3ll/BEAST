@@ -1814,6 +1814,18 @@ class MemoryMap:
                 if page in entry['imageSharedPages']:
                     self.apiExcludedPages.add(page)
 
+    def consumeGuardPage(self, uc, address):
+        page = address & ~0xFFF
+        protect = self.perms.getProtect(page, 0)
+        if not protect & 0x100:
+            return False
+        if not any(begin <= page <= end for begin, end, permissions in uc.mem_regions()):
+            return False
+        owner = self.containsAddr(page)
+        cleared = protect & ~0x100
+        uc.mem_protect(page, 0x1000, self.perms._protectToPermBits(cleared) & 7)
+        self.perms.protectRange(page, 0x1000, cleared, source='GuardPage', owner=owner['name'] if owner else '')
+        return True
 
     def removeImageApis(self, entry):
         process = self.apiProcess
@@ -1846,6 +1858,8 @@ class MemoryMap:
         for page in range(base, end, 0x1000):
             region = next(row for row in regions if row[0] <= page <= row[1])
             protect = self.perms.getProtect(page, self.perms._ucToProtect(region[2]))
+            if not unlock and self.consumeGuardPage(uc, page):
+                raise HandleOperationError(0x80000001, 'guard page encountered while locking memory', 998)
             if protect & 0xFF == 1 or protect & 0x100:
                 raise HandleOperationError(0xC0000005, 'guard or inaccessible pages cannot be locked', 998)
         if not hasattr(self.perms, 'lockedPages'):
@@ -1969,6 +1983,7 @@ class MemoryMap:
             if position == end:
                 break
         return position - address
+
     def allocateVirtualMemory(self, uc, em, baseAddress, regionSize, allocationType, protect, source, zeroBits=0):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
         from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
@@ -1977,15 +1992,16 @@ class MemoryMap:
         protect &= 0xFFFFFFFF
         if regionSize <= 0 or regionSize >= limit or baseAddress < 0 or baseAddress >= limit:
             raise HandleOperationError(0xC000000D, 'invalid allocation address or size')
-        if allocationType & ~0x103000 or not allocationType & 0x3000:
+        physical = bool(allocationType & 0x400000)
+        if physical and (allocationType & 0x3000 != 0x2000 or protect != 4):
+            raise HandleOperationError(0xC000000D, 'AWE requires MEM_RESERVE and PAGE_READWRITE', winError=87)
+        if allocationType & ~0x503000 or not allocationType & 0x3000:
             raise HandleOperationError(0xC000000D, 'unsupported allocation flags')
         if zeroBits:
             raise HandleOperationError(0xC00000BB, 'ZeroBits constraints are not implemented')
         if protect & 0xFF not in (1, 2, 4, 0x10, 0x20, 0x40) or protect & ~0x7FF or protect & 0x600 == 0x600:
             raise HandleOperationError(0xC0000045, 'invalid private-memory protection', winError=87)
-        if protect & 0x100:
-            raise HandleOperationError(0xC00000BB, 'guard-page exceptions are not implemented')
-        if protect & 0xFF == 1 and protect & 0x600:
+        if protect & 0xFF == 1 and protect & 0x700:
             raise HandleOperationError(0xC0000045, 'invalid protection modifiers', winError=87)
         reserve = bool(allocationType & 0x2000) or baseAddress == 0
         committedRegions = sorted(uc.mem_regions())
@@ -2032,6 +2048,8 @@ class MemoryMap:
             entry = None
         else:
             entry = self.containsAddr(allocLoc)
+            if entry is not None and entry.get('physical'):
+                raise HandleOperationError(0xC000000D, 'AWE pages require MapUserPhysicalPages', winError=87)
             if entry is None or entry.get('kind') != 'private' or allocLoc + alignedSize > entry['end']:
                 position = allocLoc
                 for begin, last, permissions in committedRegions:
@@ -2081,11 +2099,11 @@ class MemoryMap:
         oldLogLength = len(self.perms.changeLog)
         try:
             for begin, size in newRanges:
-                uc.mem_map(begin, size, self.perms._protectToPermBits(protect) & 7)
+                uc.mem_map(begin, size, 0 if protect & 0x100 else self.perms._protectToPermBits(protect) & 7)
                 mappedRanges.append((begin, size))
             if reserve:
                 entry = self.add(source.lower() + '_' + format(allocLoc, 'x'), allocLoc, alignedSize)
-                entry.update(kind='private', memoryType=0x20000, allocationProtect=protect, source=source)
+                entry.update(kind='private', memoryType=0x20000, allocationProtect=protect, source=source, physical=physical)
             for begin, size in recoveredRanges:
                 recovered = self.add(source.lower() + '_existing_' + format(begin, 'x'), begin, size)
                 recovered.update(kind='private', memoryType=0x20000, allocationProtect=protect, source=source)
@@ -2093,7 +2111,7 @@ class MemoryMap:
             for begin, size in newRanges:
                 self.perms.addRegion(entry['name'], begin, size, protect, label=source, kind='alloc', source=source)
             for begin, size, permissions in existingRanges:
-                uc.mem_protect(begin, size, self.perms._protectToPermBits(protect) & 7)
+                uc.mem_protect(begin, size, 0 if protect & 0x100 else self.perms._protectToPermBits(protect) & 7)
                 position = begin
                 while position < begin + size:
                     owner = self.containsAddr(position)
@@ -2128,7 +2146,6 @@ class MemoryMap:
             processProvenance.recordRange(uc, 'memoryCommit', source, allocLoc, alignedSize, allocationType=allocationType, protection=protect)
         return allocLoc, alignedSize
 
-
     def freeVirtualMemory(self, uc, em, baseAddress, regionSize, freeType):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
         freeType &= 0xFFFFFFFF
@@ -2152,6 +2169,13 @@ class MemoryMap:
             alignedSize = self.alignUp(baseAddress + regionSize, 0x1000) - alignedBase
             if alignedBase + alignedSize > entry['end']:
                 raise HandleOperationError(0xC000000D, 'decommit crosses a reservation boundary')
+        if entry.get('physical'):
+            if freeType != 0x8000:
+                raise HandleOperationError(0xC000000D, 'AWE reservations require MEM_RELEASE', winError=87)
+            for page in getattr(em.process, 'physicalPages', {}).values():
+                if alignedBase <= page['address'] < alignedBase + alignedSize:
+                    page['data'] = bytes(uc.mem_read(page['address'], 4096))
+                    page['address'] = 0
         captureEventIds = processProvenance.captureBeforeRelease(uc, alignedBase, alignedSize, 'MEM_RELEASE' if freeType == 0x8000 else 'MEM_DECOMMIT')
         for begin, last, permissions in list(uc.mem_regions()):
             start = max(begin, alignedBase)
@@ -2166,7 +2190,6 @@ class MemoryMap:
         return alignedBase, alignedSize
 
 
-
     def protectVirtualMemory(self, uc, em, baseAddress, regionSize, protect, source):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
         limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
@@ -2175,13 +2198,13 @@ class MemoryMap:
             raise HandleOperationError(0xC000000D, 'invalid protection address or size')
         if protect & 0xFF not in (1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80) or protect & ~0x7FF or protect & 0x600 == 0x600:
             raise HandleOperationError(0xC0000045, 'unsupported protection', winError=87)
-        if protect & 0x100:
-            raise HandleOperationError(0xC00000BB, 'guard-page exceptions are not implemented')
-        if protect & 0xFF == 1 and protect & 0x600:
+        if protect & 0xFF == 1 and protect & 0x700:
             raise HandleOperationError(0xC0000045, 'invalid protection modifiers', winError=87)
         alignedBase = baseAddress & ~0xFFF
         alignedSize = self.alignUp(baseAddress + regionSize, 0x1000) - alignedBase
         entry = self.containsAddr(alignedBase)
+        if entry is not None and entry.get('physical'):
+            raise HandleOperationError(0xC000000D, 'AWE protections cannot be changed', winError=87)
         if entry is not None and entry.get('kind') == 'mapped' and self.perms._protectToPermBits(protect) & 7 & ~entry['viewAccess']:
             raise HandleOperationError(0xC000004E, 'protection exceeds mapped-view access', winError=5)
         if entry is not None and alignedBase + alignedSize > entry['end']:
@@ -2208,7 +2231,7 @@ class MemoryMap:
                     oldProtect = self.perms._ucToProtect(permissions)
         oldOverrides = {page: self.perms.pageOverrides.get(page) for page in range(alignedBase, alignedBase + alignedSize, 0x1000)}
         oldLogLength = len(self.perms.changeLog)
-        uc.mem_protect(alignedBase, alignedSize, self.perms._protectToPermBits(protect) & 7)
+        uc.mem_protect(alignedBase, alignedSize, 0 if protect & 0x100 else self.perms._protectToPermBits(protect) & 7)
         try:
             self.perms.protectRange(baseAddress, regionSize, protect, source=source, owner=entry['name'] if entry else '')
         except Exception:
@@ -2382,7 +2405,8 @@ class MemoryMap:
                 self.perms.addRegion(entry['name'], baseAddr, mappedSize, entry['allocationProtect'], label=obj['objectName'] or source, kind='mapped', source=source)
             obj['views'][viewKey] = entry
             obj['viewCount'] = len(obj['views'])
-            obj.setdefault('viewHistory', []).append({'baseAddress': baseAddr, 'viewSize': mappedSize, 'sectionOffset': sectionOffset, 'initialProtection': entry['allocationProtect'], 'api': source, 'processId': processId, 'processName': processName})
+            if sectionHelpers.binaryArtifacts.captureMemory:
+                obj.setdefault('viewHistory', []).append({'baseAddress': baseAddr, 'viewSize': mappedSize, 'sectionOffset': sectionOffset, 'initialProtection': entry['allocationProtect'], 'api': source, 'processId': processId, 'processName': processName})
         except Exception:
             if image and baseAddr in uc.beastSectionWriteHooks:
                 uc.removeSectionWriteHook(baseAddr)
@@ -4355,6 +4379,9 @@ def shouldResolveImportedDataTarget(info, ownerDll, importName):
     name = name.strip()
     if not name:
         return False
+    from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
+    if CrtImportedData.accepts(ownerDll, name):
+        return True
     try:
         if name in getattr(info, "crtDataGlobalSpecs", {}):
             return True
@@ -4367,6 +4394,8 @@ def shouldResolveImportedDataTarget(info, ownerDll, importName):
     except Exception:
         pass
     return False
+
+
 def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa, ptrSize):
     if not funcName:
         return int(targetVa)
@@ -4374,8 +4403,14 @@ def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa,
         return targetVa
 
     ownerDll = str(ownerDll).lower()
-    funcName = str(funcName)
+    funcName = funcName.decode(errors="ignore") if isinstance(funcName, bytes) else str(funcName)
     ptrSize = int(ptrSize)
+
+    from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
+    if CrtImportedData.accepts(ownerDll, funcName):
+        backingVa = CrtImportedData.resolve(mu, ownerDll, funcName)
+        info.importedDataGlobals[(ownerDll, funcName)] = {'iatTarget': backingVa, 'exportRva': int(exportRva), 'known': True, 'initialized': True}
+        return backingVa
 
     spec = None
     try:
@@ -4447,6 +4482,7 @@ def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa,
         pass
 
     return int(backingVa)
+
 
 
 def dumpImportedDataGlobals(info, limit=None):

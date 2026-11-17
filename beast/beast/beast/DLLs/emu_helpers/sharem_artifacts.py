@@ -21,15 +21,44 @@ class Artifacts_regex:
 	def Paths(self):
 		find_environment = r"(?:(?:\%[A-Za-z86]+\%)(?:(?:\\|\\\\)(?:[^<>\"\*\/\\\|\?\n])+)+)"
 		find_environment_2 = r"(?:(?:\%[A-Za-z86]+\%)(?:(?:\/)(?:[^<>\"\*\/\\\|\?\n])+)+)"
-		find_letterDrives = r"(?:(?:[A-za-z]:)(?:(?:\\|\\\\)(?:[^<>\"\*\/\\\|\?\n])+)+)"
-		find_letterDrives_2 = r"(?:(?:[A-za-z]:)(?:(?:\/)(?:[^<>\"\*\/\\\|\?\n])+)+)"
-		find_letterDrives2 = r"(?:(?:[A-za-z]:)(?:(?:\\|\\\\)(?:[^<>\"\*\/\\\|\?\n])+)+(?:\.[^<>\"\*\/\\\|\?\n]{2,4}))"
-		find_letterDrives2_2 = r"(?:(?:[A-za-z]:)(?:(?:\/)(?:[^<>\"\*\/\\\|\?\n])+)+(?:\.[^<>\"\*\/\\\|\?\n]{2,4}))"
+		find_letterDrives = r"(?:(?:[A-Za-z]:)(?:(?:\\|\\\\)(?:[^<>\"\*\/\\\|\?\n])+)+)"
+		find_letterDrives_2 = r"(?:(?:[A-Za-z]:)(?:(?:\/)(?:[^<>\"\*\/\\\|\?\n])+)+)"
+		find_letterDrives2 = r"(?:(?:[A-Za-z]:)(?:(?:\\|\\\\)(?:[^<>\"\*\/\\\|\?\n])+)+(?:\.[a-zA-Z0-9]{2,4})(?=$|[\s'\",;)\]]))"
+		find_letterDrives2_2 = r"(?:(?:[A-Za-z]:)(?:(?:\/)(?:[^<>\"\*\/\\\|\?\n])+)+(?:\.[a-zA-Z0-9]{2,4})(?=$|[\s'\",;)\]]))"
 		find_relativePaths = r"(?:(?:\.\.)(?:(?:\\|\\\\)(?:[^<>\"\*\/\\\|\?\n]+))+)"
 		find_relativePaths_2 = r"(?:(?:\.\.)(?:(?:\/)(?:[^<>\"\*\/\\\|\?\n]+))+)"
 		find_networkShares = r"(?:(?:\\\\)(?:[^<>\"\*\/\\\|\?\n]+)(?:(?:\\|\\\\)(?:[^<>\"\*\/\\\|\?\n]+(?:\$|\:)?))+)"
 		find_networkShares_2 = r"(?:(?:\\\\)(?:[^<>\"\*\/\\\|\?\n]+)(?:(?:\/)(?:[^<>\"\*\/\\\|\?\n]+(?:\$|\:)?))+)"
 		self.total_findPaths = find_letterDrives2 +"|"+find_letterDrives2_2+"|"+find_letterDrives+"|"+find_letterDrives_2+"|"+find_relativePaths+"|"+find_relativePaths_2+"|"+find_networkShares+"|"+find_networkShares_2+"|"+find_environment+"|"+find_environment_2
+
+	def pathTexts(self, value):
+		import ast
+		if isinstance(value, (list, tuple)):
+			for item in value:
+				yield from self.pathTexts(item)
+			return
+		if isinstance(value, (bytes, bytearray)):
+			data = bytes(value)
+		else:
+			text = str(value)
+			match = re.fullmatch(r"""(?:0x[0-9a-fA-F]+\s*->\s*)?(b(?:'.*'|".*"))(?: \[preview truncated\])?""", text)
+			if match is None:
+				quoted = re.fullmatch(r"""0x[0-9a-fA-F]+\s*->\s*((?:'.*'|".*"))""", text)
+				if quoted is not None:
+					try:
+						text = ast.literal_eval(quoted.group(1))
+					except (ValueError, SyntaxError):
+						pass
+				yield text
+				return
+			try:
+				data = ast.literal_eval(match.group(1))
+			except (ValueError, SyntaxError):
+				return
+		for run in re.finditer(rb'[ -~]{3,}', data):
+			yield run.group().decode('ascii')
+		for run in re.finditer(rb'(?:[ -~]\x00){3,}', data):
+			yield run.group().decode('utf-16-le')
 
 	def Files(self):
 		find_files = r"(?:[^<>:\"\*\/\\\|\?\n]+)(?:\.[A-Za-z1743]{2,5})"

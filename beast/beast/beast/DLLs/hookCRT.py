@@ -40,68 +40,78 @@ class CustomCRTs:
                 first = emuHelpers.readPointer(uc, sp + 4, 4)
                 last = emuHelpers.readPointer(uc, sp + 8, 4)
                 pVals = [first, last]
-            print('\n[INITTERM_E] entered')
-            print('[INITTERM_E] callAddr:', hex(int(callAddr)))
-            print('[INITTERM_E] arch:', em.arch)
-            print('[INITTERM_E] First:', hex(int(first)))
-            print('[INITTERM_E] Last :', hex(int(last)))
+            traceInit = not getattr(hookAPIs.outFile, 'discardChildLog', False)
+            if traceInit:
+                print('\n[INITTERM_E] entered')
+                print('[INITTERM_E] callAddr:', hex(int(callAddr)))
+                print('[INITTERM_E] arch:', em.arch)
+                print('[INITTERM_E] First:', hex(int(first)))
+                print('[INITTERM_E] Last :', hex(int(last)))
             callbacks = []
             slotRows = []
             if first and last and (last >= first):
                 count = int((last - first) // ptrSize)
-                print('[INITTERM_E] slot count:', count)
+                if traceInit:
+                    print('[INITTERM_E] slot count:', count)
                 i = 0
                 while i < count:
                     slot = first + i * ptrSize
                     try:
                         target = emuHelpers.readPointer(uc, slot, ptrSize)
-                        owner = None
-                        try:
-                            owner = peInfo.maps.containsAddr(int(target))
-                        except Exception:
+                        if traceInit:
                             owner = None
-                        ownerName = owner['name'] if owner else 'none'
-                        slotRows.append((i, slot, target, ownerName))
-                        if target != 0:
-                            print('[INITTERM_E] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
+                            try:
+                                owner = peInfo.maps.containsAddr(int(target))
+                            except Exception:
+                                owner = None
+                            ownerName = owner['name'] if owner else 'none'
+                            slotRows.append((i, slot, target, ownerName))
+                            if target != 0:
+                                print('[INITTERM_E] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
                         if target != 0:
                             callbacks.append(target)
                     except Exception as slotError:
                         print('[INITTERM_E] slot read failed', i, hex(int(slot)), slotError)
                     i += 1
-            else:
+            elif traceInit:
                 print('[INITTERM_E] invalid or empty range')
             pVals[0] = hex(first)
             pVals[1] = hex(last)
             retVal = 0
             retValStr = hex(retVal)
-            try:
-                hookAPIs.outFile.write('\n\t[INITTERM_E] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
-                for i, slot, target, ownerName in slotRows:
-                    hookAPIs.outFile.write('\n\t[INITTERM_E] slot ' + str(i) + ' slotVa=' + hex(int(slot)) + ' target=' + hex(int(target)) + ' owner=' + str(ownerName))
-            except Exception:
-                pass
+            if traceInit:
+                try:
+                    hookAPIs.outFile.write('\n\t[INITTERM_E] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
+                    for i, slot, target, ownerName in slotRows:
+                        hookAPIs.outFile.write('\n\t[INITTERM_E] slot ' + str(i) + ' slotVa=' + hex(int(slot)) + ' target=' + hex(int(target)) + ' owner=' + str(ownerName))
+                except Exception:
+                    pass
             if not callbacks:
-                print('[INITTERM_E] no nonzero callbacks; returning 0 normally')
+                if traceInit:
+                    print('[INITTERM_E] no nonzero callbacks; returning 0 normally')
                 regWriteEax(uc, em, retVal)
                 logged_calls = ('_initterm_e', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
                 return (logged_calls, 0)
             sp = emuHelpers.getStackPointer(uc, em)
             origRet = emuHelpers.readPointer(uc, sp, ptrSize)
-            print('[INITTERM_E] original return:', hex(int(origRet)))
+            if traceInit:
+                print('[INITTERM_E] original return:', hex(int(origRet)))
             em.inittermState = {'kind': '_initterm_e', 'callbacks': callbacks, 'index': 0, 'returnAddress': origRet, 'shadowActive': False}
             if not hasattr(em, 'inittermContinueVa') or int(getattr(em, 'inittermContinueVa', 0) or 0) == 0:
                 em.inittermContinueVa = crtCore.initInittermContinueThunk(uc, em)
-            print('[INITTERM_E] continue thunk:', hex(int(em.inittermContinueVa)))
-            print('[INITTERM_E] dispatching first callback:', hex(int(callbacks[0])))
+            if traceInit:
+                print('[INITTERM_E] continue thunk:', hex(int(em.inittermContinueVa)))
+            if traceInit:
+                print('[INITTERM_E] dispatching first callback:', hex(int(callbacks[0])))
             crtCore.dispatchInittermCallback(uc, em, callbacks[0])
-            if em.arch == 64:
-                nextIp = uc.reg_read(UC_X86_REG_RIP)
-                nextSp = uc.reg_read(UC_X86_REG_RSP)
-            else:
-                nextIp = uc.reg_read(UC_X86_REG_EIP)
-                nextSp = uc.reg_read(UC_X86_REG_ESP)
-            print('[INITTERM_E] after dispatch IP:', hex(int(nextIp)), 'SP:', hex(int(nextSp)))
+            if traceInit:
+                if em.arch == 64:
+                    nextIp = uc.reg_read(UC_X86_REG_RIP)
+                    nextSp = uc.reg_read(UC_X86_REG_RSP)
+                else:
+                    nextIp = uc.reg_read(UC_X86_REG_EIP)
+                    nextSp = uc.reg_read(UC_X86_REG_ESP)
+                print('[INITTERM_E] after dispatch IP:', hex(int(nextIp)), 'SP:', hex(int(nextSp)))
             em.api_control_transferred = True
             logged_calls = ['_initterm_e', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False]
             em.inittermState['logRecord'] = logged_calls
@@ -113,6 +123,100 @@ class CustomCRTs:
             logged_calls = ('_initterm_e', hex(callAddr), hex(0), 'int', [], [], [], False)
             return (logged_calls, 0)
 
+    def _setjmp(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['jmp_buf *']
+        pNames = ['buffer']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        try:
+            self.crtCore.saveJumpBuffer(uc, em, pVals[0], stack)
+        except (HandleOperationError, UcError):
+            exceptions.dispatchVEH(uc, em, 0xC0000005, except_address=callAddr, exception_information=[1, pVals[0]], resume_eip=callAddr)
+            em.api_control_transferred = True
+            retValStr = 'STATUS_ACCESS_VIOLATION'
+        else:
+            retVal = 0
+            regWriteEax(uc, em, retVal)
+            retValStr = '0'
+        pVals[0] = hex(pVals[0])
+        logged_calls = ('_setjmp', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, 0
+
+    def _local_unwind(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['void *', 'void *']
+        pNames = ['TargetFrame', 'TargetIp']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        regWriteEax(uc, em, 0)
+        try:
+            if em.arch == 64:
+                exceptions.beginCrtLocalUnwind64(uc, em, pVals[0], pVals[1], stack)
+            else:
+                exceptions.dispatchVEH(uc, em, 0xC000001D, except_address=callAddr)
+        except UcError:
+            exceptions.dispatchVEH(uc, em, 0xC0000028, except_flags=1, except_address=callAddr)
+        except MemoryError:
+            exceptions.dispatchVEH(uc, em, 0xC0000017, except_flags=1, except_address=callAddr)
+        em.api_control_transferred = True
+        pVals = [hex(value) for value in pVals]
+        logged_calls = ('_local_unwind', hex(callAddr), 'control transferred', 'void', pVals, pTypes, pNames, False)
+        return logged_calls, 0
+
+    @add_alias('??_V@YAXPEAX@Z')
+    @add_alias('??_V@YAXPAX@Z')
+    def crt_operator_delete_array(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['void *']
+        pNames = ['memblock']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        symbol = '??_V@YAXPEAX@Z' if em.arch == 64 else '??_V@YAXPAX@Z'
+        retValStr = ''
+        try:
+            self.crtCore.deleteArray(uc, em, pVals[0])
+        except (ValueError, HandleOperationError, UcError):
+            em.crt.errno = 14
+            retValStr = 'invalid allocation'
+        regWriteEax(uc, em, 0)
+        pVals[0] = hex(pVals[0])
+        logged_calls = (symbol, hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, 0
+        
+    @add_alias('__C_specific_handler')
+    def crtCSpecificHandler(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['PEXCEPTION_RECORD', 'PVOID', 'PCONTEXT', 'PDISPATCHER_CONTEXT']
+        pNames = ['ExceptionRecord', 'EstablisherFrame', 'ContextRecord', 'DispatcherContext']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+
+        retVal = exceptions.cScopeDisposition64(uc, em, tuple(pVals), stack) if em.arch == 64 else exceptions.DISP_CONTINUE_SEARCH
+        if retVal is None:
+            em.api_control_transferred = True
+            retValStr = 'control transferred'
+        else:
+            regWriteEax(uc, em, retVal)
+            retValStr = str(retVal)
+
+        logged_calls = ("__C_specific_handler", hex(callAddr), retValStr, 'EXCEPTION_DISPOSITION', pVals, pTypes, pNames, False)
+        return logged_calls, 0
+
+
+    @add_alias('??_U@YAPEAX_KHPEBDH@Z')
+    @add_alias('??_U@YAPEAX_K@Z')
+    @add_alias('??_U@YAPAXI@Z')
+    def crt_operator_new_array(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['size_t']
+        pNames = ['size']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        symbol = '??_U@YAPEAX_K@Z' if em.arch == 64 else '??_U@YAPAXI@Z'
+        try:
+            retVal = em.crt.malloc(uc, max(1, pVals[0]), em.process.maps if em.process is not None else peInfo.maps, emuSimVals, label=symbol)
+        except MemoryError:
+            em.crt.errno = 12
+            retVal = 0
+        regWriteEax(uc, em, retVal)
+        logged_calls = (symbol, hex(callAddr), hex(retVal), 'void *', pVals, pTypes, pNames, False)
+        return logged_calls, 0
 
     @add_alias('__initterm')
     def _initterm(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
@@ -129,65 +233,75 @@ class CustomCRTs:
                 first = emuHelpers.readPointer(uc, sp + 4, 4)
                 last = emuHelpers.readPointer(uc, sp + 8, 4)
                 pVals = [first, last]
-            print('\n[INITTERM] entered')
-            print('[INITTERM] callAddr:', hex(int(callAddr)))
-            print('[INITTERM] arch:', em.arch)
-            print('[INITTERM] First:', hex(int(first)))
-            print('[INITTERM] Last :', hex(int(last)))
+            traceInit = not getattr(hookAPIs.outFile, 'discardChildLog', False)
+            if traceInit:
+                print('\n[INITTERM] entered')
+                print('[INITTERM] callAddr:', hex(int(callAddr)))
+                print('[INITTERM] arch:', em.arch)
+                print('[INITTERM] First:', hex(int(first)))
+                print('[INITTERM] Last :', hex(int(last)))
             callbacks = []
             slotRows = []
             if first and last and (last >= first):
                 count = int((last - first) // ptrSize)
-                print('[INITTERM] slot count:', count)
+                if traceInit:
+                    print('[INITTERM] slot count:', count)
                 i = 0
                 while i < count:
                     slot = first + i * ptrSize
                     try:
                         target = emuHelpers.readPointer(uc, slot, ptrSize)
-                        owner = None
-                        try:
-                            owner = peInfo.maps.containsAddr(int(target))
-                        except Exception:
+                        if traceInit:
                             owner = None
-                        ownerName = owner['name'] if owner else 'none'
-                        slotRows.append((i, slot, target, ownerName))
-                        if target != 0:
-                            print('[INITTERM] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
+                            try:
+                                owner = peInfo.maps.containsAddr(int(target))
+                            except Exception:
+                                owner = None
+                            ownerName = owner['name'] if owner else 'none'
+                            slotRows.append((i, slot, target, ownerName))
+                            if target != 0:
+                                print('[INITTERM] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
                         if target != 0:
                             callbacks.append(target)
                     except Exception as slotError:
                         print('[INITTERM] slot read failed', i, hex(int(slot)), slotError)
                     i += 1
-            else:
+            elif traceInit:
                 print('[INITTERM] invalid or empty range')
             pVals[0] = hex(first)
             pVals[1] = hex(last)
-            try:
-                hookAPIs.outFile.write('\n\t[INITTERM] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
-                for i, slot, target, ownerName in slotRows:
-                    hookAPIs.outFile.write('\n\t[INITTERM] slot ' + str(i) + ' slotVa=' + hex(int(slot)) + ' target=' + hex(int(target)) + ' owner=' + str(ownerName))
-            except Exception:
-                pass
+            if traceInit:
+                try:
+                    hookAPIs.outFile.write('\n\t[INITTERM] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
+                    for i, slot, target, ownerName in slotRows:
+                        hookAPIs.outFile.write('\n\t[INITTERM] slot ' + str(i) + ' slotVa=' + hex(int(slot)) + ' target=' + hex(int(target)) + ' owner=' + str(ownerName))
+                except Exception:
+                    pass
             if not callbacks:
-                print('[INITTERM] no nonzero callbacks; returning normally')
+                if traceInit:
+                    print('[INITTERM] no nonzero callbacks; returning normally')
                 logged_calls = ('_initterm', hex(callAddr), 'NONE', 'VOID', pVals, pTypes, pNames, False)
                 return (logged_calls, 0)
             sp = emuHelpers.getStackPointer(uc, em)
             origRet = emuHelpers.readPointer(uc, sp, ptrSize)
-            print('[INITTERM] original return:', hex(int(origRet)))
+            if traceInit:
+                print('[INITTERM] original return:', hex(int(origRet)))
             em.inittermState = {'kind': '_initterm', 'callbacks': callbacks, 'index': 0, 'returnAddress': origRet, 'shadowActive': False}
             if not hasattr(em, 'inittermContinueVa') or int(getattr(em, 'inittermContinueVa', 0) or 0) == 0:
                 em.inittermContinueVa = crtCore.initInittermContinueThunk(uc, em)
-            print('[INITTERM] continue thunk:', hex(int(em.inittermContinueVa)))
-            print('[INITTERM] dispatching first callback:', hex(int(callbacks[0])))
+            if traceInit:
+                print('[INITTERM] continue thunk:', hex(int(em.inittermContinueVa)))
+            if traceInit:
+                print('[INITTERM] dispatching first callback:', hex(int(callbacks[0])))
             crtCore.dispatchInittermCallback(uc, em, callbacks[0])
-            if em.arch == 64:
-                nextIp = uc.reg_read(UC_X86_REG_RIP)
-                nextSp = uc.reg_read(UC_X86_REG_RSP)
-            else:
-                nextIp = uc.reg_read(UC_X86_REG_EIP)
-                nextSp = uc.reg_read(UC_X86_REG_ESP)
-            print('[INITTERM] after dispatch IP:', hex(int(nextIp)), 'SP:', hex(int(nextSp)))
+            if traceInit:
+                if em.arch == 64:
+                    nextIp = uc.reg_read(UC_X86_REG_RIP)
+                    nextSp = uc.reg_read(UC_X86_REG_RSP)
+                else:
+                    nextIp = uc.reg_read(UC_X86_REG_EIP)
+                    nextSp = uc.reg_read(UC_X86_REG_ESP)
+                print('[INITTERM] after dispatch IP:', hex(int(nextIp)), 'SP:', hex(int(nextSp)))
             em.api_control_transferred = True
             logged_calls = ('_initterm', hex(callAddr), 'NONE', 'VOID', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -21636,6 +21750,9 @@ class CustomCRTs:
         result = '(' + ', '.join(repr(unpack('<f', value.to_bytes(4, 'little'))[0]) + ' [bits=' + hex(value) + ']' for value in retVal) + ')'
         loggedCalls = ('_FCbuild', hex(callAddr), result, '_Fcomplex', pVals, pTypes, pNames, False)
         return loggedCalls, 0
+
+
+    @add_alias('_cabs')
     @add_alias('cabsl')
     def cabs(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['_Dcomplex']

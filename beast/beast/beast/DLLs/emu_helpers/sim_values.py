@@ -483,10 +483,25 @@ class WindowSimulation:
         return cls.instance
 
     def setForegroundWindow(self, hwndVal):
-        if hasattr(hwndVal, "value"):
+        if hasattr(hwndVal, 'value'):
             hwndVal = hwndVal.value
         self.foregroundWindow = hwndVal
-        return
+        if not self.openWindows:
+            return
+        window = self.getWindowData(hwndVal)
+        if window is None:
+            return
+        window['lastActivePopup'] = hwndVal
+        visited = {hwndVal}
+        owner = window.get('owner', 0)
+        while owner and owner not in visited:
+            visited.add(owner)
+            window = self.getWindowData(owner)
+            if window is None:
+                break
+            window['lastActivePopup'] = hwndVal
+            owner = window.get('owner', 0)
+
 
     def allWindowData(self):
         result = []
@@ -988,10 +1003,10 @@ usedParentPIDs = set()
 name = st.peName
 path = st.fullPath
 emuSimVals.addNewProcess(st.peName,emuSimVals.currentProcess, emuSimVals.currentThread, 2688, path)  ## this is the current process
-print ("FROM sim_values:      current process",  hex(emuSimVals.nameProcessDict[name].processID))
-print ("current process",  emuSimVals.nameProcessDict[name].path)
-print ("st.peName",name)
-print("st.fullPath", path)
+# print ("FROM sim_values:      current process",  hex(emuSimVals.nameProcessDict[name].processID))
+# print ("current process",  emuSimVals.nameProcessDict[name].path)
+# print ("st.peName",name)
+# print("st.fullPath", path)
 # input()
-print(hex(emuSimVals.getCurrentProcessId()))
-print(hex(emuSimVals.getProcessCurrentThreadId()))
+# print(hex(emuSimVals.getCurrentProcessId()))
+# print(hex(emuSimVals.getProcessCurrentThreadId()))

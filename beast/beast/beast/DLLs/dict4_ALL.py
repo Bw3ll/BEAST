@@ -183,4 +183,4 @@ def registerDict4():
 
 registerDict4()
 # input()
-print ("prototypeDictByAPI 4", len(st.prototypeDictByAPI))
+# print ("prototypeDictByAPI 4", len(st.prototypeDictByAPI))

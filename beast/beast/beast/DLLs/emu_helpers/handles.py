@@ -79,6 +79,19 @@ class HandleType(Enum):
     Section = auto()
     WaitCompletionPacket = auto()
     PowerNotify = auto()
+    IoCompletion = auto()
+    EventLog = auto()
+    UserRegistry = auto()
+    CertificateStore = auto()
+    CryptMessage = auto()
+    PropertySheetPage = auto()
+    VolumeEnumeration = auto()
+    Mailslot = auto()
+    TrustState = auto()
+    HACCEL = auto()
+    SC_LOCK = auto()
+    HDESK = auto()
+    HWINSTA = auto()
 
     SendMessageA = auto()
     # Mutex
@@ -118,14 +131,30 @@ class HandleType(Enum):
     HDEVINFO = auto()
     HBRUSH = auto()
     HIMAGELIST = auto()
-
+    HMENU = auto()
+    HDWP = auto()
+    HIMC = auto()
+    NetworkEnumeration = auto()
     Semaphore = auto()
     MemoryReserve = auto()
     FindFile = auto()
+    HRGN = auto()
+    HWINEVENTHOOK = auto()
+    Printer = auto()
+    ActivationContext = auto()
 
     HCURSOR = auto()
     HBITMAP = auto()
-
+    HDC = auto()
+    HFONT = auto()
+    HPEN = auto()
+    HMONITOR = auto()
+    HPALETTE = auto()
+    TraceRegistration = auto()
+    ThreadpoolTimer = auto()
+    RegisteredWait = auto()
+    TimerQueue = auto()
+    TimerQueueTimer = auto()
 # Process-wide standard handle table (created on first use)
 _StdHandles: dict[Literal['stdin', 'stdout', 'stderr'], Handle] = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
 
@@ -529,7 +558,7 @@ def duplicateHandle(uc, em, args, display, native=False):
 
 def closeHandle(value, native=False):
     handle = getHandle(value)
-    if handle.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE) or handle.type == HandleType.HKEY and not native:
+    if handle.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE, HandleType.HDESK, HandleType.HWINSTA) or handle.type == HandleType.HKEY and not native:
         raise HandleOperationError(0xC0000008, "handle requires its own close API")
     if getattr(handle, "protectFromClose", False):
         raise HandleOperationError(0xC0000235, "handle is protected from closing")

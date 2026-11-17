@@ -22,7 +22,8 @@ import traceback
 from typing import Callable
 
 from .. import state as st
-from ..DLLs.emu_helpers.handles import Handle, HandlesDict
+from ..DLLs.emu_helpers.handles import Handle, HandlesDict, HandleOperationError
+
 from .structHelpers import getLookUpVal, read_string
 from ..DLLs.syscall_signatures import *
 import re
@@ -30,6 +31,7 @@ import binascii
 from pathlib import Path
 import sys
 from .structHelpers import getLookUpVal, read_string
+
 
 _re_M_I = re.M|re.I
 
@@ -82,11 +84,17 @@ def ensureCrtGlobalPointerSlot(uc, crtData, slotName, value, ptrSize):
         except Exception as e:
             print("[CRT ARGV/ENV] failed writing", key, hex(int(crtData[key])), e)
     return int(crtData[key])
+
 def checkVirtualBuffer(uc, em, address, size, access=2):
-    processMaps = em.process.maps if em.process is not None else maps
+    from ..DLLs.emu_helpers.handles import HandleOperationError
+    if getattr(em, 'process', None) is not None:
+        processMaps = em.process.maps
+    else:
+        from ..peInfo import maps
+        processMaps = maps
     if size < 0 or processMaps.getVirtualAccessSize(uc, em, address, size, access) != size:
         raise HandleOperationError(0xC0000005, 'memory buffer is not accessible')
-
+       
 def regWriteEax(uc, em, value):
     """
     Write a return value into the appropriate  register (32 vs 64).
@@ -658,14 +666,13 @@ _ptr_list64 = (C.c_void_p * _count64.value)(*(C.c_void_p(C.addressof(value)) for
 
 def giveRegs(uc: Uc, arch: int):
     if arch == 32:
-        esp= reg_read_simple(uc, UC_X86_REG_ESP)
-        espVal=mem_read_fast(uc,esp,4)
-        val = int.from_bytes(espVal, 'little', signed=False)  
-
         status = uc._do_reg_read_batch(_reg_list32, _ptr_list32, _count32)
 
         if status != UC_ERR_OK:
             raise UcError(status)
+
+        esp = _val_dict32["ESP"].value
+        stackVal = int.from_bytes(mem_read_fast(uc, esp, 4), 'little', signed=False)  
         
         return "\n\t>>> " \
                 f"EAX: {hex(_val_dict32['EAX'].value)} "\
@@ -675,12 +682,15 @@ def giveRegs(uc: Uc, arch: int):
                 f"ESI: {hex(_val_dict32['ESI'].value)} "\
                 f"EDI: {hex(_val_dict32['EDI'].value)} "\
                 f"EBP: {hex(_val_dict32['EBP'].value)} "\
-                f"ESP: {hex(_val_dict32['ESP'].value)} -> [{hex(val)}]\n"
+                f"ESP: {hex(_val_dict32['ESP'].value)} -> [{hex(stackVal)}]\n"
     elif arch == 64:
         status = uc._do_reg_read_batch(_reg_list64, _ptr_list64, _count64)
 
         if status != UC_ERR_OK:
             raise UcError(status)
+
+        rsp = _val_dict64["RSP"].value
+        stackVal = int.from_bytes(mem_read_fast(uc,rsp,8), "little", signed=False)
 
         return "\n\t>>> " \
                 f"RAX: {hex(_val_dict64['RAX'].value)} "\
@@ -698,7 +708,7 @@ def giveRegs(uc: Uc, arch: int):
                 f"R14: {hex(_val_dict64['R14'].value)} "\
                 f"R15: {hex(_val_dict64['R15'].value)} "\
                 f"RBP: {hex(_val_dict64['RBP'].value)} "\
-                f"RSP: {hex(_val_dict64['RSP'].value)}\n"
+                f"RSP: {hex(_val_dict64['RSP'].value)} -> [{hex(stackVal)}]\n"
 
 def giveStackClass(uc, arch, pc, asssemblyInst):
     global tdsList
@@ -788,16 +798,19 @@ def giveStack(uc, arch):
 
     for regName, regConst in stackVals:
         # regVal = uc.reg_read(regConst)
-        regVal = uc.mem_read(regConst,memReadVal)
-        regVal= int.from_bytes(regVal, "little")
+        try:
+            regVal = uc.mem_read(regConst,memReadVal)
+            regVal= int.from_bytes(regVal, "little")
+        except UcError:
+            regVal = None
         # regval=hex(regVal)
 
         # print (regName, type(regVal),regVal)
         try:
             if t % numGroupings==0 or t == 0: 
-                instructLine += f"\t{regName} > " + "{0:x}: ".format(start+(t*memSize))
+                instructLine += f"\t{regName} > " + "{0:x}: ".format(regConst)
             # print ("regVal", regVal, type(regVal))
-            instructLine +=formatVal.format(regVal)
+            instructLine +=formatVal.format(regVal) if regVal is not None else "?" * (memReadVal * 2) + " "
             t=t+1
             # print ("end", instructLine)
         except Exception as e:
@@ -820,7 +833,8 @@ def giveStack(uc, arch):
     # print (instructLine)
     # print ("eip", hex(eip), "rsp", hex(rsp), "\n\n")
     return instructLine
-    
+
+   
 
 def ord2(x):
     return x
@@ -1242,9 +1256,12 @@ def retEndingOld(uc, mnemonic):
     else:
         return False
 
-def retEnding(uc, mnemonic,em):
+def retEnding(uc, mnemonic,em, retTarget=None):
     if mnemonic != "ret":
         return False
+
+    if retTarget is not None:
+        return retTarget == 0x1000
 
     if em.arch == 64:
         rsp = uc.reg_read(UC_X86_REG_RSP)
@@ -1252,12 +1269,29 @@ def retEnding(uc, mnemonic,em):
 
     esp = reg_read_simple(uc, UC_X86_REG_ESP)
     return unpack("<I", mem_read_fast(uc, esp, 4))[0] == 0x1000
+
+class RegisterReadBuffer:
+    def __init__(self, regIds, arch):
+        self.regIds = tuple(regIds)
+        self.count = len(self.regIds)
+        self.regList = (C.c_int * self.count)(*self.regIds)
+        valueType = C.c_uint64 if arch == 64 else C.c_uint32
+        self.values = (valueType * self.count)()
+        self.pointers = (C.c_void_p * self.count)(*(C.addressof(self.values) + index * C.sizeof(valueType) for index in range(self.count)))
+
+    def read(self, uc):
+        status = uc._do_reg_read_batch(self.regList, self.pointers, self.count)
+        if status != UC_ERR_OK:
+            raise UcError(status)
+        return tuple(self.values)
+
+
 def boolFollowJump(jmpFlag, jmpType, eflags, uc=None, arch=None):
 # def boolFollowJump(jmpFlag, jmpType, eflags, uc=None):
     # from unicorn import reg_read
 
     # print ("boolFollowJump jmpFlag", jmpFlag, "jmpType", jmpType )
-    myEcx=uc.reg_read(UC_X86_REG_ECX)
+    # myEcx=uc.reg_read(UC_X86_REG_ECX)
     # ZF Flag
     if jmpFlag == "zf":
         zf = getBit(eflags, 6)
@@ -1576,3 +1610,249 @@ def tryDictLocate(dictName, dll):
     # print("NOT FOUND - return {} for", baseKind, dll)
     return {}
 
+class ApiTraceCall:
+    __slots__ = ('owner', 'address', 'name', 'dll', 'visible', 'result', 'completed', 'cycle', 'generation', 'diagnostics')
+
+    def __init__(self, owner, address, name, dll):
+        self.owner = owner
+        self.address = address
+        self.name = name
+        self.dll = dll
+        self.visible = 0
+        self.result = None
+        self.completed = False
+        self.cycle = 0
+        self.generation = owner.generation
+        self.diagnostics = []
+
+class ApiTrace:
+    def __init__(self, settings=None, colors=('', '', '', '', ''), pid=None):
+        settings = settings or {}
+        self.console = settings.get('console', True)
+        self.fileEnabled = settings.get('file', False)
+        self.suppress = settings.get('suppress', True)
+        self.maximum = settings.get('maximum', 5)
+        self.limit = settings.get('limit', 10)
+        self.interval = settings.get('interval', 200)
+        self.colors = colors
+        self.pid = pid
+        self.output = None
+        self.thread = None
+        self.pending = []
+        self.generation = 0
+        self._reset()
+
+    def _reset(self):
+        self.history = []
+        self.pattern = ()
+        self.cycles = 0
+        self.partial = []
+        self.last = []
+        self.hidden = 0
+        self.generation += 1
+
+    def _write(self, text, destinations):
+        if destinations & 1:
+            print(text)
+        if destinations & 2:
+            try:
+                self.output.write(text + '\n')
+            except Exception as error:
+                self.fileEnabled = False
+                print('outfile.write failed for API trace:', error)
+
+    def _destinations(self):
+        return int(self.console) | (2 if self.fileEnabled and self.output is not None else 0)
+
+    def _entry(self, call, destinations):
+        whi, gre, yel, cya, res = self.colors
+        if destinations & 1:
+            self._write('WinAPI: ' + whi + ' ' + hex(call.address) + ' ' + gre + ' ' + call.name + ' ' + yel + ' ' + call.dll + ' ' + res, 1)
+        if destinations & 2:
+            self._write('WinAPI:  ' + hex(call.address) + '  ' + call.name + '  ' + call.dll, 2)
+        call.visible |= destinations
+
+    def _return(self, call, destinations):
+        value = hex(call.result) if call.result is not None else '<control transferred>'
+        whi, gre, yel, cya, res = self.colors
+        if destinations & 1:
+            self._write(cya + '\treturn val: ' + yel + ' ' + value + ' ' + res, 1)
+        if destinations & 2:
+            self._write('\treturn val:  ' + value, 2)
+
+    def _summary(self, ended=False):
+        names = ' -> '.join(key[1] for key in self.pattern)
+        scope = ' pid=' + str(self.pid) if self.pid is not None else ''
+        if len(self.pattern) == 1:
+            message = names + ' called ' + str(self.cycles) + ' times in a row'
+        else:
+            message = names + ' repeated ' + str(self.cycles) + ' times (' + str(self.cycles * len(self.pattern)) + ' API calls)'
+        if self.partial:
+            message += '; ' + str(len(self.partial)) + ' calls in the final partial repetition'
+        self._write('[' + ('Repeat ended' if ended else 'Repeat') + scope + '] ' + message, self._destinations())
+
+    def _replay(self, records, label):
+        destinations = self._destinations()
+        missing = [call for call in records if destinations & ~call.visible]
+        if not missing:
+            return
+        flags = 0
+        for call in missing:
+            flags |= destinations & ~call.visible
+        self._write(label, flags)
+        for call in missing:
+            flags = destinations & ~call.visible
+            self._entry(call, flags)
+            for text in call.diagnostics:
+                self.writeDiagnostic(text, flags)
+            if call.completed:
+                self._return(call, flags)
+                
+    def diagnostic(self, call, text):
+        call.diagnostics.append(text)
+        self.writeDiagnostic(text, call.visible & self._destinations())
+
+    def writeDiagnostic(self, text, destinations):
+        if destinations & 1:
+            self._write(text, 1)
+        if destinations & 2:
+            from .finalResults import BeastResults
+            self._write(BeastResults.cleanText(text), 2)
+
+    def finish(self):
+        if self.hidden:
+            self._summary(True)
+            self._replay(self.last, '[Last suppressed repetition]')
+            self._replay(self.partial, '[Final partial repetition]')
+        self._reset()
+
+    def begin(self, address, name, dll, output=None, thread=None):
+        if not self.console and not self.fileEnabled:
+            return None
+        if self.output is not output or self.thread != thread:
+            self.finish()
+            self.output = output
+            self.thread = thread
+        if not self._destinations():
+            return None
+        nested = bool(self.pending)
+        if nested:
+            self.finish()
+            for pending in self.pending:
+                self._replay([pending], '[Pending API before nested call]')
+        key = (dll, name)
+        if self.pattern and key != self.pattern[len(self.partial)]:
+            history = self.history
+            self.finish()
+            self.history = history
+        call = ApiTraceCall(self, address, name, dll)
+        show = True
+        if self.suppress and not nested:
+            self.history.append((key, call))
+            if len(self.history) > self.maximum * 2:
+                del self.history[0]
+            if self.pattern:
+                show = self.cycles < self.limit
+                self.partial.append(call)
+                if not show:
+                    self.hidden += 1
+                if len(self.partial) == len(self.pattern):
+                    self.cycles += 1
+                    call.cycle = self.cycles
+                    self.last = self.partial
+                    self.partial = []
+            else:
+                for length in range(1, min(self.maximum, len(self.history) // 2) + 1):
+                    if all(self.history[-length + index][0] == self.history[-2 * length + index][0] for index in range(length)):
+                        self.pattern = tuple(item[0] for item in self.history[-length:])
+                        self.last = [item[1] for item in self.history[-length:]]
+                        self.cycles = 2
+                        break
+        self.pending.append(call)
+        if show:
+            self._entry(call, self._destinations())
+        return call
+
+    def end(self, call, result):
+        if call.completed:
+            return
+        call.result = result
+        call.completed = True
+        if call.visible:
+            self._return(call, call.visible & self._destinations())
+        if self.pending and self.pending[-1] is call:
+            self.pending.pop()
+        elif call in self.pending:
+            self.pending.remove(call)
+        if call.generation == self.generation and call.cycle and self.hidden and call.cycle % self.interval == 0:
+            self._summary()
+
+
+def beginApiTrace(em, address, name, dll, output=None, colors=('', '', '', '', ''), thread=None):
+    if getattr(output, 'discardChildLog', False) or getattr(getattr(getattr(em, 'process', None), 'outFile', None), 'discardChildLog', False):
+        return None
+    trace = getattr(em, 'apiTrace', None)
+    if trace is None:
+        trace = ApiTrace(getattr(em, 'apiTraceSettings', None), colors, getattr(em, 'pid', None))
+        em.apiTrace = trace
+    return trace.begin(address, name, dll, output, thread)
+
+
+def endApiTrace(call, result=None):
+    if call is not None:
+        call.owner.end(call, result)
+
+
+def finishApiTrace(em):
+    trace = getattr(em, 'apiTrace', None)
+    if trace is not None:
+        trace.finish()
+        trace.pending.clear()
+
+def apiTraceDiagnostic(em, *values):
+    if getattr(getattr(getattr(em, 'process', None), 'outFile', None), 'discardChildLog', False):
+        return
+    trace = getattr(em, 'apiTrace', None)
+    if trace is not None and trace.pending:
+        trace.diagnostic(trace.pending[-1], ' '.join(str(value) for value in values))
+    elif trace is None or trace.console:
+        print(*values)
+
+def apiTraceBoundary(function):
+    import functools
+
+    @functools.wraps(function)
+    def traced(*args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        finally:
+            seen = set()
+            candidates = [kwargs.get('em'), function.__globals__.get('em')]
+            candidates.extend(arg for arg in args if hasattr(arg, 'apiTrace'))
+            candidates.extend(getattr(process, 'em', None) for process in getattr(st, 'processes', {}).values())
+            for candidate in candidates:
+                if candidate is not None and id(candidate) not in seen:
+                    seen.add(id(candidate))
+                    finishApiTrace(candidate)
+
+    return traced
+
+class ApiConsoleTrace(ApiTrace):
+    def __init__(self, settings, renderCall, pid=None):
+        settings = dict(settings or {})
+        settings['file'] = False
+        super().__init__(settings, pid=pid)
+        self.renderCall = renderCall
+        self.parts = []
+
+    def _write(self, text, destinations):
+        if destinations & 1:
+            self.parts.append(text + '\n')
+
+    def _entry(self, call, destinations):
+        if destinations & 1:
+            self.parts.append(self.renderCall(call.address))
+        call.visible |= destinations
+
+    def _return(self, call, destinations):
+        pass

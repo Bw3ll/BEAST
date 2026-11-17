@@ -23,6 +23,7 @@ trackedMaps = WeakSet()
 reportLogRoot = Path(__file__).resolve().parent / 'logs'
 
 
+
 def resetProvenance():
 	global nextMappingId, reportCaptureId
 	for maps in tuple(trackedMaps):
@@ -51,6 +52,8 @@ def callerIdentity():
 
 
 def recordEvent(uc, eventType, source, address=0, size=0, entry=None, actor=None, **details):
+	if not provenanceEnabled(uc):
+		return None
 	process = getattr(uc, 'beastProcess', None)
 	if process is None:
 		return None
@@ -74,6 +77,8 @@ def recordEvent(uc, eventType, source, address=0, size=0, entry=None, actor=None
 
 
 def trackedEntries(uc, address, size):
+	if not provenanceEnabled(uc):
+		return
 	process = getattr(uc, 'beastProcess', None)
 	if process is None or size <= 0:
 		return
@@ -103,8 +108,11 @@ def markWrite(uc, entry, begin, end, event):
 		uc.beastProvenancePages[page] = writes
 
 
+
 def trackMapping(uc, entry, source, address, size, eventType, **details):
 	global nextMappingId
+	if not provenanceEnabled(uc):
+		return None
 	process = getattr(uc, 'beastProcess', None)
 	if process is None:
 		return None
@@ -130,14 +138,16 @@ def trackMapping(uc, entry, source, address, size, eventType, **details):
 					markWrite(uc, entry, entry['base'] + begin - entry['sectionOffset'], entry['base'] + limit - entry['sectionOffset'], event)
 	return recordEvent(uc, eventType, source, address, size, entry, **details)
 
-
 def recordRange(uc, eventType, source, address, size, **details):
+	if not provenanceEnabled(uc):
+		return
 	observeExistingMappings(uc, address, size, source)
 	for entry, begin, end in trackedEntries(uc, address, size):
 		recordEvent(uc, eventType, source, begin, end - begin, entry, **details)
 
-
 def observeExistingMappings(uc, address, size, source):
+	if not provenanceEnabled(uc):
+		return
 	process = getattr(uc, 'beastProcess', None)
 	if process is None:
 		return
@@ -147,6 +157,8 @@ def observeExistingMappings(uc, address, size, source):
 
 
 def recordMemoryWrite(uc, address, size, source, actor=None, callAddress=None, phase='completed'):
+	if not provenanceEnabled(uc):
+		return
 	process = getattr(uc, 'beastProcess', None)
 	if process is None or size <= 0:
 		return
@@ -176,6 +188,8 @@ def recordMemoryWrite(uc, address, size, source, actor=None, callAddress=None, p
 
 
 def observeGuestWrite(uc, address, size):
+	if not provenanceEnabled(uc):
+		return
 	process = getattr(uc, 'beastProcess', None)
 	if process is None or not getattr(process.maps, 'provenanceBases', None):
 		return
@@ -188,17 +202,23 @@ def observeGuestWrite(uc, address, size):
 
 
 def prepareMemoryWrite(uc, address, size, source, callAddress):
+	if not provenanceEnabled(uc):
+		return
 	observeExistingMappings(uc, address, size, source)
 	uc.beastProvenanceWriteSource = (source, callAddress)
 
 
 def observeHostWrite(uc, address, size, source):
+	if not provenanceEnabled(uc):
+		return
 	if next(trackedEntries(uc, address, size), None) is None:
 		return
 	recordMemoryWrite(uc, address, size, source[0] if source else 'emulatedMemoryWrite', callAddress=source[1] if source else None)
 
 
 def observeInstruction(uc, address, size):
+	if not provenanceEnabled(uc):
+		return
 	pages = getattr(uc, 'beastProvenancePages', None)
 	targets = getattr(uc, 'beastProvenanceTargets', None)
 	if not pages and not targets:
@@ -236,6 +256,8 @@ def observeInstruction(uc, address, size):
 
 
 def captureBeforeRelease(uc, address, size, source):
+	if not binaryArtifacts.captureMemory or not provenanceEnabled(uc):
+		return []
 	pages = getattr(uc, 'beastProvenancePages', {})
 	captures = []
 	for entry, begin, end in trackedEntries(uc, address, size):
@@ -253,6 +275,8 @@ def captureBeforeRelease(uc, address, size, source):
 
 
 def releaseRange(uc, address, size, source, eventType, captureEventIds):
+	if not provenanceEnabled(uc):
+		return
 	for entry, begin, end in trackedEntries(uc, address, size):
 		recordEvent(uc, eventType, source, begin, end - begin, entry, captureEventIds=captureEventIds)
 		for page in tuple(getattr(uc, 'beastProvenancePages', {})):
@@ -264,6 +288,8 @@ def releaseRange(uc, address, size, source, eventType, captureEventIds):
 
 
 def recordThread(thread, eventType, source, address, actor=None, arm=False, **details):
+	if not provenanceEnabled(thread.process.uc):
+		return None
 	entry = thread.process.maps.containsAddr(address)
 	if entry is not None:
 		details.update(mappingName=entry['name'], mappingBase=entry['base'], mappingOffset=address - entry['base'])
@@ -287,12 +313,22 @@ def finishThread(thread):
 	if hasattr(thread, 'provenanceApcQueues'):
 		thread.provenanceApcQueues = {False: [], True: []}
 
+def provenanceEnabled(uc=None):
+	if uc is not None:
+		process = getattr(uc, 'beastProcess', None)
+		return process is not None and process.em.enableProcessProvenance
+	from .helper.emu import EMU
+	return EMU().enableProcessProvenance
 
 def exportReport():
+	if not provenanceEnabled():
+		return {'schemaVersion': 1, 'events': []}
 	return {'schemaVersion': 1, 'events': list(provenanceEvents)}
 
 
 def captureProcessMemory(process, source):
+	if not binaryArtifacts.captureMemory or not provenanceEnabled(process.uc):
+		return
 	if process.uc is None:
 		return
 	for base in tuple(getattr(process.maps, 'provenanceBases', ())):
@@ -320,7 +356,10 @@ def availableReportPath(path):
 	raise FileExistsError('cannot allocate an execution provenance report name')
 
 
+
 def writeReports(uc, data):
+    if not provenanceEnabled(uc):
+        return None
     paths = ReportPaths(reportFolderName(uc))
     defaultDirectory = paths.defaultDirectory()
     namedDirectory = paths.jsonDirectory('executionProvenance')
@@ -337,7 +376,9 @@ def writeReports(uc, data):
 
 def captureReport(uc=None):
 	global reportCaptureId
-	if uc is not None:
+	if not provenanceEnabled(uc):
+		return None
+	if binaryArtifacts.captureMemory and uc is not None:
 		for process in state.processes.values():
 			captureProcessMemory(process, 'EndOfEmulation')
 	data = (json.dumps(exportReport(), indent=2) + '\n').encode('utf-8')

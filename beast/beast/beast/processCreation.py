@@ -17,6 +17,15 @@ from .DLLs.emu_helpers.sim_values import emuSimVals
 import copy
 from .processLoader import ProcessLoader
 
+def processCreationPolicy(flags):
+    flags &= 0xFFFFFFFF
+    if flags & 0x00440003:
+        raise HandleOperationError(0xC00000BB, 'debugger, protected, or secure process creation is not modeled', 50)
+    if flags & 0x18 == 0x18:
+        raise HandleOperationError(0xC000000D, 'DETACHED_PROCESS conflicts with CREATE_NEW_CONSOLE', 87)
+    priority = next((value for bit, value in ((0x20, 2), (0x40, 1), (0x4000, 5), (0x8000, 6), (0x80, 3), (0x100, 4)) if flags & bit), 0)
+    implemented = 4 | 8 | 0x10 | 0x200 | 0x400 | 0xC1E0 | 0x10000 | 0x80000 | 0x04000000 | 0x08000000
+    return {'requestedFlags': flags, 'advisoryFlags': flags & ~implemented, 'priorityClass': priority, 'consoleMode': 'detached' if flags & 8 else 'new' if flags & 0x10 else 'none' if flags & 0x08000000 else 'inherit'}
 
 def readProcessString(uc, em, address, wide, limit=32767):
     if not address:
@@ -168,22 +177,27 @@ def resolveCreatedProcessImage(application, commandLine, parent, fileSystem):
             return result
     raise HandleOperationError(0xC0000034, 'child executable was not found', 2)
 
-def readProcessStartup(uc, em, address, wide):
+def readProcessStartup(uc, em, address, wide, extended=False):
     from .DLLs.emu_helpers.structures import STARTUPINFO32, STARTUPINFO64
-
     startupType = STARTUPINFO32 if em.arch == 32 else STARTUPINFO64
-    processThreads.checkThreadBuffer(uc, em, address, ctypes.sizeof(startupType), 1)
-    startup = startupType.from_buffer_copy(uc.mem_read(address, ctypes.sizeof(startupType)))
-    if startup.cb != ctypes.sizeof(startupType):
-        raise HandleOperationError(0xC000000D, 'invalid STARTUPINFO size', 87)
-    if startup.cbReserved2 or startup.lpReserved2:
-        raise HandleOperationError(0xC00000BB, 'STARTUPINFO reserved CRT data is not implemented', 50)
-    if startup.dwFlags & ~0x101:
-        raise HandleOperationError(0xC00000BB, 'unsupported STARTUPINFO flags', 50)
-    return {'title': readProcessString(uc, em, startup.lpTitle, wide),
-            'desktop': readProcessString(uc, em, startup.lpDesktop, wide),
-            'flags': int(startup.dwFlags), 'showWindow': int(startup.wShowWindow),
-            'standardHandles': [int(startup.hStdInput), int(startup.hStdOutput), int(startup.hStdError)] if startup.dwFlags & 0x100 else None}
+    size = ctypes.sizeof(startupType)
+    processThreads.checkThreadBuffer(uc, em, address, size, 1)
+    startup = startupType.from_buffer_copy(uc.mem_read(address, size))
+    required = size + em.arch // 8 if extended else size
+    if startup.cb and startup.cb < required:
+        raise HandleOperationError(0xC000000D, 'STARTUPINFO buffer size is too small', 87)
+    from .DLLs.emu_helpers.emuSubsystems import ProcessAttributeList
+    attributes = {}
+    if extended:
+        processThreads.checkThreadBuffer(uc, em, address + size, em.arch // 8, 1)
+        pointer = int.from_bytes(uc.mem_read(address + size, em.arch // 8), 'little')
+        if pointer:
+            attributes = ProcessAttributeList.lookup(em, pointer).snapshot(uc, em)
+    reserved = b''
+    if startup.cbReserved2:
+        processThreads.checkThreadBuffer(uc, em, startup.lpReserved2, startup.cbReserved2, 1)
+        reserved = bytes(uc.mem_read(startup.lpReserved2, startup.cbReserved2))
+    return {'attributes': attributes, 'title': readProcessString(uc, em, startup.lpTitle, wide), 'desktop': readProcessString(uc, em, startup.lpDesktop, wide), 'flags': int(startup.dwFlags), 'showWindow': int(startup.wShowWindow), 'standardHandles': [int(startup.hStdInput), int(startup.hStdOutput), int(startup.hStdError)] if startup.dwFlags & 0x100 else None, 'windowFields': {field: int(getattr(startup, field)) for field in ('dwX', 'dwY', 'dwXSize', 'dwYSize', 'dwXCountChars', 'dwYCountChars', 'dwFillAttribute')}, 'reservedData': reserved, 'suppliedSize': int(startup.cb)}
 
 
 def allocateCreatedProcessIds():
@@ -236,8 +250,6 @@ def discardCreatedProcess(processId, threadId, name, previousNamedProcess):
     for path in paths:
         if path:
             Path(path).unlink(missing_ok=True)
-
-
 def prepareCreatedProcessEntry(process, activate=False):
     loader = process.loader
     uc = process.uc
@@ -275,6 +287,7 @@ def prepareCreatedProcessEntry(process, activate=False):
     if loader.startupEntryRegister:
         target = uc.reg_read(x86_const.UC_X86_REG_EAX if width == 4 else x86_const.UC_X86_REG_RCX)
         argument = uc.reg_read(x86_const.UC_X86_REG_EBX if width == 4 else x86_const.UC_X86_REG_RDX)
+    loader.startupMainDll = bool(startupMain.isDLL and startupMain.entryPoint and target == startupMain.emBase + startupMain.entryPoint)
     loader.startupContext.reg_write(pc, target)
     if width == 8:
         loader.startupContext.reg_write(x86_const.UC_X86_REG_RCX, argument)
@@ -285,7 +298,7 @@ def prepareCreatedProcessEntry(process, activate=False):
             continue
         tls = loader.readTlsDirectory(info, callbacksOnly=True)
         moduleCallbacks = [(info, info.emBase + offset, False) for offset in tls.get('callbacks', ())]
-        if info is not startupMain and info.isDLL and info.entryPoint:
+        if (info is not startupMain or loader.startupMainDll) and info.isDLL and info.entryPoint:
             moduleCallbacks.append((info, info.emBase + info.entryPoint, True))
         for index, (module, address, checkResult) in enumerate(moduleCallbacks):
             callbacks.append((module, address, checkResult, index == len(moduleCallbacks) - 1))
@@ -296,7 +309,7 @@ def prepareCreatedProcessEntry(process, activate=False):
     if width == 8:
         code.extend(b'\x48\x83\xEC\x28')
     for info, address, checkResult, last in callbacks:
-        reserved = loader.pebAddress if checkResult else 0
+        reserved = loader.pebAddress if checkResult and info is not startupMain else 0
         if width == 8:
             code.extend(b'\x48\xB9' + struct.pack('<Q', info.emBase) + b'\xBA\x01\x00\x00\x00\x49\xB8' + struct.pack('<Q', reserved) + b'\x48\xB8' + struct.pack('<Q', address) + b'\xFF\xD0')
         else:
@@ -353,6 +366,9 @@ def hookProcessInitialization(uc, address, size, loader):
         uc.hook_del(loader.startupHook)
         loader.startupHook = None
         uc.context_restore(loader.startupContext)
+        if loader.startupMainDll:
+            processExecution.terminateCurrentThread(uc, loader.process.em, 0)
+            return
         pc = x86_const.UC_X86_REG_EIP if loader.process.em.arch == 32 else x86_const.UC_X86_REG_RIP
         uc.reg_write(pc, loader.startupContext.reg_read(pc))
         return
@@ -363,25 +379,24 @@ def hookProcessInitialization(uc, address, size, loader):
     loader.initializationLog.append((info.modName, kind, address))
     info.loaderState = 'initialized' if last else 'initializing'
 
+
+
 def createManagedProcess(uc, em, arguments, wide, options=None):
-    from .DLLs.hookAPIs import SimFileSystem
+    from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
+    SimFileSystem = fileSystemFor(em)
     from .DLLs.emu_helpers.structures import PROCESS_INFORMATION
 
     parent = em.process
     if parent is None or parent.uc is not uc or parent.processInfo.getProcessID() != emuSimVals.currentProcess:
         raise RuntimeError('process creation caller and registered engine disagree')
     flags = arguments[5] & 0xFFFFFFFF
-    supportedFlags = 0x00000004 | 0x00000400 | 0x08000000
-    if flags & ~supportedFlags:
-        raise HandleOperationError(0xC00000BB, 'unsupported process creation flags: ' + hex(flags & ~supportedFlags), 50)
+    processCreationPolicy(flags)
     informationType = PROCESS_INFORMATION.ARCH32 if em.arch == 32 else PROCESS_INFORMATION.ARCH64
     output = arguments[9]
     processThreads.checkThreadBuffer(uc, em, output, ctypes.sizeof(informationType))
     processInherit = processThreads.threadHandleInherit(uc, em, arguments[2], False)
     threadInherit = processThreads.threadHandleInherit(uc, em, arguments[3], False)
-    startup = readProcessStartup(uc, em, arguments[8], wide)
-    if flags & 0x08000000 and startup['standardHandles'] is None:
-        startup['standardHandles'] = [0, 0, 0]
+    startup = readProcessStartup(uc, em, arguments[8], wide, bool(flags & 0x80000))
     application = readProcessString(uc, em, arguments[0], wide)
     commandLine = readProcessString(uc, em, arguments[1], wide)
     directory = readProcessString(uc, em, arguments[7], wide)
@@ -393,20 +408,35 @@ def createManagedProcess(uc, em, arguments, wide, options=None):
             raise HandleOperationError(0xC000003A, 'child current directory does not exist', 267)
     environment = readProcessEnvironment(uc, em, arguments[6], bool(flags & 0x400), not wide)
     guestPath, hostPath, imageData = resolveCreatedProcessImage(application, commandLine, parent, SimFileSystem)
-    startup.update(imagePath=guestPath, commandLine=commandLine if commandLine is not None else application,
-                   currentDirectory=directory, environment=environment)
-    bundle = createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags,
-                                  inheritHandles=bool(arguments[4] & 0xFFFFFFFF),
-                                  processInherit=processInherit, threadInherit=threadInherit,
-                                  token=(options or {}).get('token'))
+    startup.update(imagePath=guestPath, commandLine=commandLine if commandLine is not None else application, currentDirectory=directory, environment=environment)
+    bundle = createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags, inheritHandles=bool(arguments[4] & 0xFFFFFFFF), processInherit=processInherit, threadInherit=threadInherit, token=(options or {}).get('token'))
     information = informationType()
     information.setValues(bundle['processHandle'].value, bundle['threadHandle'].value, bundle['processId'], bundle['threadId'])
     publishProcessObjects(uc, em, bundle, [(output, bytes(information))] + (options or {}).get('extraOutputs', []))
     return 1
 
 def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=0, inheritHandles=False, processInherit=False, threadInherit=False, processAccess=0x1FFFFF, threadAccess=0x1FFFFF, parentProcess=None, token=None, createThread=True):
+    from . import processNative
+    policy = processCreationPolicy(flags)
     parent = em.process
     parentProcess = parent if parentProcess is None else parentProcess
+    attributes = startup.get('attributes', {})
+    if 0x20000 in attributes:
+        from .DLLs.hookAPIs import checkVirtualProcess
+        pid = checkVirtualProcess(em, int.from_bytes(attributes[0x20000], 'little'), 0x80)
+        parentProcess = state.prepareProcessMemory(pid, em) if pid != parent.processInfo.getProcessID() else parent
+    inheritList = None
+    if 0x20002 in attributes:
+        from .DLLs.emu_helpers.handles import getHandle
+        if not inheritHandles:
+            raise HandleOperationError(0xC000000D, 'a handle inheritance list requires bInheritHandles', 87)
+        width = em.arch // 8
+        data = attributes[0x20002]
+        inheritList = {int.from_bytes(data[i:i + width], 'little') for i in range(0, len(data), width)}
+        for value in inheritList:
+            handle = getHandle(value, parentProcess.processInfo.getProcessID())
+            if not getattr(handle, 'inherit', False) or handle.type == HandleType.HMODULE:
+                raise HandleOperationError(0xC0000008, 'listed handle cannot be inherited', 6)
     processId, threadId = allocateCreatedProcessIds()
     name = ntpath.basename(guestPath)
     previousNamedProcess = emuSimVals.nameProcessDict.get(name)
@@ -416,20 +446,34 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
         emuSimVals.addNewProcess(name, processId, threadId, parentProcess.processInfo.getProcessID(), guestPath)
         process = state.prepareProcessMemory(processId, em)
         process.startup = startup
-        # process.primaryToken = copy.deepcopy(token if token is not None else getattr(parentProcess, 'primaryToken', {'kind': 'token', 'tokenType': 1, 'identityProcessId': parentProcess.processInfo.getProcessID()}))
         process.primaryToken = processTokens.cloneToken(token if token is not None else processTokens.processToken(parentProcess), 1)
 
         bundle['process'] = process
         process.exited = False
         process.exitCode = None
-        process.creationFlags = flags
+        process.creationFlags = flags & 0xFFFFFFFF
+        process.creationPolicy = dict(policy)
+        parentState = processNative.processInformationState(parentProcess.em, parentProcess.processInfo)
+        process.em.errorMode = 0 if flags & 0x04000000 else parentState['hardErrorMode'] ^ 1
         process.loader = ProcessLoader(process, parent, hostPath or guestPath, getattr(state, 'processDllDirectories', ()))
+        from .exceptions import prepareChildUnwindPage
+        prepareChildUnwindPage(process)
         process.loader.prepare(imageData)
         if process.peDict['main'].isDLL or not process.peDict['main'].entryPoint:
             raise HandleOperationError(0xC000007B, 'CreateProcess requires an executable image', 193)
+        childState = processNative.processInformationState(process.em, process.processInfo)
+        childState['hardErrorMode'] = process.em.errorMode ^ 1
+        priority = policy['priorityClass'] or (parentState['priorityClass'] if parentState['priorityClass'] in (1, 5) else 2)
+        childState['priorityClass'], childState['basePriority'] = priority, {1: 4, 2: 8, 3: 13, 4: 24, 5: 6, 6: 10}[priority]
+        if flags & 0x10000:
+            childState['affinity'] = parentState['affinity']
+        process.processGroupId = processId if flags & 0x200 and not flags & 0x10 else getattr(parentProcess, 'processGroupId', parentProcess.processInfo.getProcessID())
+        process.consoleMode = policy['consoleMode']
+        if startup.get('standardHandles') is None and (flags & 8 or flags & 0x08000000 and not flags & 0x10 and int(process.peDict['main'].pe.OPTIONAL_HEADER.Subsystem) == 3):
+            startup['standardHandles'] = [0, 0, 0]
         if inheritHandles:
             for handle in tuple(HandlesDict.values()):
-                if parentProcess.processInfo.getProcessID() in handle.owners and getattr(handle, 'inherit', False) and handle.type != HandleType.HMODULE:
+                if (inheritList is None or handle.value in inheritList) and parentProcess.processInfo.getProcessID() in handle.owners and getattr(handle, 'inherit', False) and handle.type != HandleType.HMODULE:
                     handle.setOwner(processId, False)
         if createThread:
             thread = processExecution.createProcessThread(process, process.loader.entryPoint, process.loader.pebAddress, bool(flags & 4))
@@ -451,6 +495,7 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
     except BaseException:
         rollbackProcessObjects(bundle)
         raise
+
 def getManagedProcessExitCode(uc, em, value, output):
     from .DLLs.hookAPIs import checkVirtualProcess
 
@@ -523,9 +568,16 @@ def runProcessApiOperation(operation, *arguments, native=False):
         errorCode = {0xC000007B: 193, 0xC0000135: 126, 0xC0000139: 127}.get(error.status, error.winError)
         emuSimVals.setLastErrorCode(errorCode)
         return 0
+    except (UcError, MemoryError) as error:
+        status, code = (0xC0000017, 8) if isinstance(error, MemoryError) else (0xC0000005, 998)
+        if native:
+            return status
+        emuSimVals.setLastErrorCode(code)
+        return 0
     except Exception as error:
         print(error, traceback.format_exc())
         raise
+
 
 def copyProcessDirectory(uc, em, capacity, output, wide):
     from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
@@ -539,6 +591,7 @@ def copyProcessDirectory(uc, em, capacity, output, wide):
     uc.mem_write(output, data + bytes(width))
     return length
 
+
 def writeCreatedProcessStartup(uc, address, em, wide):
     from .DLLs.emu_helpers.structures import newStartupInfo
 
@@ -547,6 +600,13 @@ def writeCreatedProcessStartup(uc, address, em, wide):
     startup = em.process.startup
     si.dwFlags = startup['flags']
     si.wShowWindow = startup['showWindow']
+    for field, value in startup.get('windowFields', {}).items():
+        setattr(si, field, value)
+    reserved = startup.get('reservedData', b'')
+    if reserved:
+        si.cbReserved2 = len(reserved)
+        si.lpReserved2 = em.process.loader.reserveStructure(len(reserved), em.arch // 8)
+        uc.mem_write(si.lpReserved2, reserved)
     if startup['standardHandles'] is not None:
         si.hStdInput, si.hStdOutput, si.hStdError = startup['standardHandles']
     for field, name in (('lpTitle', 'title'), ('lpDesktop', 'desktop')):
@@ -557,7 +617,7 @@ def writeCreatedProcessStartup(uc, address, em, wide):
             setattr(si, field, pointer)
     uc.mem_write(address, bytes(si))
     return si
-
+    
 def processEnvironmentManager(em):
     from .DLLs.emu_helpers import structures
     manager = getattr(em, 'envManager', None)
@@ -565,11 +625,12 @@ def processEnvironmentManager(em):
         manager = getattr(getattr(em.process, 'execution', None), 'environment', None)
     if manager is None:
         manager = structures.EmuEnvManager()
-        manager.envVars = dict(getattr(em.process, 'startup', {}).get('environment', structures.envManager.envVars))
+        manager.envVars = dict(getattr(em.process, 'startup', {}).get('environment', manager.envVars))
         if 'environment' not in getattr(em.process, 'startup', {}):
             manager.envVars['PROCESSOR_ARCHITECTURE'] = 'x86' if em.arch == 32 else 'AMD64'
     em.envManager = manager
     return manager
+
 
 def processEnvironmentBytes(environment, wide=True):
     from .DLLs import hookAPIs
@@ -607,8 +668,9 @@ def updateProcessEnvironmentBlock(uc, em, environment):
 def setProcessEnvironmentVariable(uc, em, nameAddress, valueAddress, wide):
     from .DLLs import hookAPIs
     name = hookAPIs.readSimFilePath(uc, nameAddress, wide) if nameAddress else ''
-    if not name or '=' in name:
-        raise HandleOperationError(0xC000000D, 'invalid environment variable name', 87)
+    driveName = len(name) == 3 and name[0] == '=' and name[1] in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz' and name[2] == ':'
+    if not name or ('=' in name and not driveName):
+        raise HandleOperationError(0xC000000D, 'invalid environment variable name: ' + repr(name[:96]), 87)
     value = hookAPIs.readSimFilePath(uc, valueAddress, wide) if valueAddress else None
     manager = processEnvironmentManager(em)
     environment = {key: item for key, item in manager.envVars.items() if key.casefold() != name.casefold()}
@@ -680,8 +742,8 @@ def getProcessEnvironmentStrings(uc, em, wide):
 def freeProcessEnvironmentStrings(uc, em, address, wide):
     manager = processEnvironmentManager(em)
     allocation = getattr(manager, 'snapshots', {}).get(address)
-    if allocation is None or allocation[0] != wide:
-        raise HandleOperationError(0xC000000D, 'environment snapshot is not owned by this process or encoding', 87)
+    if allocation is None:
+        raise HandleOperationError(0xC000000D, 'environment snapshot is not owned by this process', 87)
     em.crt.free(address)
     del manager.snapshots[address]
     return 1

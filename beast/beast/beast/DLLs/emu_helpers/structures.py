@@ -101,6 +101,99 @@ def get_UNICODE_STRING(uc: Uc, address: int, em: EMU):
 # Struct Pointers:
 PUNICODE_STRING_32BIT = POINTER_32BIT
 PUNICODE_STRING_64BIT = POINTER_64BIT
+class MenuItemInfo32(ctypes.LittleEndianStructure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('fMask', ctypes.c_uint32), ('fType', ctypes.c_uint32), ('fState', ctypes.c_uint32), ('wID', ctypes.c_uint32), ('hSubMenu', ctypes.c_uint32), ('hbmpChecked', ctypes.c_uint32), ('hbmpUnchecked', ctypes.c_uint32), ('dwItemData', ctypes.c_uint32), ('dwTypeData', ctypes.c_uint32), ('cch', ctypes.c_uint32), ('hbmpItem', ctypes.c_uint32)]
+    types = ['UINT', 'UINT', 'UINT', 'UINT', 'UINT', 'HMENU', 'HBITMAP', 'HBITMAP', 'ULONG_PTR', 'LPVOID', 'UINT', 'HBITMAP']
+    lookUps = {}
+
+
+class PaintState32(ctypes.LittleEndianStructure):
+    _fields_ = [('hdc', ctypes.c_uint32), ('fErase', ctypes.c_uint32), ('left', ctypes.c_int32), ('top', ctypes.c_int32), ('right', ctypes.c_int32), ('bottom', ctypes.c_int32), ('fRestore', ctypes.c_uint32), ('fIncUpdate', ctypes.c_uint32), ('rgbReserved', ctypes.c_ubyte * 32)]
+    types = ['HDC', 'BOOL', 'LONG', 'LONG', 'LONG', 'LONG', 'BOOL', 'BOOL', 'BYTE[32]']
+    lookUps = {}
+class RasDialPrefixA(ctypes.LittleEndianStructure):
+    _pack_ = 4
+    _fields_ = [('dwSize', ctypes.c_uint32), ('szEntryName', ctypes.c_char * 257), ('szPhoneNumber', ctypes.c_char * 129)]
+    types = ['DWORD', 'CHAR[257]', 'CHAR[129]']
+    lookUps = {}
+
+
+class RasDialPrefixW(ctypes.LittleEndianStructure):
+    _pack_ = 4
+    _fields_ = [('dwSize', ctypes.c_uint32), ('szEntryName', ctypes.c_uint16 * 257), ('szPhoneNumber', ctypes.c_uint16 * 129)]
+    types = ['DWORD', 'WCHAR[257]', 'WCHAR[129]']
+    lookUps = {}
+
+
+class BrushInfo32(ctypes.LittleEndianStructure):
+    _fields_ = [('lbStyle', ctypes.c_uint32), ('lbColor', ctypes.c_uint32), ('lbHatch', ctypes.c_uint32)]
+    types = ['UINT', 'COLORREF', 'ULONG_PTR']
+    lookUps = {}
+
+
+class SafeArrayHeader32(ctypes.LittleEndianStructure):
+    _fields_ = [('cDims', ctypes.c_uint16), ('fFeatures', ctypes.c_uint16), ('cbElements', ctypes.c_uint32), ('cLocks', ctypes.c_uint32), ('pvData', ctypes.c_uint32)]
+    types = ['USHORT', 'USHORT', 'ULONG', 'ULONG', 'PVOID']
+    lookUps = {}
+    
+class OpenFileName32(ctypes.LittleEndianStructure):
+    _fields_ = [('lStructSize', ctypes.c_uint32), ('hwndOwner', ctypes.c_uint32), ('hInstance', ctypes.c_uint32), ('lpstrFilter', ctypes.c_uint32), ('lpstrCustomFilter', ctypes.c_uint32), ('nMaxCustFilter', ctypes.c_uint32), ('nFilterIndex', ctypes.c_uint32), ('lpstrFile', ctypes.c_uint32), ('nMaxFile', ctypes.c_uint32), ('lpstrFileTitle', ctypes.c_uint32), ('nMaxFileTitle', ctypes.c_uint32), ('lpstrInitialDir', ctypes.c_uint32), ('lpstrTitle', ctypes.c_uint32), ('Flags', ctypes.c_uint32), ('nFileOffset', ctypes.c_uint16), ('nFileExtension', ctypes.c_uint16), ('lpstrDefExt', ctypes.c_uint32), ('lCustData', ctypes.c_uint32), ('lpfnHook', ctypes.c_uint32), ('lpTemplateName', ctypes.c_uint32), ('pvReserved', ctypes.c_uint32), ('dwReserved', ctypes.c_uint32), ('FlagsEx', ctypes.c_uint32)]
+    types = ['DWORD', 'HWND', 'HINSTANCE', 'LPCSTR', 'LPSTR', 'DWORD', 'DWORD', 'LPSTR', 'DWORD', 'LPSTR', 'DWORD', 'LPCSTR', 'LPCSTR', 'DWORD', 'WORD', 'WORD', 'LPCSTR', 'LPARAM', 'ULONG_PTR', 'LPCSTR', 'LPVOID', 'DWORD', 'DWORD']
+    lookUps = {}
+
+
+class OpenFileName64(ctypes.LittleEndianStructure):
+    _fields_ = [('lStructSize', ctypes.c_uint32), ('hwndOwner', ctypes.c_uint64), ('hInstance', ctypes.c_uint64), ('lpstrFilter', ctypes.c_uint64), ('lpstrCustomFilter', ctypes.c_uint64), ('nMaxCustFilter', ctypes.c_uint32), ('nFilterIndex', ctypes.c_uint32), ('lpstrFile', ctypes.c_uint64), ('nMaxFile', ctypes.c_uint32), ('lpstrFileTitle', ctypes.c_uint64), ('nMaxFileTitle', ctypes.c_uint32), ('lpstrInitialDir', ctypes.c_uint64), ('lpstrTitle', ctypes.c_uint64), ('Flags', ctypes.c_uint32), ('nFileOffset', ctypes.c_uint16), ('nFileExtension', ctypes.c_uint16), ('lpstrDefExt', ctypes.c_uint64), ('lCustData', ctypes.c_uint64), ('lpfnHook', ctypes.c_uint64), ('lpTemplateName', ctypes.c_uint64), ('pvReserved', ctypes.c_uint64), ('dwReserved', ctypes.c_uint32), ('FlagsEx', ctypes.c_uint32)]
+    types = ['DWORD', 'HWND', 'HINSTANCE', 'LPCSTR', 'LPSTR', 'DWORD', 'DWORD', 'LPSTR', 'DWORD', 'LPSTR', 'DWORD', 'LPCSTR', 'LPCSTR', 'DWORD', 'WORD', 'WORD', 'LPCSTR', 'LPARAM', 'ULONG_PTR', 'LPCSTR', 'LPVOID', 'DWORD', 'DWORD']
+    lookUps = {}
+
+
+class AutomationVariant32(ctypes.LittleEndianStructure):
+    _fields_ = [('vt', ctypes.c_uint16), ('reserved1', ctypes.c_uint16), ('reserved2', ctypes.c_uint16), ('reserved3', ctypes.c_uint16), ('value', ctypes.c_ubyte * 8)]
+    types = ['VARTYPE', 'WORD', 'WORD', 'WORD', 'BYTE[8]']
+    lookUps = {}
+
+
+class MenuItemInfo64(ctypes.LittleEndianStructure):
+    _fields_ = [('cbSize', ctypes.c_uint32), ('fMask', ctypes.c_uint32), ('fType', ctypes.c_uint32), ('fState', ctypes.c_uint32), ('wID', ctypes.c_uint32), ('hSubMenu', ctypes.c_uint64), ('hbmpChecked', ctypes.c_uint64), ('hbmpUnchecked', ctypes.c_uint64), ('dwItemData', ctypes.c_uint64), ('dwTypeData', ctypes.c_uint64), ('cch', ctypes.c_uint32), ('hbmpItem', ctypes.c_uint64)]
+    types = ['UINT', 'UINT', 'UINT', 'UINT', 'UINT', 'HMENU', 'HBITMAP', 'HBITMAP', 'ULONG_PTR', 'LPVOID', 'UINT', 'HBITMAP']
+    lookUps = {}
+
+
+class PaintState64(ctypes.LittleEndianStructure):
+    _fields_ = [('hdc', ctypes.c_uint64), ('fErase', ctypes.c_uint32), ('left', ctypes.c_int32), ('top', ctypes.c_int32), ('right', ctypes.c_int32), ('bottom', ctypes.c_int32), ('fRestore', ctypes.c_uint32), ('fIncUpdate', ctypes.c_uint32), ('rgbReserved', ctypes.c_ubyte * 32)]
+    types = ['HDC', 'BOOL', 'LONG', 'LONG', 'LONG', 'LONG', 'BOOL', 'BOOL', 'BYTE[32]']
+    lookUps = {}
+
+
+class BrushInfo64(ctypes.LittleEndianStructure):
+    _fields_ = [('lbStyle', ctypes.c_uint32), ('lbColor', ctypes.c_uint32), ('lbHatch', ctypes.c_uint64)]
+    types = ['UINT', 'COLORREF', 'ULONG_PTR']
+    lookUps = {}
+
+
+class SafeArrayHeader64(ctypes.LittleEndianStructure):
+    _fields_ = [('cDims', ctypes.c_uint16), ('fFeatures', ctypes.c_uint16), ('cbElements', ctypes.c_uint32), ('cLocks', ctypes.c_uint32), ('pvData', ctypes.c_uint64)]
+    types = ['USHORT', 'USHORT', 'ULONG', 'ULONG', 'PVOID']
+    lookUps = {}
+
+
+class AutomationVariant64(ctypes.LittleEndianStructure):
+    _fields_ = [('vt', ctypes.c_uint16), ('reserved1', ctypes.c_uint16), ('reserved2', ctypes.c_uint16), ('reserved3', ctypes.c_uint16), ('value', ctypes.c_ubyte * 16)]
+    types = ['VARTYPE', 'WORD', 'WORD', 'WORD', 'BYTE[16]']
+    lookUps = {}
+
+
+class PenInfo(ctypes.LittleEndianStructure):
+    _fields_ = [('lopnStyle', ctypes.c_uint32), ('width', ctypes.c_int32), ('height', ctypes.c_int32), ('lopnColor', ctypes.c_uint32)]
+    types = ['UINT', 'LONG', 'LONG', 'COLORREF']
+    lookUps = {}
+
+
+class SafeArrayBound(ctypes.LittleEndianStructure):
+    _fields_ = [('cElements', ctypes.c_uint32), ('lLbound', ctypes.c_int32)]
+    types = ['ULONG', 'LONG']
+    lookUps = {}
 
 class UNICODE_STRING:
 
@@ -2108,97 +2201,36 @@ class RTL_PROCESS_HEAPS64(C.Structure):
         ("Heaps",                     RTL_HEAP_INFORMATION64 * 8), # 0x08
     ]
 
-
-def getRTLHeapInfo(uc, heap_address: int, arch: int) -> tuple:
-    """
-    Read a live heap from emulated memory and extract the fields needed
-    to populate an RTL_HEAP_INFORMATION entry.
-    Returns (base_address, flags, bytes_allocated, bytes_committed).
-    """
-    heap      = getHeap(uc, heap_address, arch)
-    print(f"DEBUG: sanity check heap at 0x{heap_address:x}: Flags=0x{heap.Flags:x}, ForceFlags=0x{heap.ForceFlags:x}, Signature=0x{heap.Signature:x}")
-    base      = heap_address
-    flags     = heap.Flags
-    allocated = heap.TotalFreeSize
-    committed = heap.NumberOfPages * 0x1000
-    return base, flags, allocated, committed
-
-
-def writeRTLProcessHeaps(uc: Uc, buffer: int, arch: int,
-                          heap_address: int) -> int:
-    """
-    Write an RTL_PROCESS_HEAPS structure into the emulated buffer.
-    First entry is always the PEB process heap (read via getHeap) since
-    that is the one Windows sets debug flags on and the one malware checks.
-    Subsequent entries come from HeapsDict for accuracy.
-    Returns the number of bytes written.
-    """
+def getRTLHeapInfo(uc, heap_address, arch):
     from beast.beast.DLLs.emu_helpers.heap import HeapsDict
+    process = getattr(uc, 'beastProcess', None)
+    registry = process.heaps if process is not None else HeapsDict
+    allocationHeap = registry.get(heap_address)
+    headerAddress = allocationHeap.headerAddress if allocationHeap is not None else heap_address
+    header = getHeap(uc, headerAddress, arch)
+    allocated = allocationHeap.usedSize if allocationHeap is not None else header.TotalFreeSize
+    committed = allocationHeap.availableSize if allocationHeap is not None else header.NumberOfPages * 0x1000
+    return heap_address, int(header.Flags), allocated, committed
 
-    is64 = (arch == 64)
 
-    # ── Collect all heap entries ───────────────────────────────────────────────
-    # Process heap is always first - this is the one with debug flags
-    proc_base, proc_flags, proc_allocated, proc_committed = getRTLHeapInfo(
-        uc, heap_address, arch)
-
-    print(f"DEBUG: writeRTLProcessHeaps at 0x{buffer:x}, arch={arch}, "
-          f"process_heap=0x{proc_base:x}, flags=0x{proc_flags:x}")
-
-    # Build list of (base, flags, allocated, committed) for all heaps
-    # Process heap first, then any additional heaps from HeapsDict
-    heap_entries = [(proc_base, proc_flags, proc_allocated, proc_committed)]
-
-    for handle, heap_obj in HeapsDict.items():
-        if heap_obj.baseAddress == heap_address:
-            continue  # already added as process heap
-        additional_allocated = heap_obj.usedSize
-        additional_committed = heap_obj.availableSize
-        heap_entries.append((
-            heap_obj.baseAddress,
-            0x00000002,           # HEAP_GROWABLE, no debug flags on secondary heaps
-            additional_allocated,
-            additional_committed,
-        ))
-
-    num_heaps = min(len(heap_entries), 8)  # RTL_PROCESS_HEAPS holds up to 8
-
-    if is64:
-        proc_heaps = RTL_PROCESS_HEAPS64()
-        needed     = sizeof(RTL_PROCESS_HEAPS64)
-    else:
-        proc_heaps = RTL_PROCESS_HEAPS32()
-        needed     = sizeof(RTL_PROCESS_HEAPS32)
-
-    proc_heaps.NumberOfHeaps = num_heaps
-    proc_heaps.Reserved      = 0
-
-    for i, (base, flags, allocated, committed) in enumerate(heap_entries[:8]):
-        if is64:
-            entry = RTL_HEAP_INFORMATION64()
-        else:
-            entry = RTL_HEAP_INFORMATION32()
-
-        entry.BaseAddress           = base
-        entry.Flags                 = flags
-        entry.EntryOverhead         = 8
-        entry.CreatorBackTraceIndex = 0
-        entry.BytesAllocated        = allocated
-        entry.BytesCommitted        = committed
-        entry.NumberOfTags          = 0
-        entry.NumberOfEntries       = 0
-        entry.NumberOfPseudoTags    = 0
-        entry.PseudoTagGranularity  = 0
-        entry.Tags                  = 0
-        entry.Entries               = 0
-
-        proc_heaps.Heaps[i] = entry
-        print(f"DEBUG:   Heap[{i}]: base=0x{base:x}, flags=0x{flags:x}, "
-              f"allocated=0x{allocated:x}, committed=0x{committed:x}")
-
+def writeRTLProcessHeaps(uc, buffer, arch, heap_address):
+    from beast.beast.DLLs.emu_helpers.heap import HeapsDict
+    process = getattr(uc, 'beastProcess', None)
+    registry = process.heaps if process is not None else HeapsDict
+    handles = [heap_address] + [handle for handle in registry if handle != heap_address]
+    proc_heaps = RTL_PROCESS_HEAPS64() if arch == 64 else RTL_PROCESS_HEAPS32()
+    proc_heaps.NumberOfHeaps = min(len(handles), 8)
+    for index, handle in enumerate(handles[:8]):
+        base, flags, allocated, committed = getRTLHeapInfo(uc, handle, arch)
+        entry = RTL_HEAP_INFORMATION64() if arch == 64 else RTL_HEAP_INFORMATION32()
+        entry.BaseAddress = base
+        entry.Flags = flags
+        entry.EntryOverhead = 16 if arch == 64 else 8
+        entry.BytesAllocated = allocated
+        entry.BytesCommitted = committed
+        proc_heaps.Heaps[index] = entry
     uc.mem_write(buffer, bytes(proc_heaps))
-    print(f"DEBUG:   Wrote {needed} bytes, {num_heaps} heap(s)")
-    return needed
+    return sizeof(proc_heaps)
 
 #=====================================================================
 
@@ -4836,6 +4868,24 @@ class SYSTEM_INFO:
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
+            
+    @staticmethod
+    def simulated(em, native=False):
+        from .sim_values import emuSimVals
+        sysinfo = SYSTEM_INFO.ARCH32() if em.arch == 32 else SYSTEM_INFO.ARCH64()
+        processors = max(1, min(em.arch, int(emuSimVals.logicalProcessorCount)))
+        sysinfo.DUMMYSTRUCTNAME.wProcessorArchitecture = 9 if native or em.arch == 64 else 0
+        sysinfo.DUMMYSTRUCTNAME.wReserved = 0
+        sysinfo.dwPageSize = 0x1000
+        sysinfo.lpMinimumApplicationAddress = 0x10000
+        sysinfo.lpMaximumApplicationAddress = 0xFFFEFFFF if em.arch == 32 else 0x7FFFFFFFFFFF
+        sysinfo.dwActiveProcessorMask = (1 << processors) - 1
+        sysinfo.dwNumberOfProcessors = processors
+        sysinfo.dwProcessorType = 8664 if native or em.arch == 64 else 586
+        sysinfo.dwAllocationGranularity = 0x10000
+        sysinfo.wProcessorLevel = 6
+        sysinfo.wProcessorRevision = 0
+        return sysinfo
 
 
 # Struct LIST_ENTRY
@@ -6014,6 +6064,43 @@ def getWSAData(uc, address: int, em):
     buf = uc.mem_read(address, C.sizeof(T))
     return T.from_buffer_copy(buf)
 
+class OFSTRUCT(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+    types = ['BYTE', 'BYTE', 'WORD', 'WORD', 'WORD', 'CHAR[128]']
+    lookUps = {}
+    cBytes: UBYTE
+    fFixedDisk: UBYTE
+    nErrCode: WORD
+    Reserved1: WORD
+    Reserved2: WORD
+    szPathName: CHAR * 128
+
+class DOCINFO32(C.Structure):
+    _fields_ = [('cbSize', C.c_int32), ('lpszDocName', C.c_uint32), ('lpszOutput', C.c_uint32), ('lpszDatatype', C.c_uint32), ('fwType', C.c_uint32)]
+    types = ['int', 'LPCSTR', 'LPCSTR', 'LPCSTR', 'DWORD']
+    lookUps = {4: {0: '0', 1: 'DI_APPBANDING', 2: 'DI_ROPS_READ_DESTINATION'}}
+
+class DOCINFO64(C.Structure):
+    _fields_ = [('cbSize', C.c_int32), ('lpszDocName', C.c_uint64), ('lpszOutput', C.c_uint64), ('lpszDatatype', C.c_uint64), ('fwType', C.c_uint32)]
+    types = ['int', 'LPCSTR', 'LPCSTR', 'LPCSTR', 'DWORD']
+    lookUps = {4: {0: '0', 1: 'DI_APPBANDING', 2: 'DI_ROPS_READ_DESTINATION'}}
+
+
+class SP_DEVICE_INTERFACE_DATA:
+    class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['DWORD', 'GUID', 'DWORD', 'ULONG_PTR']
+        lookUps = {2: {1: 'SPINT_ACTIVE', 2: 'SPINT_DEFAULT', 4: 'SPINT_REMOVED'}}
+        cbSize: DWORD
+        InterfaceClassGuid: GUID
+        Flags: DWORD
+        Reserved: ULONG_PTR_32BIT
+
+    class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
+        types = ['DWORD', 'GUID', 'DWORD', 'ULONG_PTR']
+        lookUps = {2: {1: 'SPINT_ACTIVE', 2: 'SPINT_DEFAULT', 4: 'SPINT_REMOVED'}}
+        cbSize: DWORD
+        InterfaceClassGuid: GUID
+        Flags: DWORD
+        Reserved: ULONG_PTR_64BIT
 
 
 class EmuEnvManager:
@@ -6021,14 +6108,27 @@ class EmuEnvManager:
         self.envBlockBaseW = 0
         self.envBlockBaseA = 0
 
+        drive = emuSimVals.drive_letter.rstrip('\\')
+        userName = emuSimVals.getUserName()
+        userProfile = drive + '\\Users\\' + userName
+
         # You can expand this dict if you want more realism
         self.envVars = {
-            "PATH":                 r"C:\Windows\System32",
-            "SYSTEMROOT":           r"C:\Windows",
-            "COMSPEC":              r"C:\Windows\System32\cmd.exe",
-            "TEMP":                 r"C:\Windows\Temp",
-            "USERNAME":             r"emuUser",
+            "PATH":                 drive + r"\Windows\System32",
+            "SYSTEMROOT":           drive + r"\Windows",
+            "COMSPEC":              drive + r"\Windows\System32\cmd.exe",
+            "TEMP":                 drive + r"\Windows\Temp",
+            "USERNAME":             userName,
             "PROCESSOR_ARCHITECTURE": "x86",
+            "SYSTEMDRIVE":          drive,
+            "WINDIR":               drive + r"\Windows",
+            "USERPROFILE":          userProfile,
+            "APPDATA":              userProfile + r"\AppData\Roaming",
+            "LOCALAPPDATA":         userProfile + r"\AppData\Local",
+            "PROGRAMDATA":          drive + r"\ProgramData",
+            "ALLUSERSPROFILE":       drive + r"\ProgramData",
+            "PUBLIC":               drive + r"\Users\Public",
+            "TMP":                  drive + r"\Windows\Temp",
         }
 
     def _buildEnvBlockW(self):
@@ -6130,7 +6230,7 @@ class MSG:
         wParam: WPARAM_32BIT
         lParam: LPARAM_32BIT
         time: DWORD
-        pt: POINT_32BIT
+        pt: POINT
         lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
@@ -6146,11 +6246,12 @@ class MSG:
         wParam: WPARAM_64BIT
         lParam: LPARAM_64BIT
         time: DWORD
-        pt: POINT_64BIT
+        pt: POINT
         lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
+
 
 
 #------------------------------------------------------------------------
@@ -8671,10 +8772,16 @@ class ConsoleSimulation:
 
     def inputFor(self, em):
         from .sharem_filesystem import SimConsoleInput
+        from ...helper.emu import ProcessEMU
+        import os
         owner = getattr(em, 'process', None) or em
         if not hasattr(owner, 'consoleInput'):
-            owner.consoleInput = SimConsoleInput()
+            state = SimConsoleInput()
+            if not isinstance(em, ProcessEMU) and 'BEAST_CONSOLE_LINE' in os.environ:
+                state.queueText(os.environ['BEAST_CONSOLE_LINE'] + '\r')
+            owner.consoleInput = state
         return owner.consoleInput
+
 
     def get_exes_length_a(self) -> int:
         if not self.alias_exes:
@@ -8999,6 +9106,22 @@ class tagMINMAXINFO:
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
+            
+class DCB(C.LittleEndianStructure):
+    _fields_ = [('DCBlength', C.c_uint32), ('BaudRate', C.c_uint32), ('Flags', C.c_uint32), ('wReserved', C.c_uint16), ('XonLim', C.c_uint16), ('XoffLim', C.c_uint16), ('ByteSize', C.c_ubyte), ('Parity', C.c_ubyte), ('StopBits', C.c_ubyte), ('XonChar', C.c_char), ('XoffChar', C.c_char), ('ErrorChar', C.c_char), ('EofChar', C.c_char), ('EvtChar', C.c_char), ('wReserved1', C.c_uint16)]
+    types = ['DWORD', 'DWORD', 'DWORD', 'WORD', 'WORD', 'WORD', 'BYTE', 'BYTE', 'BYTE', 'CHAR', 'CHAR', 'CHAR', 'CHAR', 'CHAR', 'WORD']
+    lookUps = {7: {0: 'NOPARITY', 1: 'ODDPARITY', 2: 'EVENPARITY', 3: 'MARKPARITY', 4: 'SPACEPARITY'}, 8: {0: 'ONESTOPBIT', 1: 'ONE5STOPBITS', 2: 'TWOSTOPBITS'}}
+
+def get_DCB(uc: Uc, address: int, em: EMU):
+    return DCB.from_buffer_copy(uc.mem_read(address, C.sizeof(DCB)))
+
+class COMMTIMEOUTS(C.LittleEndianStructure):
+    _fields_ = [('ReadIntervalTimeout', C.c_uint32), ('ReadTotalTimeoutMultiplier', C.c_uint32), ('ReadTotalTimeoutConstant', C.c_uint32), ('WriteTotalTimeoutMultiplier', C.c_uint32), ('WriteTotalTimeoutConstant', C.c_uint32)]
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {}
+
+def get_COMMTIMEOUTS(uc: Uc, address: int, em: EMU):
+    return COMMTIMEOUTS.from_buffer_copy(uc.mem_read(address, C.sizeof(COMMTIMEOUTS)))
 
 
 # Struct _SHELLEXECUTEINFOA
@@ -9669,6 +9792,40 @@ class SHFILEINFOW(C.Structure):
 def get_SHFILEINFOW(uc, address, em):
     return SHFILEINFOW.from_buffer_copy(uc.mem_read(address, C.sizeof(SHFILEINFOW)))
 
+class MSGBOXPARAMS32(C.Structure):
+    types = ['UINT', 'HWND', 'HINSTANCE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPCWSTR', 'DWORD_PTR', 'MSGBOXCALLBACK', 'DWORD']
+    lookUps = {}
+    _fields_ = [
+        ('cbSize', C.c_uint32),
+        ('hwndOwner', C.c_uint32),
+        ('hInstance', C.c_uint32),
+        ('lpszText', C.c_uint32),
+        ('lpszCaption', C.c_uint32),
+        ('dwStyle', C.c_uint32),
+        ('lpszIcon', C.c_uint32),
+        ('dwContextHelpId', C.c_uint32),
+        ('lpfnMsgBoxCallback', C.c_uint32),
+        ('dwLanguageId', C.c_uint32),
+    ]
+
+
+class MSGBOXPARAMS64(C.Structure):
+    types = ['UINT', 'HWND', 'HINSTANCE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPCWSTR', 'DWORD_PTR', 'MSGBOXCALLBACK', 'DWORD']
+    lookUps = {}
+    _fields_ = [
+        ('cbSize', C.c_uint32),
+        ('hwndOwner', C.c_uint64),
+        ('hInstance', C.c_uint64),
+        ('lpszText', C.c_uint64),
+        ('lpszCaption', C.c_uint64),
+        ('dwStyle', C.c_uint32),
+        ('lpszIcon', C.c_uint64),
+        ('dwContextHelpId', C.c_uint64),
+        ('lpfnMsgBoxCallback', C.c_uint64),
+        ('dwLanguageId', C.c_uint32),
+    ]
+
+
 class MSGBOXPARAMSW(C.Structure):
     types = ['UINT', 'HWND', 'HINSTANCE', 'LPCWSTR', 'LPCWSTR', 'DWORD', 'LPCWSTR', 'DWORD_PTR', 'MSGBOXCALLBACK', 'DWORD']
     lookUps = {}
@@ -9686,7 +9843,10 @@ class MSGBOXPARAMSW(C.Structure):
     ]
 
 def get_MSGBOXPARAMSW(uc, address, em):
-    return MSGBOXPARAMSW.from_buffer_copy(uc.mem_read(address, C.sizeof(MSGBOXPARAMSW)))
+    kind = MSGBOXPARAMS64 if em.arch == 64 else MSGBOXPARAMS32
+    return kind.from_buffer_copy(uc.mem_read(address, C.sizeof(kind)))
+
+
 
 # Struct CREATEFILE2_EXTENDED_PARAMETERS
 # Alias Names: _CREATEFILE2_EXTENDED_PARAMETERS
@@ -10970,6 +11130,33 @@ class WindowCbtCreate64(ctypes.LittleEndianStructure):
     _fields_ = [('lpcs', ctypes.c_uint64), ('hwndInsertAfter', ctypes.c_uint64)]
     types = ['CREATESTRUCT *', 'HWND']
     lookUps = {}
+    
+class ActivationContext32(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('dwFlags', C.c_uint32), ('lpSource', C.c_uint32), ('wProcessorArchitecture', C.c_uint16), ('wLangId', C.c_uint16), ('lpAssemblyDirectory', C.c_uint32), ('lpResourceName', C.c_uint32), ('lpApplicationName', C.c_uint32), ('hModule', C.c_uint32)]
+    names = [field[0] for field in _fields_]
+    types = ['ULONG', 'DWORD', 'LPVOID', 'USHORT', 'LANGID', 'LPVOID', 'LPVOID', 'LPVOID', 'HMODULE']
+    lookUps = {}
+
+
+class ActivationContext64(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('dwFlags', C.c_uint32), ('lpSource', C.c_uint64), ('wProcessorArchitecture', C.c_uint16), ('wLangId', C.c_uint16), ('lpAssemblyDirectory', C.c_uint64), ('lpResourceName', C.c_uint64), ('lpApplicationName', C.c_uint64), ('hModule', C.c_uint64)]
+    names = [field[0] for field in _fields_]
+    types = ActivationContext32.types
+    lookUps = {}
+
+
+class DllVersionInfo(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('dwMajorVersion', C.c_uint32), ('dwMinorVersion', C.c_uint32), ('dwBuildNumber', C.c_uint32), ('dwPlatformID', C.c_uint32)]
+    names = [field[0] for field in _fields_]
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {4: {1: 'DLLVER_PLATFORM_WINDOWS', 2: 'DLLVER_PLATFORM_NT'}}
+
+
+class DllVersionInfo2(C.LittleEndianStructure):
+    _fields_ = DllVersionInfo._fields_ + [('dwFlags', C.c_uint32), ('ullVersion', C.c_uint64)]
+    names = [field[0] for field in _fields_]
+    types = DllVersionInfo.types + ['DWORD', 'ULONGLONG']
+    lookUps = DllVersionInfo.lookUps
 
 
 class WindowCommonControls(ctypes.LittleEndianStructure):
