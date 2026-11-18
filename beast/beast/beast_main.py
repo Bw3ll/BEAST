@@ -20535,6 +20535,9 @@ def emulationConf(conr):
     emulation_verbose = conr.getboolean('beast EMULATION', 'emulation_verbose_mode')
     emulation_multiline = conr.getboolean('beast EMULATION', 'emulation_multiline')
     emuObj.maxEmuInstr = int(conr['beast EMULATION']['max_num_of_instr'])
+    em.blockCacheLimit = conr.getint('beast EMULATION', 'block_cache_limit', fallback=200000)
+    if em.blockCacheLimit < 1:
+        raise ValueError('block_cache_limit must be a positive integer')
     em.maxCounter = int(conr['beast EMULATION']['max_num_of_instr'])
     emuObj.numOfIter = int(conr['beast EMULATION']['iterations_before_break'])
     em.maxLoop = int(conr['beast EMULATION']['iterations_before_break'])
@@ -21171,6 +21174,16 @@ def emulationSubmenu():
     while True:
         print(yel + " Beast>" + cya + "Emulator> " +res, end="")
         choice = input()
+        if choice == "j":
+            try:
+                from beast.beast.metricsRunner import runMetricsTests
+            except ModuleNotFoundError as error:
+                if error.name != "beast.beast.metricsRunner":
+                    raise
+                print("* Metrics testing helper is not installed.")
+            else:
+                runMetricsTests(sys.modules[__name__])
+            continue
         if choice == "z":
             special()
             # startEmu(m[o].rawData2, em.verbose)

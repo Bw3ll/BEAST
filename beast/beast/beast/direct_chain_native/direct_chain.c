@@ -19,6 +19,35 @@ typedef struct {
 } CountPlan;
 
 typedef struct {
+    CountPlan base;
+    uint8_t expectedWide[256];
+} WideCountPlan;
+
+#ifdef _WIN32
+#define BEAST_NOINLINE __declspec(noinline)
+#else
+#define BEAST_NOINLINE __attribute__((noinline))
+#endif
+
+/* Kept separate so ordinary short plans keep their original stack footprint. */
+static BEAST_NOINLINE int checkWideRemainder(void *engine, uint64_t pc, const CountPlan *plan) {
+    const WideCountPlan *wide = (const WideCountPlan *)plan;
+    uint8_t actual[256];
+    uint32_t offset, length, j;
+    if (pc < plan->base || pc - plan->base >= plan->byteLength ||
+            plan->byteLength > sizeof(actual))
+        return 0;
+    offset = (uint32_t)(pc - plan->base);
+    length = plan->byteLength - offset;
+    if (plan->readMemory(engine, pc, actual, length))
+        return 0;
+    for (j = 0; j < length; ++j)
+        if (actual[j] != wide->expectedWide[offset + j])
+            return 0;
+    return 1;
+}
+
+typedef struct {
     uint32_t count;
     uint32_t entered;
     const uint64_t *bounds;
@@ -67,6 +96,10 @@ BEAST_EXPORT void beastChainCode(void *engine, uint64_t pc, uint32_t size, void 
         uint32_t i = state->consumed;
         if (i < state->allowance && i < plan->length && pc == state->nextPC && size == plan->widths[i]) {
             if (i && (plan->stores & ((uint64_t)1 << (i - 1)))) {
+                if (plan->byteLength > 64) {
+                    if (!checkWideRemainder(engine, pc, plan))
+                        goto handoff;
+                } else {
                 uint8_t bytes[64];
                 uint32_t offset = (uint32_t)(pc - plan->base);
                 uint32_t length = plan->byteLength - offset, j;
@@ -76,6 +109,7 @@ BEAST_EXPORT void beastChainCode(void *engine, uint64_t pc, uint32_t size, void 
                 for (j = 0; j < length; ++j)
                     if (bytes[j] != plan->expected[offset + j])
                         goto handoff;
+                }
             }
             state->nextPC += size;
             state->consumed = i + 1;
@@ -220,4 +254,202 @@ BEAST_EXPORT uint32_t beastCountPlanSize(void) {
 
 BEAST_EXPORT uint32_t beastReadHookSize(void) {
     return (uint32_t)sizeof(ReadHook);
+}
+
+/* Only this optional entry point uses CPython. Its public API functions and
+   strong object references are supplied by the running interpreter. No host
+   Python import library or interpreter-private structure is required. */
+typedef struct {
+    int (*acquire)(void);
+    void (*release)(int);
+    void *(*dictGet)(void *, void *);
+    void *(*attr)(void *, void *);
+    void (*decref)(void *);
+    void *(*integer)(unsigned long long);
+    int (*contains)(void *, void *);
+    void (*clearError)(void);
+    void *(*typeOf)(void *);
+    int (*equal)(void *, void *, int);
+} WritePython;
+
+typedef struct {
+    WritePython py;
+    void *globals, *cpu, *em, *maps, *pages, *gran;
+    void *noneValue, *trueValue, *falseValue, *intType;
+    void *emName, *mapsName, *mixedName, *provenanceName;
+    void *trackingName, *pagesName, *granName;
+    void *accountName, *account, *methodType, *guardName, *guardFunction;
+    const uint64_t *guard;
+    MemoryCallback callback;
+    uint64_t skipped, forwarded;
+    const ChainState *state;
+    void *controller;
+    uint64_t deferred;
+    uint32_t allowDeferred;
+} WriteHook;
+
+BEAST_EXPORT uint32_t beastWriteHookSize(void) {
+    return (uint32_t)sizeof(WriteHook);
+}
+
+/* Test identity while holding the GIL. Unexpected or missing attributes
+   defer to the original callback, which retains its normal error handling. */
+static int attributeMatches(WriteHook *h, void *object, void *name,
+        void *expected, void *comparableType) {
+    void *value = h->py.attr(object, name);
+    if (!value) {
+        h->py.clearError();
+        return 0;
+    }
+    int same = value == expected;
+    /* A bound method or an equal integer may have a fresh identity. Only
+       compare exact built-in types, never arbitrary map/flag objects. */
+    if (!same && comparableType) {
+        void *type = h->py.typeOf(value);
+        if (type) {
+            same = type == comparableType && h->py.equal(value, expected, 2) == 1;
+            h->py.decref(type);
+        }
+        if (!same)
+            h->py.clearError();
+    }
+    h->py.decref(value);
+    return same;
+}
+
+static int ordinaryWrite(WriteHook *h, uint64_t address, int mixed) {
+    if (h->py.dictGet(h->globals, h->emName) != h->em ||
+        h->py.dictGet(h->globals, h->mapsName) != h->maps ||
+        h->py.dictGet(h->globals, h->guardName) != h->guardFunction ||
+        !attributeMatches(h, h->cpu, h->mixedName, mixed ? h->controller : h->noneValue, 0) ||
+        !attributeMatches(h, h->em, h->provenanceName, h->falseValue, 0) ||
+        !attributeMatches(h, h->maps, h->accountName, h->account, h->methodType))
+        return 0;
+
+    void *tracking = h->py.attr(h->maps, h->trackingName);
+    if (!tracking) {
+        h->py.clearError();
+        return 0;
+    }
+    int disabled = tracking == h->falseValue;
+    int enabled = tracking == h->trueValue;
+    h->py.decref(tracking);
+    if (disabled && !mixed)
+        return 1;
+    if ((!enabled && !disabled) || !attributeMatches(h, h->maps, h->granName, h->gran, h->intType) ||
+        !attributeMatches(h, h->maps, h->pagesName, h->pages, 0))
+        return 0;
+
+    /* Read the current dict. In-place edits to API mappings take effect on
+       the very next store, even inside the same guest basic block. */
+    void *key = h->py.integer(address & ~(uint64_t)0xffff);
+    if (!key) {
+        h->py.clearError();
+        return 0;
+    }
+    int found = h->py.contains(h->pages, key);
+    h->py.decref(key);
+    if (found < 0)
+        h->py.clearError();
+    return found == 0;
+}
+
+BEAST_EXPORT void beastOrdinaryWrite(void *engine, int kind, uint64_t address,
+        int size, int64_t value, void *data) {
+    WriteHook *h = data;
+    /* Only a single-page store can be excluded by one chunk lookup.
+       Boundary and IDT stores always follow the normal Python path. */
+    const CountPlan *plan = h->state ? h->state->countPlan : 0;
+    int mixed = plan != 0;
+    /* Mixed plans publish their count before the next observer or slice
+       exit. Never defer a store into either end of the active code span. */
+    uint32_t consumed = mixed ? h->state->consumed : 0;
+    int canDefer = mixed && h->allowDeferred && consumed && consumed <= 64 &&
+        consumed <= plan->length && (plan->stores & ((uint64_t)1 << (consumed - 1))) &&
+        plan->byteLength &&
+        (address >> 12) != (plan->base >> 12) &&
+        (address >> 12) != ((plan->base + plan->byteLength - 1) >> 12);
+    if ((!mixed || canDefer) && size > 0 && (uint64_t)size <= 4096 - (address & 4095) &&
+        (address >> 12) != 1) {
+        int token = h->py.acquire();
+        int skip = (!h->guard[1] || address < h->guard[0] ||
+                    address - h->guard[0] >= 4096) && ordinaryWrite(h, address, mixed);
+        h->py.release(token);
+        if (skip) {
+            ++h->skipped;
+            if (mixed)
+                ++h->deferred;
+            return;
+        }
+    }
+    ++h->forwarded;
+    h->callback(engine, kind, address, size, value, 0);
+}
+
+/* Optional ordinary-fallback routing. The original version-4 ABI is unchanged.
+   Both callbacks still enter Python. The ordinary hook performs every existing
+   instruction check; this extension only removes redundant route selection. */
+typedef struct { uint64_t start, end; } FallbackRoute;
+typedef struct {
+    ChainHook base;
+    FallbackRoute *route;
+    BlockCallback ordinary;
+} RoutedChainHook;
+
+BEAST_EXPORT uint32_t beastFallbackRouteSize(void) {
+    return (uint32_t)sizeof(FallbackRoute);
+}
+BEAST_EXPORT uint32_t beastRoutedChainHookSize(void) {
+    return (uint32_t)sizeof(RoutedChainHook);
+}
+BEAST_EXPORT void beastChainBlockRouted(void *engine, uint64_t pc, uint32_t size, void *data) {
+    RoutedChainHook *hook = data;
+    hook->route->end = 0;
+    beastChainBlock(engine, pc, size, &hook->base);
+}
+BEAST_EXPORT void beastChainCodeRouted(void *engine, uint64_t pc, uint32_t size, void *data) {
+    RoutedChainHook *hook = data;
+    ChainState *state = hook->base.state;
+    FallbackRoute *route = hook->route;
+    if (pc < route->end && route->start <= pc && size <= route->end - pc &&
+            !state->countPlan && !state->count && !state->mixedMask &&
+            !(state->prefixStart <= pc && pc < state->prefixEnd)) {
+        hook->ordinary(engine, pc, size, 0);
+        return;
+    }
+    beastChainCode(engine, pc, size, &hook->base);
+}
+
+/* Optional wider mixed plan: same counters, observer handoffs and store checks. */
+BEAST_EXPORT uint32_t beastWideCountPlanSize(void) {
+    return (uint32_t)sizeof(WideCountPlan);
+}
+BEAST_EXPORT int beastBeginWideCount(void *engine, ChainState *state, const CountPlan *plan,
+        TransferRead *site, const uint8_t *expected, uint32_t allowance) {
+    const WideCountPlan *wide = (const WideCountPlan *)plan;
+    uint8_t actual[256];
+    void *values[2] = {&site->value[0], &site->value[1]};
+    uint32_t i, length = 0;
+    if (!allowance || !plan->length || plan->length > 64 ||
+            plan->byteLength <= 64 || plan->byteLength > sizeof(actual) ||
+            site->size != plan->byteLength || site->address != plan->base)
+        return 0;
+    for (i = 0; i < plan->length; ++i) {
+        if (!plan->widths[i] || plan->widths[i] > 15)
+            return 0;
+        length += plan->widths[i];
+    }
+    if (length != plan->byteLength || site->readMemory(engine, site->address, actual, length))
+        return 0;
+    for (i = 0; i < length; ++i)
+        if (actual[i] != expected[i] || actual[i] != wide->expectedWide[i])
+            return 0;
+    if (site->readRegisters(engine, site->reg, values, 2) ||
+            (site->value[0] & 0x100) || (site->value[1] & 0xff))
+        return 0;
+    state->nextPC = plan->base;
+    state->consumed = 0;
+    state->allowance = allowance;
+    state->countPlan = plan;
+    return 1;
 }

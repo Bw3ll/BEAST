@@ -426,6 +426,16 @@ def evaluateThreadWait(request, em):
 
     ready = []
     thread = request.get('thread')
+    child = request.get('childProcessWait')
+    if child is not None and not getattr(child, 'exited', False):
+        states = {worker.state for worker in child.threads.values()}
+        if 'faulted' in states and states <= {'faulted', 'completed'}:
+            callbacks = getattr(child, 'callbackTasks', None)
+            if callbacks is None or not any(task['active'] for task in callbacks.tasks.values()):
+                fault = next(worker for worker in child.threads.values() if worker.state == 'faulted')
+                pid = child.processInfo.getProcessID()
+                reason = fault.error or 'cause unrecorded'
+                raise HandleOperationError(0xC00000BB, f'Cannot wait for PID {pid}: thread {fault.threadId} faulted ({reason}); no process exit status is available.', 50)
     for item in request['objects']:
         if isinstance(item, execution.ProcessThread):
             if item.state not in ('running', 'ready', 'waiting', 'suspended', 'completed'):
@@ -478,6 +488,8 @@ def waitForThreadObjects(uc, em, values, milliseconds, waitAll=False, alertable=
         raise HandleOperationError(0xC0000030, 'wait-all cannot repeat the same underlying object', 87)
     thread = execution.ensureInitialThread(uc, em)
     request = {'objects': objects, 'all': bool(waitAll), 'deadline': None if milliseconds is None else em.currentTimeMs() + milliseconds, 'native': native, 'record': None, 'alertable': bool(alertable), 'thread': thread}
+    if len(objects) == 1 and isinstance(objects[0], st.ProcessState) and objects[0] is not em.process:
+        request['childProcessWait'] = objects[0]
     if alertable:
         from . import processApc
         if processApc.prepareAlertableApc(uc, em):
