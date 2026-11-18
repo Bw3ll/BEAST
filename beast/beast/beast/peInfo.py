@@ -1886,11 +1886,16 @@ class MemoryMap:
         if size <= 0 or not self.apiWriteTracking:
             return
         end = address + size
-        if not any(chunk in self.hookPages for chunk in range(address & ~(self.hookGran - 1), end, self.hookGran)):
-            return
+        chunk = address & ~(self.hookGran - 1)
+        if chunk not in self.hookPages:
+            nextChunk = chunk + self.hookGran
+            if end <= nextChunk or not any(page in self.hookPages for page in range(nextChunk, end, self.hookGran)):
+                return
         if guest:
             position = address
-            for begin, last, permissions in sorted(uc.mem_regions()):
+            lookup = getattr(uc, 'memoryRegionsInRange', None)
+            regions = lookup(address, end) if callable(lookup) else sorted(uc.mem_regions())
+            for begin, last, permissions in regions:
                 if last < position:
                     continue
                 if begin > position or not permissions & 2:
@@ -1974,7 +1979,9 @@ class MemoryMap:
             return 0
         end = min(address + size, limit)
         position = address
-        for begin, last, permissions in sorted(uc.mem_regions()):
+        regionLookup = getattr(uc, 'memoryRegionsInRange', None)
+        regions = regionLookup(address, end) if callable(regionLookup) else sorted(uc.mem_regions())
+        for begin, last, permissions in regions:
             if last < position:
                 continue
             if begin > position or permissions & access != access:

@@ -490,6 +490,9 @@ class Configuration(metaclass=Singleton):
 		em.captureMemoryArtifacts = conr.getboolean('beast EMULATION', 'capture_memory_artifacts', fallback=False)
 		em.verboseChildLogs = conr.getboolean('beast EMULATION', 'verbose_child_logs', fallback=False)
 		self.apiTraceConf(conr, em)
+		em.blockCacheLimit = conr.getint('beast EMULATION', 'block_cache_limit', fallback=200000)
+		if em.blockCacheLimit < 1:
+			raise ValueError('block_cache_limit must be a positive integer')
 		em.maxCounter = self.emulation_max_num_of_instr
 		em.maxLoop = self.emulation_iterations_before_break
 		em.breakOutOfLoops = self.emulation_break_infinite_loops
