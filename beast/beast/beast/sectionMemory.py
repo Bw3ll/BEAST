@@ -31,14 +31,14 @@ class SectionUc(UcIntel):
         self.beastReadFilter = None
         self.beastReadData = {}
 
-    def hook_add(self, htype, callback, user_data=None, begin=1, end=0, aux1=0, aux2=0):
+    def hook_add(self, htype, callback, user_data=None, begin=1, end=0, aux1=0, aux2=0, *, ordinaryWriteMap=None):
         from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_FETCH, UC_HOOK_MEM_VALID, UC_HOOK_MEM_READ_AFTER, UC_HOOK_EDGE_GENERATED, UC_HOOK_TCG_OPCODE, UC_HOOK_TLB_FILL
         nativeCallback = callback
         controller = getattr(self, 'beastHybridHooks', None)
         if htype & UC_HOOK_CODE and hasattr(controller, 'prepareCodeObserver') and (
                 getattr(callback, '__self__', None) is not controller and callback is not controller.instruction):
             if (htype == UC_HOOK_CODE and controller.inSlice and
-                    (begin > end or (begin < controller.imageEnd and controller.imageStart <= end))):
+                    controller.observesCodeRange(begin, end)):
                 # Switching to precise hooks can rebuild the block underneath
                 # the caller. Do not expose a newly installed hook retroactively
                 # in the block whose callback is still running.
@@ -51,6 +51,11 @@ class SectionUc(UcIntel):
         # a recoverable read fault, or a fetch fault can inspect the CPU.
         from unicorn import (UC_HOOK_MEM_READ, UC_HOOK_MEM_READ_INVALID, UC_HOOK_MEM_WRITE_INVALID, UC_HOOK_MEM_FETCH_INVALID, UC_HOOK_INTR, UC_HOOK_INSN_INVALID,
                              UC_MEM_READ, UC_MEM_WRITE)
+        if htype & (UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE | UC_HOOK_MEM_READ_AFTER):
+            writeCounts = getattr(self, 'beastOrdinaryWriteCounts', None)
+            if (writeCounts is not None and not (htype == UC_HOOK_MEM_READ and callback is self.beastOrdinaryWriteCallback
+                    and user_data is writeCounts.em and begin == 1 and end == 0)):
+                writeCounts.allowDeferred = 0
         if self.beastObserveMixed and htype & (UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE | UC_HOOK_MEM_READ_AFTER | UC_HOOK_MEM_READ_INVALID | UC_HOOK_MEM_WRITE_INVALID | UC_HOOK_MEM_FETCH_INVALID):
             def nativeCallback(cpu, access, address, size, value, data):
                 mixed = self.beastMixedController
@@ -78,18 +83,28 @@ class SectionUc(UcIntel):
                 if mixed is not None:
                     mixed.finishCountPlan()
                 return callback(cpu, *args)
-        gate = getattr(getattr(callback, '__self__', None), 'chainGate', None)
+        owner = getattr(callback, '__self__', None)
+        gate = getattr(owner, 'chainGate', None)
         name = getattr(callback, '__name__', '')
         if htype == UC_HOOK_MEM_WRITE and name == 'hook_mem_access':
             nativeCallback = peDiagnostics.callback('ordinary write callbacks', nativeCallback)
         if htype == UC_HOOK_BLOCK and name in ('enterBlock', 'profileBlock'):
             nativeCallback = peDiagnostics.callback('block entry', nativeCallback)
+        elif (htype == UC_HOOK_CODE and name == 'enterPrecise'
+              and getattr(owner, 'blockObserver', None) in self.beastBlockObservers):
+            nativeCallback = peDiagnostics.callback('precise instruction routing', nativeCallback)
         if gate is not None and gate.library is not None and user_data is None and ((htype == UC_HOOK_BLOCK and name in ('enterBlock', 'profileBlock')) or (htype == UC_HOOK_CODE and name == 'enterPrecise')):
             handle = gate.install(self, htype, nativeCallback, begin, end, htype == UC_HOOK_BLOCK)
         elif (self.beastReadFilter is not None and htype == UC_HOOK_MEM_READ and begin == 1 and end == 0
               and callback is self.beastReadFilter[0] and user_data is self.beastReadFilter[1]):
             _, _, gate, cell = self.beastReadFilter
             handle = gate.installGuardRead(self, htype, nativeCallback, user_data, cell)
+        elif (ordinaryWriteMap is not None and self.beastObserveMixed and self.beastStandardMemory
+              and htype == UC_HOOK_MEM_WRITE and begin == 1 and end == 0):
+            from . import ordinaryWrites
+            handle = ordinaryWrites.install(self, callback, nativeCallback, user_data, ordinaryWriteMap)
+            if handle is None:
+                handle = super().hook_add(htype, nativeCallback, user_data, begin, end, aux1, aux2)
         else:
             handle = super().hook_add(htype, nativeCallback, user_data, begin, end, aux1, aux2)
         if htype & (UC_HOOK_BLOCK | UC_HOOK_CODE | UC_HOOK_MEM_VALID | UC_HOOK_MEM_READ_AFTER | UC_HOOK_EDGE_GENERATED | UC_HOOK_TCG_OPCODE | UC_HOOK_TLB_FILL):
@@ -113,6 +128,10 @@ class SectionUc(UcIntel):
 
     def hook_del(self, handle):
         result = super().hook_del(handle)
+        if handle == getattr(self, 'beastOrdinaryWriteHandle', None):
+            self.beastOrdinaryWriteCallback = None
+            self.beastOrdinaryWriteHandle = None
+            self.beastOrdinaryWriteCounts = None
         from unicorn import UC_HOOK_CODE
         if self.beastReadFilter is not None:
             gate = self.beastReadFilter[2]
@@ -145,6 +164,12 @@ class SectionUc(UcIntel):
                     kept.append((max(lo, address + size), hi))
             self.beastHostRanges = kept
         hooks = getattr(self, 'beastHybridHooks', None)
+        if hooks is not None and getattr(hooks, 'guestDllSections', ()):
+            end = address + size
+            if any(address < high and low < end for low, high in hooks.guestDllSections):
+                hooks.dllMappingChanged = True
+                hooks.prepareCodeObserver(self, 1, 0)
+                hooks.exactObserverMode = True
         if hooks is not None and hooks.em.codeCoverage:
             from collections import deque
             from sys import _getframe
@@ -165,6 +190,52 @@ class SectionUc(UcIntel):
             return controller.runDirect(self, super().emu_start, begin, until, timeout, count)
         return super().emu_start(begin, until, timeout, count)
 
+
+    def memoryRegionsInRange(self, lo, hi):
+        """Yield current Unicorn mappings intersecting [lo, hi) in address order."""
+        import ctypes
+        from bisect import bisect_left
+        try:
+            from unicorn.unicorn_py3.unicorn import uc_mem_region, uclib
+        except ImportError:
+            uc_mem_region = None
+
+        # Engines with a customized view of memory retain their public iterator.
+        regions = self.mem_regions
+        if uc_mem_region is None or getattr(regions, '__func__', None) is not UcIntel.mem_regions:
+            for row in sorted(regions()):
+                if row[1] >= lo and row[0] < hi:
+                    yield row
+            return
+
+        count = ctypes.c_uint32()
+        native = ctypes.POINTER(uc_mem_region)()
+        status = uclib.uc_mem_regions(self._uch, ctypes.byref(native), ctypes.byref(count))
+        if status:
+            raise UcError(status)
+        try:
+            # Copy the mapping descriptors alone. A fresh comparison also detects
+            # changes made by restoring a memory snapshot or by native code.
+            size = count.value * ctypes.sizeof(uc_mem_region)
+            snapshot = ctypes.string_at(native, size) if size else b''
+            index = getattr(self, 'memoryRegionIndex', None)
+            if index is None or index[0] != snapshot:
+                rows = []
+                for i in range(count.value):
+                    row = native[i]
+                    rows.append((row.begin, row.end, row.perms))
+                rows.sort()
+                index = snapshot, [row[1] for row in rows], rows
+                self.memoryRegionIndex = index
+        finally:
+            if native:
+                uclib.uc_free(native)
+
+        _, ends, rows = index
+        i = bisect_left(ends, lo)
+        while i < len(rows) and rows[i][0] < hi:
+            yield rows[i]
+            i += 1
 
     def addSectionWriteHook(self, maps, address, size):
         if self.beastSectionMaps is not None and self.beastSectionMaps is not maps:

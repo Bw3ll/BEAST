@@ -24,6 +24,7 @@ class EmulationState:
         self.loopBreakInput = {}
         self.resetLoopBreakHotkey()
         self.stagnantLoopLimit = 5000
+        # self.stagnantLoopLimit = 0
         self.useBreakOutLifetimeLimit = True
         self.breakLoopLifetimeLimit = 10000
         self.maxMultiplier = 3

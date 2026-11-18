@@ -9,6 +9,10 @@ class CountPlan(ctypes.Structure):
                 ('readMemory', ctypes.c_void_p), ('expected', ctypes.c_uint8 * 64), ('byteLength', ctypes.c_uint32)]
 
 
+class WideCountPlan(ctypes.Structure):
+    _fields_ = [('base', CountPlan), ('expectedWide', ctypes.c_uint8 * 256)]
+
+
 class DirectChainState(ctypes.Structure):
     _fields_ = [('count', ctypes.c_uint32), ('entered', ctypes.c_uint32), ('bounds', ctypes.POINTER(ctypes.c_uint64)), ('prefixStart', ctypes.c_uint64), ('prefixEnd', ctypes.c_uint64), ('prefixSkipped', ctypes.c_uint64), ('countPlan', ctypes.POINTER(CountPlan)),
                 ('nextPC', ctypes.c_uint64), ('consumed', ctypes.c_uint32), ('allowance', ctypes.c_uint32),
@@ -33,6 +37,15 @@ class GuardReadHook(ctypes.Structure):
                 ('ordinaryReads', ctypes.c_uint64)]
 
 
+class FallbackRoute(ctypes.Structure):
+    _fields_ = [('start', ctypes.c_uint64), ('end', ctypes.c_uint64)]
+
+
+class RoutedChainHook(ctypes.Structure):
+    _fields_ = [('base', DirectChainHook), ('route', ctypes.POINTER(FallbackRoute)),
+                ('ordinary', ctypes.c_void_p)]
+
+
 class DirectChainGate:
     def __init__(self, uc):
         self.state = DirectChainState()
@@ -41,6 +54,9 @@ class DirectChainGate:
         self.readTransfer = None
         self.checkMixed = None
         self.beginCount = None
+        self.beginWideCount = None
+        self.fallbackRoute = None
+        self.ordinaryCallback = None
         if not hasattr(uc, '_uch') or not isinstance(getattr(uc, '_callbacks', None), dict):
             self.status = 'unsupported Unicorn Python binding'
             return
@@ -74,6 +90,11 @@ class DirectChainGate:
         self.beginCount.argtypes = (ctypes.c_void_p, ctypes.POINTER(DirectChainState), ctypes.POINTER(CountPlan),
                                     ctypes.POINTER(DirectTransferRead), ctypes.c_char_p, ctypes.c_uint32)
         self.beginCount.restype = ctypes.c_int
+        if (hasattr(library, 'beastWideCountPlanSize') and hasattr(library, 'beastBeginWideCount') and
+                library.beastWideCountPlanSize() == ctypes.sizeof(WideCountPlan)):
+            self.beginWideCount = library.beastBeginWideCount
+            self.beginWideCount.argtypes = self.beginCount.argtypes
+            self.beginWideCount.restype = ctypes.c_int
         self.beginMixedCount.argtypes = (ctypes.c_void_p, ctypes.POINTER(CountedAccess))
         self.beginMixedCount.restype = ctypes.c_int
         self.addHook = uclib.uc_hook_add
@@ -83,6 +104,17 @@ class DirectChainGate:
         self.priorReads = 0
         self.callbackType = HOOK_CODE_CFUNC
         self.wrapCallback = uccallback
+
+        # Optional extension. An older helper keeps the original routing path.
+        if (hasattr(library, 'beastFallbackRouteSize') and
+                hasattr(library, 'beastRoutedChainHookSize') and
+                hasattr(library, 'beastChainBlockRouted') and
+                hasattr(library, 'beastChainCodeRouted') and
+                library.beastFallbackRouteSize() == ctypes.sizeof(FallbackRoute) and
+                library.beastRoutedChainHookSize() == ctypes.sizeof(RoutedChainHook)):
+            self.fallbackRoute = FallbackRoute()
+            self.routedBlock = library.beastChainBlockRouted
+            self.routedCode = library.beastChainCodeRouted
 
         if hasattr(library, 'beastReadTransfer') and hasattr(library, 'beastTransferSize') and library.beastTransferSize() == ctypes.sizeof(DirectTransferRead):
             self.readRegisters = ctypes.cast(uclib.uc_reg_read_batch, ctypes.c_void_p).value
@@ -97,14 +129,27 @@ class DirectChainGate:
                 self.checkMixed.restype = ctypes.c_int
 
     def countPlan(self, starts, end, stores=0, raw=b''):
-        plan = CountPlan(base=starts[0], length=len(starts), stores=stores)
-        if stores:
+        if not 1 <= len(starts) <= 64:
+            raise ValueError('A native count plan needs 1 to 64 instructions')
+        wide = len(raw) > 64
+        if wide:
+            if self.beginWideCount is None or len(raw) > 256:
+                raise ValueError('The native helper cannot accept this code span')
+            owner = WideCountPlan()
+            plan = owner.base
+            owner.expectedWide[:len(raw)] = raw
+        else:
+            owner = plan = CountPlan()
+        plan.base, plan.length, plan.stores = starts[0], len(starts), stores
+        if stores or wide:
             plan.readMemory = self.readMemory
-            plan.expected[:len(raw)] = raw
             plan.byteLength = len(raw)
+            if not wide:
+                plan.expected[:len(raw)] = raw
         for i, (first, following) in enumerate(zip(starts, starts[1:] + (end,))):
             plan.widths[i] = following - first
-        return ctypes.pointer(plan)
+        # The cast retains its owning structure, including the extended bytes.
+        return ctypes.cast(ctypes.pointer(owner), ctypes.POINTER(CountPlan))
 
     def mixedSite(self, address, size, flags, debug):
         site = DirectTransferRead()
@@ -140,10 +185,16 @@ class DirectChainGate:
         relay = self.wrapCallback(uc, self.callbackType)(callback)
         context = DirectChainHook(ctypes.pointer(self.state), ctypes.cast(relay, ctypes.c_void_p))
         native = self.blockHook if block else self.codeHook
+        ordinaryRelay = None
+        if self.fallbackRoute is not None and self.ordinaryCallback is not None:
+            ordinaryRelay = self.wrapCallback(uc, self.callbackType)(self.ordinaryCallback)
+            context = RoutedChainHook(context, ctypes.pointer(self.fallbackRoute),
+                                      ctypes.cast(ordinaryRelay, ctypes.c_void_p))
+            native = self.routedBlock if block else self.routedCode
         status = self.addHook(uc._uch, ctypes.byref(handle), kind, native, ctypes.byref(context), ctypes.c_uint64(begin), ctypes.c_uint64(end))
         if status != UC_ERR_OK:
             raise UcError(status)
-        uc._callbacks[handle.value] = (self, relay, context)
+        uc._callbacks[handle.value] = (self, relay, context, ordinaryRelay)
         if block:
             self.blockHandle = handle.value
         return handle.value

@@ -631,14 +631,14 @@ MEM_READ_FAST_WARMUP = 15
 def mem_read_fast(uc: Uc, address: int, size: int) -> bytes:
     """Fast memory read with size-based buffer reuse."""
 
-    count = _mem_access_size_counts.get(size, 0) + 1
-    _mem_access_size_counts[size] = count
-
-    if count <= MEM_READ_FAST_WARMUP:
-        return bytes(uc.mem_read(address, size))
-
     data = _mem_read_buffers.get(size)
     if data is None:
+        # The counter only selects when to allocate a reusable buffer.
+        # Once allocated, keep reading live guest memory without recounting.
+        count = _mem_access_size_counts.get(size, 0) + 1
+        _mem_access_size_counts[size] = count
+        if count <= MEM_READ_FAST_WARMUP:
+            return bytes(uc.mem_read(address, size))
         data = C.create_string_buffer(size)
         _mem_read_buffers[size] = data
 
