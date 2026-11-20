@@ -4689,6 +4689,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
         self.primaryChains = (0, 0, 0)
         self.exactObserverMode = False
         self.refreshObserverBlocks = False
+        self.observerRangeStart = None
         self.countPlans = {}
         self.mixedBlocksRun = self.mixedInstructions = 0
         self.mixedEventHandoffs = self.mixedStoreHandoffs = 0
@@ -4698,6 +4699,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
         self.activeCount = None
         self.nativeCounted = self.countHandoffs = 0
         self.countEnabled = False
+        self.repeatLimit = 32
         self.countByteLimit = 64
         self.beginCount = self.beginWideCount = None
         self.primaryCoverageCount = 0
@@ -5104,12 +5106,13 @@ class HybridCoverageHooks(HybridExecutionHooks):
         if precise < end and (nextRange is None or nextRange[0] != precise or nextRange[1] < end):
             self.requireInstructions(uc, address, precise, end, lo, hi)
             return
-        if (address < precise < end and size <= 64 and self.countEnabled
+        if (address < precise < end and size <= self.countByteLimit and self.countEnabled
                 and not self.em.restartCCInProgress and self.loopVisits.get(address, False) is None
                 and self.blockObservers == {self.blockObserver} and self.profileLoopReasons is None):
-            self.request = address, address, precise
-            uc.emu_stop()
-            return
+            if size <= 64 or (self.mixedEnabled and self.em.breakOutOfLoops and not self.em.loopBreakHotkey and ((end - 2, address) in self.em.loopStates or (end - 6, address) in self.em.loopStates)):
+                self.request = address, address, precise
+                uc.emu_stop()
+                return
         if starts:
             self.pendingMemorySites = ()
             self.pending = starts
@@ -5325,6 +5328,8 @@ class HybridCoverageHooks(HybridExecutionHooks):
             from ctypes import c_void_p, cast
             writeCounts.controller = self
             writeCounts.state = cast(self.chainGate.statePointer, c_void_p)
+        from .nativeLoop import NativeLoopStep
+        self.nativeLoopStep = NativeLoopStep(self.chainGate, em) if self.chainState is not None else None
         self.profileLoopReasons = None
         self.profileCurrent = None
         super().install(uc, em, instruction, instructionData)
@@ -5415,13 +5420,26 @@ class HybridCoverageHooks(HybridExecutionHooks):
                 print(f"* primary precise range requests={self.rangeRequests}; active hot block prefixes={len(self.hotPrefixes)}; prefix hook changes={self.prefixChanges}")
 
 
+    def observeInstruction(self, uc, address, size, userData):
+        if not self.refreshObserverBlocks:
+            return self.instruction(uc, address, size, self.data)
+
+
     def setRanges(self, uc):
+        observerRanges = []
+        if self.exactObserverMode and self.observerRangeStart is not None:
+            observerRanges = self.rangeHandles[self.observerRangeStart:]
+            del self.rangeHandles[self.observerRangeStart:]
+        self.observerRangeStart = None
         while self.rangeHandles:
             uc.hook_del(self.rangeHandles[-1])
             self.rangeHandles.pop()
         if self.exactObserverMode:
-            for lo, hi in self.mutable:
-                self.addRange(uc, self.rangeHandles, lo, hi - 1, self.instruction, self.data)
+            if observerRanges:
+                self.rangeHandles.extend(observerRanges)
+            else:
+                for lo, hi in self.mutable:
+                    self.addRange(uc, self.rangeHandles, lo, hi - 1, self.instruction, self.data)
             return
         self.blockRoutes.clear()
         self.ordinaryPlans.clear()
@@ -6028,6 +6046,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
         if self.inSlice:
             raise RuntimeError('Nested hybrid execution slice')
         if self.refreshObserverBlocks:
+            self.setRanges(uc)
             uc.ctl_flush_tb()
             self.refreshObserverBlocks = False
         earlierBlockObserver = False
@@ -6066,6 +6085,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
                     return
                 begin, lo, hi = self.request
                 if lo == 'refresh-observer':
+                    self.setRanges(uc)
                     uc.ctl_flush_tb()
                     self.refreshObserverBlocks = False
                     continue
@@ -6087,6 +6107,12 @@ class HybridCoverageHooks(HybridExecutionHooks):
                         self.prefixAddresses = tuple(sorted(self.hotPrefixes))
                         self.prefixPages = frozenset(pc >> 12 for pc in self.prefixAddresses)
                         self.prefixChanges += 1
+                        if self.prefixChanges == 64:
+                            for pc, (limit, prefix, counted) in self.blockRoutes.items():
+                                head = self.coveredCandidates.get(pc)
+                                branch = self.branchSites.get(head[1]) if head and not head[3] else None
+                                if prefix is None and counted is False and branch and not branch[4] and branch[1] in self.directConditions and branch[2] < pc:
+                                    self.blockRoutes[pc] = limit, None, None
                         self.setRanges(uc)
                         uc.ctl_flush_tb()
                     else:
@@ -6134,10 +6160,13 @@ class HybridCoverageHooks(HybridExecutionHooks):
         self.coveredEnd = self.skipFrom = self.skipTo = 0
         if self.fallbackRoute is not None:
             self.fallbackRoute.end = 0
-        self.setRanges(uc)
         if self.inSlice:
             self.refreshObserverBlocks = True
+            self.observerRangeStart = len(self.rangeHandles)
+            for lo, hi in self.mutable:
+                self.addRange(uc, self.rangeHandles, lo, hi - 1, self.observeInstruction, self.data)
         else:
+            self.setRanges(uc)
             uc.ctl_flush_tb()
 
     def prepareCountPlan(self, address, end, raw):
@@ -6208,10 +6237,15 @@ class HybridCoverageHooks(HybridExecutionHooks):
                      or self.ordinaryTransferRange(uc, address, end)) or
                 (self.fixed and not self.fixed.isdisjoint(starts))):
             return False
+        guardedBranch = target is not None and target <= starts[-1]
+        if guardedBranch and em.restartCCInProgress:
+            return False
+        loopAllowed = guardedBranch and self.nativeLoopStep.arm(em, native.loopKey)
         preciseBranch = target is not None and (
             target == 0x5000 or target in runtimeThunkNames or
             (target & ~0xffff) in maps.hookPages or
-            (em.loopStates and (em.restartCCInProgress or self.branchNeedsLoopCheck(starts[-1], target)))
+            (guardedBranch and not loopAllowed and (starts[-1], target) in em.loopStates) or
+            (not guardedBranch and em.loopStates and (em.restartCCInProgress or self.branchNeedsLoopCheck(starts[-1], target)))
         )
         if preciseBranch and not mixed:
             return False
@@ -6238,6 +6272,23 @@ class HybridCoverageHooks(HybridExecutionHooks):
                                                            native, site, raw, budget):
             return False
         self.activeCount = plan
+        repeatLimit = getattr(self, 'repeatLimit', 0)
+        if (repeatLimit > 1 and loopAllowed and mixed and target == address and budget == len(starts)
+                and len(raw) == end - address and self.loopVisits.get(address, False) is None
+                and address != self.loopHead and self.profileLoopReasons is None
+                and getattr(uc, 'beastStandardMemory', False) and not getattr(uc, 'beastHostRanges', ())):
+            repeatBudget = min(repeatLimit * len(starts), max(0, self.progressCounter - em.programCounter))
+            if em.maxCounter > 0:
+                repeatBudget = min(repeatBudget, max(0, em.maxCounter - em.programCounter))
+            pos = self.thread.sliceInstructions
+            sliceLimit = getattr(em, 'threadTimeSlice', 1024)
+            nextCheck = ((sliceLimit if pos < sliceLimit else pos) + 1023) & ~1023
+            repeatBudget = min(repeatBudget, max(0, nextCheck - pos))
+            if address <= self.until < end:
+                repeatBudget = 0
+            if repeatBudget > len(starts):
+                self.chainState.repeatBudget = repeatBudget
+                self.repeatActive = True
         if mixed:
             self.countPublished = 0
             uc.beastMixedController = self
@@ -6249,8 +6300,19 @@ class HybridCoverageHooks(HybridExecutionHooks):
         starts, end, raw, target, site, native, mixed = self.activeCount
         state = self.chainState
         consumed = state.consumed
+        repeating = getattr(self, 'repeatActive', False)
+        if repeating:
+            consumed += state.repeatConsumed
+            state.repeatBudget = 0
+        if keep and target is not None and target <= starts[-1]:
+            state.allowance = min(state.allowance, len(starts) - 1)
         count = consumed - self.countPublished if mixed else consumed
         if not keep:
+            if repeating:
+                self.repeatBlocksTotal = getattr(self, 'repeatBlocksTotal', 0) + state.repeatBlocks
+                self.blocks += state.repeatBlocks
+                state.repeatBlocks = 0
+                self.repeatActive = False
             state.countPlan = None
             self.activeCount = None
             if mixed:
@@ -6262,10 +6324,11 @@ class HybridCoverageHooks(HybridExecutionHooks):
             programCounter += count
             self.em.programCounter += count
             self.thread.sliceInstructions += count
-            lastAddress = finalAddress = starts[consumed - 1]
+            lastIndex = (consumed - 1) % len(starts) if repeating else consumed - 1
+            lastAddress = finalAddress = starts[lastIndex]
             usesCrtFromDll = showInstructions = False
             bad_instruct_count = 0
-            if target is not None and consumed == len(starts):
+            if target is not None and lastIndex + 1 == len(starts):
                 self.em.includeJmpInCC = False
             if self.em.restartCCInProgress:
                 self.replayBatched += count
@@ -6273,6 +6336,8 @@ class HybridCoverageHooks(HybridExecutionHooks):
             self.countHandoffs += 1
             self.batched += count
             self.fastRuns += 1
+        if self.nativeLoopStep is not None and self.nativeLoopStep.active:
+            self.nativeLoopStep.publish()
 
     def countSingleAccess(self, uc, address, size, single):
         global programCounter, lastAddress, finalAddress, usesCrtFromDll, showInstructions, bad_instruct_count
@@ -6317,7 +6382,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
             access = self.instructionAccess(name, operands, True, data)
             if access is None:
                 branch = self.branchSites.get(pc)
-                if not (branch and not branch[4] and branch[2] > pc and
+                if not (branch and not branch[4] and (branch[2] > pc or branch[1] in self.directConditions) and
                         branch[0] == data and pc + width == end):
                     break
                 target = branch[2]
@@ -6327,12 +6392,24 @@ class HybridCoverageHooks(HybridExecutionHooks):
                 hasMemory = True
                 if access == 2:
                     stores |= 1 << (len(starts) - 1)
-        if not hasMemory or len(starts) < 2:
+        if len(starts) < 2:
             return False
+        if not hasMemory:
+            if target is None or target >= address or self.prefixChanges < 64 or not self.em.breakOutOfLoops or self.em.loopBreakHotkey:
+                return False
+            if any(owner < end and address < self.prefixEnds[owner] for owner in self.prefixAddresses):
+                return False
         starts = tuple(starts)
         site = self.chainGate.mixedSite(address, stop - address, UC_X86_REG_EFLAGS, UC_X86_REG_DR7)
-        self.countPlans[address, end] = (starts, stop, raw[:stop-address], target, site,
-                                         self.chainGate.countPlan(starts, stop, stores, raw[:stop-address]), True)
+        native = self.chainGate.countPlan(starts, stop, stores, raw[:stop-address])
+        if target is not None and target <= starts[-1]:
+            branch = self.branchSites[starts[-1]]
+            native.contents.branchCondition = (branch[0][0 if len(branch[0]) == 2 else 1] & 15) + 1
+            native.contents.flagsReg = UC_X86_REG_EFLAGS
+            native.contents.readFlags = self.chainGate.readRegisters
+            native.contents.loopStep = self.nativeLoopStep.address
+            native.loopKey = (starts[-1], target)
+        self.countPlans[address, end] = (starts, stop, raw[:stop-address], target, site, native, True)
         return True
 
     def deferShortBlock(self, address):

@@ -18,6 +18,8 @@ class SectionUc(UcIntel):
         self.reg_write(UC_X86_REG_FPSW, 0)
         self.reg_write(UC_X86_REG_FPTAG, 0xFFFF)
         self.reg_write(UC_X86_REG_MXCSR, 0x1F80)
+        self.beastPrimaryWriteRange = None
+        self.beastPrimaryWriter = None
         self.beastSectionMaps = None
         self.beastSectionWriteHooks = {}
         self.beastLoopObservers = {}
@@ -253,23 +255,65 @@ class SectionUc(UcIntel):
         if not self.beastSectionWriteHooks:
             self.beastSectionMaps = None
 
+    def configurePrimaryWrites(self, begin, size):
+        import ctypes
+        from unicorn import UC_CTL_IO_WRITE, UC_CTL_TB_REMOVE_CACHE
+        from unicorn.unicorn_py3.unicorn import uclib
+
+        end = begin + size
+        if self.beastPrimaryWriteRange == (begin, end):
+            return
+        self.beastPrimaryWriteRange = begin, end
+        self.beastPrimaryWriter = None
+        if type(self).ctl_remove_cache is not UcIntel.ctl_remove_cache or type(self).ctl is not UcIntel.ctl:
+            return
+        gate = self.createDirectChainGate()
+        library = getattr(gate, 'library', None)
+        writer = getattr(library, 'beastWritePrimary', None)
+        if writer is None or not hasattr(library, 'beastPrimaryWriteSize'):
+            return
+        from .directChain import PrimaryWrite
+        if library.beastPrimaryWriteSize() != ctypes.sizeof(PrimaryWrite):
+            return
+        control = (UC_CTL_IO_WRITE << 30) | (2 << 26) | UC_CTL_TB_REMOVE_CACHE
+        state = PrimaryWrite(self._uch, ctypes.cast(uclib.uc_mem_write, ctypes.c_void_p), ctypes.cast(uclib.uc_ctl, ctypes.c_void_p), begin, end, control)
+        writer.argtypes = (ctypes.c_void_p, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t)
+        writer.restype = ctypes.c_int
+        self.beastPrimaryContext = ctypes.cast(ctypes.pointer(state), ctypes.c_void_p)
+        self.beastPrimaryWriter = writer
+
     def mem_write(self, address, data):
         provenanceSource = getattr(self, 'beastProvenanceWriteSource', None)
         self.beastProvenanceWriteSource = None
-        result = super().mem_write(address, data)
+        size = len(data)
+        image = self.beastPrimaryWriteRange
+        if image is not None and size and address < image[1] and address + size > image[0]:
+            writer = self.beastPrimaryWriter
+            if writer is not None and type(data) is bytes:
+                status = writer(self.beastPrimaryContext, address, data, size)
+                if status > 0:
+                    raise UcError(status, address, size)
+                if status < 0:
+                    raise UcError(-status)
+                result = None
+            else:
+                result = super().mem_write(address, data)
+                self.ctl_remove_cache(max(address, image[0]), min(address + size, image[1]))
+        else:
+            result = super().mem_write(address, data)
         process = getattr(self, 'beastProcess', None)
-        if data and process is not None and process.maps is not None:
-            process.maps.recordApiWrite(self, address, len(data))
-        if data and self.beastSectionMaps is not None:
-            end = address + len(data)
-            for base, (size, handle) in self.beastSectionWriteHooks.items():
+        if size and process is not None and process.maps is not None:
+            process.maps.recordApiWrite(self, address, size)
+        if size and self.beastSectionMaps is not None:
+            end = address + size
+            for base, (viewSize, handle) in self.beastSectionWriteHooks.items():
                 begin = max(address, base)
-                overlapEnd = min(end, base + size)
+                overlapEnd = min(end, base + viewSize)
                 if begin < overlapEnd:
                     self.beastSectionMaps.recordImageWrite(self, begin, overlapEnd - begin, guest=False)
         provenanceWriter = getattr(self, 'beastProvenanceWriter', None)
-        if data and provenanceWriter is not None:
-            provenanceWriter(self, address, len(data), provenanceSource)
+        if size and provenanceWriter is not None:
+            provenanceWriter(self, address, size, provenanceSource)
         return result
 
     def mmio_map(self, address, size, read_cb, read_ud, write_cb, write_ud):
