@@ -6,7 +6,7 @@ from pathlib import Path
 
 class CountPlan(ctypes.Structure):
     _fields_ = [('base', ctypes.c_uint64), ('widths', ctypes.c_uint8 * 64), ('length', ctypes.c_uint32), ('stores', ctypes.c_uint64),
-                ('readMemory', ctypes.c_void_p), ('expected', ctypes.c_uint8 * 64), ('byteLength', ctypes.c_uint32)]
+                ('readMemory', ctypes.c_void_p), ('expected', ctypes.c_uint8 * 64), ('byteLength', ctypes.c_uint32), ('branchCondition', ctypes.c_uint32), ('flagsReg', ctypes.c_int), ('readFlags', ctypes.c_void_p), ('loopStep', ctypes.c_void_p)]
 
 
 class WideCountPlan(ctypes.Structure):
@@ -16,7 +16,7 @@ class WideCountPlan(ctypes.Structure):
 class DirectChainState(ctypes.Structure):
     _fields_ = [('count', ctypes.c_uint32), ('entered', ctypes.c_uint32), ('bounds', ctypes.POINTER(ctypes.c_uint64)), ('prefixStart', ctypes.c_uint64), ('prefixEnd', ctypes.c_uint64), ('prefixSkipped', ctypes.c_uint64), ('countPlan', ctypes.POINTER(CountPlan)),
                 ('nextPC', ctypes.c_uint64), ('consumed', ctypes.c_uint32), ('allowance', ctypes.c_uint32),
-                ('mixedBase', ctypes.c_uint64), ('mixedMask', ctypes.c_uint64), ('mixedSkipped', ctypes.c_uint64)]
+                ('mixedBase', ctypes.c_uint64), ('mixedMask', ctypes.c_uint64), ('mixedSkipped', ctypes.c_uint64), ('branchSkipped', ctypes.c_uint64), ('branchFallbacks', ctypes.c_uint64), ('repeatBudget', ctypes.c_uint32), ('repeatConsumed', ctypes.c_uint32), ('repeatBlocks', ctypes.c_uint32), ('repeatRegs', ctypes.c_int * 2)]
 
 
 class DirectChainHook(ctypes.Structure):
@@ -46,9 +46,16 @@ class RoutedChainHook(ctypes.Structure):
                 ('ordinary', ctypes.c_void_p)]
 
 
+class PrimaryWrite(ctypes.Structure):
+    _fields_ = [('engine', ctypes.c_void_p), ('writeMemory', ctypes.c_void_p), ('control', ctypes.c_void_p),
+                ('begin', ctypes.c_uint64), ('end', ctypes.c_uint64), ('removeCache', ctypes.c_int)]
+
+
 class DirectChainGate:
     def __init__(self, uc):
         self.state = DirectChainState()
+        from unicorn.x86_const import UC_X86_REG_EFLAGS, UC_X86_REG_DR7
+        self.state.repeatRegs[:] = (UC_X86_REG_EFLAGS, UC_X86_REG_DR7)
         self.blockHandle = None
         self.library = None
         self.readTransfer = None
@@ -71,7 +78,7 @@ class DirectChainGate:
         try:
             from unicorn.unicorn_py3.unicorn import uclib, uc_hook_h, HOOK_CODE_CFUNC, HOOK_MEM_ACCESS_CFUNC, uccallback
             library = ctypes.CDLL(str(Path(__file__).resolve().parent / 'direct_chain_native' / name))
-            if (library.beastChainVersion() != 4 or library.beastChainStateSize() != ctypes.sizeof(DirectChainState)
+            if (library.beastChainVersion() != 7 or library.beastChainStateSize() != ctypes.sizeof(DirectChainState)
                     or library.beastCountPlanSize() != ctypes.sizeof(CountPlan)
                     or library.beastReadHookSize() != ctypes.sizeof(GuardReadHook)):
                 self.status = 'incompatible helper version'
@@ -141,7 +148,7 @@ class DirectChainGate:
         else:
             owner = plan = CountPlan()
         plan.base, plan.length, plan.stores = starts[0], len(starts), stores
-        if stores or wide:
+        if raw or stores or wide:
             plan.readMemory = self.readMemory
             plan.byteLength = len(raw)
             if not wide:
