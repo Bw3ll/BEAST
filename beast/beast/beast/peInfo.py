@@ -2851,6 +2851,9 @@ class MemoryMap:
         gran = int(self.hookGran)
         start = int(e["base"])
         end = int(e["end"])        # exclusive
+        process = self.apiProcess
+        if process is not None and hasattr(process.uc, 'configurePrimaryWrites'):
+            process.uc.configurePrimaryWrites(start, end - start)
 
         self._mainFullPages = set()        # 64KB pages fully inside main image
         self._mainEdgeBytes = set()        # exact bytes for first/last partial pages

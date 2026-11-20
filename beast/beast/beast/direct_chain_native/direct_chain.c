@@ -6,6 +6,8 @@
 #define BEAST_EXPORT __attribute__((visibility("default")))
 #endif
 
+#include "loop_step.c"
+
 typedef void (*BlockCallback)(void *, uint64_t, uint32_t, void *);
 
 typedef struct {
@@ -16,6 +18,10 @@ typedef struct {
     int (*readMemory)(void *, uint64_t, void *, uint64_t);
     uint8_t expected[64];
     uint32_t byteLength;
+    uint32_t branchCondition;
+    int flagsReg;
+    int (*readFlags)(void *, const int *, void **, int);
+    void *loopStep;
 } CountPlan;
 
 typedef struct {
@@ -61,6 +67,10 @@ typedef struct {
     uint64_t mixedBase;
     uint64_t mixedMask;
     uint64_t mixedSkipped;
+    uint64_t branchSkipped;
+    uint64_t branchFallbacks;
+    uint32_t repeatBudget, repeatConsumed, repeatBlocks;
+    int repeatRegs[2];
 } ChainState;
 
 typedef struct {
@@ -69,7 +79,7 @@ typedef struct {
 } ChainHook;
 
 BEAST_EXPORT uint32_t beastChainVersion(void) {
-    return 4;
+    return 7;
 }
 
 BEAST_EXPORT uint32_t beastChainStateSize(void) {
@@ -81,11 +91,53 @@ BEAST_EXPORT void beastChainBlock(void *engine, uint64_t pc, uint32_t size, void
     ChainState *state = hook->state;
     uint32_t i = state->entered;
     state->mixedMask = 0;
+    const CountPlan *plan = state->countPlan;
+    if (plan && state->repeatBudget && state->consumed == plan->length &&
+            pc == plan->base && size == plan->byteLength &&
+            state->repeatConsumed + state->consumed < state->repeatBudget) {
+        LoopStep *step = plan->loopStep;
+        uint64_t flags[2] = {0, 0};
+        void *values[2] = {&flags[0], &flags[1]};
+        uint8_t bytes[256];
+        uint32_t j;
+        const uint8_t *expected = plan->byteLength > 64 ? ((const WideCountPlan *)plan)->expectedWide : plan->expected;
+        if (!step || !step->armed || step->pending != 1 || !plan->byteLength || plan->byteLength > 256 ||
+                plan->readMemory(engine, pc, bytes, plan->byteLength) ||
+                plan->readFlags(engine, state->repeatRegs, values, 2) ||
+                (flags[0] & 0x100) || (flags[1] & 0xff)) goto repeatHandoff;
+        for (j = 0; j < plan->byteLength; ++j)
+            if (bytes[j] != expected[j]) goto repeatHandoff;
+        state->repeatConsumed += state->consumed;
+        state->consumed = 0;
+        state->nextPC = pc;
+        state->allowance = state->repeatBudget - state->repeatConsumed;
+        if (state->allowance > plan->length) state->allowance = plan->length;
+        state->repeatBlocks++;
+        return;
+    }
+repeatHandoff:
     if (i < state->count && state->bounds[2 * i] == pc && state->bounds[2 * i + 1] - pc == size) {
         state->entered = i + 1;
         return;
     }
     hook->callback(engine, pc, size, 0);
+}
+
+static int branchTaken(uint32_t condition, uint64_t flags) {
+    int cf = (int)(flags & 1), pf = (int)((flags >> 2) & 1);
+    int zf = (int)((flags >> 6) & 1), sf = (int)((flags >> 7) & 1);
+    int of = (int)((flags >> 11) & 1), value;
+    switch (condition >> 1) {
+        case 0: value = of; break;
+        case 1: value = cf; break;
+        case 2: value = zf; break;
+        case 3: value = cf || zf; break;
+        case 4: value = sf; break;
+        case 5: value = pf; break;
+        case 6: value = sf != of; break;
+        default: value = zf || (sf != of); break;
+    }
+    return value ^ (condition & 1);
 }
 
 BEAST_EXPORT void beastChainCode(void *engine, uint64_t pc, uint32_t size, void *data) {
@@ -110,6 +162,22 @@ BEAST_EXPORT void beastChainCode(void *engine, uint64_t pc, uint32_t size, void 
                     if (bytes[j] != plan->expected[offset + j])
                         goto handoff;
                 }
+            }
+            if (i + 1 == plan->length && plan->branchCondition) {
+                uint64_t flags = 0;
+                void *value = &flags;
+                int taken;
+                if (!plan->readFlags || plan->readFlags(engine, &plan->flagsReg, &value, 1)) goto handoff;
+                taken = branchTaken(plan->branchCondition - 1, flags);
+                if (plan->loopStep && ((LoopStep *)plan->loopStep)->armed) {
+                    if (state->repeatBudget) {
+                        if (!beastStepRepeatedLoop(engine, plan->loopStep, taken)) goto handoff;
+                    } else if (!beastStepLoop(engine, plan->loopStep, taken)) goto handoff;
+                } else if (taken) {
+                    state->branchFallbacks++;
+                    goto handoff;
+                }
+                state->branchSkipped++;
             }
             state->nextPC += size;
             state->consumed = i + 1;
@@ -204,6 +272,7 @@ BEAST_EXPORT int beastBeginCount(void *engine, ChainState *state, const CountPla
     if (!allowance || plan->length == 0 || plan->length > 64 ||
             !beastCheckMixed(engine, site, bytes))
         return 0;
+    state->repeatBudget = state->repeatConsumed = state->repeatBlocks = 0;
     state->nextPC = plan->base;
     state->consumed = 0;
     state->allowance = allowance;
@@ -447,9 +516,38 @@ BEAST_EXPORT int beastBeginWideCount(void *engine, ChainState *state, const Coun
     if (site->readRegisters(engine, site->reg, values, 2) ||
             (site->value[0] & 0x100) || (site->value[1] & 0xff))
         return 0;
+    state->repeatBudget = state->repeatConsumed = state->repeatBlocks = 0;
     state->nextPC = plan->base;
     state->consumed = 0;
     state->allowance = allowance;
     state->countPlan = plan;
     return 1;
+}
+
+#include <stddef.h>
+typedef struct {
+    void *engine;
+    int (*writeMemory)(void *, uint64_t, const void *, size_t);
+    int (*control)(void *, int, ...);
+    uint64_t begin;
+    uint64_t end;
+    int removeCache;
+} PrimaryWrite;
+
+BEAST_EXPORT int beastWritePrimary(PrimaryWrite *context, uint64_t address, const void *data, size_t size) {
+    int status = context->writeMemory(context->engine, address, data, size);
+    if (status || !size || address >= context->end)
+        return status;
+    uint64_t end = size > context->end - address ? context->end : address + size;
+    uint64_t begin = address > context->begin ? address : context->begin;
+    if (begin < end) {
+        status = context->control(context->engine, context->removeCache, begin, end);
+        if (status)
+            return -status;
+    }
+    return 0;
+}
+
+BEAST_EXPORT uint32_t beastPrimaryWriteSize(void) {
+    return (uint32_t)sizeof(PrimaryWrite);
 }
