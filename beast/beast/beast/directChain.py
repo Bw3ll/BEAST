@@ -27,6 +27,18 @@ class DirectTransferRead(ctypes.Structure):
     _fields_ = [('readRegisters', ctypes.c_void_p), ('readMemory', ctypes.c_void_p), ('address', ctypes.c_uint64), ('code', ctypes.c_uint64), ('target', ctypes.c_uint64), ('value', ctypes.c_uint64 * 3), ('reg', ctypes.c_int * 3), ('width', ctypes.c_uint32), ('size', ctypes.c_uint32), ('kind', ctypes.c_uint32)]
 
 
+COUNT_PAIR_FLAG = 1 << 8
+
+
+class CountPair(ctypes.Structure):
+    _fields_ = [('base', CountPlan), ('tail', DirectTransferRead), ('tailBytes', ctypes.c_uint8 * 64), ('split', ctypes.c_uint32)]
+
+
+class PreparedCount(ctypes.Structure):
+    _fields_ = [('begin', ctypes.c_void_p), ('state', ctypes.POINTER(DirectChainState)),
+                ('plan', ctypes.POINTER(CountPlan)), ('bytes', ctypes.c_char_p), ('site', DirectTransferRead)]
+
+
 class CountedAccess(ctypes.Structure):
     _fields_ = [('reader', DirectTransferRead), ('state', ctypes.POINTER(DirectChainState)),
                 ('mask', ctypes.c_uint64), ('expected', ctypes.c_uint8 * 64)]
@@ -62,6 +74,7 @@ class DirectChainGate:
         self.checkMixed = None
         self.beginCount = None
         self.beginWideCount = None
+        self.beginPrepared = None
         self.fallbackRoute = None
         self.ordinaryCallback = None
         if not hasattr(uc, '_uch') or not isinstance(getattr(uc, '_callbacks', None), dict):
@@ -91,6 +104,7 @@ class DirectChainGate:
         except (AttributeError, ImportError, OSError) as error:
             self.status = str(error)
             return
+        self.pairReady = hasattr(library, 'beastCountPairSize') and library.beastCountPairSize() == ctypes.sizeof(CountPair)
         self.library = library
         self.status = 'ready'
         self.statePointer = ctypes.pointer(self.state)
@@ -102,6 +116,17 @@ class DirectChainGate:
             self.beginWideCount = library.beastBeginWideCount
             self.beginWideCount.argtypes = self.beginCount.argtypes
             self.beginWideCount.restype = ctypes.c_int
+        try:
+            countLibrary = ctypes.CDLL(str(Path(__file__).resolve().parent / 'direct_chain_native' / name.replace('beast_chain_', 'beast_count_')))
+            if countLibrary.beastCountArgumentsSize() == PreparedCount.site.offset:
+                beginPrepared = countLibrary.beastBeginPreparedCount
+                beginPrepared.argtypes = (ctypes.c_void_p, ctypes.POINTER(PreparedCount), ctypes.c_uint32)
+                beginPrepared.restype = ctypes.c_int
+                self.shortCountAddress = ctypes.cast(self.beginCount, ctypes.c_void_p).value
+                self.wideCountAddress = ctypes.cast(self.beginWideCount, ctypes.c_void_p).value if self.beginWideCount else None
+                self.beginPrepared = beginPrepared
+        except (OSError, AttributeError):
+            pass
         self.beginMixedCount.argtypes = (ctypes.c_void_p, ctypes.POINTER(CountedAccess))
         self.beginMixedCount.restype = ctypes.c_int
         self.addHook = uclib.uc_hook_add
@@ -158,14 +183,45 @@ class DirectChainGate:
         # The cast retains its owning structure, including the extended bytes.
         return ctypes.cast(ctypes.pointer(owner), ctypes.POINTER(CountPlan))
 
-    def mixedSite(self, address, size, flags, debug):
-        site = DirectTransferRead()
+    def countPair(self, first, second):
+        headPlan = first[5].contents
+        tailPlan = second[5].contents
+        item = CountPair()
+        item.base = headPlan
+        item.base.length = headPlan.length + tailPlan.length
+        item.base.widths[headPlan.length:item.base.length] = tailPlan.widths[:tailPlan.length]
+        item.base.flagsReg = tailPlan.flagsReg
+        item.base.readFlags = tailPlan.readFlags
+        item.base.loopStep = tailPlan.loopStep
+        item.base.branchCondition = tailPlan.branchCondition | COUNT_PAIR_FLAG
+        item.split = headPlan.length
+        self.fillMixedSite(item.tail, tailPlan.base, len(second[2]), tailPlan.flagsReg, self.state.repeatRegs[1])
+        item.tailBytes[:len(second[2])] = second[2]
+        native = ctypes.cast(ctypes.pointer(item), ctypes.POINTER(CountPlan))
+        native.loopKey = second[5].loopKey
+        site = self.countSite(headPlan.base, first[2], tailPlan.flagsReg, self.state.repeatRegs[1], native)
+        return first[0] + second[0], second[1], first[2], second[3], site, native, True
+
+    def fillMixedSite(self, site, address, size, flags, debug):
         site.readRegisters = self.readRegisters
         site.readMemory = self.readMemory
         site.address = address
         site.size = size
         site.reg[0], site.reg[1] = flags, debug
+
+    def mixedSite(self, address, size, flags, debug):
+        site = DirectTransferRead()
+        self.fillMixedSite(site, address, size, flags, debug)
         return ctypes.pointer(site)
+
+    def countSite(self, address, raw, flags, debug, native):
+        size = len(raw)
+        if self.beginPrepared is None:
+            return self.mixedSite(address, size, flags, debug)
+        begin = self.wideCountAddress if size > 64 else self.shortCountAddress
+        args = PreparedCount(begin=begin, state=self.statePointer, plan=native, bytes=raw)
+        self.fillMixedSite(args.site, address, size, flags, debug)
+        return ctypes.pointer(args)
 
     def countedAccess(self, reader, raw, mask):
         item = CountedAccess(reader=reader.contents, state=self.statePointer, mask=mask)

@@ -28,6 +28,7 @@ class SectionUc(UcIntel):
         self.beastHostRanges = []
         self.beastOrdinaryPages = set()
         self.beastStandardMemory = True
+        self.beastUnobservedMemory = False
         self.beastObserveMixed = False
         self.beastMixedController = None
         self.beastReadFilter = None
@@ -58,6 +59,9 @@ class SectionUc(UcIntel):
             if (writeCounts is not None and not (htype == UC_HOOK_MEM_READ and callback is self.beastOrdinaryWriteCallback
                     and user_data is writeCounts.em and begin == 1 and end == 0)):
                 writeCounts.allowDeferred = 0
+        if not self.beastObserveMixed and htype & (UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE | UC_HOOK_MEM_READ_AFTER |
+                UC_HOOK_MEM_READ_INVALID | UC_HOOK_MEM_WRITE_INVALID | UC_HOOK_MEM_FETCH_INVALID | UC_HOOK_INTR | UC_HOOK_INSN_INVALID):
+            self.beastUnobservedMemory = True
         if self.beastObserveMixed and htype & (UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE | UC_HOOK_MEM_READ_AFTER | UC_HOOK_MEM_READ_INVALID | UC_HOOK_MEM_WRITE_INVALID | UC_HOOK_MEM_FETCH_INVALID):
             def nativeCallback(cpu, access, address, size, value, data):
                 mixed = self.beastMixedController
@@ -319,6 +323,8 @@ class SectionUc(UcIntel):
     def mmio_map(self, address, size, read_cb, read_ud, write_cb, write_ud):
         self.beastOrdinaryPages.clear()
         # Unicorn may call a device directly, even without a user read hook.
+        if not self.beastObserveMixed and (read_cb is not None or write_cb is not None):
+            self.beastUnobservedMemory = True
         reader = read_cb
         if self.beastObserveMixed and read_cb is not None:
             def reader(cpu, offset, width, data):
@@ -369,9 +375,10 @@ def sectionGuestWrite(uc, access, address, size, value, userData):
             uc.beastSectionMaps.recordImageWrite(uc, begin, end - begin, guest=True)
 
 
-class CoverageSectionUc32(SectionUc):
+class CoverageSectionUc(SectionUc):
     def __init__(self, *args, **kwargs):
         self.coverageRegionIndex = None
+        self.coverageWindowLimits = {}
         self.coverageMapScans = 0
         self.coveragePartialReads = 0
         super().__init__(*args, **kwargs)
@@ -382,6 +389,7 @@ class CoverageSectionUc32(SectionUc):
         self.coveragePartialReads += 1
         index = self.coverageRegionIndex
         if index is None:
+            self.coverageWindowLimits.clear()
             rows = sorted(self.mem_regions())
             index = self.coverageRegionIndex = [row[1] for row in rows], rows
             self.coverageMapScans += 1
@@ -414,3 +422,6 @@ class CoverageSectionUc32(SectionUc):
     def context_restore(self, *args, **kwargs):
         self.coverageRegionIndex = None
         return super().context_restore(*args, **kwargs)
+
+
+CoverageSectionUc32 = CoverageSectionUc

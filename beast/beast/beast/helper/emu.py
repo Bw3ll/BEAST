@@ -13,7 +13,11 @@ class EmulationState:
         self.process = None
         self.maxCounter = 500000
         self.arch = 32
+        self.nativeSystemBits = 64
+        self.stackGuaranteeBytes = 0
+        self.guard_page_addr = None
         self.debug = False
+        self.debugWinAPI = False
         self.enableCheckDivideByZero = False
         self.enableProcessProvenance = False
         self.breakOutOfLoops = True
@@ -51,6 +55,7 @@ class EmulationState:
         self.includeJmpInCC = False
         self.excludeJmpCallCoverage = False
         self.showCCDebugInfo = False
+        self.verboseCoverageLogging = False
 
         self.timer = SystemTimer(clockState=clockState)
         self.msgQueue = MessageQueue()
@@ -320,7 +325,7 @@ class ProcessEMU(EmulationState):
     
         if settings is not None:
             for name in (
-                'arch', 'maxCounter', 'debug', 'breakOutOfLoops', 'maxLoop', 'enableCheckDivideByZero', 'enableProcessProvenance',                      
+                'arch', 'nativeSystemBits', 'maxCounter', 'debug', 'debugWinAPI', 'breakOutOfLoops', 'maxLoop', 'enableCheckDivideByZero', 'enableProcessProvenance',                      
                 'useBreakLoop2', 'stagnantLoopLimit', 'useBreakOutLifetimeLimit',
                 'loopBreakHotkey',
                 'breakLoopLifetimeLimit', 'maxMultiplier', 'verbose',

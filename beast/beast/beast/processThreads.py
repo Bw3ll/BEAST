@@ -154,7 +154,7 @@ def createNativeProcessThread(uc, em, arguments):
 	createQueuedProcessThread(uc, em, processHandle, startAddress, argument, bool(flags & 1), access, inherit, [(output, em.arch // 8, 'handle')], 2)
 	return 0
 
-def getProcessThread(uc, em, value, requiredAccess=0, allowCurrent=False):
+def getProcessThread(uc, em, value, requiredAccess=0, allowCurrent=False, processID=None):
 	mask = (1 << em.arch) - 1
 	value &= mask
 	if value == mask - 1:
@@ -165,7 +165,7 @@ def getProcessThread(uc, em, value, requiredAccess=0, allowCurrent=False):
 		if allowCurrent:
 			return None
 		raise HandleOperationError(0xC00000BB, 'the primary thread is not managed by the secondary scheduler')
-	handle = getHandle(value)
+	handle = getHandle(value, processID)
 	if handle.type != HandleType.Thread:
 		raise HandleOperationError(0xC0000024, 'handle does not refer to a thread')
 	access = threadAccessMask(getattr(handle, 'grantedAccess', 0))
@@ -197,8 +197,8 @@ def processThreadExitCode(thread):
 		return thread.exitCode & 0xFFFFFFFF
 	raise HandleOperationError(0xC00000BB, 'analysis stopped without a thread exit status')
 
-def getProcessThreadExitCode(uc, em, value, output):
-	thread = getProcessThread(uc, em, value, 0x800, True)
+def getProcessThreadExitCode(uc, em, value, output, processID=None):
+	thread = getProcessThread(uc, em, value, 0x800, True, processID)
 	checkThreadBuffer(uc, em, output, 4)
 	uc.mem_write(output, processThreadExitCode(thread).to_bytes(4, 'little'))
 	return 1
@@ -217,6 +217,9 @@ def queryProcessThreadInformation(uc, em, arguments):
 	value, infoClass, output, outputSize, returnLength = arguments
 	infoClass &= 0xFFFFFFFF
 	outputSize &= 0xFFFFFFFF
+	if infoClass == 38:
+		from .processThreadState import ThreadMetadata
+		return ThreadMetadata(uc, em).queryNativeName(value, output, outputSize, returnLength)
 	thread = getProcessThread(uc, em, value, 0x800 if infoClass in (0, 0x11) else 0x40, True)
 	width = em.arch // 8
 	needed = {0: 28 if width == 4 else 48, 9: width, 0x11: 1}.get(infoClass, 0)
@@ -261,7 +264,8 @@ def runThreadApiOperation(operation, *arguments, native=False, failure=0):
 	try:
 		return operation(*arguments)
 	except HandleOperationError as e:
-		print(e)
+		from .helper.emuHelpers import debugAPI
+		debugAPI(e)
 		if native:
 			return e.status
 		sv.emuSimVals.setLastErrorCode(e.winError)

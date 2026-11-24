@@ -5,8 +5,8 @@ from .DLLs.emu_helpers.handles import Handle, HandleOperationError, HandleType, 
 from .DLLs.emu_helpers.sectionHelpers import findSection, getFileMappingName, normalizeSectionName, readObjectAttributes, readSectionName, readSectionSecurity
 from .DLLs.emu_helpers.sim_values import emuSimVals
 
-syncTypes = {'Event': HandleType.Event, 'Mutex': HandleType.Mutex, 'Semaphore': HandleType.Semaphore}
-syncAllAccess = {'Event': 0x1F0003, 'Mutex': 0x1F0001, 'Semaphore': 0x1F0003}
+syncTypes = {'Event': HandleType.Event, 'Mutex': HandleType.Mutex, 'Semaphore': HandleType.Semaphore, 'Timer': HandleType.Timer}
+syncAllAccess = {'Event': 0x1F0003, 'Mutex': 0x1F0001, 'Semaphore': 0x1F0003, 'Timer': 0x1F0003}
 
 
 def syncAccessMapping(kind):
@@ -30,6 +30,9 @@ def addSyncHandle(handle):
 def closeSyncHandle(handle):
     obj = handle.data
     obj['handles'].discard(handle.value)
+    if not obj['handles'] and obj['syncKind'] == 'Timer':
+        from .processApc import removeTimerApcs
+        removeTimerApcs(obj)
     if not obj['handles'] and Handle.syncNames.get(obj['name']) is obj:
         Handle.syncNames.pop(obj['name'], None)
 
@@ -95,6 +98,8 @@ def createSyncObject(uc, em, kind, name, access, inherit, initial=0, maximum=0, 
         raise HandleOperationError(0xC000000D, 'invalid semaphore initial or maximum count')
     owner = processExecution.ensureInitialThread(uc, em) if kind == 'Mutex' and initial else None
     obj = {'syncKind': kind, 'name': name, 'handles': set(), 'signaled': bool(initial) if kind == 'Event' else False, 'manualReset': bool(manualReset), 'count': initial if kind == 'Semaphore' else 0, 'maximum': maximum, 'owner': owner, 'recursion': 1 if owner is not None else 0, 'abandoned': False}
+    if kind == 'Timer':
+        obj.update(manual_reset=bool(manualReset), due_time_ms=None, period_ms=0)
     handle = newSyncHandle(obj, access, inherit)
     if name is not None:
         Handle.syncNames[name] = obj
@@ -150,7 +155,16 @@ def createWin32Sync(uc, em, arguments, kind, wide, extended=False):
     inherit = readSectionSecurity(uc, arguments[0], em)
     access = syncAllAccess[kind]
     manualReset, maximum = False, 0
-    if kind == 'Semaphore':
+    if kind == 'Timer':
+        initial = 0
+        if extended:
+            nameAddress, flags, access = arguments[1], arguments[2] & 0xFFFFFFFF, arguments[3]
+            if flags & ~3:
+                raise HandleOperationError(0xC000000D, 'invalid waitable timer flags')
+            manualReset = bool(flags & 1)
+        else:
+            manualReset, nameAddress = bool(arguments[1] & 0xFFFFFFFF), arguments[2]
+    elif kind == 'Semaphore':
         initial, maximum = signedSyncCount(arguments[1]), signedSyncCount(arguments[2])
         nameAddress = arguments[3]
         if extended:
@@ -459,3 +473,345 @@ class CriticalSections:
                 raise HandleOperationError(0xC0000008, 'untracked critical section has an owner', 6)
             section = self.initialize(uc, address, value.SpinCount)
         return section
+
+
+class InitOnce:
+    def __init__(self, uc, em, address):
+        self.uc, self.em, self.address = uc, em, address
+        self.width = em.arch // 8
+
+    def read(self):
+        return int.from_bytes(self.uc.mem_read(self.address, self.width), 'little')
+
+    def ready(self):
+        from unicorn import UcError
+        try:
+            return self.read() != 1
+        except UcError:
+            return True
+
+    def write(self, value):
+        self.uc.mem_write(self.address, value.to_bytes(self.width, 'little'))
+
+    def finish(self, flags, context):
+        if flags not in (0, 4) or context & 3 or flags == 4 and context:
+            raise HandleOperationError(0xC000000D, 'invalid completion flags or context')
+        if self.read() != 1:
+            raise HandleOperationError(0xC0000001, 'initialization is not pending', 31)
+        self.write(0 if flags else context | 2)
+        processExecution.getSchedulerProcess(self.em).em.processExecutionPending = True
+        return 1
+
+    def storeResult(self, pending, context, value):
+        if pending:
+            self.uc.mem_write(pending, bytes(4))
+        if context:
+            self.uc.mem_write(context, (value & ~3).to_bytes(self.width, 'little'))
+        return 1
+
+    def initialize(self, pending, context, callback, parameter):
+        from . import windowMessages
+        while self.read() == 1:
+            yield {'wait': {'kind': 'initOnce', 'once': self}}
+        value = self.read()
+        if value & 3 == 2:
+            return self.storeResult(pending, context, value)
+        if value:
+            raise HandleOperationError(0xC000000D, 'invalid initialization state')
+        self.write(1)
+        if pending:
+            self.uc.mem_write(pending, (1).to_bytes(4, 'little'))
+            return 1
+        result = yield windowMessages.windowCallback(callback, (self.address, parameter, context), 'INIT_ONCE_FN')
+        if not (result & 0xFFFFFFFF):
+            self.finish(4, 0)
+            return 0
+        from unicorn import UcError
+        try:
+            value = int.from_bytes(self.uc.mem_read(context, self.width), 'little') if context else 0
+            return self.finish(0, value)
+        except (HandleOperationError, UcError):
+            if self.read() == 1:
+                self.finish(4, 0)
+            raise
+
+    def continuation(self, pending, context, callback, parameter):
+        from unicorn import UcError
+        from . import processThreadState
+        try:
+            return (yield from self.initialize(pending, context, callback, parameter))
+        except (HandleOperationError, UcError) as error:
+            processThreadState.setManagedLastError(self.uc, self.em, getattr(error, 'winError', 998))
+            return 0
+
+    def invoke(self, name, args, stack, record):
+        from . import windowMessages
+        if not self.address or self.address % self.width:
+            raise HandleOperationError(0xC000000D, 'invalid initialization address')
+        processThreads.checkThreadBuffer(self.uc, self.em, self.address, self.width, 3)
+        if name == 'InitOnceComplete':
+            flags, context = args[1] & 0xFFFFFFFF, args[2]
+            if flags == 2:
+                raise HandleOperationError(0xC00000BB, 'asynchronous initialization is unsupported', 50)
+            return self.finish(flags, context)
+        context = args[3]
+        if context:
+            processThreads.checkThreadBuffer(self.uc, self.em, context, self.width)
+        pending, callback, parameter = 0, 0, 0
+        value = self.read()
+        if name == 'InitOnceBeginInitialize':
+            flags, pending = args[1] & 0xFFFFFFFF, args[2]
+            processThreads.checkThreadBuffer(self.uc, self.em, pending, 4)
+            if flags == 2:
+                raise HandleOperationError(0xC00000BB, 'asynchronous initialization is unsupported', 50)
+            if flags not in (0, 1):
+                raise HandleOperationError(0xC000000D, 'invalid initialization flags')
+            if flags and value & 3 != 2:
+                raise HandleOperationError(0xC0000001, 'initialization is incomplete', 31)
+            if not value:
+                self.write(1)
+                self.uc.mem_write(pending, (1).to_bytes(4, 'little'))
+                return 1
+        else:
+            callback, parameter = args[1:3]
+        if value & 3 == 2:
+            return self.storeResult(pending, context, value)
+        if not pending:
+            processThreads.checkThreadBuffer(self.uc, self.em, callback, 1, 4)
+        windowMessages.beginWindowOperation(self.uc, self.em, stack, len(args), record, self.continuation(pending, context, callback, parameter), thread=processExecution.ensureInitialThread(self.uc, self.em))
+        return None
+
+class SRWLock:
+    def __init__(self, uc, em, address):
+        self.uc, self.em, self.address = uc, em, address
+        self.width = em.arch // 8
+        self.writer = None
+        self.readers = {}
+        self.readerCount = 0
+        self.waiters = []
+
+    @classmethod
+    def forAddress(cls, uc, em, address, initialize=False):
+        from .helper.emuHelpers import checkVirtualBuffer
+        width = em.arch // 8
+        if not address:
+            raise HandleOperationError(0xC0000005, 'null SRW lock')
+        checkVirtualBuffer(uc, em, address, width, access=3)
+        if address % width:
+            raise HandleOperationError(0x80000002, 'unaligned SRW lock')
+        locks = getattr(em.process, 'srwLocks', None)
+        if locks is None:
+            locks = em.process.srwLocks = {}
+        lock = locks.get(address)
+        if initialize:
+            if lock is not None:
+                raise HandleOperationError(0xC000000D, 'initializing an active SRW lock')
+            uc.mem_write(address, bytes(width))
+            return None
+        if lock is None:
+            if any(uc.mem_read(address, width)):
+                raise HandleOperationError(0xC000000D, 'unrecognized SRW lock state')
+            lock = cls(uc, em, address)
+        return lock
+
+    def acquire(self, thread, shared):
+        if self.writer is not None or not shared and self.readers:
+            return False
+        state = ((self.readerCount + 1) << 4) | 1 if shared else 1
+        self.uc.mem_write(self.address, state.to_bytes(self.width, 'little'))
+        if shared:
+            self.readerCount += 1
+            self.readers[thread] = self.readers.get(thread, 0) + 1
+        else:
+            self.writer = thread
+        self.em.process.srwLocks[self.address] = self
+        if thread in self.waiters:
+            self.waiters.remove(thread)
+        return True
+
+    def enter(self, thread, shared, tryOnly):
+        if self.acquire(thread, shared):
+            return True
+        if tryOnly:
+            return False
+        if thread.waitRequest is not None:
+            raise RuntimeError('SRW lock acquisition would replace an active thread wait')
+        thread.waitRequest = {'srwLock': self, 'shared': shared, 'objects': [], 'all': False, 'deadline': None, 'native': False, 'record': None, 'alertable': False, 'thread': thread}
+        thread.pendingWait = True
+        self.waiters.append(thread)
+        processExecution.getSchedulerProcess(self.em).em.processExecutionPending = True
+        return False
+
+    def release(self, thread, shared):
+        if shared:
+            count = self.readers.get(thread, 0)
+            if not count:
+                raise HandleOperationError(0xC0000264, 'shared SRW lock is not owned by the caller')
+            remaining = self.readerCount - 1
+            state = (remaining << 4) | 1 if remaining else 0
+            self.uc.mem_write(self.address, state.to_bytes(self.width, 'little'))
+            self.readerCount = remaining
+            if count == 1:
+                del self.readers[thread]
+            else:
+                self.readers[thread] = count - 1
+        else:
+            if self.writer is not thread:
+                raise HandleOperationError(0xC0000264, 'exclusive SRW lock is not owned by the caller')
+            self.uc.mem_write(self.address, bytes(self.width))
+            self.writer = None
+        if self.waiters:
+            self.waiters = [item for item in self.waiters if (item.waitRequest or {}).get('srwLock') is self and item.state not in ('completed', 'faulted', 'error')]
+            if self.waiters and not self.readers:
+                wakeSyncWaiters(self.em)
+        if self.writer is None and not self.readers and not self.waiters:
+            self.em.process.srwLocks.pop(self.address, None)
+
+class GuestWait:
+    def __init__(self, uc, em, resultType, lock=None):
+        self.uc, self.em = uc, em
+        self.thread = processExecution.ensureInitialThread(uc, em)
+        self.resultType, self.lock = resultType, lock
+        self.status = None
+        self.key = None
+
+    def park(self, key, timeout):
+        thread = self.thread
+        if thread.waitRequest is not None:
+            raise RuntimeError('thread already has a pending wait')
+        if key is not None:
+            queues = getattr(self.em.process, 'addressWaitQueues', None)
+            if queues is None:
+                queues = self.em.process.addressWaitQueues = {}
+            from collections import deque
+            if key not in queues:
+                queues[key] = deque()
+            queues[key].append(self)
+            self.key = key
+        thread.waitRequest = {'guestWait': self, 'thread': thread, 'objects': [], 'all': False, 'record': None,
+                              'native': self.resultType == 'NTSTATUS', 'alertable': False,
+                              'deadline': None if timeout is None else self.em.currentTimeMs() + timeout}
+        thread.pendingWait = True
+        processExecution.getSchedulerProcess(self.em).em.processExecutionPending = True
+        return 0x103
+
+    def unlink(self):
+        if self.key is not None:
+            queues = self.em.process.addressWaitQueues
+            queue = queues[self.key]
+            if queue[0] is self:
+                queue.popleft()
+            else:
+                queue.remove(self)
+            if not queue:
+                del queues[self.key]
+            self.key = None
+
+    @staticmethod
+    def wake(em, key, allWaiters):
+        queue = getattr(em.process, 'addressWaitQueues', {}).get(key, ())
+        if not queue:
+            return
+        while queue:
+            wait = queue[0]
+            deadline = wait.thread.waitRequest['deadline']
+            expired = deadline is not None and deadline <= em.currentTimeMs()
+            wait.select(0x102 if expired else 0)
+            if not allWaiters and not expired:
+                break
+        processExecution.getSchedulerProcess(em).em.processExecutionPending = True
+
+    def select(self, status):
+        self.status = status
+        self.unlink()
+        self.thread.waitRequest['deadline'] = None
+
+    def settle(self):
+        request = self.thread.waitRequest
+        if self.status is None:
+            if request['deadline'] is None or self.em.currentTimeMs() < request['deadline']:
+                return
+            self.select(0x102)
+        if self.lock is not None and not self.lock.acquire(self.thread, request):
+            return
+        result = self.status
+        if self.resultType == 'BOOL':
+            result = int(self.status == 0)
+            if not result:
+                self.thread.lastErrorCode = 1460
+                self.thread.lastErrorTebValue = 1460
+                self.uc.mem_write(self.thread.tebAddress + (0x34 if self.em.arch == 32 else 0x68), (1460).to_bytes(4, 'little'))
+        elif self.resultType == 'int':
+            result = 2 if self.status == 0x102 else 0
+        processExecution.finishThreadWait(self.thread, result)
+
+    @classmethod
+    def address(cls, uc, em, address, compare, size, timeout, resultType):
+        if size not in (1, 2, 4, 8):
+            return 0xC000000D
+        processThreads.checkThreadBuffer(uc, em, address, size, 1)
+        processThreads.checkThreadBuffer(uc, em, compare, size, 1)
+        if uc.mem_read(address, size) != uc.mem_read(compare, size):
+            return 0
+        if timeout == 0:
+            return 0x102
+        return cls(uc, em, resultType).park(('address', address), timeout)
+
+    @classmethod
+    def condition(cls, uc, em, address, lock, timeout, resultType):
+        processThreads.checkThreadBuffer(uc, em, address, em.arch // 8, 3)
+        wait = cls(uc, em, resultType, lock)
+        lock.checkOwner(wait.thread)
+        result = wait.park(('condition', address), timeout)
+        try:
+            lock.release(wait.thread)
+        except Exception:
+            wait.unlink()
+            wait.thread.waitRequest = None
+            wait.thread.pendingWait = False
+            raise
+        return result
+
+class ConditionLock:
+    def __init__(self, uc, em, address, kind, shared=False, mutex=None):
+        self.uc, self.em, self.address = uc, em, address
+        self.kind, self.shared, self.mutex = kind, shared, mutex
+
+    def current(self):
+        if self.kind == 'criticalSection':
+            return CriticalSections.forProcess(self.em).require(self.uc, self.address)
+        return SRWLock.forAddress(self.uc, self.em, self.address)
+
+    def checkOwner(self, thread):
+        lock = self.current()
+        if self.kind == 'criticalSection':
+            owned = lock.owner is thread and lock.recursion == 1
+        elif self.shared:
+            owned = lock.readers.get(thread, 0) == 1
+        else:
+            owned = lock.writer is thread
+        if not owned or self.mutex is not None and self.mutex.count() != 1:
+            raise HandleOperationError(0xC0000264, 'condition wait requires a lock held once by the caller', 288)
+
+    def release(self, thread):
+        lock = self.current()
+        if self.kind == 'criticalSection':
+            lock.leave(thread)
+        else:
+            if self.mutex is not None:
+                self.mutex.setOwner(None, 0)
+            lock.release(thread, self.shared)
+
+    def acquire(self, thread, request=None):
+        lock = self.current()
+        granted = lock.acquire(thread) if self.kind == 'criticalSection' else lock.acquire(thread, self.shared)
+        if granted:
+            if self.mutex is not None:
+                self.mutex.setOwner(thread, 1)
+        elif request is not None and thread not in lock.waiters:
+            request[self.kind] = lock
+            lock.waiters.append(thread)
+            if self.kind == 'criticalSection':
+                lock.refresh()
+        return granted
+

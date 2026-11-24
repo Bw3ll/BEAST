@@ -1,4 +1,3 @@
-from openai import OpenAI
 from .test1_helper import *
 
 
@@ -80,6 +79,8 @@ def printDict(myDict):
         print(wrapped_item)
 
 def AI_func(OPENAI_API_KEY,model,myPrompt):
+  from openai import OpenAI
+
   client = OpenAI(api_key=OPENAI_API_KEY)
   yel = '\u001b[33;1m'
 

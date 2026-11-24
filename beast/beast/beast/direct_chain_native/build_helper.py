@@ -12,21 +12,22 @@ def build(zig):
     with tempfile.TemporaryDirectory(prefix='beast-helper-build-') as temporary:
         buildDir = Path(temporary)
         outputs = []
-        if sys.platform.startswith('linux') and platform.machine().lower() in ('x86_64', 'amd64'):
-            output = buildDir / 'beast_chain_linux64.so'
-            subprocess.run(['gcc', '-std=c11', '-O3', '-fPIC', '-shared', '-Wall', '-Wextra', '-Werror',
-                            str(here / 'direct_chain.c'), '-o', str(output)], check=True)
-            outputs.append(output)
-        for target, bits in (('x86_64', 64), ('x86', 32)):
-            obj = buildDir / ('chain%d.obj' % bits)
-            output = buildDir / ('beast_chain_win%d.dll' % bits)
-            subprocess.run([zig, 'cc', '-target', target + '-windows-msvc', '-O3', '-std=c11',
-                            '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-stack-protector', '-fno-sanitize=all',
-                            '-c', str(here / 'direct_chain.c'), '-o', str(obj)], check=True)
-            subprocess.run([zig, 'lld-link', '/nologo', '/dll', '/noentry', '/nodefaultlib', '/timestamp:0',
-                            '/machine:' + ('x64' if bits == 64 else 'x86'), '/out:' + str(output),
-                            '/implib:' + str(buildDir / ('chain%d.lib' % bits)), str(obj)], check=True)
-            outputs.append(output)
+        for source, stem in (('direct_chain.c', 'beast_chain'), ('prepared_count.c', 'beast_count')):
+            if sys.platform.startswith('linux') and platform.machine().lower() in ('x86_64', 'amd64'):
+                output = buildDir / (stem + '_linux64.so')
+                subprocess.run(['gcc', '-std=c11', '-O3', '-fPIC', '-shared', '-Wall', '-Wextra', '-Werror',
+                                str(here / source), '-o', str(output)], check=True)
+                outputs.append(output)
+            for target, bits in (('x86_64', 64), ('x86', 32)):
+                obj = buildDir / (stem + str(bits) + '.obj')
+                output = buildDir / (stem + '_win%d.dll' % bits)
+                subprocess.run([zig, 'cc', '-target', target + '-windows-msvc', '-O3', '-std=c11',
+                                '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-stack-protector', '-fno-sanitize=all',
+                                '-c', str(here / source), '-o', str(obj)], check=True)
+                subprocess.run([zig, 'lld-link', '/nologo', '/dll', '/noentry', '/nodefaultlib', '/timestamp:0',
+                                '/machine:' + ('x64' if bits == 64 else 'x86'), '/out:' + str(output),
+                                '/implib:' + str(buildDir / (stem + str(bits) + '.lib')), str(obj)], check=True)
+                outputs.append(output)
         for output in outputs:
             shutil.copy2(output, here / output.name)
             print('* Built', output.name)

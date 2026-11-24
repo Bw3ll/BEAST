@@ -77,18 +77,32 @@ class CrtStringReader:
 
 
 class CrtCore:
+    def randomDevice(self):
+        return int.from_bytes(os.urandom(4), 'little')
+
     errorMessages = {0: 'No error', 1: 'Operation not permitted', 2: 'No such file or directory', 3: 'No such process', 4: 'Interrupted function call', 5: 'Input/output error', 6: 'No such device or address', 7: 'Arg list too long', 8: 'Exec format error', 9: 'Bad file descriptor', 10: 'No child processes', 11: 'Resource temporarily unavailable', 12: 'Not enough space', 13: 'Permission denied', 14: 'Bad address', 16: 'Resource device', 17: 'File exists', 18: 'Improper link', 19: 'No such device', 20: 'Not a directory', 21: 'Is a directory', 22: 'Invalid argument', 23: 'Too many open files in system', 24: 'Too many open files', 25: 'Inappropriate I/O control operation', 27: 'File too large', 28: 'No space left on device', 29: 'Invalid seek', 30: 'Read-only file system', 31: 'Too many links', 32: 'Broken pipe', 33: 'Domain error', 34: 'Result too large', 36: 'Resource deadlock avoided', 38: 'Filename too long', 39: 'No locks available', 40: 'Function not implemented', 41: 'Directory not empty', 42: 'Illegal byte sequence', 100: 'address in use', 101: 'address not available', 102: 'address family not supported', 103: 'connection already in progress', 104: 'bad message', 105: 'operation canceled', 106: 'connection aborted', 107: 'connection refused', 108: 'connection reset', 109: 'destination address required', 110: 'host unreachable', 111: 'identifier removed', 112: 'operation in progress', 113: 'already connected', 114: 'too many symbolic link levels', 115: 'message size', 116: 'network down', 117: 'network reset', 118: 'network unreachable', 119: 'no buffer space', 120: 'no message available', 121: 'no link', 122: 'no message', 123: 'no protocol option', 124: 'no stream resources', 125: 'not a stream', 126: 'not connected', 127: 'state not recoverable', 128: 'not a socket', 129: 'not supported', 130: 'operation not supported', 132: 'value too large', 133: 'owner dead', 134: 'protocol error', 135: 'protocol not supported', 136: 'wrong protocol type', 137: 'stream timeout', 138: 'timed out', 139: 'text file busy', 140: 'operation would block'}
 
-    def saveJumpBuffer(self, uc, em, address, stack):
+    def checkJumpAccess(self, uc, em, address, size, access):
+        maps = em.process.maps if getattr(em, 'process', None) is not None else peInfo.maps
+        available = maps.getVirtualAccessSize(uc, em, address, size, access)
+        if available != size:
+            fault = address + available
+            status = exceptions.STATUS_GUARD_PAGE_VIOLATION if maps.consumeGuardPage(uc, fault) else exceptions.STATUS_ACCESS_VIOLATION
+            raise exceptions.WindowsException(status, fault, [int(access == 2), fault])
+
+    def readJumpMemory(self, uc, em, address, size):
+        self.checkJumpAccess(uc, em, address, size, 1)
+        return bytes(uc.mem_read(address, size))
+
+    def saveJumpBuffer(self, uc, em, address, stack, frame=0, extra=None):
         import struct
         from unicorn import x86_const as r
         from .structures import getSEHChainHead
         width = em.arch // 8
-        emuHelpers.checkVirtualBuffer(uc, em, address, 256 if width == 8 else 32)
-        ip = int.from_bytes(uc.mem_read(stack, width), 'little')
+        ip = int.from_bytes(self.readJumpMemory(uc, em, stack, width), 'little')
         if width == 8:
             data = bytearray(256)
-            saved = [0, uc.reg_read(r.UC_X86_REG_RBX), stack + 8, uc.reg_read(r.UC_X86_REG_RBP), uc.reg_read(r.UC_X86_REG_RSI), uc.reg_read(r.UC_X86_REG_RDI)]
+            saved = [frame, uc.reg_read(r.UC_X86_REG_RBX), stack + 8, uc.reg_read(r.UC_X86_REG_RBP), uc.reg_read(r.UC_X86_REG_RSI), uc.reg_read(r.UC_X86_REG_RDI)]
             saved.extend(uc.reg_read(getattr(r, 'UC_X86_REG_R' + str(n))) for n in range(12, 16))
             struct.pack_into('<11QIH', data, 0, *saved, ip, uc.reg_read(r.UC_X86_REG_MXCSR), uc.reg_read(r.UC_X86_REG_FPCW))
             for index in range(6, 16):
@@ -97,14 +111,94 @@ class CrtCore:
         else:
             thread = getattr(em.process, 'threads', {}).get(getattr(emuSimVals, 'currentThread', None))
             teb = getattr(thread, 'tebAddress', 0)
-            head = int.from_bytes(uc.mem_read(teb, 4), 'little') if teb else getSEHChainHead(uc, 32)
+            head = int.from_bytes(self.readJumpMemory(uc, em, teb, 4), 'little') if teb else getSEHChainHead(uc, 32)
             level = 0xffffffff
             if head not in (0, 0xffffffff):
-                nextFrame, handler = struct.unpack('<II', bytes(uc.mem_read(head, 8)))
+                nextFrame, handler = struct.unpack('<II', self.readJumpMemory(uc, em, head, 8))
                 if not (nextFrame == 0xffffffff and handler == exceptions.SEHOP_SENTINEL_DEFAULT):
-                    level = int.from_bytes(uc.mem_read(head + 12, 4), 'little')
+                    level = int.from_bytes(self.readJumpMemory(uc, em, head + 12, 4), 'little')
             data = struct.pack('<8I', uc.reg_read(r.UC_X86_REG_EBP), uc.reg_read(r.UC_X86_REG_EBX), uc.reg_read(r.UC_X86_REG_EDI), uc.reg_read(r.UC_X86_REG_ESI), stack, ip, head, level)
+            if extra is not None:
+                tail = [0x56433230, 0]
+                if head not in (0, 0xffffffff):
+                    if extra:
+                        tail[1] = extra[0]
+                    if len(extra) > 1:
+                        data = data[:28] + struct.pack('<I', extra[1])
+                        tail.extend(extra[2:])
+                data += struct.pack('<' + 'I' * len(tail), *tail)
+        self.checkJumpAccess(uc, em, address, len(data), 2)
         uc.mem_write(address, bytes(data))
+
+    def restoreJumpRegisters(self, uc, em, data, value):
+        from unicorn import x86_const as r
+        if em.arch == 32:
+            ebp, ebx, edi, esi, esp, eip = unpack('<6I', data[:24])
+            for reg, saved in ((r.UC_X86_REG_EBP, ebp), (r.UC_X86_REG_EBX, ebx),
+                               (r.UC_X86_REG_EDI, edi), (r.UC_X86_REG_ESI, esi)):
+                uc.reg_write(reg, saved)
+            uc.reg_write(r.UC_X86_REG_ESP, esp + 4)
+            uc.reg_write(r.UC_X86_REG_EAX, value)
+            uc.reg_write(r.UC_X86_REG_EIP, eip)
+            return
+        saved = unpack('<11QIH', data[:94])
+        registers = (r.UC_X86_REG_RBX, r.UC_X86_REG_RSP, r.UC_X86_REG_RBP, r.UC_X86_REG_RSI,
+                     r.UC_X86_REG_RDI, r.UC_X86_REG_R12, r.UC_X86_REG_R13, r.UC_X86_REG_R14, r.UC_X86_REG_R15)
+        for reg, item in zip(registers, saved[1:10]):
+            uc.reg_write(reg, item)
+        uc.reg_write(r.UC_X86_REG_MXCSR, saved[11])
+        uc.reg_write(r.UC_X86_REG_FPCW, saved[12])
+        for index in range(6, 16):
+            offset = 96 + (index - 6) * 16
+            uc.reg_write(getattr(r, 'UC_X86_REG_XMM' + str(index)), int.from_bytes(data[offset:offset + 16], 'little'))
+        uc.reg_write(r.UC_X86_REG_RAX, value)
+        uc.reg_write(r.UC_X86_REG_RIP, saved[10])
+
+    def jumpToBuffer(self, uc, em, address, value, stack):
+        size = 256 if em.arch == 64 else 32
+        data = self.readJumpMemory(uc, em, address, size)
+        value = (value & 0xffffffff) or 1
+        if em.arch == 64:
+            frame = int.from_bytes(data[:8], 'little')
+            if frame:
+                target = int.from_bytes(data[80:88], 'little')
+                exceptions.beginCrtLocalUnwind64(uc, em, frame, target, stack, (address, data, value, self.restoreJumpRegisters))
+            else:
+                self.restoreJumpRegisters(uc, em, data, value)
+            return
+        from .structures import getSEHChainHead
+        thread = getattr(em.process, 'threads', {}).get(getattr(emuSimVals, 'currentThread', None))
+        teb = getattr(thread, 'tebAddress', 0)
+        head = int.from_bytes(self.readJumpMemory(uc, em, teb, 4), 'little') if teb else getSEHChainHead(uc, 32)
+        target, level = unpack('<II', data[24:32])
+        try:
+            emuHelpers.checkVirtualBuffer(uc, em, address + 32, 8, access=1)
+            magic, callback = unpack('<II', bytes(uc.mem_read(address + 32, 8)))
+        except (UcError, HandleOperationError):
+            magic, callback = 0, 0
+        if magic != 0x56433230:
+            callback = 0
+        if head == target and not callback:
+            simple = target in (0, 0xffffffff) or magic == 0x56433230
+            if not simple:
+                link, handler = unpack('<II', self.readJumpMemory(uc, em, target, 8))
+                simple = link == 0xffffffff and handler == exceptions.SEHOP_SENTINEL_DEFAULT
+            if simple or int.from_bytes(self.readJumpMemory(uc, em, target + 12, 4), 'little') == level:
+                self.restoreJumpRegisters(uc, em, data, value)
+                return
+        transfer = exceptions.ExceptionDispatch()
+        transfer.jumpTarget = target
+        transfer.jumpLevel = level
+        transfer.jumpHead = head
+        transfer.jumpTeb = teb
+        transfer.jumpCallback = callback if magic == 0x56433230 else 0
+        transfer.jumpLegacy = magic != 0x56433230
+        transfer.jumpVisited = set()
+        transfer.jumpBuffer = address
+        transfer.jumpReturn = (data, value, self.restoreJumpRegisters)
+        exceptions.exceptionStack.append(transfer)
+        transfer.continueCrtJump32(uc, em)
+
 
     def deleteArray(self, uc, em, address):
         if not address:
@@ -127,7 +221,7 @@ class CrtCore:
             return getattr(state, name)(*arguments)
         except (CrtDescriptorError, HandleOperationError, UcError, MemoryError) as error:
             em.crt.errno = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 14
-            print('[CRT RUNTIME CHECK]', error)
+            emuHelpers.debugAPI('runtimeCheckOperation: {}'.format(error))
             return failure
 
     def debugReportOperation(self, uc, em, name, arguments, failure=-1):
@@ -147,7 +241,7 @@ class CrtCore:
         except (CrtDescriptorError, CrtStdioError, CrtParameterError, HandleOperationError, UcError, UnicodeError, MemoryError) as error:
             code = error.code if isinstance(error, (CrtDescriptorError, CrtStdioError)) else 12 if isinstance(error, MemoryError) else 42 if isinstance(error, UnicodeError) else 22 if isinstance(error, CrtParameterError) else 14
             em.crt.errno = code
-            print('[CRT DEBUG REPORT]', error)
+            emuHelpers.debugAPI('debugReportOperation: {}'.format(error))
             if isinstance(error, CrtParameterError) or isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=failure, errnoValue=code)
             return failure
@@ -199,7 +293,7 @@ class CrtCore:
         except (CrtDescriptorError, CrtParameterError, HandleOperationError, UcError, MemoryError) as error:
             code = error.code if isinstance(error, CrtDescriptorError) else 22 if isinstance(error, CrtParameterError) else 12 if isinstance(error, MemoryError) else 14
             em.crt.errno = code
-            print('[CRT DEBUG HEAP]', error)
+            emuHelpers.debugAPI('debugHeapOperation: {}'.format(error))
             if name == 'flags':
                 failure = heap.flags()
             if isinstance(error, CrtParameterError) or isinstance(error, CrtDescriptorError) and error.invalid:
@@ -288,7 +382,7 @@ class CrtCore:
             # 0xCCCC denotes stack storage; release CRTs ignore other markers.
         except (UcError, HandleOperationError, ValueError) as error:
             em.crt.errno = 14
-            print('[CRT FREEA]', error)
+            emuHelpers.debugAPI('freeMarkedAllocation: {}'.format(error))
         return 0, {}
 
     def runtimeErrorExit(self, uc, em, number):
@@ -420,7 +514,7 @@ class CrtCore:
                 if not getattr(em, 'stack_overflow', False):
                     return 1, display
                 guard = (stack & ~0xFFF) - 0x1000
-                if bottom is None or guard < bottom or not maps.perms.getInfo(guard):
+                if bottom is None or guard < bottom + (getattr(em, 'stackGuaranteeBytes', 0) or 0) or not maps.perms.getInfo(guard):
                     return 0, display
                 maps.perms.protectRange(guard, 0x1000, maps.perms.getProtect(guard) | 0x100, source='_resetstkoflw')
                 em.guard_page_addr = guard
@@ -430,7 +524,7 @@ class CrtCore:
         except (CrtDescriptorError, HandleOperationError, UcError, UnicodeError, MemoryError) as error:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 42 if isinstance(error, UnicodeError) else 14
             em.crt.errno = code
-            print('[CRT DIAGNOSTIC]', error)
+            emuHelpers.debugAPI('diagnosticOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=failure, errnoValue=code)
             return failure, display
@@ -454,7 +548,7 @@ class CrtCore:
             stream.writeBytes(text.encode(stream.characterEncoding(), errors='replace'))
             stream.flushOutput()
         except (CrtDescriptorError, HandleOperationError, UcError, UnicodeError, MemoryError) as error:
-            print('[CRT ASSERT]', error)
+            emuHelpers.debugAPI('assertion: {}'.format(error))
         display['result'] = 'SIGABRT -> existing CRT abort path'
         self.deliverSignal(uc, em, 22, abort=True)
         return display
@@ -465,7 +559,7 @@ class CrtCore:
         except (CrtDescriptorError, HandleOperationError, UcError, MemoryError) as error:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 14
             em.crt.errno = code
-            print('[CRT HEAP]', error)
+            emuHelpers.debugAPI('heapOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=failure, errnoValue=code)
             return failure
@@ -513,7 +607,7 @@ class CrtCore:
         except (CrtDescriptorError, HandleOperationError, UcError, MemoryError) as error:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 14
             em.crt.errno = code
-            print('[CRT LINEAR SEARCH]', error)
+            emuHelpers.debugAPI('linearSearch: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=0, errnoValue=code)
             return 0
@@ -570,7 +664,7 @@ class CrtCore:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 14
             em.crt.errno = code
             result = code if secure else 0
-            print('[CRT ERROR STRING]', error)
+            emuHelpers.debugAPI('errorString: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=result, errnoValue=code)
             return result, ''
@@ -595,7 +689,7 @@ class CrtCore:
             code = error.code if isinstance(error, CrtDescriptorError) else 14
             em.crt.errno = code
             result = code if secure else 0
-            print('[CRT FLOATING POINT]', error)
+            emuHelpers.debugAPI('floatingPointOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=result, errnoValue=code)
             return result
@@ -659,7 +753,7 @@ class CrtCore:
         except (CrtDescriptorError, HandleOperationError, UcError, UnicodeError, MemoryError) as error:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 42 if isinstance(error, UnicodeError) else 14
             em.crt.errno = code
-            print('[CRT LOCALE]', error)
+            emuHelpers.debugAPI('localeOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=failure, errnoValue=code)
             return failure, dict(state.display)
@@ -677,7 +771,7 @@ class CrtCore:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 42 if isinstance(error, UnicodeError) else 14
             em.crt.errno = code
             result = code if secure else failure
-            print('[CRT MULTIBYTE]', error)
+            emuHelpers.debugAPI('multibyteOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=result, errnoValue=code)
             return result, dict(state.display)
@@ -693,7 +787,7 @@ class CrtCore:
             em.crt.errno = code
             result = code if secure else failure
             display = dict(state.display)
-            print('[CRT STRING]', error)
+            emuHelpers.debugAPI('stringOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=result, errnoValue=code)
             return result, display
@@ -718,7 +812,7 @@ class CrtCore:
             if osCode:
                 em.crt.currentThreadState(uc).writeError('doserrno', osCode)
             result = code if secure else failure
-            print('[CRT PATH]', error)
+            emuHelpers.debugAPI('pathOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=result, errnoValue=code)
             return result, dict(state.display)
@@ -751,7 +845,7 @@ class CrtCore:
             em.crt.errno = code
             result = code if secure else 0
             display = dict(state.display)
-            print('[CRT NUMERIC]', error)
+            emuHelpers.debugAPI('numericOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 if floatBits:
                     self.writeNumericFloatReturn(uc, em, 0, floatBits)
@@ -798,7 +892,7 @@ class CrtCore:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 42 if isinstance(error, UnicodeError) else 14
             em.crt.errno = code
             result = code if secure else failure
-            print('[CRT TIME]', error)
+            emuHelpers.debugAPI('timeOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=result, errnoValue=code)
             return result, dict(state.display)
@@ -822,7 +916,7 @@ class CrtCore:
         except (CrtDescriptorError, HandleOperationError, UcError, MemoryError) as error:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 14
             em.crt.errno = code
-            print('[CRT COMPARE]', error)
+            emuHelpers.debugAPI('compareArray: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=0, errnoValue=code)
             return 0
@@ -836,7 +930,7 @@ class CrtCore:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, MemoryError) else 42 if isinstance(error, UnicodeError) else 14
             result = code if secure else 0 if name == 'getEnvironment' else -1
             em.crt.errno = code
-            print('[CRT ENVIRONMENT]', error)
+            emuHelpers.debugAPI('environmentOperation: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=result, errnoValue=code)
             return result, dict(state.environmentDisplay)
@@ -853,7 +947,7 @@ class CrtCore:
         except (CrtDescriptorError, HandleOperationError, UcError, OSError, MemoryError) as error:
             code = error.code if isinstance(error, CrtDescriptorError) else 12 if isinstance(error, (MemoryError, OSError)) else 14
             em.crt.errno = code
-            print('[CRT RAND_S]', error)
+            emuHelpers.debugAPI('randomSecure: {}'.format(error))
             if isinstance(error, CrtDescriptorError) and error.invalid:
                 self.beginInvalidParameter(uc, em, result=code, errnoValue=code)
             return code, hex(output)
@@ -1074,7 +1168,7 @@ class CrtCore:
 
     def threadValuePointer(self, uc, em, field):
         state = self.threadState(uc, em)
-        width = em.arch // 8 if field == 'exceptionPointers' else 4
+        width = em.arch // 8 if field in ('exceptionPointers', 'cppExceptionContext', 'cppExceptionRecord') else 4
         address = state.values.get(field + 'Va', 0)
         if not address:
             crtData, ptrSize = crt.getCrtStateForHook(uc, em)
@@ -1083,11 +1177,11 @@ class CrtCore:
         return address
 
     def readThreadValue(self, uc, em, field):
-        width = em.arch // 8 if field == 'exceptionPointers' else 4
+        width = em.arch // 8 if field in ('exceptionPointers', 'cppExceptionContext', 'cppExceptionRecord') else 4
         return int.from_bytes(uc.mem_read(self.threadValuePointer(uc, em, field), width), 'little')
 
     def writeThreadValue(self, uc, em, field, value):
-        width = em.arch // 8 if field == 'exceptionPointers' else 4
+        width = em.arch // 8 if field in ('exceptionPointers', 'cppExceptionContext', 'cppExceptionRecord') else 4
         uc.mem_write(self.threadValuePointer(uc, em, field), (value & ((1 << (width * 8)) - 1)).to_bytes(width, 'little'))
     def dispatchLifecycle(self, uc, em, frame):
         if frame.runAtexit and not frame.callbacks and not getattr(frame, 'debugHeapReported', False):
@@ -1114,6 +1208,8 @@ class CrtCore:
             callback, arguments, calleeCleanup = activeReport.callbacks.pop(0)
         elif frame.callbacks:
             callback, arguments, calleeCleanup = frame.callbacks.pop(0)
+            if isinstance(frame, CrtCppStreamCleanupFrame) and em.arch == 32 and frame.memberThis is not None:
+                uc.reg_write(UC_X86_REG_ECX, frame.memberThis)
         elif frame.runAtexit:
             crtData, width = crt.getCrtStateForHook(uc, em)
             callbacks = crtData.setdefault('atexitCallbacks', [])
@@ -1201,6 +1297,14 @@ class CrtCore:
             frame.advance(result - 0x100000000 if result & 0x80000000 else result)
             if not frame.callbacks and frame.record is not None:
                 frame.record[2] = hex(frame.result) if frame.searching else ''
+        elif isinstance(frame, CrtCppStreamCleanupFrame):
+            try:
+                frame.advance(uc.reg_read(UC_X86_REG_RAX if em.arch == 64 else UC_X86_REG_EAX))
+            except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+                state.runtimeFrames.pop()
+                uc.context_restore(frame.context)
+                frame.dispatchFault(error)
+                return
         elif isinstance(frame, CrtDebugVisitFrame):
             frame.advance()
         elif isinstance(frame, CrtLocaleEnumFrame):
@@ -1335,7 +1439,7 @@ class CrtCore:
             try:
                 handles.closeHandle(value)
             except HandleOperationError as error:
-                print('[CRT THREAD CLOSE]', error)
+                emuHelpers.debugAPI('endCrtThread: {}'.format(error))
         thread.crtOwnedHandle = 0
         if getattr(thread, 'crtState', None) is not None:
             thread.crtState.callbackFrames.clear()
@@ -1353,7 +1457,7 @@ class CrtCore:
                     emuHelpers.startNativeLibraryInitialization(uc, em, operation, 0, loggedCalls)
                     return
             except HandleOperationError as error:
-                print('[CRT THREAD MODULE RELEASE]', error)
+                emuHelpers.debugAPI('endCrtThread: {}'.format(error))
         processExecution.terminateCurrentThread(uc, em, status & 0xFFFFFFFF)
     def legacyWideFormat(self, uc, em, exportDict, callAddr):
         entry = getattr(em, 'activeApiExport', None) or exportDict.get(uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP), {}) or exportDict.get(callAddr, {})
@@ -1401,18 +1505,18 @@ class CrtCore:
                 failure = (22, str(error))
             else:
                 em.crt.errno = error.code
-                print('[CRT FORMAT]', error)
+                emuHelpers.debugAPI('formatBuffer: {}'.format(error))
         except UnicodeError as error:
             if sink is not None and not sink.finishError():
                 return -1, formatText, None
             em.crt.errno = 42
-            print('[CRT FORMAT ENCODING]', error)
+            emuHelpers.debugAPI('formatBuffer: {}'.format(error))
         except (UcError, HandleOperationError) as error:
             em.crt.errno = 14
-            print('[CRT FORMAT MEMORY]', error)
+            emuHelpers.debugAPI('formatBuffer: {}'.format(error))
         except MemoryError as error:
             em.crt.errno = 12
-            print('[CRT FORMAT ALLOCATION]', error)
+            emuHelpers.debugAPI('formatBuffer: {}'.format(error))
         return -1, formatText, failure
 
 
@@ -1878,6 +1982,35 @@ class CrtLifecycleFrame(CrtInvalidParameterFrame):
         self.exitCode = 0
         self.runAtexit = False
 
+class CrtCppStreamCleanupFrame(CrtLifecycleFrame):
+    def __init__(self, uc, em, operation, hook, eip, exports, address):
+        super().__init__(uc, em)
+        self.uc, self.em = uc, em
+        self.hook, self.eip, self.exports = hook, eip, exports
+        self.address = address
+        self.export = em.activeApiExport
+        self.operation = operation
+        self.memberThis = None
+        self.width = em.arch // 8
+        self.advance(None)
+
+    def advance(self, result):
+        try:
+            target, arguments, self.memberThis = self.operation.send(result)
+        except StopIteration:
+            return
+        maps = self.em.process.maps
+        if maps.getVirtualAccessSize(self.uc, self.em, target, 1, 4) != 1:
+            status = exceptions.STATUS_GUARD_PAGE_VIOLATION if maps.consumeGuardPage(self.uc, target) else exceptions.STATUS_ACCESS_VIOLATION
+            raise exceptions.WindowsException(status, target, [8, target])
+        if self.memberThis is not None and self.width == 8:
+            arguments = (self.memberThis,) + arguments
+        self.callbacks.append((target, arguments, self.memberThis is not None))
+
+    def dispatchFault(self, error):
+        self.em.activeApiExport = self.export
+        self.hook.dispatchCrtJumpFault(self.uc, self.em, self.eip, self.exports, error, 0, self.address)
+
 class CrtFormatArguments:
     def __init__(self, uc, em, stack, fixedCount):
         self.uc = uc
@@ -1951,7 +2084,7 @@ class CrtFormatBuffer(CrtBufferWriter):
             return True
         except (UcError, HandleOperationError) as error:
             self.em.crt.errno = 14
-            print('[CRT FORMAT MEMORY]', error)
+            emuHelpers.debugAPI('finishError: {}'.format(error))
             return False
 
 class CrtDescriptor:
@@ -2206,7 +2339,7 @@ class CrtDescriptorTable:
             code, osCode = (12, 8) if isinstance(error, MemoryError) else (42, 1113) if isinstance(error, UnicodeError) else (14, 998)
         self.em.crt.errno = code
         self.em.crt.currentThreadState(self.uc).writeError('doserrno', osCode)
-        print('[CRT FILE]', error)
+        emuHelpers.debugAPI('setError: {}'.format(error))
         return code
 
     def path(self, address, wide, index=0):
@@ -2668,7 +2801,7 @@ def finishCrtExitCallbacks(uc, em):
     em.inittermState = None
     hookAPIs.stopProcess = True
     emuHelpers.regWriteIP(uc, em, emuHelpers.EXTRA_ADDR)
-    print('[CRT EXIT] finished callbacks status:', hex(status))
+    emuHelpers.debugAPI('finishCrtExitCallbacks: finished callbacks status: {}'.format(hex(status)))
     hookAPIs.outFile.write('\n***** ([CRT EXIT] finished callbacks status: ' + hex(status))
     hookAPIs.stopProcess = True
     uc.emu_stop()
@@ -2700,7 +2833,7 @@ def finishCrtQuickExitCallbacks(uc, em):
     hookAPIs.stopProcess = True
     emuHelpers.regWriteIP(uc, em, emuHelpers.EXTRA_ADDR)
     if emuHelpers.crtQuickExitDebug:
-        print('[CRT QUICK EXIT] finished callbacks status:', hex(status))
+        emuHelpers.debugAPI('finishCrtQuickExitCallbacks: finished callbacks status: {}'.format(hex(status)))
     uc.emu_stop()
 
 
@@ -2996,6 +3129,8 @@ def formatCrtStdio(uc, em, formatAddress, cursor, wide, options, sink=None, loca
                 if length not in (None, 'h', 'l', 'w', 'T'):
                     raise CrtStdioError(22, 'invalid character size modifier')
                 inputWide = wide if length == 'T' else length in ('l', 'w') if length else (wide and bool(options & 4)) == (spec in 'sc')
+                if spec == 'Z' and length is None:
+                    inputWide = wide
                 if length == 'h':
                     inputWide = False
                 value, cursor = readCrtStdioArgument(uc, em, cursor, em.arch // 8 if spec in 'sSZ' else 4)
@@ -3395,6 +3530,350 @@ class CrtStreamTable:
         self.display = {}
         self.activeStream = None
 
+    def cppInitializeCout(self, module, exports):
+        from .emuSubsystems import CrtImportedData
+        streamType = '?$basic_ostream@DU?$char_traits@D@std@@@1@'
+        stream = exports.get('?cout@std@@3V' + streamType + 'A')
+        if not stream or getattr(module, 'cppCoutReady', False):
+            return
+        table = CrtImportedData.cppFilebufTable(module.pe)
+        vb = exports.get('??_8?$basic_ostream@DU?$char_traits@D@std@@@std@@7B@')
+        if not table or not vb:
+            return
+        address = stream['va']
+        ios = address + ctypes.c_int32(self.cppRead(vb['va'] + 4, 4)).value
+        if self.cppRead(ios + 72, 8):
+            return
+        buffer = self.allocate(136)
+        self.uc.mem_write(buffer, bytes(136))
+        self.cppConstructStreambuf(buffer)
+        file = self.standard(1)
+        self.get(file).publish()
+        self.cppWrite(buffer, module.emBase + table, 8)
+        for link, offset in ((24, 16), (32, 16), (56, 0), (64, 0), (80, 8), (88, 8)):
+            self.cppWrite(buffer + link, file + offset, 8)
+        self.cppWrite(buffer + 128, file, 8)
+        self.cppWrite(ios, self.cppTable('basic_ostream'), 8)
+        self.cppWrite(ios + 24, 0x201, 4)
+        self.cppWrite(ios + 32, 6, 8)
+        self.cppAcquireLocale(ios + 64)
+        self.cppWrite(ios + 72, buffer, 8)
+        self.cppWrite(ios + 88, 32, 1)
+        self.cppNumericFacet(ios)
+        self.cppStandardStream(ios, True)
+        cell = exports.get('?_Ptr_cout@std@@3PEAV' + streamType + 'EA')
+        if cell:
+            self.cppWrite(cell['va'], address, 8)
+        self.cppWrite(address, vb['va'], 8)
+        module.cppCoutReady = True
+
+    def cppNumericFacet(self, ios):
+        from .emuSubsystems import CrtImportedData
+        facetType = '?$num_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@'
+        loc = self.cppRead(self.cppRead(ios + 64, 8) + 8, 8)
+        slot = CrtImportedData.cppExport(self.uc, self.em, '?id@' + facetType + '2V0locale@2@A')
+        index = self.cppRead(slot, 8)
+        if not index:
+            counter = CrtImportedData.cppExport(self.uc, self.em, '?_Id_cnt@id@locale@std@@0HA')
+            index = self.cppRead(counter, 4) + 1
+            self.cppWrite(counter, index, 4)
+            self.cppWrite(slot, index, 8)
+        vector = self.cppRead(loc + 16, 8)
+        count = self.cppRead(loc + 24, 8)
+        if index >= count:
+            grown = self.allocate((index + 1) * 8)
+            self.uc.mem_write(grown, bytes((index + 1) * 8))
+            if count:
+                self.uc.mem_write(grown, bytes(self.uc.mem_read(vector, count * 8)))
+            self.cppWrite(loc + 16, grown, 8)
+            self.cppWrite(loc + 24, index + 1, 8)
+            vector = grown
+        if not self.cppRead(vector + 8 * index, 8):
+            table = CrtImportedData.cppVtable(self.uc, self.em, '??_7' + facetType + '6B@', 11)
+            facet = self.allocate(16)
+            self.uc.mem_write(facet, pack('<QQ', table, 1))
+            self.cppWrite(vector + 8 * index, facet, 8)
+
+    def cppPutUnsigned(self, result, iterator, ios, fill, value):
+        read = self.cppRead
+        buffer = read(iterator + 8, 8)
+        failed = read(iterator, 1)
+        flags = read(ios + 24, 4)
+        base = flags & 0xe00
+        spec = ('X' if flags & 4 else 'x') if base == 0x800 else 'o' if base == 0x400 else 'u'
+        digits = formatCrtStdioInteger(value & 0xffffffff, spec, '#' if flags & 8 else '', 0, None).encode('ascii')
+        width = ctypes.c_int64(read(ios + 40, 8)).value
+        padding = max(0, width - len(digits))
+        adjust = flags & 0x1c0
+        prefix = 2 if digits[:2].lower() == b'0x' else 0
+        split = len(digits) if adjust == 0x40 else prefix if adjust == 0x100 else 0
+        fields = ((digits[:split], split), (bytes([fill & 255]), padding), (digits[split:], len(digits) - split))
+        for index, (data, length) in enumerate(fields):
+            if index == 1 and adjust == 0x40:
+                self.cppWrite(ios + 40, 0, 8)
+            offset = 0
+            while offset < length and not failed:
+                if not buffer:
+                    failed = 1
+                    break
+                available = self.cppPutAvailable(buffer)
+                if available <= 0:
+                    byte = data[0] if index == 1 else data[offset]
+                    character = yield read(read(buffer, 8) + 24, 8), (byte,), buffer
+                    failed = int(character & 0xffffffff == 0xffffffff)
+                    offset += 1
+                    continue
+                amount = min(available, length - offset, 4096)
+                cursor = read(buffer + 64, 8)
+                dest = read(cursor, 8)
+                chunk = data * amount if index == 1 else data[offset:offset + amount]
+                CrtCore().checkJumpAccess(self.uc, self.em, dest, amount, 2)
+                self.uc.mem_write(dest, chunk)
+                self.cppWrite(cursor, dest + amount, 8)
+                self.cppWrite(read(buffer + 88, 8), available - amount, 4)
+                offset += amount
+        if adjust != 0x40:
+            self.cppWrite(ios + 40, 0, 8)
+        self.cppWrite(result, failed, 1)
+        self.cppWrite(result + 8, buffer, 8)
+
+    def cppFileOpen(self, path, mode, share, wide):
+        from .emuSubsystems import CrtImportedData
+        mode &= 0xffffffff
+        atEnd = bool(mode & 4)
+        exclusive = bool(mode & 0x80)
+        if mode & 0x40:
+            mode |= 1
+        if mode & 8:
+            mode |= 2
+        mode &= ~0xc4
+        binary = bool(mode & 0x20)
+        access = mode & ~0x20
+        flags = {1: 0, 2: 0x301, 18: 0x301, 10: 0x109, 3: 2, 19: 0x302, 11: 0x10a}.get(access)
+        if flags is None:
+            return 0
+        self.streamSlot()
+        if exclusive:
+            if CrtImportedData.cppExclusiveFileModes(self.em.process.peDict['msvcp_win.dll']):
+                if access not in (2, 18, 19):
+                    return 0
+                flags |= 0x400
+            elif access & 2:
+                try:
+                    probe = self.openFileFlags(path, 0, wide, share)
+                except (CrtDescriptorError, sharem_filesystem.FileOperationError, HandleOperationError) as error:
+                    self.setError(error)
+                else:
+                    self.close(probe)
+                    return 0
+        stream = self.openFileFlags(path, flags | (0x8000 if binary else 0), wide, share)
+        if atEnd:
+            try:
+                self.seek(stream, 0, 2)
+            except Exception:
+                self.close(stream)
+                raise
+        return stream
+
+    def cppPutAvailable(self, address):
+        current = self.cppRead(self.cppRead(address + 64, 8), 8)
+        if not current:
+            return 0
+        return ctypes.c_int32(self.cppRead(self.cppRead(address + 88, 8), 4)).value
+
+    def cppRead(self, address, size):
+        CrtCore().checkJumpAccess(self.uc, self.em, address, size, 1)
+        return int.from_bytes(self.uc.mem_read(address, size), 'little')
+
+    def cppWrite(self, address, value, size):
+        CrtCore().checkJumpAccess(self.uc, self.em, address, size, 2)
+        self.uc.mem_write(address, (value & ((1 << (8 * size)) - 1)).to_bytes(size, 'little'))
+
+    def cppTable(self, kind, wide=False):
+        from .emuSubsystems import CrtImportedData
+        char = '_W' if wide else 'D'
+        name = '??_7ios_base@std@@6B@' if kind == 'ios_base' else '??_7?$' + kind + '@' + char + 'U?$char_traits@' + char + '@std@@@std@@6B@'
+        return CrtImportedData.cppVtable(self.uc, self.em, name, 15 if kind == 'basic_streambuf' else 1)
+
+    def cppConstructIos(self, address, wide):
+        from .emuSubsystems import CrtImportedData
+        char = '_W' if wide else 'D'
+        suffix = 'IEAA@XZ' if self.em.arch == 64 else 'IAE@XZ'
+        name = '??0?$basic_ios@' + char + 'U?$char_traits@' + char + '@std@@@std@@' + suffix
+        fields = CrtImportedData.cppIosZeroFields(self.uc, self.em, name)
+        self.cppWrite(address, self.cppTable('basic_ios', wide), self.em.arch // 8)
+        for offset, size in fields:
+            self.cppWrite(address + offset, 0, size)
+        return address
+
+    def cppAcquireLocale(self, slot):
+        width = self.em.arch // 8
+        CrtCore().checkJumpAccess(self.uc, self.em, slot, width, 2)
+        locale = self.em.crt.getLocaleState(self.uc)
+        holder = locale.allocateLocaleResult(bytes(2 * width), 'MSVC stream locale')
+        try:
+            current = locale.cppGlobalLocale(True, True)
+        except (MemoryError, UcError, HandleOperationError, exceptions.WindowsException):
+            self.em.crt.free(holder)
+            raise
+        self.cppWrite(holder + width, current, width)
+        self.cppWrite(slot, holder, width)
+
+    def cppInitStreambuf(self, address):
+        CrtCore().checkJumpAccess(self.uc, self.em, address + 8, 88, 2)
+        for link, field in ((24, 8), (32, 16), (56, 40), (64, 48), (80, 72), (88, 76)):
+            self.cppWrite(address + link, address + field, 8)
+        for field in (8, 16, 40, 48):
+            self.cppWrite(address + field, 0, 8)
+        self.cppWrite(address + 72, 0, 8)
+
+    def cppConstructStreambuf(self, address):
+        CrtCore().checkJumpAccess(self.uc, self.em, address, 104, 2)
+        self.cppWrite(address, self.cppTable('basic_streambuf'), 8)
+        self.cppAcquireLocale(address + 96)
+        self.cppInitStreambuf(address)
+        return address
+
+    def cppStandardStream(self, ios, register):
+        from .emuSubsystems import CrtImportedData
+        width = self.em.arch // 8
+        pointers, counts = CrtImportedData.cppStandardTables(self.uc, self.em)
+        if register:
+            index = 1
+            while index < 8 and self.cppRead(pointers + index * width, width) not in (0, ios):
+                index += 1
+            self.cppWrite(ios + 8, index, width)
+            self.cppWrite(pointers + index * width, ios, width)
+            self.cppWrite(counts + index, self.cppRead(counts + index, 1) + 1, 1)
+            return
+        index = self.cppRead(ios + 8, width)
+        count = (self.cppRead(counts + index, 1) - 1) & 0xff
+        self.cppWrite(counts + index, count, 1)
+        return 0 < count < 128
+
+    def cppIstreamBase(self, address):
+        vbtable = self.cppRead(address, 8)
+        displacement = ctypes.c_int32(self.cppRead(vbtable + 4, 4)).value
+        ios = address + displacement
+        self.cppWrite(ios, self.cppTable('basic_istream'), 8)
+        self.cppWrite(ios - 4, displacement - 24, 4)
+        return ios
+
+    def cppConstructIstream(self, address, buffer, standard, constructBase):
+        from .emuSubsystems import CrtImportedData
+        if constructBase:
+            vbtable = CrtImportedData.cppExport(self.uc, self.em, '??_8?$basic_istream@DU?$char_traits@D@std@@@std@@7B@')
+            self.cppWrite(address, vbtable, 8)
+            self.cppConstructIos(address + 24, False)
+        ios = self.cppIstreamBase(address)
+        self.cppWrite(address + 8, 0, 8)
+        CrtCore().checkJumpAccess(self.uc, self.em, ios + 8, 81, 2)
+        for offset in (8, 40, 48, 56, 64, 80):
+            self.cppWrite(ios + offset, 0, 8)
+        self.cppWrite(ios + 16, 0 if buffer else 4, 4)
+        self.cppWrite(ios + 20, 0, 4)
+        self.cppWrite(ios + 24, 0x201, 4)
+        self.cppWrite(ios + 32, 6, 8)
+        self.cppAcquireLocale(ios + 64)
+        self.cppWrite(ios + 72, buffer, 8)
+        self.cppWrite(ios + 88, 32, 1)
+        if standard:
+            self.cppStandardStream(ios, True)
+        return address
+
+    def cppRegisterStreamCallback(self, ios, callback, index):
+        width = self.em.arch // 8
+        slot = ios + (56 if width == 8 else 44)
+        nextNode = self.cppRead(slot, width)
+        CrtCore().checkJumpAccess(self.uc, self.em, slot, width, 2)
+        node = self.em.crt.getLocaleState(self.uc).allocateLocaleResult(bytes(3 * width), 'MSVC stream callback')
+        self.cppWrite(node, nextNode, width)
+        self.cppWrite(node + width, index, 4)
+        self.cppWrite(node + 2 * width, callback, width)
+        self.cppWrite(slot, node, width)
+
+    def cppStreamCleanup(self, address, streambuf, baseHelper=False):
+        from .emuSubsystems import CrtImportedData
+        width = self.em.arch // 8
+        if streambuf:
+            self.cppWrite(address, self.cppTable('basic_streambuf'), width)
+            holder = self.cppRead(address + 96, width)
+        else:
+            baseTable = self.cppTable('ios_base')
+            if baseHelper:
+                module = self.em.process.peDict['msvcp_win.dll']
+                original = baseTable - module.emBase + int(module.pe.OPTIONAL_HEADER.ImageBase)
+                if original != baseTable and self.cppRead(address, width) == original:
+                    self.cppWrite(address, baseTable, width)
+            else:
+                self.cppWrite(address, baseTable, width)
+            if self.cppRead(address + 8, width) and self.cppStandardStream(address, False):
+                return
+            words = address + (48 if width == 8 else 40)
+            events = words + width
+            node = self.cppRead(events, width)
+            while node:
+                index = self.cppRead(node + width, 4)
+                callback = self.cppRead(node + 2 * width, width)
+                yield callback, (0, address, index), None
+                node = self.cppRead(node, width)
+            for slot in (words, events):
+                node = self.cppRead(slot, width)
+                while node:
+                    following = self.cppRead(node, width)
+                    self.em.crt.free(node)
+                    node = following
+                self.cppWrite(slot, 0, width)
+            holder = self.cppRead(events + width, width)
+        if holder:
+            facet = self.cppRead(holder + width, width)
+            if facet:
+                vtable = self.cppRead(facet, width)
+                release = self.cppRead(vtable + 2 * width, width)
+                name = '?_Decref@facet@locale@std@@UEAAPEAV_Facet_base@3@XZ' if width == 8 else '?_Decref@facet@locale@std@@UAEPAV_Facet_base@3@XZ'
+                if release == CrtImportedData.cppExport(self.uc, self.em, name):
+                    last = self.em.crt.getLocaleState(self.uc).cppFacetReference(facet, -1)
+                else:
+                    last = yield release, (), facet
+                if last:
+                    deleting = self.cppRead(self.cppRead(last, width), width)
+                    yield deleting, (1,), last
+            self.em.crt.free(holder)
+
+    def cppStreamInitializer(self, wide, construct):
+        from .emuSubsystems import CrtImportedData
+        counter = '?_Init_cnt@_Winit@std@@0HA' if wide else '?_Init_cnt@Init@ios_base@std@@0HA'
+        address = CrtImportedData.cppExport(self.uc, self.em, counter)
+        count = int.from_bytes(self.uc.mem_read(address, 4), 'little', signed=True)
+        if construct:
+            count = max(0, count) + 1
+        else:
+            count -= 1
+        self.uc.mem_write(address, (count & 0xffffffff).to_bytes(4, 'little'))
+        if not construct and count == 0 and self.standardBase:
+            self.cppFlushStandardStreams(wide)
+
+    def cppFlushStandardStreams(self, wide):
+        from .emuSubsystems import CrtImportedData
+        width = self.em.arch // 8
+        character = '_W' if wide else 'D'
+        pointer = '3PEAV' if width == 8 else '3PAV'
+        suffix = 'EA' if width == 8 else 'A'
+        streamType = '?$basic_ostream@' + character + 'U?$char_traits@' + character + '@std@@@1@'
+        streams = (('wcout', 1), ('wcerr', 2), ('wclog', 2)) if wide else (('cerr', 2), ('clog', 2), ('cout', 1))
+        for name, index in streams:
+            stream = self.entries[self.standardBase + index * self.structureSize]
+            if stream.closed or stream.direction != 'write':
+                continue
+            cell = CrtImportedData.cppExport(self.uc, self.em, '?_Ptr_' + name + '@std@@' + pointer + streamType + suffix)
+            registered = int.from_bytes(self.uc.mem_read(cell, width), 'little')
+            if registered and registered == CrtImportedData.cppExport(self.uc, self.em, '?' + name + '@std@@3V' + streamType + 'A'):
+                try:
+                    stream.flushOutput()
+                except (CrtDescriptorError, HandleOperationError, sharem_filesystem.FileOperationError, UcError, UnicodeError, MemoryError) as error:
+                    self.activeStream = stream
+                    self.setError(error)
+
     def consoleStream(self, input=True):
         if not hasattr(self, 'consoleStreams'):
             self.consoleStreams = {}
@@ -3599,6 +4078,9 @@ class CrtStreamTable:
     def open(self, path, mode, wide=False, share=0x40):
         self.streamSlot()
         flags = self.parseMode(mode, wide)
+        return self.openFileFlags(path, flags, wide, share)
+
+    def openFileFlags(self, path, flags, wide, share):
         self.descriptors.display = {}
         value = self.descriptors.open(path, flags, wide=wide, share=share)
         self.display[0] = self.descriptors.display.get(0, hex(path))
@@ -4207,7 +4689,7 @@ def writeCrtStdio(uc, em, pVals, wide, core=None, secure=False, positional=False
         em.crt.errno = error.code
         if error.code == 22 and core is not None:
             core.beginInvalidParameter(uc, em, result=-1, errnoValue=22)
-        print('[CRT STDIO]', error)
+        emuHelpers.debugAPI('writeCrtStdio: {}'.format(error))
     except (MemoryError, RuntimeError):
         em.crt.errno = 12
     except (CrtDescriptorError, HandleOperationError, sharem_filesystem.FileOperationError, UcError, UnicodeError) as error:
@@ -4239,6 +4721,24 @@ class CrtTimeb64(ctypes.LittleEndianStructure):
     lookUps = {3: {0: 'standard time', 1: 'daylight time'}}
 
 class CrtTimeState:
+    @staticmethod
+    def timeFields(value):
+        milliseconds = value // 10000
+        days, remainder = divmod(milliseconds, 86400000)
+        hours, remainder = divmod(remainder, 3600000)
+        minutes, remainder = divmod(remainder, 60000)
+        seconds, milliseconds = divmod(remainder, 1000)
+        serial = days - 134774 + 719468
+        era, dayOfEra = divmod(serial, 146097)
+        yearOfEra = (dayOfEra - dayOfEra // 1460 + dayOfEra // 36524 - dayOfEra // 146096) // 365
+        year = yearOfEra + era * 400
+        dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra // 4 - yearOfEra // 100)
+        monthIndex = (5 * dayOfYear + 2) // 153
+        day = dayOfYear - (153 * monthIndex + 2) // 5 + 1
+        month = monthIndex + (3 if monthIndex < 10 else -9)
+        year += month <= 2
+        return year, month, day, hours, minutes, seconds, milliseconds, (days + 1) % 7
+
     def __init__(self, uc, em):
         self.uc = uc
         self.em = em
@@ -7225,6 +7725,44 @@ class CrtLocaleState:
     def symbolCharacter(self, value, first=False, wide=False, localeAddress=0):
         value = value & 0xFFFF if wide else ctypes.c_int32(value).value
         return int(value == 95 or bool(self.classify(value, 0x103 if first else 0x107, wide, localeAddress)))
+    def cppFacetReference(self, facet, change):
+        address = facet + self.em.arch // 8
+        emuHelpers.checkVirtualBuffer(self.uc, self.em, address, 4, access=2)
+        count = int.from_bytes(self.uc.mem_read(address, 4), 'little')
+        count = (count + change) & 0xffffffff
+        self.uc.mem_write(address, count.to_bytes(4, 'little'))
+        return facet if change == -1 and count == 0 else 0
+
+    def cppGlobalLocale(self, initialize, acquire=False):
+        from .emuSubsystems import CrtImportedData
+        width = self.em.arch // 8
+        cell = CrtImportedData.cppGlobalLocaleCell(self.uc, self.em)
+        current = int.from_bytes(self.uc.mem_read(cell, width), 'little')
+        if initialize and not current:
+            name = '?_Clocptr@_Locimp@locale@std@@0PEAV123@EA' if width == 8 else '?_Clocptr@_Locimp@locale@std@@0PAV123@A'
+            classicCell = CrtImportedData.cppExport(self.uc, self.em, name)
+            vtable = CrtImportedData.cppLocaleVtable(self.uc, self.em)
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, cell, width, access=2)
+            emuHelpers.checkVirtualBuffer(self.uc, self.em, classicCell, width, access=2)
+            nameOffset = 4 * width + 8
+            layout = bytearray(nameOffset + 2 * width)
+            layout[:width] = vtable.to_bytes(width, 'little')
+            layout[width:width + 4] = (2).to_bytes(4, 'little')
+            layout[4 * width:4 * width + 4] = (0x3f).to_bytes(4, 'little')
+            nameBuffer = self.allocateLocaleResult(b'C\0', 'MSVC classic locale name')
+            layout[nameOffset:nameOffset + width] = nameBuffer.to_bytes(width, 'little')
+            try:
+                current = self.allocateLocaleResult(layout, 'MSVC classic locale')
+            except (MemoryError, UcError, HandleOperationError):
+                self.em.crt.free(nameBuffer)
+                raise
+            pointer = current.to_bytes(width, 'little')
+            self.uc.mem_write(classicCell, pointer)
+            self.uc.mem_write(cell, pointer)
+        if acquire:
+            self.cppFacetReference(current, 1)
+        return current
+
     def initializeUnsignedConvention(self):
         self.runtimeData()['unsignedCharConvention'] = True
         runtime = self.runtimeName()
@@ -10264,7 +10802,7 @@ class CrtProcessState:
         self.em.crt.errno = code
         if osCode is not None:
             self.em.crt.currentThreadState(self.uc).writeError('doserrno', osCode)
-        print('[CRT PROCESS]', error)
+        emuHelpers.debugAPI('setError: {}'.format(error))
         return code
 
     def text(self, address, wide=False):
@@ -10768,7 +11306,7 @@ class CrtLinearSearchFrame(CrtCompareFrame):
         except (HandleOperationError, UcError, MemoryError) as error:
             self.em.crt.errno = 12 if isinstance(error, MemoryError) else 14
             self.result = 0
-            print('[CRT LINEAR SEARCH]', error)
+            emuHelpers.debugAPI('advance: {}'.format(error))
 
     def search(self, key):
         for index in range(self.count):
@@ -12006,16 +12544,8 @@ class CrtInternalState:
         state.internalThreadData = 0
 
     def stackGuarantee(self, sizeAddress):
-        if not sizeAddress:
-            return 0
-        emuHelpers.checkVirtualBuffer(self.uc, self.em, sizeAddress, 4, access=2)
-        requested = int.from_bytes(self.uc.mem_read(sizeAddress, 4), 'little')
-        state = self.em.crt.currentThreadState(self.uc)
-        current = int(getattr(state, 'stackGuarantee', 0x1000))
-        if requested:
-            state.stackGuarantee = (requested + 0xFFF) & ~0xFFF
-        self.uc.mem_write(sizeAddress, current.to_bytes(4, 'little'))
-        return 1
+        from ... import processThreads, processThreadState
+        return processThreads.runThreadApiOperation(processThreadState.setThreadStackGuarantee, self.uc, self.em, sizeAddress)
 
     def probeStack(self, stack):
         bits = self.em.arch
@@ -12248,3 +12778,14 @@ class CrtLongDoubleState:
         emuHelpers.checkVirtualBuffer(self.uc, self.em, output, 10, access=2)
         self.uc.mem_write(output, result)
         return status
+
+
+class CrtDebugFormatSink:
+    def __init__(self):
+        self.data = bytearray()
+        self.secure = True
+
+    def write(self, data):
+        available = max(0, 512 - len(self.data))
+        self.data.extend(data[:available])
+        return len(data) <= available

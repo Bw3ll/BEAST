@@ -955,7 +955,7 @@ def processNativePath(path):
 
 def processHandleInventory(processId=None):
     result = []
-    kernelTypes = {HandleType.Thread, HandleType.Process, HandleType.CreateToolhelp32Snapshot, HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2, HandleType.CreateFileMappingA, HandleType.CreateFileMappingW, HandleType.CreateFileMappingNumaA, HandleType.CreateFileMappingNumaW, HandleType.Section, HandleType.WaitCompletionPacket, HandleType.Mutex, HandleType.ReadPipe, HandleType.WritePipe, HandleType.ReadWritePipe, HandleType.charName, HandleType.DuplicateToken, HandleType.HKEY, HandleType.Transaction, HandleType.Socket, HandleType.Event, HandleType.StdInput, HandleType.StdOutput, HandleType.StdError, HandleType.Semaphore, HandleType.MemoryReserve, HandleType.Timer}
+    kernelTypes = {HandleType.Thread, HandleType.Process, HandleType.CreateToolhelp32Snapshot, HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2, HandleType.CreateFileMappingA, HandleType.CreateFileMappingW, HandleType.CreateFileMappingNumaA, HandleType.CreateFileMappingNumaW, HandleType.Section, HandleType.DebugObject, HandleType.WaitCompletionPacket, HandleType.Mutex, HandleType.ReadPipe, HandleType.WritePipe, HandleType.ReadWritePipe, HandleType.charName, HandleType.DuplicateToken, HandleType.HKEY, HandleType.Transaction, HandleType.Socket, HandleType.Event, HandleType.StdInput, HandleType.StdOutput, HandleType.StdError, HandleType.Semaphore, HandleType.MemoryReserve, HandleType.Timer}
     for handle in HandlesDict.values():
         if handle.type not in kernelTypes or handle.type == HandleType.Timer and not isinstance(handle.data, dict):
             continue
@@ -1300,6 +1300,13 @@ def systemHandleInformation(em, output, extended):
 def querySystemInformationData(uc, em, kind, output):
     if kind in (5, 57):
         return processListInformation(uc, em, output, kind == 57)
+    if kind == 8:
+        from .DLLs.emu_helpers.emuSubsystems import SystemProfile
+        profile = SystemProfile(uc, em)
+        count = profile.processorCount()
+        idle, kernel, user = profile.systemTimes()
+        rows = [tuple(value // count + (index < value % count) for value in (idle, kernel, user)) for index in range(count)]
+        return b''.join(struct.pack('<qqqqqI4x', *row, 0, 0, 0) for row in rows), [('SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION', str(index), creationNamedLog(output + index * 48, [('LARGE_INTEGER', name, str(value)) for name, value in zip(('IdleTime', 'KernelTime', 'UserTime'), row)])[:3]) for index, row in enumerate(rows)]
     if kind in (16, 64):
         return systemHandleInformation(em, output, kind == 64)
     if kind == 1:
@@ -1428,4 +1435,61 @@ def queryProcessMemoryCounters(uc, em, handle, output, size, logged=None):
     if logged is not None:
         logged[1] = creationNamedLog(output, [('DWORD', 'cb', str(used)), ('DWORD', 'PageFaultCount', str(counters['pageFaultCount']))] + [('SIZE_T', key, hex(counters[key])) for key in names])
     return 1
+
+
+
+class DebugObject:
+    type = HandleType.DebugObject
+    validAccess = 0x1F000F
+    genericAccess = {0x80000000: 0x20001, 0x40000000: 0x20002, 0x20000000: 0x120000, 0x10000000: validAccess}
+
+    def __init__(self, flags):
+        self.killOnClose = bool(flags & 1)
+
+    @classmethod
+    def create(cls, uc, em, arguments):
+        from .DLLs.emu_helpers.handles import mapHandleAccess
+        output, access, attributes, flags = arguments
+        width = em.arch // 8
+        validateCreationOutputs(uc, em, [(output, width)])
+        if flags & ~1:
+            raise HandleOperationError(0xC000000D, 'invalid debug object creation flags')
+        if access & 0x02000000:
+            access = (access & ~0x02000000) | cls.validAccess
+        access = mapHandleAccess(cls, access)
+        inherit = processThreads.threadHandleInherit(uc, em, attributes, True)
+        handle = Handle(cls.type, target=cls(flags), name='DebugObject', path='')
+        try:
+            handle.validAccess, handle.genericAccess = cls.validAccess, cls.genericAccess
+            handle.grantedAccess, handle.inherit = access, inherit
+            uc.mem_write(output, handle.value.to_bytes(width, 'little'))
+        except Exception:
+            handle.forceHandleRelease()
+            raise
+        return 0
+
+    @classmethod
+    def setInformation(cls, uc, em, arguments):
+        value, infoClass, information, size, length = arguments
+        if infoClass != 1:
+            raise HandleOperationError(0xC000000D, 'invalid debug object information class')
+        if length:
+            processThreads.checkThreadBuffer(uc, em, length, 4)
+        if size != 4:
+            if length:
+                uc.mem_write(length, (4).to_bytes(4, 'little'))
+            raise HandleOperationError(0xC0000004, 'debug object information requires a ULONG')
+        processThreads.checkThreadBuffer(uc, em, information, 4, 1)
+        flags = int.from_bytes(uc.mem_read(information, 4), 'little')
+        if flags & ~1:
+            raise HandleOperationError(0xC000000D, 'invalid debug object information flags')
+        handle = getHandle(value)
+        if handle.type != cls.type:
+            raise HandleOperationError(0xC0000024, 'expected a debug object')
+        if not handle.grantedAccess & 4:
+            raise HandleOperationError(0xC0000022, 'debug handle lacks DEBUG_SET_INFORMATION')
+        if length:
+            uc.mem_write(length, bytes(4))
+        handle.target.killOnClose = bool(flags)
+        return 0
 

@@ -122,7 +122,26 @@ class Artifacts_regex:
 		self.total_Registry = find_HKEY + "|" + find_CurrentUser + "|" + find_LocalMachine + "|" + find_Users + "|" + find_CurrentConfig
 
 	def ExeDLL(self):
-		self.find_exe_dll = r"(?:.*)(?:\.exe|\.dll)"
+		self.find_exe_dll = r"""(?<![\w.$%~+-])(?:(?:[A-Za-z]:[\\/]|\\\\|\.{1,2}[\\/]|%[\w() -]+%[\\/])[^<>"'|*?\r\n]*?|[^\s\\/<>"'|*?,;:\[\]]+(?:[\\/][^\s\\/<>"'|*?,;:\[\]]+)*)\.(?:exe|dll)(?![\w.])"""
+
+
+	def executablePaths(self, value):
+		import ntpath
+		for text in self.pathTexts(value):
+			if not re.search(r'\.(?:exe|dll)\b', text, re.IGNORECASE):
+				continue
+			wasPointer = re.match(r"^\s*0x[\da-fA-F]+\s*->", text) is not None
+			text = re.sub(r"^\s*0x[\da-fA-F]+\s*->\s*", "", text).strip()
+			quoted = len(text) >= 2 and text[0] in ('"', "'") and text[-1] == text[0]
+			if quoted:
+				text = text[1:-1]
+			if (wasPointer or quoted or ntpath.isabs(text)) and not re.search(r'[<>"|*?\r\n]', text):
+				if re.search(r'\.(?:exe|dll)$', text, re.IGNORECASE) and len(re.findall(r'\.(?:exe|dll)\b', text, re.IGNORECASE)) == 1:
+					yield ntpath.normpath(text)
+					continue
+			for name in re.findall(self.find_exe_dll, text, re.IGNORECASE):
+				yield ntpath.normpath(name)
+
 
 class Artifacts_emulation:
 	def __init__(self):
@@ -421,13 +440,10 @@ class Artifacts_emulation:
 					pass
 	
 	def exePathToCategory(self):
+		regex = Artifacts_regex()
+		regex.ExeDLL()
 		for item in self.path_artifacts:
-			if ("exe" in item.lower()):
-				self.exe_dll_artifacts.append(item)
-			elif ("dll" in item.lower()):
-				self.exe_dll_artifacts.append(item)
-			else:
-				pass
+			self.exe_dll_artifacts.extend(regex.executablePaths(item))
 
 	def removeObjectsFromDLLS(self):
 		dllsObject = '<beast.beast.DLLs.emu_helpers.'

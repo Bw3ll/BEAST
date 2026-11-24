@@ -120,7 +120,8 @@ class ProcessExecution:
         }
         for name in ('traversedAdds', 'coverageAdds', 'coverageLiveAdds', 'deletedCoverageAdds', 'skipForCoverage', 'bAddRead', 'bAddReadTwice', 'bAddReadTwiceTuple', 'bAddReadThrice', 'bAddReadThriceTuple', 'bAddWrite', 'bAddReadTuple', 'bAddWriteTuple', 'bAddWriteTwiceTuple', 'bAddWriteTwice', 'bAddWriteThriceTuple', 'bAddWriteThrice'):
             self.values[name] = set()
-        for name in ('coverage_objects', 'address_range', 'bReadListTuple', 'bWriteListTuple', 'loggedList', 'logged_syscalls', 'logged_dlls', 'paramValues', 'logged_URLs', 'logged_DNS'):
+        self.values['coverage_objects'] = sharemu.CoverageQueue()
+        for name in ('address_range', 'bReadListTuple', 'bWriteListTuple', 'loggedList', 'logged_syscalls', 'logged_dlls', 'paramValues', 'logged_URLs', 'logged_DNS'):
             self.values[name] = []
         for name in ('traversedAddsDict', 'restartCovObjects', 'covObjs', 'export_dict', 'network_activity', 'jmpInstructs', 'JmpInstructLast', 'jmpInstructsLifetime', 'noisyCounts', 'RtlHeapAllocSizes', '_StdHandles', 'allDllsDict', 'forwardResolutionPendingByTargetDll', 'forwardHelperSlotByKey', 'forwardHelperAssignedRva', 'forwarderHookIndex'):
             self.values[name] = {}
@@ -531,6 +532,8 @@ def installProcessHooks(execution):
     if execution.hooks:
         return
     process = execution.process
+    if process.loader is not None:
+        process.loader.initializeCppOutput()
     controller = None
     try:
         if getattr(execution.schedulerProcess.uc, 'beastHybridHooks', None) is not None:
@@ -566,38 +569,52 @@ def runProcessSlice(uc, em, begin, until, thread):
                 controller.run(uc, begin, until if until else (1 << em.arch) - 1, thread)
             return
         except UcError as error:
-            if error.errno not in (UC_ERR_FETCH_UNMAPPED, UC_ERR_FETCH_PROT):
-                raise
             ip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
-            fault = getattr(em, 'last_mem_fault', None)
-            em.last_mem_fault = None
-            expected = UC_MEM_FETCH_PROT if error.errno == UC_ERR_FETCH_PROT else UC_MEM_FETCH_UNMAPPED
-            address = fault['address'] if fault and fault['access'] == expected else ip
-            code = exceptions.STATUS_ACCESS_VIOLATION
-            info = [8, address]
-            guard = getattr(em, 'pendingGuardException', None)
-            if guard is not None and error.errno == UC_ERR_FETCH_PROT:
-                em.pendingGuardException = None
-                code = guard.errno
-                info = guard.exception_information
-            sp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
-            cx = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
-            dx = uc.reg_read(UC_X86_REG_RDX if em.arch == 64 else UC_X86_REG_EDX)
-            exceptions.log(f'[FETCH] tid={thread.threadId} ip={ip:#x} address={info[1]:#x} operation={info[0]} status={code:#010x} sp={sp:#x} cx={cx:#x} dx={dx:#x}')
-            progress = em.timer.clockState.executedInstructions
-            marker = (progress, ip, address, code)
-            if marker == delivery:
-                exceptions.log('[FETCH] exception handler cannot execute; no instruction ran between delivery attempts')
-                handled = False
+            if error.errno in (UC_ERR_READ_PROT, UC_ERR_WRITE_PROT):
+                error = exceptions.consumeMemoryFault(em, error)
+            if isinstance(error, exceptions.WindowsException):
+                if activeExecution is None and error.errno != exceptions.STATUS_GUARD_PAGE_VIOLATION:
+                    raise
+                code = error.errno
+                info = error.exception_information
+                address = error.fault_address or ip
+                handled = exceptions.dispatchVEH(uc, em, except_code=code, except_address=address, exception_information=info)
+                faultMessage = f'unhandled Windows exception {code:#010x} at {address:#x}'
+            elif error.errno in (UC_ERR_FETCH_UNMAPPED, UC_ERR_FETCH_PROT):
+                fault = getattr(em, 'last_mem_fault', None)
+                em.last_mem_fault = None
+                expected = UC_MEM_FETCH_PROT if error.errno == UC_ERR_FETCH_PROT else UC_MEM_FETCH_UNMAPPED
+                address = fault['address'] if fault and fault['access'] == expected else ip
+                code = exceptions.STATUS_ACCESS_VIOLATION
+                info = [8, address]
+                guard = getattr(em, 'pendingGuardException', None)
+                if guard is not None and error.errno == UC_ERR_FETCH_PROT:
+                    em.pendingGuardException = None
+                    code = guard.errno
+                    info = guard.exception_information
+                sp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
+                cx = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+                dx = uc.reg_read(UC_X86_REG_RDX if em.arch == 64 else UC_X86_REG_EDX)
+                exceptions.log(f'[FETCH] tid={thread.threadId} ip={ip:#x} address={info[1]:#x} operation={info[0]} status={code:#010x} sp={sp:#x} cx={cx:#x} dx={dx:#x}')
+                progress = em.timer.clockState.executedInstructions
+                marker = (progress, ip, address, code)
+                if marker == delivery:
+                    exceptions.log('[FETCH] exception handler cannot execute; no instruction ran between delivery attempts')
+                    handled = False
+                else:
+                    delivery = marker
+                    handled = exceptions.dispatchVEH(uc, em, except_code=code, except_address=ip, exception_information=info, resume_eip=ip)
+                faultMessage = f'unhandled execute fault at {ip:#x} (address {info[1]:#x})'
             else:
-                delivery = marker
-                handled = exceptions.dispatchVEH(uc, em, except_code=code, except_address=ip, exception_information=info, resume_eip=ip)
+                raise
+            if thread.state == 'completed' and em.unhandled_terminate:
+                return
             if not handled or em.unhandled_terminate:
                 em.unhandled_terminate = True
                 thread.state = 'faulted'
                 thread.faultKind = 'windows'
                 thread.faultCode = code
-                thread.error = f'unhandled execute fault at {ip:#x} (address {info[1]:#x})'
+                thread.error = faultMessage
                 process = getattr(em, 'process', None)
                 if thread is getattr(process, 'initialThread', None) and process.loader is not None:
                     process.loader.failInitialization(thread.error)
@@ -618,6 +635,8 @@ def runProcessThread(thread):
     execution.thread = thread
     scope = PrimaryThreadRuntimeScope(execution) if execution.primary else ProcessRuntimeScope(execution)
     with scope:
+        previousCoverage = process.em.codeCoverage
+        process.em.codeCoverage = False
         execution.running = True
         try:
             if not execution.primary:
@@ -628,8 +647,6 @@ def runProcessThread(thread):
             if thread.wakeResult is not None:
                 process.uc.reg_write(UC_X86_REG_EAX, thread.wakeResult)
                 thread.wakeResult = None
-            if not execution.primary:
-                process.em.codeCoverage = False
             process.em.loopStates = thread.loopStates
             process.em.stack_top = thread.stackBase - 0x100
             process.em.stack_bottom = thread.stackLimit
@@ -661,6 +678,7 @@ def runProcessThread(thread):
             execution.writeEvent(traceback.format_exc())
             raise
         finally:
+            process.em.codeCoverage = previousCoverage
             thread.userTime100ns = int(getattr(thread, 'userTime100ns', 0)) + max(0, process.em.timer.clockState.executedInstructions - getattr(thread, 'sliceStartInstructions', process.em.timer.clockState.executedInstructions)) * 10000000 // process.em.clock_speed
             execution.running = False
             thread.context = process.uc.context_save()
@@ -944,8 +962,10 @@ class PrimaryThreadRuntimeScope:
 def completeProcessThread(thread, exitCode):
     from .processSync import abandonThreadMutexes
 
-    if thread.state == 'completed':
+    if thread.state == 'completed' or getattr(thread.process.em, 'coverageReplayThread', None) is thread:
         return
+    if thread.waitRequest and thread.waitRequest.get('guestWait') is not None:
+        thread.waitRequest['guestWait'].unlink()
     abandonThreadMutexes(thread)
     from .windowMessages import releaseThreadWindows
     releaseThreadWindows(thread)
@@ -992,10 +1012,11 @@ def terminateCurrentThread(uc, em, exitCode):
 
 def terminateCurrentProcess(uc, em, exitCode):
     thread = ensureInitialThread(uc, em)
-    for item in tuple(thread.process.threads.values()):
-        completeProcessThread(item, exitCode)
-    thread.process.exited = True
-    thread.process.exitCode = exitCode & 0xFFFFFFFF
+    if getattr(em, 'coverageReplayThread', None) is not thread:
+        for item in tuple(thread.process.threads.values()):
+            completeProcessThread(item, exitCode)
+        thread.process.exited = True
+        thread.process.exitCode = exitCode & 0xFFFFFFFF
     em.processExecutionYielded = True
     uc.emu_stop()    
 
@@ -1022,6 +1043,13 @@ def settleThreadWaits(primary):
                 unchanged = False
             if not unchanged or timer.clockState is not request['clockState'] or thread.process.em.debug or getattr(thread.process.em, 'beginCoverage', False) or getattr(thread.process.em, 'handling_exception', False) or getattr(thread, 'exceptionStack', ()) or timer.clockState.executedInstructions != request['clockInstructions'] or thread.process.em.currentTimeNs() != request['clockNs'] or thread.specialApcQueue or not getattr(thread.process.em, 'accelerateTimingLoops', True):
                 finishThreadWait(thread, None)
+            continue
+        if request.get('guestWait') is not None:
+            request['guestWait'].settle()
+            continue
+        if request.get('srwLock') is not None:
+            if request['srwLock'].acquire(thread, request['shared']):
+                finishThreadWait(thread, 0)
             continue
         if request.get('criticalSection') is not None:
             try:
@@ -1083,6 +1111,9 @@ def settleThreadWaits(primary):
 
 def finishThreadWait(thread, result):
     request = thread.waitRequest
+    if 'crtJoin' in request:
+        sync, handle, output = request['crtJoin']
+        result = sync.finishJoin(handle, output) if result == 0 else 4
     thread.waitRequest = None
     thread.pendingWait = False
     thread.wakeResult = None if request.get('timingPoll') is not None else result
@@ -1096,7 +1127,11 @@ def finishThreadWait(thread, result):
     thread.state = 'suspended' if thread.suspendCount else 'ready'
     record = request.get('record')
     if record is not None:
-        if request.get('criticalSection') and record[3] == 'void' and result == 0:
+        if request.get('guestWait') is not None and record[3] == 'BOOL':
+            record[2] = 'TRUE' if result else 'FALSE'
+        elif 'crtJoin' in request or request.get('guestWait') is not None and record[3] == 'int':
+            record[2] = str(result)
+        elif (request.get('criticalSection') or request.get('srwLock')) and record[3] == 'void' and result == 0:
             record[2] = 'None'
         elif request['native']:
             from .DLLs.hookAPIs import getLookUpVal, ReverseLookUps
@@ -1178,7 +1213,7 @@ def bindThreadEmulationState(thread, previous):
     prepareWindowThread(thread)
     previous['msgQueue'], previous['timer'] = em.msgQueue, em.timer
     em.msgQueue, em.timer = thread.windowQueue, thread.windowTimer
-    for key in ('loopStates', 'stack_top', 'stack_bottom', 'handling_exception', 'stack_overflow', 'unhandled_terminate', 'esp_override', 'api_control_transferred'):
+    for key in ('loopStates', 'stack_top', 'stack_bottom', 'handling_exception', 'stack_overflow', 'stackGuaranteeBytes', 'guard_page_addr', 'unhandled_terminate', 'esp_override', 'api_control_transferred'):
         if hasattr(em, key):
             previous[key] = getattr(em, key)
             value = thread.emValues.get(key, False if isinstance(previous[key], bool) else None)
@@ -1274,3 +1309,17 @@ def timingPollDeadlines(primary):
                 if timer.active and timer.target_time_ms > now:
                     deadlines.append(timer.target_time_ms - now)
     return deadlines
+
+
+def processStopMessage(em):
+    process = em.process
+    initial = getattr(process, 'initialThread', None)
+    if em.unhandled_terminate or getattr(initial, 'state', None) == 'faulted':
+        return '[Process] Execution stopped after an unhandled guest exception'
+    if getattr(process, 'exited', False):
+        code = process.exitCode
+        return '[Process] Process exited normally' if code == 0 else '[Process] Process exited with code ' + hex(code)
+    if getattr(em, 'threadSchedulerBlocked', False):
+        return '[Process] Execution stopped while waiting for a thread'
+    return '[Process] Execution stopped before process exit'
+

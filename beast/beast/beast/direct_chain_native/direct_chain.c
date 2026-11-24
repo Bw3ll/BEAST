@@ -86,12 +86,55 @@ BEAST_EXPORT uint32_t beastChainStateSize(void) {
     return (uint32_t)sizeof(ChainState);
 }
 
+typedef int (*ReadRegisterBatch)(void *, const int *, void **, int);
+typedef int (*ReadMemory)(void *, uint64_t, void *, uint64_t);
+
+typedef struct {
+    ReadRegisterBatch readRegisters;
+    ReadMemory readMemory;
+    uint64_t address;
+    uint64_t code;
+    uint64_t target;
+    uint64_t value[3];
+    int reg[3];
+    uint32_t width;
+    uint32_t size;
+    uint32_t kind;
+} TransferRead;
+
+typedef struct {
+    CountPlan base;
+    TransferRead tail;
+    uint8_t tailBytes[64];
+    uint32_t split;
+} CountPair;
+
+enum { BEAST_COUNT_PAIR = 1u << 8, BEAST_BRANCH_MASK = 255u };
+
+BEAST_EXPORT int beastSupportsPairRepeat(void) { return 1; }
+
+BEAST_EXPORT uint32_t beastCountPairSize(void) {
+    return (uint32_t)sizeof(CountPair);
+}
+
+BEAST_EXPORT int beastCheckMixed(void *, TransferRead *, const uint8_t *);
+
 BEAST_EXPORT void beastChainBlock(void *engine, uint64_t pc, uint32_t size, void *data) {
     ChainHook *hook = data;
     ChainState *state = hook->state;
     uint32_t i = state->entered;
     state->mixedMask = 0;
     const CountPlan *plan = state->countPlan;
+    if (plan && (plan->branchCondition & BEAST_COUNT_PAIR)) {
+        CountPair *pair = (CountPair *)plan;
+        if (!state->repeatBlocks && state->consumed == pair->split && state->allowance > pair->split &&
+                pc == pair->tail.address && size == pair->tail.size &&
+                beastCheckMixed(engine, &pair->tail, pair->tailBytes)) {
+            state->nextPC = pc;
+            state->repeatBlocks = 1;
+            return;
+        }
+    }
     if (plan && state->repeatBudget && state->consumed == plan->length &&
             pc == plan->base && size == plan->byteLength &&
             state->repeatConsumed + state->consumed < state->repeatBudget) {
@@ -107,12 +150,14 @@ BEAST_EXPORT void beastChainBlock(void *engine, uint64_t pc, uint32_t size, void
                 (flags[0] & 0x100) || (flags[1] & 0xff)) goto repeatHandoff;
         for (j = 0; j < plan->byteLength; ++j)
             if (bytes[j] != expected[j]) goto repeatHandoff;
+        if ((plan->branchCondition & BEAST_COUNT_PAIR) && (step->total == UINT64_MAX || ((step->total + 1) & 63) == 0 || (step->hard && step->total + 1 >= step->hard))) goto repeatHandoff;
         state->repeatConsumed += state->consumed;
         state->consumed = 0;
         state->nextPC = pc;
         state->allowance = state->repeatBudget - state->repeatConsumed;
         if (state->allowance > plan->length) state->allowance = plan->length;
-        state->repeatBlocks++;
+        if (plan->branchCondition & BEAST_COUNT_PAIR) state->repeatBlocks = 0;
+        else state->repeatBlocks++;
         return;
     }
 repeatHandoff:
@@ -146,7 +191,8 @@ BEAST_EXPORT void beastChainCode(void *engine, uint64_t pc, uint32_t size, void 
     if (state->countPlan) {
         const CountPlan *plan = state->countPlan;
         uint32_t i = state->consumed;
-        if (i < state->allowance && i < plan->length && pc == state->nextPC && size == plan->widths[i]) {
+        if (i < state->allowance && i < plan->length && pc == state->nextPC && size == plan->widths[i] &&
+                (!(plan->branchCondition & BEAST_COUNT_PAIR) || state->repeatBlocks || i < ((const CountPair *)plan)->split)) {
             if (i && (plan->stores & ((uint64_t)1 << (i - 1)))) {
                 if (plan->byteLength > 64) {
                     if (!checkWideRemainder(engine, pc, plan))
@@ -168,7 +214,7 @@ BEAST_EXPORT void beastChainCode(void *engine, uint64_t pc, uint32_t size, void 
                 void *value = &flags;
                 int taken;
                 if (!plan->readFlags || plan->readFlags(engine, &plan->flagsReg, &value, 1)) goto handoff;
-                taken = branchTaken(plan->branchCondition - 1, flags);
+                taken = branchTaken((plan->branchCondition & BEAST_BRANCH_MASK) - 1, flags);
                 if (plan->loopStep && ((LoopStep *)plan->loopStep)->armed) {
                     if (state->repeatBudget) {
                         if (!beastStepRepeatedLoop(engine, plan->loopStep, taken)) goto handoff;
@@ -206,22 +252,6 @@ handoff:
     }
     hook->callback(engine, pc, size, 0);
 }
-
-typedef int (*ReadRegisterBatch)(void *, const int *, void **, int);
-typedef int (*ReadMemory)(void *, uint64_t, void *, uint64_t);
-
-typedef struct {
-    ReadRegisterBatch readRegisters;
-    ReadMemory readMemory;
-    uint64_t address;
-    uint64_t code;
-    uint64_t target;
-    uint64_t value[3];
-    int reg[3];
-    uint32_t width;
-    uint32_t size;
-    uint32_t kind;
-} TransferRead;
 
 BEAST_EXPORT uint32_t beastTransferSize(void) {
     return (uint32_t)sizeof(TransferRead);
