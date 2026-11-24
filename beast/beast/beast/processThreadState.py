@@ -187,6 +187,7 @@ def initializeThreadState(thread):
             process.maps.perms.addRegion(label + ':stack', start, size + 0x1000 - commit, 1, label='stack guard', source='ProcessThread')
         thread.tebAddress = loader.mapRange(label + ':teb', 0x2000)
         uc.mem_write(thread.tebAddress, process.threadTebTemplate)
+        uc.mem_write(thread.tebAddress + (0xF78 if arch == 32 else 0x1748), bytes(4))
         vector = loader.mapRange(label + ':tlsVector', (1 + max((item[0] for item in process.threadTlsModules), default=0)) * width)
         loader.writePointer(thread.tebAddress + (0x2C if arch == 32 else 0x58), vector)
         uc.mem_write(thread.tebAddress + (0xE10 if arch == 32 else 0x1480), bytes(64 * width))
@@ -236,6 +237,14 @@ def initializeThreadState(thread):
                 uc.mem_write(stack, process.execution.returnAddress.to_bytes(8, 'little') + bytes(32))
                 uc.reg_write(x86_const.UC_X86_REG_RCX, thread.argument)
             else:
+                primaryWorker = process.execution.primary and not first
+                childReturns = not process.execution.primary and process.maps.getByName('process:x86ExceptionReturns') is not None
+                if getattr(thread, 'initialStack', None) is None and (primaryWorker or childReturns):
+                    terminator = stack - 8
+                    sentinel = getattr(process.em, 'sehop_sentinel', exceptions.SEHOP_SENTINEL_DEFAULT) if primaryWorker else exceptions.SEHOP_SENTINEL_DEFAULT
+                    uc.mem_write(terminator, struct.pack('<II', exceptions.SEH_CHAIN_END_32, sentinel))
+                    loader.writePointer(thread.tebAddress, terminator)
+                    stack -= 16
                 stack -= 8
                 uc.mem_write(stack, process.execution.returnAddress.to_bytes(4, 'little') + thread.argument.to_bytes(4, 'little'))
             uc.reg_write(threadRegister('Rsp' if width == 8 else 'Esp'), stack)
@@ -283,8 +292,10 @@ def floatingContextBytes(uc, arch):
     struct.pack_into('<I', data, 16, uc.reg_read(x86_const.UC_X86_REG_FDP) & 0xFFFFFFFF)
     struct.pack_into('<H', data, 20, uc.reg_read(x86_const.UC_X86_REG_FDS) & 0xFFFF)
     struct.pack_into('<II', data, 24, uc.reg_read(x86_const.UC_X86_REG_MXCSR), 0xFFFF)
+    top = (uc.reg_read(x86_const.UC_X86_REG_FPSW) >> 11) & 7
     for index in range(8):
-        struct.pack_into('<QH', data, 32 + index * 16, *uc.reg_read(threadRegister('FP' + str(index))))
+        physical = (top + index) & 7
+        struct.pack_into('<QH', data, 32 + index * 16, *uc.reg_read(threadRegister('FP' + str(physical))))
     for index in range(8 if arch == 32 else 16):
         data[160 + index * 16:176 + index * 16] = uc.reg_read(threadRegister('XMM' + str(index))).to_bytes(16, 'little')
     return bytes(data)
@@ -373,7 +384,10 @@ def readThreadContext(uc, em, address):
 
 def restoreCurrentThreadContext(uc, em, address):
     context = readThreadContext(uc, em, address)
-    validateThreadContext(uc, em.arch, context, True)
+    checked = context
+    if em.arch == 64 and context.ContextFlags & 0x40:
+        checked = ExtendedContext(uc, em).fixedContinuation(address, context)
+    validateThreadContext(uc, em.arch, checked, True)
     thread = processExecution.ensureInitialThread(uc, em)
     if thread.process.uc is not uc or thread.state not in ('ready', 'running'):
         raise HandleOperationError(0xC000004B, 'current thread has no active continuation')
@@ -387,7 +401,7 @@ def restoreCurrentThreadContext(uc, em, address):
     processApc.unwindThreadApcFrames(thread, uc.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp')))
     thread.context = saved
     em.api_control_transferred = True
-    return context      
+    return context
     
 def continueThreadContext(uc, em, address, testAlert):
     restoreCurrentThreadContext(uc, em, address)
@@ -395,9 +409,9 @@ def continueThreadContext(uc, em, address, testAlert):
         processApc.prepareAlertableApc(uc, em)
     return 0
 
-def raiseThreadContextStatus(uc, em, status, address):
+def raiseThreadContextStatus(uc, em, status, address, exceptionInformation=None):
     thread = processExecution.ensureInitialThread(uc, em)
-    handled = exceptions.dispatchVEH(uc, em, except_code=status, except_address=address, resume_eip=address)
+    handled = exceptions.dispatchVEH(uc, em, except_code=status, except_address=address, resume_eip=address, exception_information=exceptionInformation)
     em.api_control_transferred = True
     if not handled:
         thread.state = 'faulted'
@@ -412,6 +426,8 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
     if native and write and handle & ((1 << em.arch) - 1) == (1 << em.arch) - 2:
         processExecution.ensureInitialThread(uc, em)
     thread = processThreads.getProcessThread(uc, em, handle, 0x10 if write else 8, not write)
+    if thread is not None and thread.process.em.arch != em.arch:
+        raise HandleOperationError(0xC00000BB, 'native CONTEXT view unavailable for this target architecture', 50)
     if address % (16 if em.arch == 64 else 4):
         raise HandleOperationError(0x80000002, 'CONTEXT buffer is not correctly aligned', 998)
     contextType = CONTEXT.CONTEXT32 if em.arch == 32 else CONTEXT.CONTEXT64
@@ -468,3 +484,395 @@ def setManagedLastError(uc, em, value):
     if thread is not None:
         thread.lastErrorCode = value
         uc.mem_write(thread.tebAddress + (0x34 if em.arch == 32 else 0x68), value.to_bytes(4, 'little'))
+        thread.lastErrorTebValue = value
+
+
+def getManagedLastError(uc, em):
+    process = getattr(em, 'process', None)
+    thread = process.threads.get(sim_values.emuSimVals.currentThread) if process is not None else None
+    if thread is not None:
+        value = sim_values.emuSimVals.getLastErrorCode() & 0xFFFFFFFF
+        address = thread.tebAddress + (0x34 if em.arch == 32 else 0x68)
+        tebValue = int.from_bytes(uc.mem_read(address, 4), 'little')
+        if value == getattr(thread, 'lastErrorTebValue', 0):
+            value = tebValue
+        elif tebValue != value:
+            uc.mem_write(address, value.to_bytes(4, 'little'))
+        thread.lastErrorTebValue = value
+        thread.lastErrorCode = value
+        sim_values.emuSimVals.setLastErrorCode(value)
+        return value
+    return sim_values.emuSimVals.getLastErrorCode() & 0xFFFFFFFF
+
+
+def setManagedLastStatus(uc, em, value):
+    value &= 0xFFFFFFFF
+    process = getattr(em, 'process', None)
+    thread = process.threads.get(sim_values.emuSimVals.currentThread) if process is not None else None
+    if thread is not None:
+        uc.mem_write(thread.tebAddress + (0xBF4 if em.arch == 32 else 0x1250), value.to_bytes(4, 'little'))
+        thread.lastStatusValue = value
+
+
+def ntStatusToWinError(value):
+    from .DLLs.emu_helpers.reverseLookUps import ReverseLookUps
+    value &= 0xFFFFFFFF
+    if not value or value & 0x20000000:
+        return value
+    if value & 0xF0000000 == 0xD0000000:
+        value &= ~0x10000000
+    if value >> 16 in (0xC001, 0x8007, 0xC007):
+        return value & 0xFFFF
+    return ReverseLookUps.ntStatusWinErrors.get(value, 317)
+
+
+class ThreadMetadata:
+    def __init__(self, uc, em):
+        self.uc = uc
+        self.em = em
+
+    def target(self, value, access):
+        processExecution.ensureInitialThread(self.uc, self.em)
+        return processThreads.getProcessThread(self.uc, self.em, value, access)
+
+    def name(self, value):
+        return bytes(getattr(self.target(value, 0x800), 'descriptionBytes', b''))
+
+    def setName(self, value, data):
+        if len(data) > 0xFFFE or len(data) & 1:
+            raise HandleOperationError(0xC000000D, 'thread description exceeds UNICODE_STRING capacity', 87)
+        self.target(value, 0x400).descriptionBytes = bytes(data)
+        return 0
+
+    def setNativeName(self, value, address, length):
+        width = self.em.arch // 8
+        if length & 0xFFFFFFFF != (16 if width == 8 else 8):
+            raise HandleOperationError(0xC0000004, 'invalid thread name descriptor length', 24)
+        processThreads.checkThreadBuffer(self.uc, self.em, address, length, 1)
+        raw = bytes(self.uc.mem_read(address, length))
+        count, capacity = struct.unpack_from('<HH', raw)
+        pointer = int.from_bytes(raw[width:width * 2], 'little')
+        if count & 1 or capacity & 1 or count > capacity:
+            raise HandleOperationError(0xC000000D, 'invalid thread name descriptor', 87)
+        if count:
+            processThreads.checkThreadBuffer(self.uc, self.em, pointer, count, 1)
+        return self.setName(value, bytes(self.uc.mem_read(pointer, count)) if count else b'')
+
+    def queryNativeName(self, value, output, length, returnLength):
+        data = self.name(value)
+        width = self.em.arch // 8
+        header = 16 if width == 8 else 8
+        needed = header + len(data) + 2
+        if returnLength:
+            processThreads.checkThreadBuffer(self.uc, self.em, returnLength, 4)
+            self.uc.mem_write(returnLength, needed.to_bytes(4, 'little'))
+        if length & 0xFFFFFFFF < needed:
+            return 0xC0000023
+        processThreads.checkThreadBuffer(self.uc, self.em, output, needed)
+        descriptor = struct.pack('<HH4xQ' if width == 8 else '<HHI', len(data), min(0xFFFE, len(data) + 2), output + header)
+        self.uc.mem_write(output, descriptor + data + b'\0\0')
+        return 0
+
+    def rawErrorMode(self, value=None, previous=0):
+        thread = processExecution.ensureInitialThread(self.uc, self.em)
+        address = thread.tebAddress + (0x16B0 if self.em.arch == 64 else 0xF28)
+        processThreads.checkThreadBuffer(self.uc, self.em, address, 4, 1 if value is None else 3)
+        old = int.from_bytes(self.uc.mem_read(address, 4), 'little')
+        if value is not None:
+            if value & ~0x70:
+                raise HandleOperationError(0xC00000EF, 'invalid native thread error-mode flags', 87)
+            if previous:
+                processThreads.checkThreadBuffer(self.uc, self.em, previous, 4)
+                self.uc.mem_write(previous, old.to_bytes(4, 'little'))
+            self.uc.mem_write(address, value.to_bytes(4, 'little'))
+            thread.hardErrorMode = value
+        return old
+
+
+def wow64ThreadContext(uc, em, value, address, write):
+    if em.nativeSystemBits != 64:
+        raise HandleOperationError(0xC0000002, 'WOW64 is unavailable on native 32-bit Windows', 1)
+    thread = processThreads.getProcessThread(uc, em, value, 0x10 if write else 8, True)
+    if thread is None or thread.process.em.arch != 32:
+        raise HandleOperationError(0xC000000D, 'expected a managed WOW64 thread', 87)
+    if thread.state != 'suspended' or not thread.suspendCount or thread.context is None:
+        raise HandleOperationError(0xC00000BB, 'WOW64 context requires a saved suspended thread', 50)
+    if address & 3:
+        raise HandleOperationError(0x80000002, 'WOW64_CONTEXT is not DWORD aligned', 998)
+    layout = CONTEXT.CONTEXT32
+    size = ctypes.sizeof(layout)
+    processThreads.checkThreadBuffer(uc, em, address, size, 1 if write else 3)
+    data = bytearray(uc.mem_read(address, size))
+    flags = int.from_bytes(data[:4], 'little')
+    checkContextFlags(32, flags)
+    if flags & ~(0x10002 if write else 0x10003):
+        raise HandleOperationError(0xC00000BB, 'unsupported WOW64 context group', 50)
+    registers = contextFields(32, flags)
+    if write:
+        target = thread.process.uc
+        previous = target.context_save()
+        try:
+            target.context_restore(thread.context)
+            for name in registers:
+                offset = getattr(layout, name).offset
+                target.reg_write(threadRegister(name), int.from_bytes(data[offset:offset + 4], 'little'))
+            updated = target.context_save()
+        finally:
+            target.context_restore(previous)
+        thread.context = updated
+    else:
+        for name in registers:
+            offset = getattr(layout, name).offset
+            regName = name[3:] if name.startswith('Seg') else name
+            data[offset:offset + 4] = (thread.context.reg_read(threadRegister(regName)) & 0xFFFFFFFF).to_bytes(4, 'little')
+        uc.mem_write(address, bytes(data))
+    return 1
+
+def setThreadStackGuarantee(uc, em, address):
+    processThreads.checkThreadBuffer(uc, em, address, 4, 3)
+    requested = int.from_bytes(uc.mem_read(address, 4), 'little')
+    previous = int(getattr(em, 'stackGuaranteeBytes', 0) or 0)
+    thread = processExecution.ensureInitialThread(uc, em)
+    tebField = thread.tebAddress + (0xF78 if em.arch == 32 else 0x1748)
+    size = (requested + 0xFFF) & ~0xFFF
+    if size and em.arch == 64:
+        size = max(size, 0x2000)
+    if size <= previous:
+        uc.mem_write(address, previous.to_bytes(4, 'little'))
+        return 1
+    low, high = thread.stackLimit, thread.stackBase
+    floor = low + size
+    sp = uc.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp'))
+    if not low < sp <= high or floor + 0x1000 > sp:
+        uc.mem_write(address, previous.to_bytes(4, 'little'))
+        raise HandleOperationError(0xC000000D, 'insufficient space on the active managed stack', 87)
+    processThreads.checkThreadBuffer(uc, em, low, size + 0x1000, 2)
+    processThreads.checkThreadBuffer(uc, em, tebField, 4)
+    guard = getattr(em, 'guard_page_addr', None)
+    if guard is None or not floor <= guard < high:
+        if not em.process.maps.perms.setStackGuardPage(uc, floor, True):
+            raise HandleOperationError(0xC000000D, 'guarantee boundary is outside the mapped stack', 87)
+        if guard is not None and low <= guard < floor:
+            em.process.maps.perms.setStackGuardPage(uc, guard, False)
+        em.guard_page_addr = floor
+    uc.mem_write(tebField, size.to_bytes(4, 'little'))
+    uc.mem_write(address, previous.to_bytes(4, 'little'))
+    em.stackGuaranteeBytes = size
+    return 1
+
+
+
+class ExtendedContext:
+    @staticmethod
+    def enabled(uc):
+        from unicorn import UcError
+        mask = getattr(uc, 'beastEnabledXState', None)
+        if mask is None:
+            try:
+                mask = int.from_bytes(uc.mem_read(0x7ffe03d8, 8), 'little')
+            except UcError:
+                mask = 3
+            mask = 7 if mask == 7 else 3
+            uc.beastEnabledXState = mask
+        return mask
+
+    def __init__(self, uc, em, flags=None):
+        self.uc = uc
+        self.em = em
+        self.enabledFeatures = self.enabled(uc)
+        self.width = em.arch // 8
+        bits = em.arch if flags is None else 32 if flags & 0x10000 else 64
+        self.type = CONTEXT.CONTEXT32 if bits == 32 else CONTEXT.CONTEXT64
+        self.size = ctypes.sizeof(self.type)
+        self.archFlag = 0x10000 if bits == 32 else 0x100000
+        self.contextAlign = 4 if bits == 32 else 16
+        self.reserve = 24 if bits == 32 else 32
+
+    def check(self, address, size, access):
+        processThreads.checkThreadBuffer(self.uc, self.em, address, size, access)
+
+    def read(self, address, size):
+        self.check(address, size, 1)
+        return int.from_bytes(self.uc.mem_read(address, size), 'little')
+
+    def write(self, address, value, size):
+        self.check(address, size, 2)
+        self.uc.mem_write(address, value.to_bytes(size, 'little'))
+
+    def required(self, flags):
+        flags &= 0xffffffff
+        allowed = self.archFlag | 0xd8000000 | (0x7f if self.archFlag == 0x10000 else 0x5f)
+        if not flags & self.archFlag or flags & ~allowed:
+            raise HandleOperationError(0xc000000d, 'invalid extended context flags', 87)
+        if flags & 0x40:
+            return self.size + self.reserve + 63 + self.areaLength()
+        return self.size + 24 + self.contextAlign - 1
+
+    def areaLength(self):
+        return 320 if self.enabledFeatures & 4 else 64
+
+    def length(self, flags, output, mask=0xffffffffffffffff):
+        self.write(output, self.required(flags), 4)
+        return 0
+
+    def initialize(self, buffer, flags, output, mask=0xffffffffffffffff, legacyPointer=False):
+        flags &= 0xffffffff
+        self.required(flags)
+        base = (buffer + self.contextAlign - 1) & -self.contextAlign
+        ex = base + self.size
+        legacySize = self.type.ExtendedRegisters.offset if self.archFlag == 0x10000 and not flags & 0x20 else self.size
+        if flags & 0x40:
+            header = (ex + self.reserve + 63) & -64
+            offset, length = header - ex, self.areaLength()
+            end = header + length
+        else:
+            offset, length = 25, 0
+            end = ex + 24
+        self.check(buffer, end - buffer, 2)
+        self.check(output, self.width, 2)
+        self.uc.mem_write(base + self.type.ContextFlags.offset, struct.pack('<I', flags))
+        self.uc.mem_write(ex, struct.pack('<iIiIiI', -self.size, end - base, -self.size, legacySize, offset, length))
+        if length:
+            self.uc.mem_write(ex + offset, bytes(length))
+        self.uc.mem_write(output, (base if legacyPointer else ex).to_bytes(self.width, 'little'))
+        return 0
+
+    def initializeSized(self, buffer, flags, output, lengthAddress, mask):
+        supplied = self.read(lengthAddress, 4)
+        required = self.required(flags)
+        self.write(lengthAddress, required, 4)
+        if not buffer or supplied < required:
+            raise HandleOperationError(0xc0000023, 'extended context buffer too small', 122)
+        self.initialize(buffer, flags, output, mask, True)
+        return 1
+
+    def header(self, ex, minimum):
+        self.check(ex, 24, 1)
+        allOffset, total, legacyOffset, legacySize, offset, size = struct.unpack('<iIiIiI', self.uc.mem_read(ex, 24))
+        address = ex + offset
+        if (allOffset != legacyOffset or allOffset >= 0 or legacySize > -allOffset or
+                offset < 24 or address & 63 or size < minimum or address + size > ex + allOffset + total):
+            return 0
+        self.check(address, minimum, 1)
+        return address
+
+    def locateExtended(self, ex, feature, lengthAddress):
+        feature &= 0xffffffff
+        if feature != 2 or not self.enabledFeatures & 4:
+            return 0
+        address = self.header(ex, 320)
+        if address and lengthAddress:
+            self.write(lengthAddress, 256, 4)
+        return address + 64 if address else 0
+
+    def locate(self, context, feature, lengthAddress):
+        feature &= 0xffffffff
+        flags = self.read(context + self.type.ContextFlags.offset, 4)
+        if not flags & self.archFlag:
+            return 0
+        if feature >= 2:
+            return self.locateExtended(context + self.size, feature, lengthAddress) if flags & 0x40 else 0
+        start = self.type.ExtendedRegisters.offset if self.width == 4 else self.type.FltSave.offset
+        address = context + start + (160 if feature == 1 else 0)
+        size = self.width * 32 if feature == 1 else 160
+        self.check(address, size, 1)
+        if lengthAddress:
+            self.write(lengthAddress, size, 4)
+        return address
+
+    def features(self, context, output):
+        flags = self.read(context + self.type.ContextFlags.offset, 4)
+        if not flags & self.archFlag:
+            return 0
+        valid = flags & (0x20 if self.width == 4 else 8)
+        mask = 3 if valid else 0
+        if flags & 0x40 and self.enabledFeatures & 4:
+            header = self.header(context + self.size, 64)
+            if header:
+                mask |= self.read(header, 8) & self.enabledFeatures & ~3
+        self.write(output, mask, 8)
+        return 1
+
+
+    def capture(self, context, stack):
+        if self.em.arch != 64:
+            raise HandleOperationError(0xc00000bb, 'RtlCaptureContext2 requires AMD64', 50)
+        if context & 15:
+            raise HandleOperationError(0x80000002, 'misaligned AMD64 context')
+        ranges = ((self.type.Rax.offset, self.type.VectorRegister.offset),
+                  (self.type.ContextFlags.offset, self.type.Dr0.offset))
+        for start, end in ranges:
+            self.checkCaptureBuffer(context + start, end - start, 2)
+        flagAddress = context + self.type.ContextFlags.offset
+        self.checkCaptureBuffer(flagAddress, 4, 1)
+        self.checkCaptureBuffer(stack, 8, 1)
+        flags = int.from_bytes(self.uc.mem_read(flagAddress, 4), 'little')
+        caller = int.from_bytes(self.uc.mem_read(stack, 8), 'little')
+        captured = snapshotThreadContext(self.uc, 64)
+        captured.Rip = caller
+        captured.Rsp = stack + 8
+        captured.ContextFlags = 0x10000f
+        if flags & 0x27ffffa0 == self.archFlag and flags & 0x40:
+            captured.ContextFlags |= 0x40
+        raw = bytes(captured)
+        for start, end in ranges:
+            self.uc.mem_write(context + start, raw[start:end])
+
+
+    def fixedContinuation(self, address, context):
+        if self.enabledFeatures != 3:
+            raise HandleOperationError(0xc00000bb, 'extended continuation requires an x87/SSE profile')
+        ex = address + self.size
+        self.check(ex, 24, 1)
+        offset = ((ex + self.reserve + 63) & -64) - ex
+        expected = (-self.size, self.size + offset + 64, -self.size, self.size, offset, 64)
+        if struct.unpack('<iIiIiI', self.uc.mem_read(ex, 24)) != expected:
+            raise HandleOperationError(0xc000000d, 'invalid x87/SSE CONTEXT_EX descriptor')
+        self.check(ex + offset, 64, 1)
+        header = self.uc.mem_read(ex + offset, 64)
+        if int.from_bytes(header[:8], 'little') & ~3 or any(header[8:]):
+            raise HandleOperationError(0xc00000bb, 'unsupported extended continuation header')
+        fixed = self.type.from_buffer_copy(context)
+        fixed.ContextFlags &= ~0x40
+        return fixed
+
+    def checkCaptureBuffer(self, address, size, access):
+        maps = self.em.process.maps
+        accessible = maps.getVirtualAccessSize(self.uc, self.em, address, size, access)
+        if accessible < size:
+            fault = address + accessible
+            status = 0x80000001 if maps.consumeGuardPage(self.uc, fault) else 0xc0000005
+            raise exceptions.WindowsException(status, fault, [1 if access == 2 else 0, fault])
+
+
+
+
+def restoreFloatingContext(uc, data, arch):
+    control, status, valid, opcode = struct.unpack_from('<HHBxH', data)
+    uc.reg_write(x86_const.UC_X86_REG_FPCW, control)
+    uc.reg_write(x86_const.UC_X86_REG_FPSW, status)
+    uc.reg_write(x86_const.UC_X86_REG_FOP, opcode)
+    for name, offset, fmt in (('FIP', 8, 'I'), ('FCS', 12, 'H'), ('FDP', 16, 'I'), ('FDS', 20, 'H')):
+        uc.reg_write(threadRegister(name), struct.unpack_from('<' + fmt, data, offset)[0])
+    uc.reg_write(x86_const.UC_X86_REG_MXCSR, struct.unpack_from('<I', data, 24)[0] & 0xffff)
+    top = (status >> 11) & 7
+    tags = 0
+    for index in range(8):
+        physical = (top + index) & 7
+        significand, signedExponent = struct.unpack_from('<QH', data, 32 + index * 16)
+        exponent = signedExponent & 0x7fff
+        if not valid & (1 << physical):
+            tag = 3
+        elif exponent == 0 and significand == 0:
+            tag = 1
+        elif 0 < exponent < 0x7fff and significand >> 63:
+            tag = 0
+        else:
+            tag = 2
+        tags |= tag << (physical * 2)
+        uc.reg_write(threadRegister('FP' + str(physical)), (significand, signedExponent))
+    uc.reg_write(x86_const.UC_X86_REG_FPTAG, tags)
+    for index in range(8 if arch == 32 else 16):
+        start = 160 + index * 16
+        uc.reg_write(threadRegister('XMM' + str(index)), int.from_bytes(data[start:start + 16], 'little'))
+

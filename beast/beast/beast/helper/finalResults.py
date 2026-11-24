@@ -201,7 +201,7 @@ class BeastResults:
             result.commandLine_artifacts += re.findall(expressions.total_commandLineArguments, value, re.IGNORECASE)
             result.web_artifacts += re.findall(expressions.total_webTraffic, value, re.IGNORECASE)
             result.registry_artifacts += re.findall(expressions.total_Registry, value, re.IGNORECASE)
-            result.exe_dll_artifacts += re.findall(expressions.find_exe_dll, value, re.IGNORECASE)
+            result.exe_dll_artifacts.extend(expressions.executablePaths(parameter))
         result.combineRegexEmuCMDline()
         result.exePathToCategory()
         result.regexIntoMisc()
@@ -301,7 +301,7 @@ class BeastResults:
         syscalls = self.resultCalls(syscalls)
         artifacts = copy.deepcopy(artifacts)
         self.textSources = {'em': em, 'apis': apiCalls, 'syscalls': syscalls, 'artifacts': artifacts, 'urls': urls, 'dns': dns}
-        self.data = self.jsonValue({'sample': self.sample, 'apis': self.callRecords(apiCalls), 'syscalls': self.callRecords(syscalls, syscall=True), 'artifacts': self.artifactRecords(artifacts), 'network': self.networkRecords(urls, dns), 'consoleOutput': self.consoleText(em), 'coverage': {}, 'childProcesses': self.childRecords(processes, em), 'binaryArtifacts': self.binaryRecords(captures), 'classifications': self.classificationRecords(events, classifier)})
+        self.data = self.jsonValue({'sample': self.sample, 'apis': self.callRecords(apiCalls), 'syscalls': self.callRecords(syscalls, syscall=True), 'artifacts': self.artifactRecords(artifacts), 'network': self.networkRecords(urls, dns), 'consoleOutput': self.consoleText(em), 'coverage': {}, 'hookDefaults': dict(excludedNames) if hasattr(excludedNames, 'items') else {}, 'childProcesses': self.childRecords(processes, em), 'binaryArtifacts': self.binaryRecords(captures), 'classifications': self.classificationRecords(events, classifier)})
         return self.data
 
 
@@ -398,6 +398,7 @@ class BeastResults:
     def resultTextSections(self, apiConsole=False):
         source = self.textSources
         yield from self.summaryTextParts(source['apis'], source['syscalls'], source['artifacts'], source['urls'], source['dns'], source['em'], apiConsole=apiConsole)
+        yield '*** HOOK DEFAULTS ***\n' + ('\n'.join(f'{name}: {count}' for name, count in self.data['hookDefaults'].items()) or 'None'), False
         yield '*** Sample ***\n\n' + ''.join(self.valueLines({key: value for key, value in self.data['sample'].items() if key != 'sections'})), True
         yield '*** Section Hashes ***\n\n' + ''.join(self.valueLines(self.data['sample']['sections'])), True
         if self.childTextSources:
@@ -405,6 +406,7 @@ class BeastResults:
             for child in self.childTextSources:
                 yield child['label'], False
                 yield from self.summaryTextParts(child['apis'], child['syscalls'], child['artifacts'], child['urls'], child['dns'], child['em'], console=child['console'], apiConsole=apiConsole)
+                yield '*** HOOK DEFAULTS ***\n' + ('\n'.join(f'{name}: {count}' for name, count in child['hookDefaults'].items()) or 'None'), False
         else:
             yield '*** Child Processes ***\n\nNone', True
         yield '*** Binary Artifacts ***\n\n' + ''.join(self.valueLines(self.data['binaryArtifacts'])), True

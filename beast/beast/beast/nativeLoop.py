@@ -78,3 +78,39 @@ class NativeLoopStep:
 
     def counters(self):
         return {name: getattr(self.data, name) for name in ('arms', 'declines', 'taken', 'exits', 'snapshots', 'thresholdFallbacks', 'publishes')}
+
+def createBatchStateGuard():
+    import platform
+    import sys
+    from pathlib import Path
+    if sys.implementation.name != 'cpython' or sys.version_info < (3, 9) or hasattr(sys, '_is_gil_enabled') and not sys._is_gil_enabled():
+        return None
+    bits = C.sizeof(C.c_void_p) * 8
+    machine = platform.machine().lower()
+    if sys.platform == 'win32' and machine in ('x86', 'i386', 'i686', 'amd64', 'x86_64'):
+        name = 'beast_batch_win%d.dll' % bits
+    elif sys.platform.startswith('linux') and bits == 64 and machine in ('amd64', 'x86_64'):
+        name = 'beast_batch_linux64.so'
+    else:
+        return None
+    names = ('pendingSuspend', 'pendingWait', 'apcPending', 'apcFrames', 'specialApcQueue', 'pendingFileRead',
+             'serviceFrames', 'windowFrames', 'processExecutionPending', 'pendingProcessThreads')
+    values = (False, True, None, *map(sys.intern, names))
+    fields = (C.py_object * len(values))(*values)
+    try:
+        library = C.PyDLL(str(Path(__file__).resolve().parent / 'direct_chain_native' / name))
+        lookup = getattr(C.pythonapi, 'PyObject_GetOptionalAttr', None) or C.pythonapi._PyObject_LookupAttr
+        functions = (C.pythonapi.PyTuple_GetItem, C.pythonapi.PyCapsule_GetPointer, C.pythonapi.PyObject_GetAttr,
+                     lookup, C.pythonapi.PyObject_IsTrue, C.pythonapi.Py_DecRef, C.pythonapi.Py_IncRef)
+        api = (C.c_void_p * len(functions))(*(C.cast(fn, C.c_void_p).value for fn in functions))
+        method = library.beastLiveBatchMethod
+        method.argtypes = (C.POINTER(C.c_void_p), C.c_uint)
+        method.restype = C.c_void_p
+        definition = method(api, C.sizeof(fields))
+        if not definition:
+            return None
+        capsule = C.PYFUNCTYPE(C.py_object, C.c_void_p, C.c_void_p, C.c_void_p)(('PyCapsule_New', C.pythonapi))
+        create = C.PYFUNCTYPE(C.py_object, C.c_void_p, C.py_object, C.c_void_p)(('PyCFunction_NewEx', C.pythonapi))
+        return create(definition, (capsule(C.addressof(fields), None, None), fields, library), None)
+    except (OSError, AttributeError):
+        return None

@@ -97,7 +97,12 @@ class ComRuntime:
             return 0x80040110, 0
         if getattr(self, 'serverSuspended', False):
             contexts &= ~0x14
-        entry = getattr(self, 'classFactories', {}).get(self.iidBytes(clsid))
+        identifier = self.iidBytes(clsid)
+        entry = getattr(self, 'classFactories', {}).get(identifier)
+        if entry is None and identifier == self.iidBytes('4590f811-1d3a-11d0-891f-00aa004b2e24'):
+            from .emuSubsystems import LocalWmi
+            self.registerClass(identifier, LocalWmi.createLocator, contexts=1)
+            entry = self.classFactories[identifier]
         if entry is None or not entry[1] & contexts:
             return 0x80040154, 0
         pointer = entry[0](self)
@@ -210,22 +215,26 @@ class ComRuntime:
             return E_NOINTERFACE
         if objectState["refCount"] == 0xFFFFFFFF:
             raise OverflowError("COM reference-count overflow")
+        self.addRef(objectState, [])
         self.writePointer(ppvObject, target)
-        objectState["refCount"] += 1
         return S_OK
 
     def addRef(self, objectState: dict, args: list[int]) -> int:
         if objectState["refCount"] == 0xFFFFFFFF:
             raise OverflowError("COM reference-count overflow")
+        if "refCountAddress" in objectState:
+            self.writeMemory(objectState["refCountAddress"], (objectState["refCount"] + 1).to_bytes(4, "little"))
         objectState["refCount"] += 1
         return objectState["refCount"]
 
     def release(self, objectState: dict, args: list[int]) -> int:
+        if "refCountAddress" in objectState:
+            self.writeMemory(objectState["refCountAddress"], (objectState["refCount"] - 1).to_bytes(4, "little"))
         objectState["refCount"] -= 1
         count = objectState["refCount"]
         if count == 0:
             for interfaceVa in objectState["interfaces"].values():
-                del self.views[interfaceVa]
+                self.views.pop(interfaceVa, None)
             del self.objects[objectState["id"]]
             if objectState["onDestroy"] is not None:
                 objectState["onDestroy"](self, objectState)
@@ -250,7 +259,7 @@ class ComRuntime:
 
     def saveState(self) -> dict:
         return {"identity": (self.arch, self.dataBase, self.thunkBase),
-                "objects": deepcopy(self.objects), "views": dict(self.views),
+                "comSecurity": getattr(self, "comSecurity", None), "objects": deepcopy(self.objects), "views": dict(self.views),
                 "interfaces": dict(self.interfaces), "thunks": dict(self.thunks),
                 "dataNext": self.dataNext, "thunkNext": self.thunkNext,
                 "nextObjectId": self.nextObjectId, "classFactories": dict(getattr(self, "classFactories", {})), "serverReferences": getattr(self, "serverReferences", 0), "serverSuspended": getattr(self, "serverSuspended", False)}
@@ -268,6 +277,7 @@ class ComRuntime:
         self.dataNext, self.thunkNext = state["dataNext"], state["thunkNext"]
         self.nextObjectId = state["nextObjectId"]
         self.classFactories = dict(state.get("classFactories", {}))
+        self.comSecurity = state.get("comSecurity")
         self.serverReferences = state.get("serverReferences", 0)
         self.serverSuspended = state.get("serverSuspended", False)
         for va, record in self.thunks.items():
@@ -284,6 +294,7 @@ class ComRuntime:
         self.classFactories = {}
         self.serverReferences = 0
         self.serverSuspended = False
+        self.comSecurity = None
         self.detached = True
 
 

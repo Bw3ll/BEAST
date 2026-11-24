@@ -48,6 +48,7 @@ def getWindowThread(uc, em):
     thread = processExecution.ensureInitialThread(uc, em)
     if not hasattr(thread, 'windowFrames'):
         thread.windowFrames = []
+    if not hasattr(thread, 'windowQueue'):
         thread.sentMessages = deque()
         thread.windowQueue = em.msgQueue if thread.isInitial else MessageQueue(idle_activity_chance=0)
         thread.windowQueue.idle_activity_chance = 0
@@ -64,6 +65,7 @@ def getWindowThreadById(threadId):
 def prepareWindowThread(thread):
     if not hasattr(thread, 'windowFrames'):
         thread.windowFrames = []
+    if not hasattr(thread, 'windowQueue'):
         thread.sentMessages = deque()
         thread.windowQueue = thread.process.em.msgQueue if thread.isInitial else MessageQueue(idle_activity_chance=0)
         thread.windowTimer = thread.process.em.timer if thread.isInitial else SystemTimer(clockState=thread.process.em.timer.clockState)
@@ -128,8 +130,11 @@ def windowReturnAddress(uc, em):
         em.process.windowReturnAddress = address
     return address
 
-def beginWindowOperation(uc, em, esp, paramCount, record, operation, failure=0, outputs=None):
-    thread = getWindowThread(uc, em)
+def beginWindowOperation(uc, em, esp, paramCount, record, operation, failure=0, outputs=None, thread=None):
+    if thread is None:
+        thread = getWindowThread(uc, em)
+    elif not hasattr(thread, 'windowFrames'):
+        thread.windowFrames = []
     width = em.arch // 8
     frame = {'operation': operation, 'context': uc.context_save(), 'returnAddress': int.from_bytes(uc.mem_read(esp, width), 'little'), 'returnSp': esp + width + (paramCount * 4 if width == 4 else 0), 'apiSp': esp, 'record': record, 'failure': failure, 'hook': None, 'waiting': None, 'outputs': outputs or []}
     thread.windowFrames.append(frame)
@@ -228,8 +233,10 @@ def settleWindowWait(thread):
     if frame is None or frame['waiting'] is None:
         raise RuntimeError('window wait has no continuation')
     wait = frame['waiting']
-    ready = bool(thread.sentMessages)
-    if wait['kind'] == 'send':
+    ready = bool(getattr(thread, 'sentMessages', ()))
+    if wait['kind'] == 'initOnce':
+        ready = wait['once'].ready()
+    elif wait['kind'] == 'send':
         target = wait['request']['target']
         if target.state in ('completed', 'faulted', 'limited'):
             wait['request']['error'] = 1400

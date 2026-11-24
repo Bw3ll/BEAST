@@ -1747,10 +1747,9 @@ class ImageExtraction:
             pe.close()
 
     def extract(self, path, index, large, small, count):
-        from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
         from .helper.emuHelpers import checkVirtualBuffer
         try:
-            full, raw = fileSystemFor(self.em).readFileBytes(path)
+            full, raw = self.fileBytes(path)
         except FileNotFoundError as error:
             raise resourceError(2, 'icon file is absent from the simulated filesystem') from error
         except ValueError as error:
@@ -1801,3 +1800,60 @@ class ImageExtraction:
                 HandlesDict[value].forceHandleRelease()
             raise
         return len(chosen)
+
+
+    def single(self, path, index):
+        if not path:
+            raise resourceError(87, 'icon filename is empty')
+        try:
+            full, raw = self.fileBytes(path)
+        except ValueError as error:
+            raise resourceError(87, str(error)) from error
+        try:
+            groups = self.fileGroups(raw)
+        except HandleOperationError as error:
+            if error.winError == 193:
+                return 1
+            raise
+        index &= 0xFFFFFFFF
+        index = index - 0x100000000 if index & 0x80000000 else index
+        if index == -1:
+            return len(groups)
+        chosen = next((item for item in groups if item[0] == -index), None) if index < 0 else groups[index] if index < len(groups) else None
+        if chosen is None:
+            return 0
+        identifier, directory, components = chosen
+        offset = imageGroupEntry(directory, 1, 32, 32, components is None)
+        if offset is None:
+            raise resourceError(13, 'invalid group icon directory')
+        if components is None:
+            size, position = struct.unpack_from('<II', directory, offset + 8)
+            if position < 6 or position + size > len(directory):
+                raise resourceError(13, 'icon image is outside its file')
+            data = directory[position:position + size]
+        else:
+            component = struct.unpack_from('<H', directory, offset + 12)[0]
+            data = components.get(component)
+            if data is None:
+                raise resourceError(1814, 'group icon component is missing')
+        return imageHandle(self.uc, self.em, self.decode(data, 1, 32, 32), full + ':' + str(identifier))
+
+
+    def fileBytes(self, path):
+        from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
+        fs = fileSystemFor(self.em)
+        if fs.rootDir is not None:
+            try:
+                return fs.readFileBytes(path)
+            except FileNotFoundError:
+                pass
+        full = fs.resolveMountPath(path)
+        module = VersionResources.moduleFor(self.em, full)
+        data = getattr(getattr(module, 'pe', None), '__data__', None)
+        if data is None:
+            data = getattr(module, 'data', None)
+        if data is None:
+            raise FileNotFoundError(full)
+        return full, bytes(data)
+
+

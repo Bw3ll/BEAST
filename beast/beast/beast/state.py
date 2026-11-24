@@ -235,7 +235,12 @@ def prepareProcessMemory(processId, settings):
             processMaps.allocationCursor = 0x25000000 if processEm.arch == 32 else 0x444444444000
         engine = processState.uc if processState is not None else None
         if engine is None:
-        	engine = sectionMemory.SectionUc(UC_ARCH_X86, UC_MODE_32 if processEm.arch == 32 else UC_MODE_64, UC_CPU_X86_HASWELL)
+            from .sharemu import read_kuser_shared_data
+            from .DLLs.emu_helpers.structures import KUSER_SHARED_DATA
+            engine = sectionMemory.SectionUc(UC_ARCH_X86, UC_MODE_32 if processEm.arch == 32 else UC_MODE_64, UC_CPU_X86_HASWELL)
+            sharedData = KUSER_SHARED_DATA.create_page_buffer()
+            sharedData.set_static_fields()
+            engine.mmio_map(0x7FFE0000, 4096, read_kuser_shared_data, sharedData, None, None)
 
 
     except (MemoryError, UcError) as error:

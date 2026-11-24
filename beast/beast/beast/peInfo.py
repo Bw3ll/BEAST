@@ -3097,6 +3097,22 @@ class MemoryPermMap:
             "requested_end": requested_end,
         }
 
+
+
+    def setStackGuardPage(self, uc, page, armed):
+        protect = self.getProtect(page)
+        if protect is None:
+            for start, end, access in uc.mem_regions():
+                if start <= page and page + self.pageSize - 1 <= end:
+                    protect = self._ucToProtect(access)
+                    break
+            else:
+                return False
+        updated = protect | PAGE_GUARD if armed else protect & ~PAGE_GUARD
+        if updated != protect:
+            self.protectRange(page, self.pageSize, updated, source='StackGuard')
+        return True
+
     def getProtect(self, va, default=None):
         record = self.getInfo(va)
         if record is None:
@@ -3566,7 +3582,6 @@ def buildRuntimePointerTargets(mu, peInfo, maps, em):
     fillByte = 0xCC
 
     if not peInfo or not getattr(peInfo, "runtimePointers", None):
-        print("[RUNTIME TARGETS] none")
         return 0
 
     blk = maps.getByName("__loadcfg_slots")
@@ -4664,6 +4679,10 @@ def resolveIAT(info, mu, reverseExports):
                 # --- write absolute VA into IAT slot ---
                 try:
                     mu.mem_write(iatVa, struct.pack(pack, targetVa))
+                    if ptr_sz == 4 and dllLower == "mfc42.dll" and funcKey is None and ordNum is not None:
+                        if not hasattr(info, "mfcBoundImports"):
+                            info.mfcBoundImports = {}
+                        info.mfcBoundImports[iatRva] = (targetVa, int(exportRva))
                     count += 1
                 except Exception as ex:
                     print(f"[{getattr(info,'modName',info.peName)}] IAT write failed @ 0x{iatVa:0{16 if is64 else 8}X}: {ex}")
@@ -5088,7 +5107,6 @@ def resolveDelayIAT(info, mu, reverseExports):
 
         count = 0
         missing = 0
-        print (1)
         # iterate all delay-import descriptors
         for ddesc in pe.DIRECTORY_ENTRY_DELAY_IMPORT:
             dllLower = ddesc.dll.decode(errors="ignore").lower()
@@ -6260,6 +6278,32 @@ def _disasm_format_mod_name(dll_name):
         mod = mod[0].upper() + mod[1:]
     return mod
 
+
+
+
+def importedProcessExit(uc, em, address, target, dllName):
+    from unicorn import UcError
+    process = em.process
+    exports = getattr(process, 'reverseExportsByName', {}).get(dllName.lower(), {})
+    record = exports.get('ExitProcess')
+    if record is None or record.get('va') != target:
+        return None
+    try:
+        instruction = bytes(uc.mem_read(address, 6))
+    except UcError:
+        return None
+    if instruction[:2] not in (b'\xff\x15', b'\xff\x25'):
+        return None
+    width = em.arch // 8
+    offset = int.from_bytes(instruction[2:], 'little', signed=width == 8)
+    slot = address + 6 + offset if width == 8 else offset
+    for info in process.peDict.values():
+        base = getattr(info, 'emBase', 0) or 0
+        if base <= address < base + (getattr(info, 'sizeOfImage', 0) or 0):
+            name, resolved = _disasm_import_name_from_slot(uc, slot, info, width, width * 2)
+            if resolved == target and name and name.casefold() in ('kernel32!exitprocess', 'kernelbase!exitprocess'):
+                return record
+    return None
 
 def _disasm_import_name_from_slot(mu, at_va, ownerInfo, ptr_sz, aw):
     try:

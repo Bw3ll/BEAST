@@ -267,6 +267,7 @@ class Directory_system:
         windowsFolder = {}
         windowsFolder.update(self.CreateNewFolder('System32',windowsDir))
         windowsFolder.update(self.CreateNewFolder('SysWOW64',windowsDir))
+        windowsFolder.update(self.CreateNewFolder('Temp',windowsDir))
         return windowsFolder
     
     def CreateUsersCommonFolders(self, user):
@@ -1777,6 +1778,10 @@ def openFileDevice(em, path, access, share, disposition, flags, security, transa
     from .emuSubsystems import DeviceInterfaces
     interfacePath = DeviceInterfaces.storagePath(path)
     normalized = (interfacePath or path).replace('/', '\\').upper()
+    if normalized.startswith(('\\\\.\\PIPE\\', '\\\\?\\PIPE\\', '\\DEVICE\\NAMEDPIPE\\')):
+        if transaction is not None:
+            raise HandleOperationError(0xC00000BB, 'transacted named pipes are unsupported', 50)
+        return NamedPipe.open(em, path, access, disposition, flags, bool(security and security.bInheritHandle))
     if normalized.startswith('\\\\.\\MAILSLOT\\'):
         from .emuSubsystems import Mailslots
         return Mailslots(em).open(path, access, disposition, flags)
@@ -2310,7 +2315,12 @@ class SimFileReadOperation:
         return self.processId not in self.handle.owners or self.pipe.ready()
 
     def complete(self, uc, em):
-        result = self.operation(*self.arguments)
+        if hasattr(self.handle, 'namedPipe') and self.pipe is not self.handle.simPipe:
+            from ... import processThreadState
+            processThreadState.setManagedLastError(uc, em, 109)
+            result = -1 if self.crt else 0
+        else:
+            result = self.operation(*self.arguments)
         if result is not None:
             self.handle.fileIoState['signaled'] = True
         if result is not None and self.record is not None:
@@ -2396,12 +2406,12 @@ def describeFileFlags(value, names):
 
 def fileAccessBits(access):
     return bool(access & 0x90000001), bool(access & 0x50000006), bool(access & 0x10010000)
-def createSimDirectory(uc, pathVa, wide, security, em=None):
+def createSimDirectory(uc, pathVa, wide, security, em=None, inputPath=None):
     from .. import hookAPIs
     fs = fileSystemFor(em) if em is not None else hookAPIs.SimFileSystem
-    if not pathVa:
+    if not pathVa and inputPath is None:
         raise FileOperationError(87, "NULL directory pathname")
-    path = readSimFilePath(uc, pathVa, wide)
+    path = readSimFilePath(uc, pathVa, wide) if inputPath is None else inputPath
     if not path:
         raise FileOperationError(123, "empty directory pathname")
 
@@ -2446,13 +2456,20 @@ def createSimDirectory(uc, pathVa, wide, security, em=None):
 
 
 def readSimFilePath(uc, address, wide):
+    from .emuSubsystems import FileSupport
+    process = getattr(uc, 'beastProcess', None)
+    if process is None:
+        from ... import sharemu
+        em = sharemu.em
+    else:
+        em = process.em
     from .. import hookAPIs
     unit = 2 if wide else 1
     data = bytearray()
     for index in range(32768):
         part = bytes(uc.mem_read(address + index * unit, unit))
         if part == bytes(unit):
-            return data.decode("utf-16le" if wide else hookAPIs._codepage_to_python_enc(0), errors="surrogatepass" if wide else "replace")
+            return data.decode("utf-16le" if wide else FileSupport(uc, em).fileEncoding(), errors="surrogatepass" if wide else "replace")
         data.extend(part)
     raise FileOperationError(206, "filename is too long or unterminated")
 
@@ -2648,6 +2665,8 @@ def readSimFile(uc, hFile, bufferVa, count, countVa, overlappedVa, em=None, allo
     if em is None:
         from ... import sharemu
         em = sharemu.em
+    if overlappedVa and hasattr(HandlesDict.get(hFile), 'namedPipe'):
+        raise FileOperationError(50, 'overlapped named-pipe I/O is unsupported')
     if overlappedVa:
         from .emuSubsystems import IoCompletion
         return IoCompletion.forProcess(em).fileTransfer(uc, hFile, bufferVa, count, countVa, overlappedVa, False)
@@ -2673,6 +2692,8 @@ def readSimFile(uc, hFile, bufferVa, count, countVa, overlappedVa, em=None, allo
 
 def writeSimFile(uc, em, hFile, bufferVa, count, countVa, overlappedVa):
     from ...helper import emuHelpers
+    if overlappedVa and hasattr(HandlesDict.get(hFile), 'namedPipe'):
+        raise FileOperationError(50, 'overlapped named-pipe I/O is unsupported')
     if overlappedVa:
         from .emuSubsystems import IoCompletion
         return IoCompletion.forProcess(em).fileTransfer(uc, hFile, bufferVa, count, countVa, overlappedVa, True)
@@ -2759,9 +2780,10 @@ def writeSimFileBytes(em, hFile, data):
     if device == 'PIPE':
         if handle.type not in (HandleType.WritePipe, HandleType.ReadWritePipe):
             raise FileOperationError(5, 'pipe endpoint was not opened for writing')
-        if len(handle.simPipe.data) + count > fileMaxBytes:
+        outputPipe = getattr(handle, 'pipeOutput', handle.simPipe)
+        if len(outputPipe.data) + count > fileMaxBytes:
             raise FileOperationError(8, 'pipe buffer exceeds BEAST fileMaxBytes')
-        return handle.simPipe.write(data)
+        return outputPipe.write(data)
     if not device and count:
         oldData = simFileContents(handle)
         position = len(oldData) if access & 4 and not access & 0x50000002 else getattr(handle, "filePos", 0)
@@ -2890,7 +2912,9 @@ def nativeFileObjectPath(uc, em, address):
     name = processNative.readNativeUnicode(uc, em, attributes.ObjectName)
     if not name or '\0' in name:
         raise HandleOperationError(0xC0000033, 'invalid native file name', 123)
-    if name.startswith('\\??\\'):
+    if not attributes.RootDirectory and name.casefold().startswith(('\\??\\pipe\\', '\\dosdevices\\pipe\\')):
+        name = '\\\\.\\' + name.split('\\', 2)[2]
+    elif name.startswith('\\??\\'):
         name = name[4:]
     elif name.startswith('\\DosDevices\\'):
         name = name[12:]
@@ -3758,3 +3782,245 @@ def consoleInputOperation(uc, em, name, arguments):
     emuHelpers.checkVirtualBuffer(uc, em, arguments[1], 4, access=2)
     uc.mem_write(arguments[1], value.to_bytes(4, 'little'))
     return 1
+
+
+class NamedPipeWait:
+    def __init__(self, uc, em, queue, timeout):
+        from ...processSync import GuestWait
+        wait = GuestWait(uc, em, 'BOOL')
+        self.thread = wait.thread
+        self.em = em
+        self.queue = queue
+        self.error = None
+        wait.park(None, timeout)
+        self.thread.waitRequest['guestWait'] = self
+        queue.append(self)
+
+    @staticmethod
+    def signal(queue, error=0):
+        for wait in tuple(queue):
+            request = wait.thread.waitRequest
+            if request and request.get('guestWait') is wait and wait.thread.state not in ('completed', 'faulted', 'error'):
+                deadline = request['deadline']
+                wait.error = 121 if deadline is not None and wait.em.currentTimeMs() >= deadline else error
+                request['deadline'] = None
+            queue.remove(wait)
+
+    def settle(self):
+        from ... import processExecution
+        deadline = self.thread.waitRequest['deadline']
+        if self.error is None:
+            if deadline is None or self.em.currentTimeMs() < deadline:
+                return
+            self.error = 121
+            self.queue.remove(self)
+        if self.error:
+            self.thread.lastErrorCode = self.thread.lastErrorTebValue = self.error
+            self.em.process.uc.mem_write(self.thread.tebAddress + (0x34 if self.em.arch == 32 else 0x68), self.error.to_bytes(4, 'little'))
+        processExecution.finishThreadWait(self.thread, int(not self.error))
+
+class NamedPipe:
+    def __init__(self, family, name, direction, limit, timeout, inbound, outbound):
+        self.family, self.name = family, name
+        self.direction, self.limit, self.timeout = direction, limit, timeout
+        self.inbound, self.outbound = SimPipeBuffer(inbound), SimPipeBuffer(outbound)
+        self.servers, self.clients = {}, {}
+        self.connectWaits = []
+        self.state = 'created'
+
+    @staticmethod
+    def key(path):
+        name = path.casefold().replace('/', '\\')
+        for prefix in ('\\\\.\\pipe\\', '\\\\?\\pipe\\', '\\device\\namedpipe\\'):
+            if name.startswith(prefix):
+                key = name[len(prefix):]
+                if not key or len(name) > 256 or '\x00' in key:
+                    raise HandleOperationError(0xC0000033, 'invalid local pipe name', 123)
+                return key
+        return None
+
+    @staticmethod
+    def namespace(em):
+        from ... import processExecution
+        owner = processExecution.getSchedulerProcess(em).em
+        if not hasattr(owner, 'namedPipeFamilies'):
+            owner.namedPipeFamilies = {}
+        return owner.namedPipeFamilies
+
+    @classmethod
+    def create(cls, em, path, direction, limit, timeout, inbound, outbound, access, inherit, first=False):
+        key = cls.key(path)
+        if key is None or direction not in (1, 2, 3) or not 1 <= limit <= 255:
+            raise HandleOperationError(0xC000000D, 'invalid pipe name, direction or instance limit', 87)
+        names = cls.namespace(em)
+        family = names.get(key)
+        if family is None:
+            family = {'instances': [], 'waiters': [], 'namespace': names, 'key': key}
+        instances = family['instances']
+        if instances:
+            other = instances[0]
+            if first or (direction, limit, timeout) != (other.direction, other.limit, other.timeout):
+                raise HandleOperationError(0xC0000022, 'incompatible pipe instance', 5)
+            if limit != 255 and len(instances) >= limit:
+                raise HandleOperationError(0xC00000AB, 'pipe instance limit reached', 231)
+        pipe = cls(family, path, direction, limit, timeout, inbound, outbound)
+        value = pipe.endpoint(True, access, inherit)
+        instances.append(pipe)
+        names[key] = family
+        return value
+
+    def endpoint(self, server, access, inherit):
+        read, write, delete = fileAccessBits(access & ~4)
+        kind = HandleType.ReadWritePipe if read and write else HandleType.WritePipe if write else HandleType.ReadPipe
+        handle = Handle(kind, data={'fileType': FILE_TYPE_PIPE}, name=self.name, path=self.name)
+        handle.namedPipe, handle.pipeServer = self, server
+        handle.simPipe, handle.pipeOutput = (self.inbound, self.outbound) if server else (self.outbound, self.inbound)
+        handle.fileAccess, handle.inherit = access, inherit
+        handle.pipeState, handle.fileIoState = {'mode': 0}, {'signaled': True}
+        handle.onClose, handle.onDuplicate = self.detach, self.attach
+        self.attach(handle)
+        return handle.value
+
+    def attach(self, handle):
+        if handle.pipeServer:
+            self.servers[handle.value] = handle
+        elif handle.pipeOutput is self.inbound:
+            self.clients[handle.value] = handle
+        else:
+            return
+        if fileAccessBits(handle.fileAccess & ~4)[0]:
+            handle.simPipe.readHandles.add(handle.value)
+        if fileAccessBits(handle.fileAccess & ~4)[1]:
+            handle.pipeOutput.writeHandles.add(handle.value)
+
+    def detach(self, handle):
+        handle.simPipe.readHandles.discard(handle.value)
+        handle.pipeOutput.writeHandles.discard(handle.value)
+        if handle.pipeServer:
+            self.servers.pop(handle.value, None)
+            if self.servers:
+                return
+            NamedPipeWait.signal(self.connectWaits, 6)
+            self.state = 'closed'
+        elif self.clients.pop(handle.value, None) is None:
+            return
+        elif not self.clients and self.state == 'connected':
+            self.state = 'closing'
+        if not self.servers and not self.clients:
+            self.family['instances'].remove(self)
+            if not self.family['instances']:
+                self.family['namespace'].pop(self.family['key'], None)
+                NamedPipeWait.signal(self.family['waiters'], 2)
+
+    @classmethod
+    def open(cls, em, path, access, disposition, flags, inherit):
+        if disposition != 3:
+            raise HandleOperationError(0xC000000D, 'pipe client requires OPEN_EXISTING', 87)
+        if flags & 0x40000000:
+            raise HandleOperationError(0xC00000BB, 'overlapped named pipe is unsupported', 50)
+        family = cls.namespace(em).get(cls.key(path))
+        if not family:
+            raise HandleOperationError(0xC0000034, 'named pipe not found', 2)
+        instances = family['instances']
+        pipe = next((item for item in instances if item.state == 'listening'), None)
+        if pipe is None:
+            pipe = next((item for item in instances if item.state == 'created'), None)
+        if pipe is None:
+            raise HandleOperationError(0xC00000AE, 'all pipe instances are busy', 231)
+        reading, writing, delete = fileAccessBits(access)
+        if reading and not pipe.direction & 2 or writing and not pipe.direction & 1:
+            raise HandleOperationError(0xC0000022, 'incompatible pipe access', 5)
+        value = pipe.endpoint(False, access, inherit)
+        pipe.state = 'connected'
+        NamedPipeWait.signal(pipe.connectWaits)
+        return value
+
+    @classmethod
+    def server(cls, value):
+        handle = getHandle(value)
+        if not getattr(handle, 'pipeServer', False):
+            raise HandleOperationError(0xC0000008, 'expected a named pipe server', 6)
+        return handle.namedPipe
+
+    def connect(self, uc, em, overlapped):
+        if overlapped:
+            raise HandleOperationError(0xC00000BB, 'overlapped connect is unsupported', 50)
+        if self.state == 'connected':
+            raise HandleOperationError(0xC00000B2, 'client already connected', 535)
+        if self.state == 'closing':
+            raise HandleOperationError(0xC00000B1, 'disconnect previous client first', 232)
+        if self.state == 'listening':
+            raise HandleOperationError(0xC00000B3, 'connect already pending', 536)
+        NamedPipeWait(uc, em, self.connectWaits, None)
+        self.state = 'listening'
+        NamedPipeWait.signal(self.family['waiters'])
+        return 0
+
+    def disconnect(self):
+        if self.state not in ('connected', 'closing'):
+            raise HandleOperationError(0xC00000B0, 'pipe has no connection', 233)
+        for channel in (self.inbound, self.outbound):
+            channel.data.clear()
+            channel.readHandles.clear()
+            channel.writeHandles.clear()
+        self.clients.clear()
+        self.inbound = SimPipeBuffer(self.inbound.requestedSize)
+        self.outbound = SimPipeBuffer(self.outbound.requestedSize)
+        for handle in self.servers.values():
+            handle.simPipe, handle.pipeOutput = self.inbound, self.outbound
+            self.attach(handle)
+        self.state = 'disconnected'
+        return 1
+
+    @classmethod
+    def wait(cls, uc, em, path, timeout):
+        key = cls.key(path)
+        if key is None:
+            raise HandleOperationError(0xC0000033, 'invalid local pipe name', 123)
+        family = cls.namespace(em).get(key)
+        if not family:
+            raise HandleOperationError(0xC0000034, 'named pipe not found', 2)
+        if any(pipe.state == 'listening' for pipe in family['instances']):
+            return 1
+        if timeout == 1:
+            raise HandleOperationError(0xC00000B5, 'pipe wait timed out', 121)
+        timeout = timeout or family['instances'][0].timeout
+        NamedPipeWait(uc, em, family['waiters'], None if timeout == 0xFFFFFFFF else timeout)
+        return 0
+
+def createNativeNamedPipe(uc, em, args):
+    from ... import processNative, processThreads
+    output, access, attributes, iosb, share, disposition, options, kind, mode, completion, limit, inbound, outbound, timeoutPtr = args
+    width = em.arch // 8
+    processNative.validateCreationOutputs(uc, em, [(output, width), (iosb, width * 2)])
+    try:
+        path, inherit = nativeFileObjectPath(uc, em, attributes)
+        if kind or mode or completion or options & ~0x32 or options & 0x30 not in (0x10, 0x20):
+            raise HandleOperationError(0xC00000BB, 'expected synchronous byte-mode pipe', 50)
+        if share not in (1, 2, 3) or disposition not in (2, 3):
+            raise HandleOperationError(0xC000000D, 'unsupported pipe sharing or disposition', 87)
+        timeout = 50
+        if timeoutPtr:
+            processThreads.checkThreadBuffer(uc, em, timeoutPtr, 8, 1)
+            interval = int.from_bytes(uc.mem_read(timeoutPtr, 8), 'little', signed=True)
+            if interval > 0:
+                raise HandleOperationError(0xC000000D, 'expected relative pipe timeout', 87)
+            timeout = (-interval + 9999) // 10000 or 50
+        direction = (share & 1) * 2 + (share >> 1)
+        limit = 255 if limit == 0xFFFFFFFF else limit
+        key = NamedPipe.key(path)
+        existed = key in NamedPipe.namespace(em)
+        if existed and disposition == 2:
+            raise HandleOperationError(0xC0000035, 'pipe name already exists', 183)
+        value = NamedPipe.create(em, path, direction, limit, timeout, inbound, outbound, access, inherit)
+        try:
+            uc.mem_write(output, value.to_bytes(width, 'little'))
+            writeNativeIoStatus(uc, em, iosb, 0, 1 if existed else 2)
+        except Exception:
+            getHandle(value).forceHandleRelease()
+            raise
+        return 0
+    except HandleOperationError as error:
+        writeNativeIoStatus(uc, em, iosb, error.status, 0)
+        raise
+

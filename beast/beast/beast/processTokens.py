@@ -835,6 +835,8 @@ def logonToken(uc, em, userPointer, domainPointer, passwordPointer, logonType, p
         account = getattr(state, 'processLogonAccounts', {}).get((domain.casefold(), user.casefold()))
         if not isinstance(account, dict) or account.get('password') != password:
             raise HandleOperationError(0xC000006D, 'no matching simulated logon account', 1326)
+        if account.get('disabled'):
+            raise HandleOperationError(0xC0000072, 'simulated account is disabled', 1331)
         if logonType not in account.get('logonTypes', (2, 3, 4, 5, 7, 8)):
             raise HandleOperationError(0xC000015B, 'configured account does not permit this logon type', 1385)
         data = copy.deepcopy(account.get('token', {}))

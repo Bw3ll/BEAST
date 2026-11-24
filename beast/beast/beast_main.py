@@ -2383,7 +2383,7 @@ def Extraction2old():
         print (e)
         print(traceback.format_exc())
 
-def Extraction():
+def Extraction(parsedPE=None):
 
     global entryPoint
     global VirtualAdd
@@ -2407,15 +2407,18 @@ def Extraction():
         print(e)
         pass
     
-    PEtemp = PE_path + "/" + peName
-    with disable_file_system_redirection(): 
-        if unzippedPeBytes is not None:
-            pe = pefile.PE(data=unzippedPeBytes)
-        else:
-            if skipPath == False:
-                pe = pefile.PE(peName)
-            if skipPath == True:
-                pe = pefile.PE(PEtemp)
+    if parsedPE is not None and (unzippedPeBytes is not None or skipPath == False):
+        pe = parsedPE
+    else:
+        PEtemp = PE_path + "/" + peName
+        with disable_file_system_redirection(): 
+            if unzippedPeBytes is not None:
+                pe = pefile.PE(data=unzippedPeBytes)
+            else:
+                if skipPath == False:
+                    pe = pefile.PE(peName)
+                if skipPath == True:
+                    pe = pefile.PE(PEtemp)
     # print("peName : ", peName, m)
     old=o
     m[o].magic = int(pe.OPTIONAL_HEADER.Magic)
@@ -3150,6 +3153,8 @@ def ObtainAndExtractSections():
     # o = 0
     t=0
     # modName = peName
+    return pe
+
 def extractDLLNew(dllName):
     # print ("extractDLLNew", dllName)
     global o
@@ -17940,7 +17945,7 @@ def init2(filename):
     global gName
     global rawData2
     if(not rawHex):
-        ObtainAndExtractSections()
+        return ObtainAndExtractSections()
     if (rawHex):#(rawBin == False) and not isPe: 
         # print("in rawhex part")
         # print(filename)
@@ -20489,6 +20494,7 @@ def modConf():
     configOptions['timeless_debugging_stack'] = em.timeless_debugging_stack
     configOptions['enable_check_divide_by_zero'] = em.enableCheckDivideByZero
     configOptions['enable_process_provenance'] = em.enableProcessProvenance
+    configOptions['debugWinAPI'] = em.debugWinAPI
     configOptions['execution_diagnostics'] = getattr(em, 'executionDiagnostics', False)
     configOptions['save_binary_artifacts'] = getattr(em, 'saveBinaryArtifacts', False)
     configOptions['capture_memory_artifacts'] = getattr(em, 'captureMemoryArtifacts', False)
@@ -20499,6 +20505,7 @@ def modConf():
     configOptions['display_non_traversed_code_and_data_as_cyan_in_disassembly_if_ccc_used'] = em.displayNonTraversedCC 
     configOptions['include_call_instruction_in_code_coverage'] =  str(em.includeCallInCC)
     configOptions['display_ccc_debug_info_on_screen'] =  em.showCCDebugInfo 
+    configOptions['verbose_Coverage_Logging'] = em.verboseCoverageLogging
     configOptions['include_jmp_instruction_in_code_coverage'] = em.includeJmpInCC
     configOptions['exclude_jmp_call_addresses_in_json'] = em.excludeJmpCallCoverage
     # print (configOptions)
@@ -20551,6 +20558,7 @@ def emulationConf(conr):
     em.enableCheckDivideByZero = conr.getboolean('beast EMULATION', 'enable_check_divide_by_zero', fallback=False)
     em.enableProcessProvenance = conr.getboolean('beast EMULATION', 'enable_process_provenance', fallback=False)
     em.executionDiagnostics = conr.getboolean('beast EMULATION', 'execution_diagnostics', fallback=False)
+    em.debugWinAPI = conr.getboolean('beast EMULATION', 'debugWinAPI', fallback=False)
     em.saveBinaryArtifacts = conr.getboolean('beast EMULATION', 'save_binary_artifacts', fallback=False)
     em.captureMemoryArtifacts = conr.getboolean('beast EMULATION', 'capture_memory_artifacts', fallback=False)
     em.verboseChildLogs = conr.getboolean('beast EMULATION', 'verbose_child_logs', fallback=False)
@@ -20588,6 +20596,7 @@ def codeCoverageConf(conr):
     em.displayNonTraversedCC = conr.getboolean('COMPLETE CODE COVERAGE CCC', 'display_non_traversed_code_and_data_as_cyan_in_disassembly_if_CCC_used')
     em.includeCallInCC = conr.getboolean('COMPLETE CODE COVERAGE CCC', 'include_call_instruction_in_code_coverage')
     em.showCCDebugInfo = conr.getboolean('COMPLETE CODE COVERAGE CCC', 'display_ccc_debug_info_on_screen')
+    em.verboseCoverageLogging = conr.getboolean('COMPLETE CODE COVERAGE CCC', 'verbose_Coverage_Logging', fallback=False)
     em.codeCoverageStackAmt = int(conr['COMPLETE CODE COVERAGE CCC']['ccc_stack_amount_to_save_for_each_ccc_object'])
     em.includeJmpInCC=conr.getboolean('COMPLETE CODE COVERAGE CCC', 'include_jmp_instruction_in_code_coverage')
     em.excludeJmpCallCoverage=conr.getboolean('COMPLETE CODE COVERAGE CCC', 'exclude_jmp_call_addresses_in_json')
@@ -23990,6 +23999,14 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
     txt_output += mag + "\n*** HOOK DEFAULTS ***\n" + res
 
     txt_output += "\n".join(f"{name}: {count}" for name,count in logged_defaults.items())
+    for pid, process in st.processes.items():
+        execution = getattr(process, 'execution', None)
+        if getattr(process, 'em', None) is em or getattr(execution, 'primary', False) or not isinstance(getattr(execution, 'values', None), dict):
+            continue
+        defaults = BeastResults.childValue(execution, 'logged_defaults', {})
+        if defaults:
+            txt_output += f"\n{process.processInfo.getName()} (PID {pid})\n"
+            txt_output += "\n".join(f"{name}: {count}" for name, count in defaults.items())
 
     no_colors_out = Variables.cleanColors(self = Variables, out = txt_output)
     # print(txt_output)
@@ -26671,14 +26688,14 @@ def BeastMain(parserNamespace: Namespace):
 
     CliParser(parserNamespace)
     
-    init2(filename)
+    parsedPE = init2(filename)
     patt = patterns()
     if rawHex:
         newModule(o,rawData2, gName)
     else:
         newModule(peName,rawData2, gName)
         
-        Extraction()
+        Extraction(parsedPE)
 
     try:
         shHash=shellHash()

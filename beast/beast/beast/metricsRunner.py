@@ -21,13 +21,13 @@ MODES = (("instruction", "Instruction / coverage off", False, False),
          ("block_cc", "Block execution / coverage on", True, True))
 # Configuration only: never transfer an engine, process, loop history, or handles.
 EMU_SETTINGS = (
-    "maxCounter", "arch", "debug", "enableCheckDivideByZero", "enableProcessProvenance",
+    "maxCounter", "maxCoverageInstr", "arch", "debug", "enableCheckDivideByZero", "enableProcessProvenance",
     "breakOutOfLoops", "maxLoop", "useBreakLoop2", "loopBreakHotkey", "stagnantLoopLimit",
     "useBreakOutLifetimeLimit", "breakLoopLifetimeLimit", "maxMultiplier", "entryOffset",
     "codeCoverage", "timelessDebugging", "verbose", "timeless_debugging_stack",
     "codeCoverageStackAmt", "writeToTempFile", "StopExecutingAfterTraversed",
     "displayNonTraversedCC", "includeCallInCC", "includeJmpInCC", "excludeJmpCallCoverage",
-    "showCCDebugInfo", "winVersion", "winSP", "hybridExecution", "executionDiagnostics",
+    "showCCDebugInfo", "verboseCoverageLogging", "winVersion", "winSP", "hybridExecution", "executionDiagnostics",
     "saveBinaryArtifacts", "captureMemoryArtifacts", "verboseChildLogs", "verbose_exceptions",
     "threadTimeSlice", "enableClassificationEvents", "classificationEventsEnabled",
     "safeseh_enforce", "sehop_enforce", "runSigsBefore", "runSigsAfter",
@@ -214,10 +214,10 @@ def _initialize(ui, data, hybrid, coverage):
     proc = ui.emuSimVals.getProcessByPid(ui.emuSimVals.currentProcess)
     proc.setName(ui.appName if data["archive_bytes"] is not None else ui.peName)
     proc.setPath(ui.fullPath)
-    ui.init2(ui.filename)
+    parsedPE = ui.init2(ui.filename)
     ui.patt = ui.patterns()
     ui.newModule(ui.peName, ui.rawData2, ui.gName)
-    ui.Extraction()
+    ui.Extraction(parsedPE)
     ui.shHash = ui.shellHash()
     ui.sh = ui.shellcode(ui.rawData2)
     ui.IATs = ui.FoundIATs()

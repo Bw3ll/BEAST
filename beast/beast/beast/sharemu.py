@@ -111,6 +111,53 @@ class restartCoverage():
         self.otherError=otherError
         self.covObj=covObj
 
+class CoverageQueue:
+    def __init__(self):
+        self.pending = collections.OrderedDict()
+        self.positions = {}
+        self.nextPosition = 0
+
+    def __len__(self):
+        return len(self.pending)
+
+    def __iter__(self):
+        return iter(self.pending.values())
+
+    def positionAt(self, index):
+        if index == 0 and self.pending:
+            return next(iter(self.pending))
+        return list(self.pending)[index]
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return list(self.pending.values())[index]
+        return self.pending[self.positionAt(index)]
+
+    def append(self, saved):
+        position = self.nextPosition
+        self.nextPosition += 1
+        self.pending[position] = saved
+        self.positions.setdefault(saved.address, []).append(position)
+
+    def removePosition(self, position):
+        saved = self.pending.pop(position)
+        positions = self.positions[saved.address]
+        if len(positions) == 1:
+            del self.positions[saved.address]
+        else:
+            positions.remove(position)
+
+    def reindex(self):
+        self.positions.clear()
+        for position, saved in self.pending.items():
+            self.positions.setdefault(saved.address, []).append(position)
+
+    def clear(self):
+        self.positions.clear()
+        self.pending.clear()
+        self.nextPosition = 0
+
+
 class Coverage():
     def __init__(self, uc, address):
         # print (cya+"creating Coverage object - coverage number " + res2, coverage_num)
@@ -219,10 +266,27 @@ class Coverage():
         hi = min(1 << em.arch, center + amount)
         if hi <= lo:
             return lo, b''
+        limits = getattr(uc, 'coverageWindowLimits', None)
+        key = center, amount
+        if limits and uc.coverageRegionIndex is not None:
+            saved = limits.get(key)
+            if saved is not None:
+                start, size = saved
+                if not size:
+                    if em.showCCDebugInfo:
+                        print(f"[Coverage] No readable stack window at {center:#x}")
+                    return start, b''
+                try:
+                    return start, bytes(uc.mem_read(start, size))
+                except UcError:
+                    limits.pop(key, None)
         try:
             return lo, bytes(uc.mem_read(lo, hi - lo))
-        except UcError:
-            pass
+        except UcError as error:
+            from unicorn import UC_ERR_READ_UNMAPPED
+            remember = (limits is not None and error.errno == UC_ERR_READ_UNMAPPED
+                        and isinstance(getattr(uc, 'beastHybridHooks', None), HybridCoverageHooks)
+                        and uc.beastHybridHooks.ordinaryTransferRange(uc, lo, hi))
 
         spans = []
         lookup = getattr(uc, 'coverageRegions', None)
@@ -236,12 +300,20 @@ class Coverage():
             else:
                 spans.append((start, end))
 
+        if remember and len(limits) >= 128:
+            limits.clear()
         for start, end in spans:
             if start <= center <= end:
                 try:
-                    return start, bytes(uc.mem_read(start, end - start))
+                    data = bytes(uc.mem_read(start, end - start))
                 except UcError:
                     break
+                if remember:
+                    limits[key] = start, end - start
+                return start, data
+        else:
+            if remember:
+                limits[key] = lo, 0
         if em.showCCDebugInfo:
             print(f"[Coverage] No readable stack window at {center:#x}")
         return lo, b''
@@ -347,16 +419,29 @@ class Coverage():
 
 
     def delete(self, index):
+        self.deletePending(coverage_objects.positionAt(index))
+
+    @staticmethod
+    def deleteAtAddress(address):
+        positions = coverage_objects.positions.get(address)
+        if positions:
+            Coverage.deletePending(positions[0])
+            return True
+        return False
+
+    @staticmethod
+    def deletePending(position):
+        saved = coverage_objects.pending[position]
         global deletedCoverageAdds
 
-        if em.showCCDebugInfo:
-            print(yel+"\t[*] Deleting code coverage object:" + res2, coverage_objects[index].coverage_num, gre+ "   Address:", whi+hex(coverage_objects[index].address))
+        if em.verboseCoverageLogging:
+            print(yel+"\t[*] Deleting code coverage object:" + res2, saved.coverage_num, gre+ "   Address:", whi+hex(saved.address))
         # if em.verbose:
-        outFile.write("\nDeleting code coverage object - index value: "  +str(coverage_objects[index].coverage_num) + "   Address:" +hex(coverage_objects[index].address) +"\n")
+        outFile.write("\nDeleting code coverage object - index value: "  +str(saved.coverage_num) + "   Address:" +hex(saved.address) +"\n")
 
-        deletedCoverageAdds.add(coverage_objects[index].address)
-        coverageLiveAdds.discard(coverage_objects[index].address)
-        del coverage_objects[index]
+        deletedCoverageAdds.add(saved.address)
+        coverageLiveAdds.discard(saved.address)
+        coverage_objects.removePosition(position)
 
     
 
@@ -364,6 +449,7 @@ class Coverage():
     def giveAddress(self,address):
         print (cya+"Coverage - adding address", hex(address), "num"+res2, self.coverage_num)
         self.address=address
+        coverage_objects.reindex()
         coverageAdds.add(address)
         
 def printRestartedCovObjErrors():
@@ -382,7 +468,7 @@ def printRestartedCovObjErrors():
 # net_artifacts = []
 # file_artifacts = []
 # exec_artifacts = []
-coverage_objects = []
+coverage_objects = CoverageQueue()
 restartCovObjects = {}
 covObjs =  {}
 programCounter = 0
@@ -1258,7 +1344,7 @@ def isApiHookTarget(address):
     if address & ~0xFFF in maps.apiExcludedPages:
         return False
     entry = st.liveExportDict.get(address)
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or entry.get("nativeRuntimeCode"):
         return False
     dllName = entry.get("dllName")
     apiName = entry.get("apiName")
@@ -1289,6 +1375,9 @@ def isApiHookTarget(address):
     name = dllName.lower()
     info = peDict.get(name) or peDict.get(dllName) or peDict.get(name.upper())
     if info is not None:
+        if name == "mfc42.dll" and getattr(info, "mfcModuleStateQualified", False) and "rva" in entry:
+            if address != entry.get("apiMappingBase", info.emBase) + entry["rva"]:
+                return False
         return bool(getattr(info, "systemWin", False))
     return True
 
@@ -1375,6 +1464,9 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
 
         # entry = st.liveExportDict.get(funcAddress)
         entry = apiEntry
+        if entry and entry['apiName'] == 'FatalExit' and entry['dllName'].lower() in ('kernel32.dll', 'kernelbase.dll') and em.process is not None:
+            from beast.beast.peInfo import importedProcessExit
+            entry = importedProcessExit(uc, em, addr, funcAddress, entry['dllName']) or entry
         em.activeApiExport = entry
 
         # print ("we are trying entry", entry)
@@ -1467,7 +1559,7 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     fRaw.add(funcAddress, funcName)
     if exitAPI(funcName) and (funcName != 'TerminateProcess' or getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
         stopProcess = True
-        print ("Stop: exitAPI, catch_windows_api")
+        debugAPI(f"{funcName}: stopping the emulated process")
 
     if cleanBytes is None:
         cleanBytes = 0
@@ -1505,19 +1597,15 @@ def check_guard_pages(uc, address, size, user_data) -> bool:
     stack_bottom = getattr(em, 'stack_bottom', None)
 
     if guard_addr is not None and guard_addr <= address < guard_addr + PAGE_SIZE:
-        page_info = maps.perms.getInfo(guard_addr)
-        if page_info:
-            page_info["perm_bits"] = page_info["perm_bits"] & ~PERM_G
+        maps.perms.setStackGuardPage(uc, guard_addr, False)
 
         next_guard = guard_addr - PAGE_SIZE
-        if stack_bottom is not None and next_guard < stack_bottom:
+        if stack_bottom is not None and next_guard < stack_bottom + (getattr(em, 'stackGuaranteeBytes', 0) or 0):
             # no room left below — this is the true stack limit
             em.guard_page_addr = None
             em.stack_overflow  = True
             raise exp.WindowsException(exp.STATUS_STACK_OVERFLOW)
-        next_info = maps.perms.getInfo(next_guard)
-        if next_info:
-            next_info["perm_bits"] |= PERM_G
+        maps.perms.setStackGuardPage(uc, next_guard, True)
         em.guard_page_addr = next_guard
         return True
 
@@ -2201,6 +2289,7 @@ class HookReturnDispatch(dict):
             self.add(exp.VCH_RETURN_ADDR_64, 'continueVCH')
             self.add(exp.C_SCOPE_RETURN_ADDR_64, 'resumeCScope64')
             self.add(exp.UNWIND_RETURN_ADDR_64, 'unwind64')
+        self.add(exp.CppExceptionDispatch.returnAddress(em.arch), 'cppExceptionReturn')
         tables = getattr(em, 'codeReturnDispatch', None)
         if tables is None:
             tables = em.codeReturnDispatch = {}
@@ -2214,8 +2303,14 @@ class HookReturnDispatch(dict):
             if handler == 'resumeCScope64':
                 if not exp.exceptionStack or not getattr(exp.exceptionStack[-1], 'cScopeCalls', None):
                     continue
+            if handler == 'cppExceptionReturn':
+                active = getattr(exp.exceptionStack[-1], 'cpp', None) if exp.exceptionStack else None
+                if active is None or active.callback is None:
+                    continue
             resetStackCleanup()
-            if handler == 'timer':
+            if handler == 'cppExceptionReturn':
+                exp.CppExceptionDispatch.resume(uc, em)
+            elif handler == 'timer':
                 em.msgTrace = False
                 em.continueTimerCallback(uc)
             elif handler == 'dialog':
@@ -2341,27 +2436,35 @@ def hook_code(uc, address, size, user_data):
     # print ("addressF", hex(addressF),addressF)
 
     if stopProcess == True or stopProcessCC == True:
-        quietRejoin = (stopProcessCC and not stopProcess and em.arch == 32 and em.restartCCInProgress
-                       and not em.showCCDebugInfo and getattr(uc, 'beastHybridHooks', None) is not None)
-        if not quietRejoin:
+        if stopProcessCC and not stopProcess:
+            showStop = showForcedStop = em.verboseCoverageLogging
+        else:
+            showStop = em.debug
+            showForcedStop = em.showCCDebugInfo
+        if showStop:
             rip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
             print(f"[STOP] stopProcess triggered at RIP=0x{rip:016X}")
         uc.emu_stop()
-        if not quietRejoin:
+        if showStop:
             print (red,"uc.emu_stop() 1",res, hex(address), blu, "stopProcess", res, stopProcess, cya,"stopProcessCC",res, stopProcessCC) 
-        if em.showCCDebugInfo:
+        if showForcedStop:
             print (red+"\t[!] Forced stop"+res)
         return
 
     # em.maxCounter=400000
-    programCounter += 1
-    em.programCounter+=1
-
-    if em.programCounter > em.maxCounter and em.maxCounter > 0:
+    if em.programCounter >= em.maxCounter and em.maxCounter > 0:
+        if em.restartCCInProgress and getattr(em, 'maxCoverageInstr', 0):
+            uc.emu_stop()
+            return
+        programCounter += 1
+        em.programCounter += 1
         print(red + "\t[*] " +res2+" Exiting emulation because max counter of "  +gre +  str(em.maxCounter) + res2 + " reached.\n")
         print (red,"uc.emu_stop() 2",res) 
         uc.emu_stop()
         return
+
+    programCounter += 1
+    em.programCounter += 1
 
     instructLine = ""
     if em.verbose:
@@ -2551,7 +2654,7 @@ def hook_code(uc, address, size, user_data):
             cvg2.createdMnemonic = mnemonic
             coverage_num += 1
             coverage_objects.append(cvg2)
-            if em.showCCDebugInfo:
+            if em.verboseCoverageLogging:
                 print(yel+"\t[*] "+cya+ "Code Coverage CALL - adding address"+res2, hex(address + size), cya+"- coverage object:"+res2, cvg2.coverage_num)
 
     elif needsHandling and "jmp" in mnemonic and em.codeCoverage and em.includeJmpInCC:   # we are adding CALL as well.
@@ -2563,7 +2666,7 @@ def hook_code(uc, address, size, user_data):
             cvg2.createdMnemonic = mnemonic
             coverage_num += 1
             coverage_objects.append(cvg2)
-            if em.showCCDebugInfo:
+            if em.verboseCoverageLogging:
                 print(yel+"\t[*] "+cya+ "Code Coverage JMP - adding address"+res2, hex(address + size), cya+"- coverage object:"+res2, cvg2.coverage_num)
     
 
@@ -2574,7 +2677,7 @@ def hook_code(uc, address, size, user_data):
             # if address in traversedAdds and address not in em.restartSeen and address != EXTRA_ADDR:
 
                 # print ("\tInstruction already traversed:", valInstruction)
-                if em.showCCDebugInfo:
+                if em.verboseCoverageLogging:
                     if stopProcessCC:
                         print(red+"\t[*]"+res+" Complete code coverage: already traversed " + hex(address) + red+ " -  stopping."+res2)
                     elif em.StopExecutingAfterTraversed:
@@ -2592,10 +2695,10 @@ def hook_code(uc, address, size, user_data):
                     elif em.StopExecutingAfterTraversed:
                         stackFile.write("\n***** Complete code coverage: already traversed " + hex(address) + " - stopping after next instruction.\n")
                 if em.StopExecutingAfterTraversed:
-                    tok=""
-                    if restartAddress == lastAddress and (programCounter-restartCount)==0 :
-                        tok="immediate stop"
-                    if em.showCCDebugInfo or em.arch != 32 or getattr(uc, 'beastHybridHooks', None) is None:
+                    if em.verboseCoverageLogging:
+                        tok=""
+                        if restartAddress == lastAddress and (programCounter-restartCount)==0 :
+                            tok="immediate stop"
                         print (cya,"em.StopExecutingAfterTraversed",res, hex(restartAddress), hex(lastAddress), red,tok, res, "(new) counter: ", hex(programCounter), "total coverage objects:", len(coverage_objects), "num instructions", programCounter-restartCount, "*")
 
                     stopProcessCC = True
@@ -2613,12 +2716,7 @@ def hook_code(uc, address, size, user_data):
             # print ("\tafter traversedAddsTotalSize\t",traversedAddsTotalSize)
         # if address in coverageAdds and address not in deletedCoverageAdds:
         if address in coverageLiveAdds:
-            # print ("trying to deleteNEW", hex(address), len(coverage_objects), "counter: ", hex(programCounter))
-            for i, obj in enumerate(coverage_objects):
-                if obj.address == address:
-                    coverage_objects[i].delete(i)
-                    # print (red,"deleted NEW successfully completed and now break",res, hex(address))
-                    break
+            Coverage.deleteAtAddress(address)
 
     # Hook usage of Windows API function  - shellcode version
 
@@ -2859,27 +2957,38 @@ def hook_sysCall(uc, address, size):
     syscallID = uc.reg_read(UC_X86_REG_EAX)
     sysCallName = syscall_dict.get(em.winVersion, {}).get(em.winSP, {}).get(str(syscallID))
     if sysCallName is None and syscallID & 0x1000:
+        names = ('NtUserMessageCall', 'NtGdiDdDDIEnumAdapters', 'NtGdiDdDDIEnumAdapters2',
+                 'NtGdiDdDDIQueryAdapterInfo', 'NtGdiDdDDICloseAdapter')
         numbers = getattr(em.process, 'windowSyscallNumbers', None)
         if numbers is None:
             numbers = {}
-            from csv import DictReader
-            fileName = 'win32k64.csv' if em.arch == 64 else 'win32k.csv'
-            column = em.winVersion + ' (' + em.winSP + ')'
-            with open(os.path.join(os.path.dirname(__file__), fileName), newline='', encoding='utf-8-sig') as inputFile:
-                for row in DictReader(inputFile):
-                    if row['System call'] == 'NtUserMessageCall' and row.get(column):
-                        numbers[int(row[column], 16)] = row['System call']
+            if em.winVersion == 'Windows 10' and em.winSP == '21H1':
+                ids = (0x1007, 0x11DB, 0x11DC, 0x1224, 0x11B8) if em.arch == 64 else (0x135A, 0x1090, 0x1091, 0x10D7, 0x106F)
+                numbers.update(zip(ids, names))
+            else:
+                from csv import DictReader
+                fileName = 'win32k64.csv' if em.arch == 64 else 'win32k.csv'
+                column = em.winVersion + ' (' + em.winSP + ')'
+                with open(os.path.join(os.path.dirname(__file__), fileName), newline='', encoding='utf-8-sig') as inputFile:
+                    for row in DictReader(inputFile):
+                        if row['System call'] in names and row.get(column):
+                            numbers[int(row[column], 16)] = row['System call']
             em.process.windowSyscallNumbers = numbers
-        for module in em.process.peDict.values():
-            pe = getattr(module, 'pe', None)
-            exports = getattr(getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', [])
-            for symbol in exports:
-                if symbol.name != b'NtUserMessageCall' or symbol.forwarder:
-                    continue
-                data = pe.get_data(symbol.address, 32)
-                offset = 3 if data.startswith(b'\x4C\x8B\xD1\xB8') else 0
-                if data[offset:offset + 1] == b'\xB8':
-                    numbers[int.from_bytes(data[offset + 1:offset + 5], 'little')] = 'NtUserMessageCall'
+        if syscallID not in numbers:
+            for module in em.process.peDict.values():
+                pe = getattr(module, 'pe', None)
+                exports = getattr(getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', ())
+                windowModule = str(getattr(module, 'peName', '')).lower() == 'win32u.dll'
+                for symbol in exports:
+                    if symbol.forwarder or not symbol.name or not (windowModule or symbol.name == b'NtUserMessageCall'):
+                        continue
+                    name = symbol.name.decode('ascii', 'replace')
+                    if name not in names:
+                        continue
+                    data = pe.get_data(symbol.address, 32)
+                    offset = 3 if data.startswith(bytes.fromhex('4c8bd1b8')) else 0
+                    if len(data) >= offset + 5 and data[offset] == 0xB8:
+                        numbers[int.from_bytes(data[offset+1:offset+5], 'little')] = name
         sysCallName = numbers.get(syscallID)
     if sysCallName is None:
         raise RuntimeError('unmapped syscall ' + hex(syscallID) + ' for ' + em.winVersion + ' ' + em.winSP + ' x' + str(em.arch))
@@ -2948,7 +3057,8 @@ def hook_sysCallOld2(uc, address, size):
 
 
 def read_kuser_shared_data(uc: Uc, offset: int, size: int, ud: KUSER_SHARED_DATA):
-    ud.update_dynamic_fields(em)
+    process = getattr(uc, 'beastProcess', None)
+    ud.update_dynamic_fields(process.em if process is not None else em)
 
     result = bytes(ud._buffer[offset:offset+size])
     return int.from_bytes(result, byteorder='little', signed=False)
@@ -3057,7 +3167,7 @@ def dllNameFromVA(maps, va):
         return None   # (dllName, base)
     return entry["name"]
 
-def getParams(uc, esp, apiDict, dictName):
+def getParams(uc, esp, apiDict, dictName, withCleanup=False):
     # print (red,"apiDict",yel, apiDict,res)
     global cleanBytes
 
@@ -3066,10 +3176,18 @@ def getParams(uc, esp, apiDict, dictName):
         numParams = apiDict[0]
         paramVals = makeArgVals(uc, em, esp, numParams)
         # print ("paramVals 1", paramVals)
-        cleanBytes = apiDict[1]
+        cleanBytes = apiDict[1] if em.arch == 32 else 0
     else:
         numParams = apiDict[0]
-        paramVals = makeArgVals(uc, em, esp, numParams)
+        wideArgs = []
+        if withCleanup and em.arch == 32:
+            wideTypes = {'DWORDLONG', 'DWORD64', 'QWORD', 'LONGLONG', 'ULONGLONG',
+                         'LONG64', 'ULONG64', 'INT64', 'UINT64', 'LARGE_INTEGER',
+                         'ULARGE_INTEGER', 'DOUBLE', '__INT64', 'UNSIGNED __INT64',
+                         'LONG LONG', 'UNSIGNED LONG LONG', 'INT64_T', 'UINT64_T', 'FILETIME'}
+            wideArgs = [i for i, arg in enumerate(apiDict[1]) if arg.strip().upper().removeprefix('CONST ') in wideTypes]
+        paramVals = makeArgValsWith64BitSupport(uc, em, esp, numParams, wideArgs)
+        cleanBytes = stackCleanup(uc, em, esp, numParams + len(wideArgs))
         # print ("paramVals 2", paramVals)
 
         for i in range(numParams):
@@ -3114,10 +3232,9 @@ def getParams(uc, esp, apiDict, dictName):
                 except:
                     pass
 
-    cleanBytes = stackCleanup(uc, em, esp, numParams)
     # print (gre,"paramVals final",res, paramVals)
 
-    return paramVals
+    return (paramVals, cleanBytes) if withCleanup else paramVals
 
 
 # If we haven't manually implemented the function, we send it to this function
@@ -3137,14 +3254,14 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False, *, c
             if not customHookFound:
                 print(f"{cya}{funcName} is unimplemented - no signature exists.{res}")
             paramVals, paramTypes, paramNames = [], [], []
+            cleanBytes = 0
         else:
-            paramVals = getParams(uc, esp, apiDict, dictName)
+            paramVals, cleanBytes = getParams(uc, esp, apiDict, dictName, withCleanup=True)
             if dictName == 'dict1':
                 paramTypes = ['DWORD'] * len(paramVals)
                 paramNames = ['arg'] * len(paramVals)
             else:
                 paramTypes, paramNames = apiDict[1], apiDict[2]
-        cleanBytes = len(paramVals) * 4 if em.arch == 32 else 0
         retVal, retValStr = findRetVal(funcName, globals().get('dictRS_' + dll, {}))
         regWriteEax(uc, em, retVal)
         if retValStr == 32:
@@ -3184,7 +3301,7 @@ def findArtifacts():
         art.commandLine_artifacts += re.findall(Regex.total_commandLineArguments, str(p), re.IGNORECASE)
         art.web_artifacts += re.findall(Regex.total_webTraffic, str(p), re.IGNORECASE)
         art.registry_artifacts += re.findall(Regex.total_Registry, str(p), re.IGNORECASE)
-        art.exe_dll_artifacts += re.findall(Regex.find_exe_dll, str(p), re.IGNORECASE)
+        art.exe_dll_artifacts.extend(Regex.executablePaths(p))
     art.combineRegexEmuCMDline()
     art.exePathToCategory()
     art.regexIntoMisc()
@@ -3607,6 +3724,7 @@ class HybridExecutionHooks:
         self.blockStartAddress = None
         self.batchDebugRegisters = None
         self.codeHookVersion = None
+        self.batchStateClear = None
         self.watchedCode = ()
     def recyclePlanHistory(self):
         from itertools import islice
@@ -4282,11 +4400,15 @@ class HybridExecutionHooks:
             self.codeHookVersion = version
         if self.watchedCode and any(low < end and first < high for low, high in self.watchedCode):
             return False
-        if (thread.pendingSuspend or thread.pendingWait or thread.apcPending or thread.apcFrames
+        if self.batchStateClear is not None:
+            if not self.batchStateClear(thread, e):
+                return False
+        elif (thread.pendingSuspend or thread.pendingWait or thread.apcPending or thread.apcFrames
                 or thread.specialApcQueue or getattr(thread, 'pendingFileRead', None) is not None
                 or getattr(thread, 'serviceFrames', None) or getattr(thread, 'windowFrames', None)
-                or getattr(e, 'processExecutionPending', False) or getattr(e, 'pendingProcessThreads', ())
-                or (exp.cached_security_cookie is None and exp.eh4cookieaddr)
+                or getattr(e, 'processExecutionPending', False) or getattr(e, 'pendingProcessThreads', ())):
+            return False
+        if ((exp.cached_security_cookie is None and exp.eh4cookieaddr)
                 or first <= EXTRA_ADDR < end or first <= ourAutomaticEnd < end
                 or (first & ~0xffff) in maps.hookPages
                 or (runtimeThunkNames and not runtimeThunkNames.keys().isdisjoint(starts))):
@@ -4394,12 +4516,8 @@ class HybridExecutionHooks:
                     traversedAddsTotalSize += size
                     traversedAddsDict[address] = size
                 self.newCoverage += 1
-            if address in coverageLiveAdds:
-                for position, saved in enumerate(coverage_objects):
-                    if saved.address == address:
-                        saved.delete(position)
-                        self.prunedCoverage += 1
-                        break
+            if address in coverageLiveAdds and Coverage.deleteAtAddress(address):
+                self.prunedCoverage += 1
 
     def planBranchArms(self, uc, start, plan):
         if not self.em.codeCoverage or self.em.restartCCInProgress:
@@ -4699,9 +4817,15 @@ class HybridCoverageHooks(HybridExecutionHooks):
         self.activeCount = None
         self.nativeCounted = self.countHandoffs = 0
         self.countEnabled = False
+        self.pairPlans = {}
+        self.pairSeeds = {}
+        self.activePair = None
+        self.pairedBlocks = 0
+        self.repeatPairReady = False
         self.repeatLimit = 32
+        self.repeatActive = False
         self.countByteLimit = 64
-        self.beginCount = self.beginWideCount = None
+        self.beginCount = self.beginWideCount = self.beginPreparedCount = None
         self.primaryCoverageCount = 0
         self.conditionalRuns = self.conditionalBlocks = self.conditionalExits = 0
         self.routeHits = 0
@@ -5308,6 +5432,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
                 self.chainState = self.chainGate.state
                 self.readTransfer = getattr(self.chainGate, 'readTransfer', None)
                 self.checkMixed = getattr(self.chainGate, 'checkMixed', None)
+                self.repeatPairReady = hasattr(self.chainGate.library, 'beastSupportsPairRepeat')
         if instructionData is None:
             self.fallbackRoute = getattr(self.chainGate, 'fallbackRoute', None)
             if self.fallbackRoute is not None:
@@ -5318,6 +5443,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
                              hasattr(self.chainGate, 'installGuardRead'))
         if self.countEnabled:
             self.beginCount = self.chainGate.beginCount
+            self.beginPreparedCount = self.chainGate.beginPrepared
             self.beginWideCount = getattr(self.chainGate, 'beginWideCount', None)
             self.countByteLimit = 256 if self.beginWideCount is not None else 64
             self.memoryHook = hook_mem_access if getattr(uc, 'beastStandardMemory', False) else None
@@ -5330,11 +5456,15 @@ class HybridCoverageHooks(HybridExecutionHooks):
             writeCounts.state = cast(self.chainGate.statePointer, c_void_p)
         from .nativeLoop import NativeLoopStep
         self.nativeLoopStep = NativeLoopStep(self.chainGate, em) if self.chainState is not None else None
+        if self.chainState is not None:
+            from .nativeLoop import createBatchStateGuard
+            self.batchStateClear = createBatchStateGuard()
         self.profileLoopReasons = None
         self.profileCurrent = None
         super().install(uc, em, instruction, instructionData)
         if self.chainState is not None:
             if peDiagnostics.current() is not None:
+                print("* Native batch state check", "ready" if self.batchStateClear is not None else "unavailable", flush=True)
                 print("* Native direct-chain helper ready", flush=True)
                 print("* Native transfer reader", "ready" if self.readTransfer is not None else "unavailable; using Python transfer checks", flush=True)
         else:
@@ -5599,6 +5729,8 @@ class HybridCoverageHooks(HybridExecutionHooks):
                         self.request = address, 'prefix', self.coveredCandidates[address]
                         uc.emu_stop()
             return
+        if self.em.restartCCInProgress and self.em.StopExecutingAfterTraversed and end - address <= 64:
+            return
         # Bound both entry count and admitted code bytes. Small blocks can
         # retain their plans across a larger working set without whole-cache churn.
         if (len(self.coveredBlocks) >= self.coveredBlockLimit
@@ -5608,6 +5740,8 @@ class HybridCoverageHooks(HybridExecutionHooks):
             self.coveredCandidates.clear()
             self.fallbackSpans.clear()
             self.countPlans.clear()
+            self.pairPlans.clear()
+            self.pairSeeds.clear()
             self.singleAccessSites.clear()
             self.mixedSites.clear()
             self.shortHeads.clear()
@@ -5892,7 +6026,8 @@ class HybridCoverageHooks(HybridExecutionHooks):
                     self.prepareCountPlan(address, end, raw)
                     nativePlan = self.countPlans.get(key)
                 self.blockRoutes[address] = end, None, nativePlan or False
-            if nativePlan and self.startCountPlan(uc, address, nativePlan):
+            if nativePlan and ((pair := self.pairPlans.get(address)) is not None and
+                    self.startCountPair(uc, address, nativePlan, pair) or self.startCountPlan(uc, address, nativePlan)):
                 self.coveredEnd = end
                 return
             if route[1] is not None:
@@ -6196,9 +6331,10 @@ class HybridCoverageHooks(HybridExecutionHooks):
         # the native prefix filter. Arming a second counter costs another handoff.
         if stop != end or not starts or starts[0] != address:
             return
-        site = self.chainGate.mixedSite(address, stop - address, UC_X86_REG_EFLAGS, UC_X86_REG_DR7)
-        self.countPlans[address, end] = (starts, stop, raw[:stop-address], target,
-                                          site, self.chainGate.countPlan(starts, stop), False)
+        raw = raw[:stop-address]
+        native = self.chainGate.countPlan(starts, stop)
+        site = self.chainGate.countSite(address, raw, UC_X86_REG_EFLAGS, UC_X86_REG_DR7, native)
+        self.countPlans[address, end] = (starts, stop, raw, target, site, native, False)
 
     def branchNeedsLoopCheck(self, address, target):
         # Back edges update loop counters. A forward edge can only remove its
@@ -6215,9 +6351,48 @@ class HybridCoverageHooks(HybridExecutionHooks):
                 return True
         return False
 
-    def startCountPlan(self, uc, address, plan):
+    def rememberCountPair(self, plan):
         starts, end, raw, target, site, native, mixed = plan
+        address = starts[0]
+        if target is None or target == address or native.contents.stores or len(raw) > 64 or not getattr(self.chainGate, 'pairReady', False):
+            return
+        if len(self.pairSeeds) >= 2048:
+            self.pairSeeds.clear()
+            self.pairPlans.clear()
+        self.pairSeeds[address] = plan
+        partner = self.pairSeeds.get(target)
+        if partner is None or partner[3] != address:
+            return
+        first, second = (plan, partner) if target > address else (partner, plan)
+        if (first[1] >= second[0][0] or first[0][0] >> 12 != (second[1] - 1) >> 12
+                or len(first[0]) + len(second[0]) > 64 or not second[5].contents.branchCondition):
+            return
+        branch = self.branchSites.get(first[0][-1])
+        if branch and branch[1] in self.directConditions:
+            self.pairPlans[first[0][0]] = first, second, self.chainGate.countPair(first, second)
+
+    def startCountPair(self, uc, address, plan, pair):
         em = self.em
+        first, second, combined = pair
+        tail = second[0][0]
+        route = self.blockRoutes.get(tail)
+        if (plan is first and route is not None and route[2] is second and route[0] == second[1]
+                and not em.restartCCInProgress and self.profileLoopReasons is None and self.pendingChainHead is None
+                and not self.directChains.get(tail) and self.loopVisits.get(tail, False) is None and tail != self.loopHead
+                and getattr(uc, 'beastStandardMemory', False) and not uc.beastHostRanges and not uc.beastUnobservedMemory
+                and self.blockObserver == self.chainGate.blockHandle and em.programCounter + len(first[0]) < self.progressCounter
+                and not address <= self.until < second[1] and not (self.fixed and not self.fixed.isdisjoint(combined[0]))
+                and not self.branchNeedsLoopCheck(first[0][-1], tail)
+                and tail != 0x5000 and tail not in runtimeThunkNames and not self.refreshObserverBlocks):
+            if self.startCountPlan(uc, address, combined, pair):
+                return True
+            if self.nativeLoopStep.active:
+                self.nativeLoopStep.publish()
+        return False
+
+    def startCountPlan(self, uc, address, plan, pair=None):
+        em = self.em
+        starts, end, raw, target, site, native, mixed = plan
         observers = self.blockObservers
         if em.codeCoverage:
             # Exact hooks own first visits, queued snapshots, and replay rejoins.
@@ -6267,14 +6442,20 @@ class HybridCoverageHooks(HybridExecutionHooks):
             remaining = nextCheck - pos
             if remaining < budget:
                 budget = remaining
-        beginCount = self.beginWideCount if len(raw) > 64 else self.beginCount
-        if budget <= 0 or not beginCount(uc._uch, self.chainGate.statePointer,
-                                                           native, site, raw, budget):
+        if budget <= 0 or (pair is not None and (not loopAllowed or budget != len(starts))):
             return False
+        if self.beginPreparedCount is not None:
+            if not self.beginPreparedCount(uc._uch, site, budget):
+                return False
+        else:
+            beginCount = self.beginWideCount if len(raw) > 64 else self.beginCount
+            if not beginCount(uc._uch, self.chainGate.statePointer, native, site, raw, budget):
+                return False
         self.activeCount = plan
+        self.activePair = pair
         repeatLimit = getattr(self, 'repeatLimit', 0)
         if (repeatLimit > 1 and loopAllowed and mixed and target == address and budget == len(starts)
-                and len(raw) == end - address and self.loopVisits.get(address, False) is None
+                and (len(raw) == end - address or (pair is not None and self.repeatPairReady and not em.codeCoverage)) and self.loopVisits.get(address, False) is None
                 and address != self.loopHead and self.profileLoopReasons is None
                 and getattr(uc, 'beastStandardMemory', False) and not getattr(uc, 'beastHostRanges', ())):
             repeatBudget = min(repeatLimit * len(starts), max(0, self.progressCounter - em.programCounter))
@@ -6286,6 +6467,8 @@ class HybridCoverageHooks(HybridExecutionHooks):
             repeatBudget = min(repeatBudget, max(0, nextCheck - pos))
             if address <= self.until < end:
                 repeatBudget = 0
+            if pair is not None:
+                repeatBudget -= repeatBudget % len(starts)
             if repeatBudget > len(starts):
                 self.chainState.repeatBudget = repeatBudget
                 self.repeatActive = True
@@ -6300,6 +6483,25 @@ class HybridCoverageHooks(HybridExecutionHooks):
         starts, end, raw, target, site, native, mixed = self.activeCount
         state = self.chainState
         consumed = state.consumed
+        pair = self.activePair
+        if pair is not None:
+            keep = False
+            split = len(pair[0][0])
+            laps = state.repeatConsumed // len(starts) if self.repeatActive else 0
+            if laps:
+                self.blocks += laps * 2
+                self.mixedBlocksRun += laps * 2
+                self.pairedBlocks += laps
+                self.repeatBlocksTotal = getattr(self, 'repeatBlocksTotal', 0) + laps
+            if consumed >= split or laps:
+                self.em.includeJmpInCC = False
+            if state.repeatBlocks:
+                self.coveredEnd = pair[1][1]
+                self.blocks += 1
+                self.mixedBlocksRun += 1
+                self.pairedBlocks += 1
+                state.repeatBlocks = 0
+            self.activePair = None
         repeating = getattr(self, 'repeatActive', False)
         if repeating:
             consumed += state.repeatConsumed
@@ -6400,8 +6602,9 @@ class HybridCoverageHooks(HybridExecutionHooks):
             if any(owner < end and address < self.prefixEnds[owner] for owner in self.prefixAddresses):
                 return False
         starts = tuple(starts)
-        site = self.chainGate.mixedSite(address, stop - address, UC_X86_REG_EFLAGS, UC_X86_REG_DR7)
-        native = self.chainGate.countPlan(starts, stop, stores, raw[:stop-address])
+        raw = raw[:stop-address]
+        native = self.chainGate.countPlan(starts, stop, stores, raw)
+        site = self.chainGate.countSite(address, raw, UC_X86_REG_EFLAGS, UC_X86_REG_DR7, native)
         if target is not None and target <= starts[-1]:
             branch = self.branchSites[starts[-1]]
             native.contents.branchCondition = (branch[0][0 if len(branch[0]) == 2 else 1] & 15) + 1
@@ -6409,7 +6612,10 @@ class HybridCoverageHooks(HybridExecutionHooks):
             native.contents.readFlags = self.chainGate.readRegisters
             native.contents.loopStep = self.nativeLoopStep.address
             native.loopKey = (starts[-1], target)
-        self.countPlans[address, end] = (starts, stop, raw[:stop-address], target, site, native, True)
+        plan = starts, stop, raw, target, site, native, True
+        self.countPlans[address, end] = plan
+        if stop == end:
+            self.rememberCountPair(plan)
         return True
 
     def deferShortBlock(self, address):
@@ -6454,7 +6660,7 @@ def saveConditionalCoverage(uc, address, size, jumpAddr, jmpFlag, mnemonic):
             cvg1.createdMnemonic = mnemonic
             coverage_num += 1
             coverage_objects.append(cvg1)
-            if em.showCCDebugInfo:
+            if em.verboseCoverageLogging:
                 print(cya + "\t[*] " + cya + "Creating code coverage object:" + res2, cvg1.coverage_num, gre + "   Address:" + res2, hex(jumpAddr))
     else:
         if address + size not in coverageAdds and address + size not in traversedAdds:
@@ -6464,7 +6670,7 @@ def saveConditionalCoverage(uc, address, size, jumpAddr, jmpFlag, mnemonic):
             cvg2.createdMnemonic = mnemonic
             coverage_num += 1
             coverage_objects.append(cvg2)
-            if em.showCCDebugInfo:
+            if em.verboseCoverageLogging:
                 print(cya + "\t[*] " + cya + "Creating code coverage object:" + res2, cvg2.coverage_num, gre + "   Address:" + res2, hex(address + size))
 
 
@@ -6510,7 +6716,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
     em.resetLoopBreakHotkey()
     cpu_model = UC_CPU_X86_HASWELL # to bypass cpuid brand checking anti-analysis
     # mu = Uc(UC_ARCH_X86, mode, cpu_model)
-    engineClass = sectionMemory.CoverageSectionUc32 if block and em.codeCoverage and mode == UC_MODE_32 else sectionMemory.SectionUc
+    engineClass = sectionMemory.CoverageSectionUc if block and em.codeCoverage else sectionMemory.SectionUc
     mu = engineClass(UC_ARCH_X86, mode, cpu_model)
     mu.beastObserveMixed = block
     mu.beastStandardMemory = True
@@ -6664,11 +6870,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
         
         PAGE_SIZE = 0x1000
         initial_guard = (stackTop - PAGE_SIZE) & ~(PAGE_SIZE - 1)
-        page_info = maps.perms.getInfo(initial_guard)
-        if page_info:
-            page_info["perm_bits"] |= PERM_G
-        else:
-            print(f"[STACK] WARNING: no page_info at 0x{initial_guard:x} — guard page not armed")
+        if not maps.perms.setStackGuardPage(mu, initial_guard, True):
+            print(f"[STACK] WARNING: no mapped stack page at 0x{initial_guard:x}")
         em.guard_page_addr = initial_guard
         exp.installSEHTerminator(mu, em, STACK_ADDR)
         exp.log(f"[DEBUG] right after installSEHTerminator: em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)}")
@@ -6798,7 +7001,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
             # mu.emu_start(currentStart, 0)
             runProcessEmulation(mu, em, currentStart, 0)
 
-            print("[Process] Process exited normally")
+            from .processExecution import processStopMessage
+            print(processStopMessage(em))
 
             break  # completed normally
 
@@ -7099,11 +7303,8 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         
         PAGE_SIZE = 0x1000
         initial_guard = (stackTop - PAGE_SIZE) & ~(PAGE_SIZE - 1)
-        page_info = maps.perms.getInfo(initial_guard)
-        if page_info:
-            page_info["perm_bits"] |= PERM_G
-        else:
-            print(f"[STACK] WARNING: no page_info at 0x{initial_guard:x} — guard page not armed")
+        if not maps.perms.setStackGuardPage(mu, initial_guard, True):
+            print(f"[STACK] WARNING: no mapped stack page at 0x{initial_guard:x}")
         em.guard_page_addr = initial_guard
         exp.installSEHTerminator(mu, em, STACK_ADDR)
         exp.log(f"[DEBUG] right after installSEHTerminator: em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)}")
@@ -7218,7 +7419,8 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             # mu.emu_start(currentStart, 0)
             runProcessEmulation(mu, em, currentStart, 0)
 
-            print("[Process] Process exited normally")
+            from .processExecution import processStopMessage
+            print(processStopMessage(em))
 
             break  # completed normally
 
@@ -7347,6 +7549,30 @@ def showTravAdds():
         myOut+=hex(each) + gre+", "+whi
     print (myOut)
 
+def runCoverageRestarts(mu, mode, data, em, maxRestarts):
+    runs = 0
+    originalLimit = em.maxCounter
+    allowance = getattr(em, 'maxCoverageInstr', 0)
+    if allowance:
+        em.maxCounter = em.programCounter + allowance
+    try:
+        while coverage_objects and em.codeCoverage:
+            before = programCounter
+            didRestart = restartEmu(mu, mode, data)
+            if didRestart:
+                peDiagnostics.replayCount("restarts with guest progress" if programCounter != before else "restarts with no guest progress")
+            if allowance and em.programCounter >= em.maxCounter:
+                print(f"Coverage replay instruction limit reached ({allowance}).")
+                coverage_objects.clear()
+                coverageLiveAdds.clear()
+                break
+            if didRestart:
+                runs += 1
+            if runs >= maxRestarts:
+                break
+    finally:
+        em.maxCounter = originalLimit
+
 @apiTraceBoundary
 def restartEmu(mu, mode, code):
     global cs
@@ -7377,7 +7603,7 @@ def restartEmu(mu, mode, code):
         startLoc = coverage_objects[0].address
 
         if startLoc == -1 or startLoc in deletedCoverageAdds or startLoc in traversedAdds:
-            if em.showCCDebugInfo:
+            if em.verboseCoverageLogging:
                 why = "-1"
                 if startLoc in deletedCoverageAdds:
                     why = "deleted"
@@ -7406,14 +7632,14 @@ def restartEmu(mu, mode, code):
             if peDiagnostics.current() is not None:
                 owner = next((site for lo, hi, site in reversed(getattr(mu, 'beastUnmappedWindows', ())) if lo <= hole < hi), 'unknown')
                 message = f"* snapshot={saved.coverage_num} branch={getattr(saved, 'createdFrom', 0):#x} destination={startLoc:#x} {label}={address:#x} bytes={length} firstUnmapped={hole:#x} lastUnmap={owner}"
-                if em.showCCDebugInfo or (failures[missing] == 1 and len(failures) <= 3):
+                if em.verboseCoverageLogging or (failures[missing] == 1 and len(failures) <= 3):
                     print(message)
                 outFile.write(message + "\n")
             coverageLiveAdds.discard(startLoc)
             coverageAdds.discard(startLoc)
-            del coverage_objects[0]
+            coverage_objects.removePosition(coverage_objects.positionAt(0))
 
-    if em.showCCDebugInfo and pruned > 0:
+    if em.verboseCoverageLogging and pruned > 0:
         print(cya + "\t[*] Pruned " + str(pruned) + " stale coverage objects before restart" + res)
 
     peDiagnostics.replayCount("stale snapshots pruned", pruned)
@@ -7434,7 +7660,7 @@ def restartEmu(mu, mode, code):
 
     try:
         if mode == UC_MODE_32:
-            if not hybridReplay32 or em.showCCDebugInfo:
+            if em.verboseCoverageLogging:
                 print(gre + "\t[!]"+res2+" Complete code coverage: "+gre+"restarting emulation"+res2+" at " + gre + hex(startLoc) + res2 + "."  , "counter: ", hex(programCounter))
             # if em.verbose:
             outFile.write("***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
@@ -7448,7 +7674,8 @@ def restartEmu(mu, mode, code):
                 cs = Cs(CS_ARCH_X86, CS_MODE_32)
 
         elif mode == UC_MODE_64:
-            print(gre + "\t[!]"+res2+" Complete code coverage: "+gre+"restarting emulation"+res2+" at " + gre + hex(startLoc) + res2 + ".")
+            if em.verboseCoverageLogging:
+                print(gre + "\t[!]"+res2+" Complete code coverage: "+gre+"restarting emulation"+res2+" at " + gre + hex(startLoc) + res2 + ".")
             # if em.verbose:
             outFile.write("\n***** Complete code coverage: restarting emulation at " + hex(startLoc) + ".\n")
             if em.timeless_debugging_stack:
@@ -7469,8 +7696,19 @@ def restartEmu(mu, mode, code):
         em.replayHandlerRefs = {}
         previousFault = None
         previousReplayThread = getattr(em, 'completedDllReplayThread', None)
+        thread = getattr(em.process, 'initialThread', None)
+        previousCoverageThread = getattr(em, 'coverageReplayThread', None)
+        resumeExited = thread is not None and thread.state == 'completed' and getattr(em.process, 'exited', False) and not getattr(getattr(em.process, 'loader', None), 'startupMainDll', False)
+        if resumeExited:
+            savedThread = (thread.state, thread.sliceInstructions, thread.pendingWait, thread.waitRequest, thread.pendingSuspend, thread.suspendCount)
+            savedScheduler = (em.processExecutionYielded, em.processExecutionPending)
         try:
-            thread = getattr(em.process, 'initialThread', None)
+            em.coverageReplayThread = thread
+            if resumeExited:
+                thread.state = 'running'
+                thread.sliceInstructions = 0
+                em.process.exited = False
+                em.processExecutionYielded = em.processExecutionPending = False
             loader = getattr(em.process, 'loader', None)
             em.completedDllReplayThread = None
             if (getattr(thread, 'state', None) == 'completed' and getattr(loader, 'startupMainDll', False)
@@ -7491,6 +7729,11 @@ def restartEmu(mu, mode, code):
                     startLoc = mu.reg_read(ip)
         finally:
             em.completedDllReplayThread = previousReplayThread
+            em.coverageReplayThread = previousCoverageThread
+            if resumeExited:
+                thread.state, thread.sliceInstructions, thread.pendingWait, thread.waitRequest, thread.pendingSuspend, thread.suspendCount = savedThread
+                em.processExecutionYielded, em.processExecutionPending = savedScheduler
+                em.process.exited = True
             while len(getattr(em, 'dispatcher_marker_stack', ())) > markerDepth:
                 exp.popDispatcherMarker(mu, em, None)
             for handle, (entry, count) in em.replayHandlerRefs.items():
@@ -7505,7 +7748,7 @@ def restartEmu(mu, mode, code):
             exp.exceptionStack[:] = originalStack
             for name, value in initialState.items():
                 setattr(em, name, value)
-        if em.showCCDebugInfo:
+        if em.verboseCoverageLogging:
             print("\n")
         return True
     # except UcError as e:
@@ -9026,20 +9269,18 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     peReplayStart = _peWallClock()
     if peDiagnostics.current() is not None:
         print(f"* From PE start through primary return: {peReplayStart - peStarted:.3f} s")    
-    runs = 0
     # maps.perms.show()
 
 
     #print ("ending here")
     #exit()
-    print(cya + "\n\n\n\n\t[*]" + res2 + "Restarting emulation - CPU counter: " + str(programCounter))
-    print ("start--> total coverage objects", len(coverage_objects))
+    if em.codeCoverage and coverage_objects:
+        print(cya + "\n\t[*]" + res2 + "Restarting emulation - CPU counter: " + str(programCounter))
 
     pruned = 0
     hybridReplay32 = em.arch == 32 and getattr(mu, 'beastHybridHooks', None) is not None
     if not hybridReplay32:
         em.showCCDebugInfo=True
-    print ("size of coverage_objects", len(coverage_objects))
 
     usedCoverage=False
     while len(coverage_objects) > 0:
@@ -9047,7 +9288,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         startLoc = coverage_objects[0].address
 
         if startLoc == -1 or startLoc in deletedCoverageAdds or startLoc in traversedAdds:
-            if em.showCCDebugInfo:
+            if em.verboseCoverageLogging:
                 why = "-1"
                 if startLoc in deletedCoverageAdds:
                     why = "deleted"
@@ -9060,7 +9301,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
             # print ("None pruned")
             break
 
-    if em.showCCDebugInfo and pruned > 0:
+    if em.verboseCoverageLogging and pruned > 0:
         print(cya + "\t[*]startEmuPE: Pruned " + str(pruned) + " stale coverage objects before restart" + res)
 
     peRestartStart = _peWallClock()
@@ -9070,28 +9311,9 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
             print(f"* Before first coverage restart: {peRestartStart - peStarted:.3f} s from PE start; primary execution: {mu.beastPrimaryWallSeconds:.3f} s; queued={len(coverage_objects)}", flush=True)
 
     peDiagnostics.replayCount("stale snapshots pruned", pruned)
-    while len(coverage_objects) > 0 and em.codeCoverage == True:
-        i = 0
-        counterBeforeRestart = programCounter
-        ## Some of our backup pruning - hopefully this is done earlier -- eliminates content that should not be in here.
-        
-   
-        showInstructions=True
-        showInstructions=False
+    if peHasReplay:
+        runCoverageRestarts(mu, UC_MODE_32 if em.arch == 32 else UC_MODE_64, data, em, 10002)
 
-        if em.arch == 32:
-            didRestart=restartEmu(mu, UC_MODE_32, data)
-        elif em.arch == 64:
-            didRestart=restartEmu(mu,UC_MODE_64, data)
-
-        if didRestart:
-            peDiagnostics.replayCount("restarts with guest progress" if programCounter != counterBeforeRestart else "restarts with no guest progress")
-        if runs > 10000:
-            didRestart=print ("break right here!!!")
-            break
-        if didRestart:
-            runs += 1
-      
     failures = getattr(mu, 'beastRestoreFailures', None)
     if failures:
         if peDiagnostics.current() is not None:
@@ -9179,7 +9401,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
             findDataBytesEmu(data)   # or a PE-specialized version (see steps below)
 
         initialAnalytics=""
-        print ("em.codeCoverage",em.codeCoverage)
+        if em.verboseCoverageLogging:
+            print ("em.codeCoverage",em.codeCoverage)
 
         print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
         print(cya + "\t[*]" + res2 + " Emulation complete")
@@ -9314,7 +9537,8 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
             if showAnalytics:
                 print(missingLibraryReport)
         printRestartedCovObjErrors()
-        print ("printed restarted cov obj errors.")
+        if em.verboseCoverageLogging:
+            print ("printed restarted cov obj errors.")
         printPeEndTime()
 
         exit()
@@ -9337,16 +9561,8 @@ def startEmu(data, vb):
     elif em.arch == 64:
         mu2 = test_i386(UC_MODE_64, data)
 
-    runs = 0
-    while len(coverage_objects) > 0 and em.codeCoverage == True:
-        if em.arch == 32:
-            restartEmu(mu, UC_MODE_32, data)
-        elif em.arch == 64:
-            restartEmu(mu2,UC_MODE_64, data)
-
-        if runs > 2:
-            break
-        runs += 1
+    if em.codeCoverage and coverage_objects:
+        runCoverageRestarts(mu if em.arch == 32 else mu2, UC_MODE_32 if em.arch == 32 else UC_MODE_64, data, em, 4)
 
     print(cya + "\t[*]" + res2 + " CPU counter: " + str(programCounter))
     print(cya + "\t[*]" + res2 + " Emulation complete")

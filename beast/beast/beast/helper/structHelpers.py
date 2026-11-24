@@ -18,7 +18,7 @@ from struct import unpack
 from beast.beast.DLLs.emu_helpers.handles import Handle, HandlesDict
 import traceback
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
-from unicorn import Uc
+from unicorn import Uc, UcError
 from abc import ABCMeta
 #from typing import TypeVar, Generic, TYPE_CHECKING, ClassVar
 import typing
@@ -560,28 +560,56 @@ class ptr(Generic[_CData]):
             self.uc.mem_write(self.address, bytes(self.value))
 
 # Helpers
+def readStringBytes(uc, address, unit):
+    data = bytearray()
+    terminator = bytes(unit)
+    read = uc.mem_read
+    standard = (getattr(uc, 'beastStandardMemory', False) and
+                getattr(read, '__func__', None) is Uc.mem_read)
+    while True:
+        current = address + len(data)
+        size = min(128, 4096 - (current & 4095))
+        size -= size % unit
+        if standard and size > unit and 0 <= current < (1 << 64):
+            end = current + size
+            devices = getattr(uc, '_mmio_callbacks', None)
+            hosts = getattr(uc, 'beastHostRanges', None)
+            ordinary = False
+            if isinstance(devices, dict) and hosts is not None:
+                try:
+                    ordinary = ((not devices or not any(current < hi and lo < end for lo, hi in devices)) and
+                                (not hosts or not any(current < hi and lo < end for lo, hi in hosts)))
+                except (TypeError, ValueError):
+                    pass
+            if ordinary:
+                try:
+                    block = read(current, size)
+                except UcError:
+                    block = None
+                if block is not None:
+                    offset = block.find(terminator)
+                    while unit == 2 and offset >= 0 and offset % 2:
+                        offset = block.find(terminator, offset + 1)
+                    if offset >= 0:
+                        data.extend(block[:offset])
+                        return data
+                    data.extend(block)
+                    continue
+        for offset in range(0, max(size, unit), unit):
+            value = read(current + offset, unit)
+            if value == terminator:
+                return data
+            data.extend(value)
+
+
 def read_string(uc: Uc, address: int, raw = False):
-    ret = ""
-    c = uc.mem_read(address, 1)[0]
-    read_bytes = 1
+    data = readStringBytes(uc, address, 1)
+    return data.decode('latin-1') if data or raw else '[NULL]'
 
-    if c == 0x0 and not raw:
-        ret = "[NULL]"
-
-    while c != 0x0:
-        ret += chr(c)
-        c = uc.mem_read(address + read_bytes, 1)[0]
-        read_bytes += 1
-    return ret
 
 def read_unicode(uc: Uc, address: int, raw = False):
-    data = bytearray()
-    while True:
-        value = bytes(uc.mem_read(address + len(data), 2))
-        if value == b"\x00\x00":
-            break
-        data.extend(value)
-    return data.decode("utf-16le", errors="replace") if data else ("" if raw else "[NULL]")
+    data = readStringBytes(uc, address, 2)
+    return data.decode('utf-16le', errors='replace') if data or raw else '[NULL]'
 
 def buildPtrString(pointer, val):
     return hex(pointer) + " -> " + hex(val)
@@ -794,7 +822,7 @@ def makeSubStructValsString(uc: Uc, struct):
         try:
             pNames = list(struct.__slots__)
         except:
-            pNames = list(struct.__annotations__.keys())
+            pNames = list(getattr(struct, '__annotations__', {})) or [field[0] for field in getattr(struct, '_fields_', ())]
     lookUps = struct.lookUps
     pVals = []
     for name in pNames:
@@ -881,7 +909,7 @@ def makeSubStructValsString(uc: Uc, struct):
     stringForm += yel + "}"
 
     # return (pTypes, pNames, pVals)
-    return StructResultText(stringForm, (pTypes, pNames, pVals)) 
+    return StructResultText(stringForm, (pTypes, pNames, pVals))
 
 
 def makeStructFieldValue(uc, value):

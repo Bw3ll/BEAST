@@ -1073,6 +1073,10 @@ def restoreContext(uc, ctx, arch: int):
         uc.reg_write(UC_X86_REG_R15,    ctx.R15)
         uc.reg_write(UC_X86_REG_RIP,    ctx.Rip)
         uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
+        if ctx.ContextFlags & 8:
+            from ...processThreadState import restoreFloatingContext
+            restoreFloatingContext(uc, bytes(ctx.FltSave), 64)
+            uc.reg_write(UC_X86_REG_MXCSR, ctx.MxCsr & 0xffff)
 
 
 def writeContext(uc, address: int, arch: int, ctx=None) -> int:
@@ -2821,10 +2825,18 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
     lookUps = {}
 
     @classmethod
-    def create_page_buffer(cls):
+    def create_page_buffer(cls, enabledXState=3):
         base_buffer = bytearray(4096)
         shared_data = cls.from_buffer(base_buffer)
         shared_data._buffer = base_buffer
+        if enabledXState not in (3, 7):
+            raise ValueError('unsupported Haswell XSTATE mask')
+        areaSize = 832 if enabledXState & 4 else 576
+        struct.pack_into('<QQII', base_buffer, 0x3d8, enabledXState, enabledXState, areaSize, 1)
+        struct.pack_into('<IIII', base_buffer, 0x3f0, 0, 160, 160, 256)
+        struct.pack_into('<IIII', base_buffer, 0x600, areaSize, 160, 256, 256 if enabledXState & 4 else 0)
+        if enabledXState & 4:
+            struct.pack_into('<II', base_buffer, 0x400, 576, 256)
 
         return shared_data
 
@@ -2881,7 +2893,8 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
         #
 
         self.ImageNumberLow = self.ImageNumberHigh = 0x8664
-        self.NtSystemRoot = "C:\\WINDOWS\0"
+        systemRoot = "C:\\WINDOWS\0".encode('utf-16-le')
+        C.memmove(C.addressof(self) + type(self).NtSystemRoot.offset, systemRoot, len(systemRoot))
         self.MaxStackTraceDepth = 0
         self.CryptoExponent = 0
         self.LargePageMinimum = 0x200000
@@ -2996,7 +3009,7 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
     #      an accurate result.
     #
 
-    NtSystemRoot : WCHAR * 260
+    NtSystemRoot : (WCHAR if sizeof(WCHAR) == 2 else C.c_uint16) * 260
 
     #
     # Maximum stack trace depth if tracing enabled.
@@ -6149,7 +6162,6 @@ class EmuEnvManager:
         try:
             if self.envBlockBaseW:
                 return self.envBlockBaseW, maps
-            print (1)
             raw = self._buildEnvBlockW()
             size = ENV_BLOCK_SIZE
             base = ENV_BLOCK_BASE_W
@@ -7136,10 +7148,10 @@ def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(em: EMU, relationshi
 class IpAdapterDnsSuffix(LittleEndianStructure):
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         Next: POINTER_32BIT
-        String: WCHAR * 256
+        String: WORD * 256
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         Next: POINTER_64BIT
-        String: WCHAR * 256
+        String: WORD * 256
 
 class NetLuidLh(LittleEndianUnion):
     class ARCH32(LittleEndianUnion):
@@ -7525,7 +7537,7 @@ class IpAdapterAddressesLh(LittleEndianStructure):
         _anonymous_ = ("AlignmentUnion",)
 
 
-def createAdapters(uc: Uc, address: int, em: EMU, conr):
+def createAdapters(uc: Uc, address: int, em: EMU, conr, family=0, flags=0, configs=None):
     if em.arch == 32:
         structCls = IpAdapterAddressesLh.ARCH32
         unicastCls = IpAdapterUnicastAddressLh.ARCH32
@@ -7537,31 +7549,8 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
         dnsServerCls = IpAdapterDnsServerAddressLh.ARCH64
         multicastCls = IpAdapterMulticastAddressLh.ARCH64
 
-    # Default realistic adapter configurations
-    configs = getattr(conr, 'simulatedValues_adapters', [
-        {
-            'name': '{F83E3456-1234-5678-ABCD-EF123456789A}',
-            'friendly': 'Ethernet 1',
-            'desc': 'Intel(R) Ethernet Connection',
-            'mac': [0x00, 0x1b, 0x21, 0xaa, 0xbb, 0xcc],
-            'type': 6,  # IF_TYPE_ETHERNET_CSMACD
-            'unicastIps': ['192.168.1.105'],
-            'multicastIps': ['224.0.0.1', 'ff02::1'],
-            'dnsServers': ['192.168.1.1'],
-            'dnsSuffixes': ['corp.internal']
-        },
-        {
-            'name': '{84B12345-6789-ABCD-EF12-3456789ABCDE}',  # Corrected 38-char GUID format
-            'friendly': 'Loopback Pseudo-Interface 1',
-            'desc': 'Software Loopback Interface 1',
-            'mac': [0] * 6,
-            'type': 24,  # IF_TYPE_SOFTWARE_LOOPBACK
-            'unicastIps': ['127.0.0.1', '::1'],
-            'multicastIps': ['224.0.0.1', 'ff02::1'],
-            'dnsServers': [],
-            'dnsSuffixes': []
-        }
-    ])
+    from .emuSubsystems import NetworkResources
+    configs = NetworkResources(em).adapterProfiles(family, flags) if configs is None else configs
 
     numAdapters = len(configs)
     structSize = ctypes.sizeof(structCls)
@@ -7583,7 +7572,7 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
         # 2. String Heap Allocations (Ensuring non-empty ANSI GUID string pointer)
         adapterName = config.get('name', f'{{00000000-0000-0000-0000-00000000000{i+1}}}')
         adapter.AdapterName = heap.write_ansi(adapterName) if adapterName else 0
-        adapter.FriendlyName = heap.write_unicode(config.get('friendly', ''))
+        adapter.FriendlyName = 0 if flags & 32 else heap.write_unicode(config.get('friendly', ''))
         adapter.Description = heap.write_unicode(config.get('desc', ''))
 
         # Set DnsSuffix LPWSTR string pointer if suffixes exist
@@ -7608,7 +7597,7 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
 
         # 4. Flags Field (IP_ADAPTER_DHCP_ENABLED=0x04, IPV4_ENABLED=0x80, IPV6_ENABLED=0x100)
         flagsVal = 0x80 | 0x100
-        if adapter.PhysicalAddressLength > 0:
+        if config.get('dhcpEnabled', adapter.PhysicalAddressLength > 0):
             flagsVal |= 0x04
 
         if hasattr(adapter.Flags, 'Flags'):
@@ -7801,15 +7790,15 @@ def createDnsServerList(uc: Uc, em: EMU, ips, heap, dnsServerCls):
         structObj.Next = nextPointer
 
         if ':' in ip_str:  # IPv6
-            sockaddrBytes = struct.pack('<HHII16sI', 23, 0, 0, socket.inet_pton(socket.AF_INET6, ip_str), 0)
+            sockaddrBytes = bytes(makeSockaddr(ip_str))
             sockaddrLen = 28
         else:  # IPv4
-            sockaddrBytes = struct.pack('<HH4s8s', 2, 0, socket.inet_aton(ip_str), b'\x00' * 8)
+            sockaddrBytes = bytes(makeSockaddr(ip_str))
             sockaddrLen = 16
 
         sockaddrPtr = heap.write_bytes(sockaddrBytes)
-        structObj.Address.lpSockaddr = sockaddrPtr
-        structObj.Address.iSockaddrLength = sockaddrLen
+        structObj.Address.lpSockAddr = sockaddrPtr
+        structObj.Address.iSockAddrLength = sockaddrLen
 
         nextPointer = heap.write_struct(structObj)
     return nextPointer
@@ -7825,7 +7814,10 @@ def createDnsSuffixList(uc: Uc, em: EMU, suffixes, heap):
         structObj = suffixCls()
         structObj.Next = nextPointer
         # Write unicode string to heap and store the memory address pointer
-        structObj.String = suffix
+        encoded = suffix.encode('utf-16-le')[:510]
+        if encoded and 0xD800 <= int.from_bytes(encoded[-2:], 'little') <= 0xDBFF:
+            encoded = encoded[:-2]
+        structObj.String = (WORD * 256).from_buffer_copy(encoded.ljust(512, b'\0'))
 
         nextPointer = heap.write_struct(structObj)
     return nextPointer
@@ -9698,7 +9690,7 @@ class OSVERSIONINFOW(UcStructure, metaclass=StructFieldsFromTypeHints):
     dwMinorVersion: DWORD
     dwBuildNumber: DWORD
     dwPlatformId: DWORD
-    szCSDVersion: WCHAR * 128
+    szCSDVersion: (WCHAR if sizeof(WCHAR) == 2 else WORD) * 128
 
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
@@ -9768,7 +9760,7 @@ class OSVERSIONINFOEXW(UcStructure, metaclass=StructFieldsFromTypeHints):
     dwMinorVersion: DWORD
     dwBuildNumber: DWORD
     dwPlatformId: DWORD
-    szCSDVersion: WCHAR * 128
+    szCSDVersion: (WCHAR if sizeof(WCHAR) == 2 else WORD) * 128
     wServicePackMajor: WORD
     wServicePackMinor: WORD
     wSuiteMask: WORD
@@ -11224,3 +11216,218 @@ class WindowCopyData64(ctypes.LittleEndianStructure):
     types = ['ULONG_PTR', 'DWORD', 'LPVOID']
     lookUps = {}
         
+class COMMPROP(C.LittleEndianStructure):
+    _fields_ = [('wPacketLength', C.c_uint16), ('wPacketVersion', C.c_uint16), ('dwServiceMask', C.c_uint32), ('dwReserved1', C.c_uint32), ('dwMaxTxQueue', C.c_uint32), ('dwMaxRxQueue', C.c_uint32), ('dwMaxBaud', C.c_uint32), ('dwProvSubType', C.c_uint32), ('dwProvCapabilities', C.c_uint32), ('dwSettableParams', C.c_uint32), ('dwSettableBaud', C.c_uint32), ('wSettableData', C.c_uint16), ('wSettableStopParity', C.c_uint16), ('dwCurrentTxQueue', C.c_uint32), ('dwCurrentRxQueue', C.c_uint32), ('dwProvSpec1', C.c_uint32), ('dwProvSpec2', C.c_uint32), ('wcProvChar', C.c_uint16)]
+    types = ['WORD', 'WORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'WORD', 'WORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'WCHAR']
+    lookUps = {2: {1: 'SP_SERIALCOMM'}, 6: {0x10000000: 'BAUD_USER'}, 7: {1: 'PST_RS232'}, 8: {0xC0: 'PCF_TOTALTIMEOUTS | PCF_INTTIMEOUTS'}}
+
+
+class TIME_FIELDS(C.LittleEndianStructure):
+    _fields_ = [('Year', C.c_int16), ('Month', C.c_int16), ('Day', C.c_int16), ('Hour', C.c_int16), ('Minute', C.c_int16), ('Second', C.c_int16), ('Milliseconds', C.c_int16), ('Weekday', C.c_int16)]
+    types = ['CSHORT', 'CSHORT', 'CSHORT', 'CSHORT', 'CSHORT', 'CSHORT', 'CSHORT', 'CSHORT']
+    lookUps = {7: {0: 'Sunday', 1: 'Monday', 2: 'Tuesday', 3: 'Wednesday', 4: 'Thursday', 5: 'Friday', 6: 'Saturday'}}
+
+
+class HW_PROFILE_INFOA(C.LittleEndianStructure):
+    _fields_ = [('dwDockInfo', C.c_uint32), ('szHwProfileGuid', C.c_char * 39), ('szHwProfileName', C.c_char * 80)]
+    types = ['DWORD', 'CHAR[39]', 'CHAR[80]']
+    lookUps = {0: {1: 'DOCKINFO_UNDOCKED', 2: 'DOCKINFO_DOCKED', 4: 'DOCKINFO_USER_SUPPLIED'}}
+
+
+class HW_PROFILE_INFOW(C.LittleEndianStructure):
+    _fields_ = [('dwDockInfo', C.c_uint32), ('szHwProfileGuid', C.c_uint16 * 39), ('szHwProfileName', C.c_uint16 * 80)]
+    types = ['DWORD', 'WCHAR[39]', 'WCHAR[80]']
+    lookUps = {0: {1: 'DOCKINFO_UNDOCKED', 2: 'DOCKINFO_DOCKED', 4: 'DOCKINFO_USER_SUPPLIED'}}
+
+
+class MEMORYSTATUS32(C.LittleEndianStructure):
+    _fields_ = [('dwLength', C.c_uint32), ('dwMemoryLoad', C.c_uint32), ('dwTotalPhys', C.c_uint32), ('dwAvailPhys', C.c_uint32), ('dwTotalPageFile', C.c_uint32), ('dwAvailPageFile', C.c_uint32), ('dwTotalVirtual', C.c_uint32), ('dwAvailVirtual', C.c_uint32)]
+    types = ['DWORD', 'DWORD', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T']
+    lookUps = {}
+
+
+class MEMORYSTATUS64(C.LittleEndianStructure):
+    _fields_ = [('dwLength', C.c_uint32), ('dwMemoryLoad', C.c_uint32), ('dwTotalPhys', C.c_uint64), ('dwAvailPhys', C.c_uint64), ('dwTotalPageFile', C.c_uint64), ('dwAvailPageFile', C.c_uint64), ('dwTotalVirtual', C.c_uint64), ('dwAvailVirtual', C.c_uint64)]
+    types = ['DWORD', 'DWORD', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T']
+    lookUps = {}
+
+
+class JOB_ACCOUNTING_INFORMATION(C.LittleEndianStructure):
+    _fields_ = [('TotalUserTime', C.c_int64), ('TotalKernelTime', C.c_int64), ('ThisPeriodTotalUserTime', C.c_int64), ('ThisPeriodTotalKernelTime', C.c_int64), ('TotalPageFaultCount', C.c_uint32), ('TotalProcesses', C.c_uint32), ('ActiveProcesses', C.c_uint32), ('TotalTerminatedProcesses', C.c_uint32)]
+    types = ['LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {}
+
+
+class JOB_IO_COUNTERS(C.LittleEndianStructure):
+    _fields_ = [('ReadOperationCount', C.c_uint64), ('WriteOperationCount', C.c_uint64), ('OtherOperationCount', C.c_uint64), ('ReadTransferCount', C.c_uint64), ('WriteTransferCount', C.c_uint64), ('OtherTransferCount', C.c_uint64)]
+    types = ['ULONGLONG', 'ULONGLONG', 'ULONGLONG', 'ULONGLONG', 'ULONGLONG', 'ULONGLONG']
+    lookUps = {}
+
+
+class JOB_IO_ACCOUNTING_INFORMATION(C.LittleEndianStructure):
+    _fields_ = [('BasicInfo', JOB_ACCOUNTING_INFORMATION), ('IoInfo', JOB_IO_COUNTERS)]
+    types = ['struct', 'struct']
+    lookUps = {}
+
+
+class JOB_PROCESS_ID_HEADER(C.LittleEndianStructure):
+    _fields_ = [('NumberOfAssignedProcesses', C.c_uint32), ('NumberOfProcessIdsInList', C.c_uint32)]
+    types = ['DWORD', 'DWORD']
+    lookUps = {}
+
+
+class WTS_SESSION_INFO32(C.LittleEndianStructure):
+    _fields_ = [('SessionId', C.c_uint32), ('pWinStationName', C.c_uint32), ('State', C.c_uint32)]
+    types = ['DWORD', 'LPSTR', 'DWORD']
+    lookUps = {2: ReverseLookUps.terminalStates}
+
+
+class WTS_SESSION_INFO64(C.LittleEndianStructure):
+    _fields_ = [('SessionId', C.c_uint32), ('pWinStationName', C.c_uint64), ('State', C.c_uint32)]
+    types = ['DWORD', 'LPSTR', 'DWORD']
+    lookUps = {2: ReverseLookUps.terminalStates}
+
+
+class RTL_QUERY_REGISTRY_TABLE32(C.LittleEndianStructure):
+    _fields_ = [('QueryRoutine', C.c_uint32), ('Flags', C.c_uint32), ('Name', C.c_uint32), ('EntryContext', C.c_uint32), ('DefaultType', C.c_uint32), ('DefaultData', C.c_uint32), ('DefaultLength', C.c_uint32)]
+    types = ['PRTL_QUERY_REGISTRY_ROUTINE', 'RTL_QUERY_REGISTRY_FLAGS', 'PWSTR', 'PVOID', 'ULONG', 'PVOID', 'ULONG']
+    lookUps = {}
+
+class RTL_QUERY_REGISTRY_TABLE64(C.LittleEndianStructure):
+    _fields_ = [('QueryRoutine', C.c_uint64), ('Flags', C.c_uint32), ('Name', C.c_uint64), ('EntryContext', C.c_uint64), ('DefaultType', C.c_uint32), ('DefaultData', C.c_uint64), ('DefaultLength', C.c_uint32)]
+    types = ['PRTL_QUERY_REGISTRY_ROUTINE', 'RTL_QUERY_REGISTRY_FLAGS', 'PWSTR', 'PVOID', 'ULONG', 'PVOID', 'ULONG']
+    lookUps = {}
+
+class USER_INFO_1_32(C.LittleEndianStructure):
+    _fields_ = [('usri1_name', C.c_uint32), ('usri1_password', C.c_uint32), ('usri1_password_age', C.c_uint32), ('usri1_priv', C.c_uint32), ('usri1_home_dir', C.c_uint32), ('usri1_comment', C.c_uint32), ('usri1_flags', C.c_uint32), ('usri1_script_path', C.c_uint32)]
+    types = ['PWSTR', 'PVOID', 'DWORD', 'DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'PWSTR']
+    lookUps = {}
+
+class USER_INFO_1_64(C.LittleEndianStructure):
+    _fields_ = [('usri1_name', C.c_uint64), ('usri1_password', C.c_uint64), ('usri1_password_age', C.c_uint32), ('usri1_priv', C.c_uint32), ('usri1_home_dir', C.c_uint64), ('usri1_comment', C.c_uint64), ('usri1_flags', C.c_uint32), ('usri1_script_path', C.c_uint64)]
+    types = ['PWSTR', 'PVOID', 'DWORD', 'DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'PWSTR']
+    lookUps = {}
+
+
+class IP_ADDR_STRING32(C.LittleEndianStructure):
+    _fields_ = [('Next', C.c_uint32), ('IpAddress', C.c_char * 16), ('IpMask', C.c_char * 16), ('Context', C.c_uint32)]
+
+    types = ['PVOID', 'CHAR[16]', 'CHAR[16]', 'DWORD']
+    lookUps = {}
+
+class IP_ADAPTER_INFO32(C.LittleEndianStructure):
+    _fields_ = [('Next', C.c_uint32), ('ComboIndex', C.c_uint32), ('AdapterName', C.c_char * 260), ('Description', C.c_char * 132), ('AddressLength', C.c_uint32), ('Address', C.c_ubyte * 8), ('Index', C.c_uint32), ('Type', C.c_uint32), ('DhcpEnabled', C.c_uint32), ('CurrentIpAddress', C.c_uint32), ('IpAddressList', IP_ADDR_STRING32), ('GatewayList', IP_ADDR_STRING32), ('DhcpServer', IP_ADDR_STRING32), ('HaveWins', C.c_int32), ('PrimaryWinsServer', IP_ADDR_STRING32), ('SecondaryWinsServer', IP_ADDR_STRING32), ('LeaseObtained', C.c_int32), ('LeaseExpires', C.c_int32)]
+
+    types = ['PVOID', 'DWORD', 'CHAR[260]', 'CHAR[132]', 'DWORD', 'BYTE[8]', 'DWORD', 'DWORD', 'DWORD', 'PVOID', 'IP_ADDR_STRING', 'IP_ADDR_STRING', 'IP_ADDR_STRING', 'BOOL', 'IP_ADDR_STRING', 'IP_ADDR_STRING', '__time32_t', '__time32_t']
+    lookUps = {7: {6: 'IF_TYPE_ETHERNET_CSMACD', 24: 'IF_TYPE_SOFTWARE_LOOPBACK', 71: 'IF_TYPE_IEEE80211', 131: 'IF_TYPE_TUNNEL'}}
+
+class WKSTA_INFO_100_32(C.LittleEndianStructure):
+    _fields_ = [('wki100_platform_id', C.c_uint32), ('wki100_computername', C.c_uint32), ('wki100_langroup', C.c_uint32), ('wki100_ver_major', C.c_uint32), ('wki100_ver_minor', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class WKSTA_INFO_101_32(C.LittleEndianStructure):
+    _fields_ = [('wki101_platform_id', C.c_uint32), ('wki101_computername', C.c_uint32), ('wki101_langroup', C.c_uint32), ('wki101_ver_major', C.c_uint32), ('wki101_ver_minor', C.c_uint32), ('wki101_lanroot', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD', 'PWSTR']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class WKSTA_INFO_102_32(C.LittleEndianStructure):
+    _fields_ = [('wki102_platform_id', C.c_uint32), ('wki102_computername', C.c_uint32), ('wki102_langroup', C.c_uint32), ('wki102_ver_major', C.c_uint32), ('wki102_ver_minor', C.c_uint32), ('wki102_lanroot', C.c_uint32), ('wki102_logged_on_users', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD', 'PWSTR', 'DWORD']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class IP_ADDR_STRING64(C.LittleEndianStructure):
+    _fields_ = [('Next', C.c_uint64), ('IpAddress', C.c_char * 16), ('IpMask', C.c_char * 16), ('Context', C.c_uint32)]
+
+    types = ['PVOID', 'CHAR[16]', 'CHAR[16]', 'DWORD']
+    lookUps = {}
+
+class IP_ADAPTER_INFO64(C.LittleEndianStructure):
+    _fields_ = [('Next', C.c_uint64), ('ComboIndex', C.c_uint32), ('AdapterName', C.c_char * 260), ('Description', C.c_char * 132), ('AddressLength', C.c_uint32), ('Address', C.c_ubyte * 8), ('Index', C.c_uint32), ('Type', C.c_uint32), ('DhcpEnabled', C.c_uint32), ('CurrentIpAddress', C.c_uint64), ('IpAddressList', IP_ADDR_STRING64), ('GatewayList', IP_ADDR_STRING64), ('DhcpServer', IP_ADDR_STRING64), ('HaveWins', C.c_int32), ('PrimaryWinsServer', IP_ADDR_STRING64), ('SecondaryWinsServer', IP_ADDR_STRING64), ('LeaseObtained', C.c_int64), ('LeaseExpires', C.c_int64)]
+
+    types = ['PVOID', 'DWORD', 'CHAR[260]', 'CHAR[132]', 'DWORD', 'BYTE[8]', 'DWORD', 'DWORD', 'DWORD', 'PVOID', 'IP_ADDR_STRING', 'IP_ADDR_STRING', 'IP_ADDR_STRING', 'BOOL', 'IP_ADDR_STRING', 'IP_ADDR_STRING', '__time64_t', '__time64_t']
+    lookUps = {7: {6: 'IF_TYPE_ETHERNET_CSMACD', 24: 'IF_TYPE_SOFTWARE_LOOPBACK', 71: 'IF_TYPE_IEEE80211', 131: 'IF_TYPE_TUNNEL'}}
+
+class WKSTA_INFO_100_64(C.LittleEndianStructure):
+    _fields_ = [('wki100_platform_id', C.c_uint32), ('wki100_computername', C.c_uint64), ('wki100_langroup', C.c_uint64), ('wki100_ver_major', C.c_uint32), ('wki100_ver_minor', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class WKSTA_INFO_101_64(C.LittleEndianStructure):
+    _fields_ = [('wki101_platform_id', C.c_uint32), ('wki101_computername', C.c_uint64), ('wki101_langroup', C.c_uint64), ('wki101_ver_major', C.c_uint32), ('wki101_ver_minor', C.c_uint32), ('wki101_lanroot', C.c_uint64)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD', 'PWSTR']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class WKSTA_INFO_102_64(C.LittleEndianStructure):
+    _fields_ = [('wki102_platform_id', C.c_uint32), ('wki102_computername', C.c_uint64), ('wki102_langroup', C.c_uint64), ('wki102_ver_major', C.c_uint32), ('wki102_ver_minor', C.c_uint32), ('wki102_lanroot', C.c_uint64), ('wki102_logged_on_users', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD', 'PWSTR', 'DWORD']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class STAT_WORKSTATION_0(C.LittleEndianStructure):
+    _fields_ = [('StatisticsStartTime', C.c_int64), ('BytesReceived', C.c_int64), ('SmbsReceived', C.c_int64), ('PagingReadBytesRequested', C.c_int64), ('NonPagingReadBytesRequested', C.c_int64), ('CacheReadBytesRequested', C.c_int64), ('NetworkReadBytesRequested', C.c_int64), ('BytesTransmitted', C.c_int64), ('SmbsTransmitted', C.c_int64), ('PagingWriteBytesRequested', C.c_int64), ('NonPagingWriteBytesRequested', C.c_int64), ('CacheWriteBytesRequested', C.c_int64), ('NetworkWriteBytesRequested', C.c_int64), ('InitiallyFailedOperations', C.c_uint32), ('FailedCompletionOperations', C.c_uint32), ('ReadOperations', C.c_uint32), ('RandomReadOperations', C.c_uint32), ('ReadSmbs', C.c_uint32), ('LargeReadSmbs', C.c_uint32), ('SmallReadSmbs', C.c_uint32), ('WriteOperations', C.c_uint32), ('RandomWriteOperations', C.c_uint32), ('WriteSmbs', C.c_uint32), ('LargeWriteSmbs', C.c_uint32), ('SmallWriteSmbs', C.c_uint32), ('RawReadsDenied', C.c_uint32), ('RawWritesDenied', C.c_uint32), ('NetworkErrors', C.c_uint32), ('Sessions', C.c_uint32), ('FailedSessions', C.c_uint32), ('Reconnects', C.c_uint32), ('CoreConnects', C.c_uint32), ('Lanman20Connects', C.c_uint32), ('Lanman21Connects', C.c_uint32), ('LanmanNtConnects', C.c_uint32), ('ServerDisconnects', C.c_uint32), ('HungSessions', C.c_uint32), ('UseCount', C.c_uint32), ('FailedUseCount', C.c_uint32), ('CurrentCommands', C.c_uint32)]
+    types = ['LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {}
+
+class STAT_SERVER_0(C.LittleEndianStructure):
+    _fields_ = [('sts0_start', C.c_uint32), ('sts0_fopens', C.c_uint32), ('sts0_devopens', C.c_uint32), ('sts0_jobsqueued', C.c_uint32), ('sts0_sopens', C.c_uint32), ('sts0_stimedout', C.c_uint32), ('sts0_serrorout', C.c_uint32), ('sts0_pwerrors', C.c_uint32), ('sts0_permerrors', C.c_uint32), ('sts0_syserrors', C.c_uint32), ('sts0_bytessent_low', C.c_uint32), ('sts0_bytessent_high', C.c_uint32), ('sts0_bytesrcvd_low', C.c_uint32), ('sts0_bytesrcvd_high', C.c_uint32), ('sts0_avresponse', C.c_uint32), ('sts0_reqbufneed', C.c_uint32), ('sts0_bigbufneed', C.c_uint32)]
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {}
+
+
+class MD5_CTX(C.LittleEndianStructure):
+    _fields_ = [('i', C.c_uint32 * 2), ('buf', C.c_uint32 * 4), ('input', C.c_ubyte * 64), ('digest', C.c_ubyte * 16)]
+    types = ['ULONG[2]', 'ULONG[4]', 'BYTE[64]', 'BYTE[16]']
+    lookUps = {}
+
+class BCRYPT_RSAKEY_BLOB(C.LittleEndianStructure):
+    _fields_ = [('Magic', C.c_uint32), ('BitLength', C.c_uint32), ('cbPublicExp', C.c_uint32), ('cbModulus', C.c_uint32), ('cbPrime1', C.c_uint32), ('cbPrime2', C.c_uint32)]
+    types = ['BCRYPT_RSA_MAGIC', 'ULONG', 'ULONG', 'ULONG', 'ULONG', 'ULONG']
+    lookUps = {0: {0x31415352: 'BCRYPT_RSAPUBLIC_MAGIC', 0x32415352: 'BCRYPT_RSAPRIVATE_MAGIC', 0x33415352: 'BCRYPT_RSAFULLPRIVATE_MAGIC'}}
+
+
+class COORD(C.LittleEndianStructure):
+    _fields_ = [('X', C.c_int16), ('Y', C.c_int16)]
+    types = ['SHORT', 'SHORT']
+    lookUps = {}
+
+class SMALL_RECT(C.LittleEndianStructure):
+    _fields_ = [('Left', C.c_int16), ('Top', C.c_int16), ('Right', C.c_int16), ('Bottom', C.c_int16)]
+    types = ['SHORT', 'SHORT', 'SHORT', 'SHORT']
+    lookUps = {}
+
+class CONSOLE_SCREEN_BUFFER_INFO(C.LittleEndianStructure):
+    _fields_ = [('dwSize', COORD), ('dwCursorPosition', COORD), ('wAttributes', C.c_uint16), ('srWindow', SMALL_RECT), ('dwMaximumWindowSize', COORD)]
+    types = ['COORD', 'COORD', 'WORD', 'SMALL_RECT', 'COORD']
+    lookUps = {2: {1: 'FOREGROUND_BLUE', 2: 'FOREGROUND_GREEN', 4: 'FOREGROUND_RED', 8: 'FOREGROUND_INTENSITY', 16: 'BACKGROUND_BLUE', 32: 'BACKGROUND_GREEN', 64: 'BACKGROUND_RED', 128: 'BACKGROUND_INTENSITY'}}
+
+class CONSOLE_SCREEN_BUFFER_INFOEX(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('dwSize', COORD), ('dwCursorPosition', COORD), ('wAttributes', C.c_uint16), ('srWindow', SMALL_RECT), ('dwMaximumWindowSize', COORD), ('wPopupAttributes', C.c_uint16), ('bFullscreenSupported', C.c_int32), ('ColorTable', C.c_uint32 * 16)]
+    types = ['ULONG', 'COORD', 'COORD', 'WORD', 'SMALL_RECT', 'COORD', 'WORD', 'BOOL', 'COLORREF[16]']
+    lookUps = {3: CONSOLE_SCREEN_BUFFER_INFO.lookUps[2], 6: CONSOLE_SCREEN_BUFFER_INFO.lookUps[2]}
+
+class CONSOLE_HISTORY_INFO(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('HistoryBufferSize', C.c_uint32), ('NumberOfHistoryBuffers', C.c_uint32), ('dwFlags', C.c_uint32)]
+    types = ['UINT', 'UINT', 'UINT', 'DWORD']
+    lookUps = {3: {1: 'HISTORY_NO_DUP_FLAG'}}
+
+class ALTTABINFO(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('cItems', C.c_int32), ('cColumns', C.c_int32), ('cRows', C.c_int32), ('iColFocus', C.c_int32), ('iRowFocus', C.c_int32), ('cxItem', C.c_int32), ('cyItem', C.c_int32), ('ptStart', POINT)]
+    types = ['DWORD', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'POINT']
+    lookUps = {}
+
+class MENUINFO:
+    class ARCH32(C.LittleEndianStructure):
+        _fields_ = [('cbSize', C.c_uint32), ('fMask', C.c_uint32), ('dwStyle', C.c_uint32), ('cyMax', C.c_uint32), ('hbrBack', C.c_uint32), ('dwContextHelpID', C.c_uint32), ('dwMenuData', C.c_uint32)]
+        types = ['DWORD', 'DWORD', 'DWORD', 'UINT', 'HBRUSH', 'DWORD', 'ULONG_PTR']
+        lookUps = {1: {1: 'MIM_MAXHEIGHT', 2: 'MIM_BACKGROUND', 4: 'MIM_HELPID', 8: 'MIM_MENUDATA', 16: 'MIM_STYLE', 0x80000000: 'MIM_APPLYTOSUBMENUS'}, 2: {0x40000000: 'MNS_NOCHECK', 0x8000000: 'MNS_MODELESS', 0x10000000: 'MNS_DRAGDROP', 0x20000000: 'MNS_AUTODISMISS', 0x4000000: 'MNS_NOTIFYBYPOS', 0x2000000: 'MNS_CHECKORBMP'}}
+    class ARCH64(C.LittleEndianStructure):
+        _fields_ = [('cbSize', C.c_uint32), ('fMask', C.c_uint32), ('dwStyle', C.c_uint32), ('cyMax', C.c_uint32), ('hbrBack', C.c_uint64), ('dwContextHelpID', C.c_uint32), ('dwMenuData', C.c_uint64)]
+        types = ['DWORD', 'DWORD', 'DWORD', 'UINT', 'HBRUSH', 'DWORD', 'ULONG_PTR']
+        lookUps = {1: {1: 'MIM_MAXHEIGHT', 2: 'MIM_BACKGROUND', 4: 'MIM_HELPID', 8: 'MIM_MENUDATA', 16: 'MIM_STYLE', 0x80000000: 'MIM_APPLYTOSUBMENUS'}, 2: {0x40000000: 'MNS_NOCHECK', 0x8000000: 'MNS_MODELESS', 0x10000000: 'MNS_DRAGDROP', 0x20000000: 'MNS_AUTODISMISS', 0x4000000: 'MNS_NOTIFYBYPOS', 0x2000000: 'MNS_CHECKORBMP'}}
+

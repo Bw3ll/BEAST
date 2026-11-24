@@ -231,11 +231,15 @@ class Configuration(metaclass=Singleton):
 	def changeConf(self, *args):
 
 		conf = configparser.RawConfigParser()
+		configNames = {'debugwinapi': 'debugWinAPI', 'verbose_coverage_logging': 'verbose_Coverage_Logging'}
+		conf.optionxform = lambda key: configNames.get(key.lower(), key.lower())
 		_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), self.cfgFile)
 		conf.read(_path)
 		self.config = conf
 		self.args = args[0]
-		for name in ('enable_check_divide_by_zero', 'enable_process_provenance', 'execution_diagnostics', 'save_binary_artifacts', 'capture_memory_artifacts', 'verbose_child_logs'):
+		if 'verbose_Coverage_Logging' in self.args:
+			self.config.set('COMPLETE CODE COVERAGE CCC', 'verbose_Coverage_Logging', str(self.args['verbose_Coverage_Logging']))
+		for name in ('enable_check_divide_by_zero', 'enable_process_provenance', 'debugWinAPI', 'execution_diagnostics', 'save_binary_artifacts', 'capture_memory_artifacts', 'verbose_child_logs'):
 			self.config.set('beast EMULATION', name, str(self.args.get(name, self.config.getboolean('beast EMULATION', name, fallback=False))))
 
 		self.comments = self.config.getboolean("CONFIG","include_comments_in_this_file")
@@ -459,7 +463,6 @@ class Configuration(metaclass=Singleton):
 		
 	def emulationConf(self,conr):
 
-		print ("emulationConf")
 		self.emulation_print_emulation_result = conr.getboolean('beast EMULATION', 'print_emulation_result')
 		self.emulation_verbose_mode = conr.getboolean('beast EMULATION', 'emulation_verbose_mode')
 		self.emulation_multiline = conr.getboolean('beast EMULATION', 'emulation_multiline')
@@ -486,6 +489,7 @@ class Configuration(metaclass=Singleton):
 		em.enableCheckDivideByZero = conr.getboolean('beast EMULATION', 'enable_check_divide_by_zero', fallback=False)
 		em.enableProcessProvenance = conr.getboolean('beast EMULATION', 'enable_process_provenance', fallback=False)
 		em.executionDiagnostics = conr.getboolean('beast EMULATION', 'execution_diagnostics', fallback=False)
+		em.debugWinAPI = conr.getboolean('beast EMULATION', 'debugWinAPI', fallback=False)
 		em.saveBinaryArtifacts = conr.getboolean('beast EMULATION', 'save_binary_artifacts', fallback=False)
 		em.captureMemoryArtifacts = conr.getboolean('beast EMULATION', 'capture_memory_artifacts', fallback=False)
 		em.verboseChildLogs = conr.getboolean('beast EMULATION', 'verbose_child_logs', fallback=False)
@@ -494,6 +498,9 @@ class Configuration(metaclass=Singleton):
 		if em.blockCacheLimit < 1:
 			raise ValueError('block_cache_limit must be a positive integer')
 		em.maxCounter = self.emulation_max_num_of_instr
+		em.maxCoverageInstr = conr.getint('beast EMULATION', 'max_coverage_instr', fallback=0)
+		if em.maxCoverageInstr < 0:
+			raise ValueError('max_coverage_instr must be zero or a positive integer')
 		em.maxLoop = self.emulation_iterations_before_break
 		em.breakOutOfLoops = self.emulation_break_infinite_loops
 		em.loopBreakHotkey = conr.getboolean('beast EMULATION', 'loop_break_hotkey', fallback=False)

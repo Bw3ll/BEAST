@@ -30,7 +30,7 @@ import re
 import binascii
 from pathlib import Path
 import sys
-from .structHelpers import getLookUpVal, read_string
+from .structHelpers import getLookUpVal, read_string, read_unicode
 
 
 _re_M_I = re.M|re.I
@@ -579,15 +579,6 @@ class timelessD:
 
 tdsList=[]
 
-
-def read_unicode(uc: Uc, address: int, raw = False):
-    data = bytearray()
-    while True:
-        value = bytes(uc.mem_read(address + len(data), 2))
-        if value == b"\x00\x00":
-            break
-        data.extend(value)
-    return data.decode("utf-16le", errors="replace") if data else ("" if raw else "[NULL]")
 
 def read_unicodeOld(uc, address):
     ret = ""
@@ -1808,6 +1799,14 @@ def finishApiTrace(em):
     if trace is not None:
         trace.finish()
         trace.pending.clear()
+
+def debugAPI(message):
+    from .variable import Variables
+    settings = Variables()
+    if settings.emu.debugWinAPI:
+        _, _, _, blu, _, _, _, res, _ = settings.colors()
+        print(f"{blu}Debug:{res} {message}")
+
 
 def apiTraceDiagnostic(em, *values):
     if getattr(getattr(getattr(em, 'process', None), 'outFile', None), 'discardChildLog', False):

@@ -164,13 +164,13 @@ class ProcessLoader:
         if address < 0 or size < 0 or address + size > imageSize:
             raise HandleOperationError(0xC000007B, 'PE directory or section exceeds its image')
 
-    def chooseAddress(self, size, preferred=0):
+    def chooseAddress(self, size, preferred=0, alignment=0x10000):
         size = self.process.maps.alignUp(size, 0x1000)
         limit = 0xFFFF0000 if self.process.em.arch == 32 else 0x800000000000
         occupied = [(entry['base'], entry['end']) for entry in self.process.maps.all()]
         occupied.extend((begin, last + 1) for begin, last, permissions in self.process.uc.mem_regions())
         occupied.sort()
-        if preferred >= 0x10000 and preferred % 0x10000 == 0 and preferred + size <= limit:
+        if preferred >= 0x10000 and preferred % alignment == 0 and preferred + size <= limit:
             if not any(start < preferred + size and end > preferred for start, end in occupied):
                 return preferred
         candidate = 0x10000000
@@ -184,11 +184,11 @@ class ProcessLoader:
             raise HandleOperationError(0xC0000017, 'target address space has no suitable image range')
         return candidate
 
-    def mapRange(self, name, size, preferred=0, protect=4, image=False):
+    def mapRange(self, name, size, preferred=0, protect=4, image=False, alignment=0x10000):
         if self.process.maps.getByName(name) is not None:
             raise HandleOperationError(0xC0000018, 'target mapping name already exists: ' + name)
         size = self.process.maps.alignUp(size, 0x1000)
-        base = self.chooseAddress(size, preferred)
+        base = self.chooseAddress(size, preferred, alignment)
         permissions = self.process.maps.perms._protectToPermBits(protect) & 7
         self.process.uc.mem_map(base, size, permissions)
         self.mappedRanges.append((name, base, size))
@@ -234,6 +234,25 @@ class ProcessLoader:
         directories = []
         if importer and not importer.systemWin and importer.path:
             directories.append(os.path.dirname(importer.path))
+        if explicit:
+            roots = [(directory, directory) for directory in self.dllDirectories]
+            if self.imagePath:
+                imageDirectory = os.path.dirname(os.path.abspath(self.imagePath))
+                roots.extend(((imageDirectory, imageDirectory), (ntpath.dirname(self.processPath), imageDirectory)))
+            for guestRoot, hostRoot in roots:
+                if not guestRoot or not ntpath.isabs(explicit):
+                    continue
+                try:
+                    relative = ntpath.relpath(explicit, guestRoot)
+                    if relative == '..' or relative.startswith('..\\'):
+                        continue
+                    root = Path(hostRoot).resolve()
+                    directory = root.joinpath(*relative.split('\\'))
+                    if (directory / name).resolve().is_relative_to(root):
+                        directories.append(str(directory))
+                        break
+                except (ValueError, OSError, RuntimeError):
+                    continue
         directories.extend(self.dllDirectories)
         if self.imagePath:
             directories.append(os.path.dirname(os.path.abspath(self.imagePath)))
@@ -413,6 +432,25 @@ class ProcessLoader:
                 public[key] = record.copy()
             reverse = self.process.reverseExports.setdefault(info.modName, {})
             reverse[name.lower()] = offset
+        if info.systemWin and self.process.em.arch == 32 and info.modName.lower() == 'mfc42.dll':
+            from .DLLs.emu_helpers.emuSubsystems import MfcModuleState
+            MfcModuleState.link(self, info, table, preserveExisting)
+        if info.systemWin and self.process.em.arch == 64 and info.modName.lower() == 'msvcp_win.dll':
+            from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
+            CrtImportedData.linkCppFilebuf(self, info)
+            CrtImportedData.cppOutputMembers(self, info, table)
+            if '?cout@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A' in table:
+                from .DLLs.emu_helpers.sim_values import emuSimVals
+                self.pendingCppOutput = info, table
+                if self.process.processInfo.getProcessID() == emuSimVals.currentProcess:
+                    self.initializeCppOutput()
+
+    def initializeCppOutput(self):
+        pending = getattr(self, 'pendingCppOutput', None)
+        if pending is not None:
+            info, exports = pending
+            self.process.em.crt.getStreamTable(self.process.uc).cppInitializeCout(info, exports)
+            self.pendingCppOutput = None
 
     def resolveExport(self, dll, symbol, seen=None, importer=None):
         requestedName = processModuleName(dll)
@@ -482,6 +520,15 @@ class ProcessLoader:
                         token = ((1 << (width * 8 - 1)) | int(entry.ordinal)) if entry.import_by_ordinal else int(entry.hint_name_table_rva)
                         unresolved = current == 0 or current == token
                         record = self.exports.get(imported.modName, {}).get(symbol) if imported is not None else None
+                        if dll == 'mfc42.dll' and record is not None and not unresolved and current != record['va']:
+                            active = self.process.liveExportDict.get(record['va'], {})
+                            if active.get('nativeRuntimeCode') and active.get('dllName') == imported.modName:
+                                bound = getattr(info, 'mfcBoundImports', {}).get(offset)
+                                if bound is not None:
+                                    unresolved = bound == (current, record['rva'])
+                                else:
+                                    old = self.process.liveExportDict.get(current, {})
+                                    unresolved = old.get('apiMappingBase') is None and old.get('dllName') == imported.modName and old.get('rva') == record['rva']
                         if record is not None and 'forwarder' in record:
                             unresolved = unresolved or current == imported.emBase + record['rva']
                         if directory == 'DIRECTORY_ENTRY_DELAY_IMPORT' and not unresolved:

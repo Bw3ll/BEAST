@@ -162,6 +162,67 @@ class ExceptionDispatch:
     pending_terminator:        bool = False
 
 
+    def continueCrtJump32(self, uc, em):
+        try:
+            self.advanceCrtJump32(uc, em)
+        except Exception:
+            if exceptionStack and exceptionStack[-1] is self:
+                exceptionStack.pop()
+            raise
+
+    def advanceCrtJump32(self, uc, em):
+        from .DLLs.emu_helpers.structures import setSEHChainHead
+        while True:
+            frame = self.jumpHead
+            target = frame == self.jumpTarget
+            if target and (not self.jumpLegacy or frame in (0, SEH_CHAIN_END_32)):
+                break
+            if frame in (0, SEH_CHAIN_END_32):
+                raise WindowsException(0xC0000028)
+            nextFrame, handler = struct.unpack('<II', bytes(uc.mem_read(frame, 8)))
+            if target and nextFrame == SEH_CHAIN_END_32 and handler == SEHOP_SENTINEL_DEFAULT:
+                break
+            if not isExceptHandler3(uc, handler, frame=frame, em=em):
+                raise WindowsException(0xC0000028)
+            scope, level = struct.unpack('<II', bytes(uc.mem_read(frame + 8, 8)))
+            key = (frame, level)
+            if key in self.jumpVisited:
+                raise WindowsException(0xC0000028)
+            self.jumpVisited.add(key)
+            if target and level == self.jumpLevel:
+                break
+            if level == EH3_TOPMOST_TRY_LEVEL:
+                if target:
+                    raise WindowsException(0xC0000028)
+                self.jumpHead = nextFrame
+                if self.jumpTeb:
+                    uc.mem_write(self.jumpTeb, struct.pack('<I', nextFrame))
+                else:
+                    setSEHChainHead(uc, 32, nextFrame)
+                continue
+            entry = readScopeEntry(uc, scope, level)
+            uc.mem_write(frame + 12, struct.pack('<I', entry.EnclosingLevel & 0xffffffff))
+            if not entry.FilterFunc and entry.HandlerFunc:
+                self.queue = [(frame + 16, entry.HandlerFunc)]
+                self.continuation = self.continueCrtJump32
+                unwindExecuteNext(uc, em)
+                return
+        if self.jumpCallback:
+            callback, self.jumpCallback = self.jumpCallback, 0
+            sp = uc.reg_read(UC_X86_REG_ESP) - 8
+            uc.mem_write(sp, struct.pack('<II', UNWIND_RETURN_ADDR, self.jumpBuffer))
+            self.continuation = self.finishCrtJump32
+            self.queue = []
+            uc.reg_write(UC_X86_REG_ESP, sp)
+            uc.reg_write(UC_X86_REG_EIP, callback)
+            return
+        self.finishCrtJump32(uc, em)
+
+    def finishCrtJump32(self, uc, em):
+        exceptionStack.pop()
+        data, value, restore = self.jumpReturn
+        restore(uc, em, data, value)
+
     def continueLocalUnwind(self, uc, em):
         for register, value in self.localUnwindRegisters.items():
             uc.reg_write(register, value)
@@ -198,6 +259,502 @@ exceptionStack: list[ExceptionDispatch] = []
 global trace_on
 trace_on = False
 
+class CppFrameInfo:
+    def __init__(self, uc, em, frame, dispatcher):
+        self.frame = self.physical = frame
+        self.base = 0
+        self.pc = 0
+        self.wide = em.arch == 64
+        if self.wide:
+            dc = readDispatcherContext(uc, dispatcher)
+            self.base = dc.ImageBase
+            self.pc = dc.ControlPc
+            address = self.base + self.words(uc, dc.HandlerData, 1)[0]
+        else:
+            address = uc.reg_read(UC_X86_REG_EAX)
+        magic, states, unwind, tries, blocks, ips, table = self.words(uc, address, 7)
+        if magic & 0x1fffffff != 0x19930522:
+            raise ValueError('unsupported FH3 FuncInfo format')
+        self.states = self.count(states)
+        self.unwind = self.address(unwind)
+        self.tries = self.count(tries)
+        self.blocks = self.address(blocks)
+        self.state = -1
+        if self.wide:
+            for index in range(self.count(ips)):
+                ip, state = self.words(uc, self.address(table) + 8 * index, 2)
+                if self.address(ip) > self.pc:
+                    break
+                self.state = state
+        else:
+            self.state = self.words(uc, frame + 8, 1)[0]
+        if not -1 <= self.state < self.states:
+            raise ValueError('invalid FH3 frame state')
+
+    def address(self, encoded):
+        return self.base + (encoded & 0xffffffff)
+
+    @staticmethod
+    def count(value):
+        if not 0 <= value <= 65536:
+            raise ValueError('invalid C++ exception metadata count')
+        return value
+
+    @staticmethod
+    def words(uc, address, count):
+        return struct.unpack('<' + 'i' * count, uc.mem_read(address, count * 4))
+
+    @staticmethod
+    def word(uc, address, width):
+        return int.from_bytes(uc.mem_read(address, width), 'little')
+
+    @staticmethod
+    def name(uc, address, width):
+        position = address + 2 * width
+        name = bytearray()
+        while len(name) < 65536:
+            chunk = bytes(uc.mem_read(position, min(128, 4096 - (position & 4095))))
+            end = chunk.find(b'\x00')
+            if end >= 0:
+                return bytes(name) + chunk[:end]
+            name.extend(chunk)
+            position += len(chunk)
+        raise ValueError('unterminated C++ type name')
+
+    def handler(self, uc, thrown):
+        for index in range(self.tries):
+            low, high, catchHigh, count, array = self.words(uc, self.blocks + 20 * index, 5)
+            if not low <= self.state <= high:
+                continue
+            size = 20 if self.wide else 16
+            for slot in range(self.count(count)):
+                flags, typeRva, offset, handler = self.words(uc, self.address(array) + size * slot, 4)
+                conversion = None
+                if typeRva:
+                    conversion = thrown.match(uc, self.address(typeRva), flags)
+                    if conversion is None:
+                        continue
+                return low, high + 1, flags, offset, self.address(handler), conversion
+        return None
+
+    def cleanups(self, uc, stop):
+        actions = []
+        state = self.state
+        while state > stop:
+            previous, action = self.words(uc, self.unwind + 8 * state, 2)
+            if not -1 <= previous < state:
+                raise ValueError('invalid FH3 unwind-state transition')
+            if not self.wide:
+                actions.append(('state', self.frame, previous))
+            if action:
+                actions.append(('funclet', self.address(action), self.frame))
+            state = previous
+        return actions
+
+
+class CppExceptionDispatch:
+    code = 0xe06d7363
+    magic = 0x19930520
+
+    def __init__(self, uc, em, value, metadata, base):
+        self.value = value
+        self.metadata = metadata
+        self.base = base
+        self.width = em.arch // 8
+        self.head = getSEHChainHead(uc, 32) if self.width == 4 else 0
+        self.frames = {}
+        self.actions = []
+        self.target = None
+        self.callback = None
+        self.previous = None
+        self.record = self.context = 0
+        self.catchReturnSp = 0
+
+    @staticmethod
+    def returnAddress(arch):
+        return (SEH_RETURN_ADDR_64 if arch == 64 else SEH_RETURN_ADDR) + 0x90
+
+    @classmethod
+    def raiseException(cls, uc, em, stack, value, metadata):
+        from .peInfo import maps
+        width = em.arch // 8
+        base = 0
+        if width == 8 and metadata:
+            mapping = maps.containsAddr(metadata)
+            if mapping is not None:
+                base = mapping['base']
+        event = cls(uc, em, value, metadata, base)
+        if not metadata and not value:
+            for info in reversed(exceptionStack):
+                owner = getattr(info, 'cpp', None)
+                if owner is not None and owner.callback == 'catch':
+                    event.value, event.metadata, event.base = owner.value, owner.metadata, owner.base
+                    event.record, event.context = owner.record, owner.context
+                    break
+        returnPc = CppFrameInfo.word(uc, stack, width)
+        arguments = [cls.magic, value, metadata]
+        if width == 8:
+            arguments.append(base)
+        reg = UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP
+        site = uc.reg_read(reg)
+        uc.reg_write(reg, returnPc)
+        uc.reg_write(UC_X86_REG_RSP if width == 8 else UC_X86_REG_ESP, stack + width)
+        em.api_control_transferred = True
+        handled = dispatchVEH(uc, em, cls.code, except_flags=1, except_address=site,
+                              exception_information=arguments, resume_eip=returnPc, cpp=event)
+        if not handled and not getattr(em, 'unhandled_terminate', False):
+            stopUnhandledProcess(uc, em, cls.code)
+        return handled
+
+    def match(self, uc, catchType, flags):
+        if not self.metadata:
+            return None
+        attrs, destructor, forward, array = CppFrameInfo.words(uc, self.metadata, 4)
+        if attrs & (7 if self.width == 8 else 3) & ~flags:
+            return None
+        array = self.base + (array & 0xffffffff)
+        count = CppFrameInfo.count(CppFrameInfo.words(uc, array, 1)[0])
+        for index in range(count):
+            address = self.base + CppFrameInfo.word(uc, array + 4 + index * 4, 4)
+            conversion = CppFrameInfo.words(uc, address, 7)
+            properties, typeRva = conversion[:2]
+            if properties & 2 and not flags & 8:
+                continue
+            typeAddress = self.base + (typeRva & 0xffffffff)
+            if typeAddress == catchType or CppFrameInfo.name(uc, typeAddress, self.width) == CppFrameInfo.name(uc, catchType, self.width):
+                return conversion
+        return None
+
+    def adjust(self, uc, address, conversion):
+        member, vbptr, slot = conversion[2:5]
+        if vbptr < 0:
+            return address + member
+        table = CppFrameInfo.word(uc, address + vbptr, self.width)
+        return address + member + vbptr + CppFrameInfo.words(uc, table + slot, 1)[0]
+
+    @staticmethod
+    def copyObject(uc, em, dest, source, size):
+        from .helper.emuHelpers import checkVirtualBuffer
+        checkVirtualBuffer(uc, em, source, size, access=1)
+        checkVirtualBuffer(uc, em, dest, size, access=2)
+        backward = source < dest < source + size
+        moved = 0
+        while moved < size:
+            count = min(size - moved, 65536)
+            offset = size - moved - count if backward else moved
+            uc.mem_write(dest + offset, bytes(uc.mem_read(source + offset, count)))
+            moved += count
+
+    def buildCatch(self, uc, em):
+        low, nextState, flags, offset, handler, conversion = self.choice
+        if not offset or conversion is None:
+            return
+        target = self.target.frame + offset + (12 if self.width == 4 else 0)
+        properties, typeRva, member, vbptr, slot, size, copyEntry = conversion
+        if flags & 8:
+            uc.mem_write(target, self.adjust(uc, self.value, conversion).to_bytes(self.width, 'little'))
+        elif properties & 1:
+            self.copyObject(uc, em, target, self.value, size)
+            if size == self.width:
+                pointer = CppFrameInfo.word(uc, target, self.width)
+                if pointer:
+                    uc.mem_write(target, self.adjust(uc, pointer, conversion).to_bytes(self.width, 'little'))
+        else:
+            source = self.adjust(uc, self.value, conversion)
+            if copyEntry:
+                self.actions.append(('member', self.base + (copyEntry & 0xffffffff), target, (source, 1) if properties & 4 else (source,)))
+            else:
+                self.copyObject(uc, em, target, source, size)
+
+    @classmethod
+    def personality(cls, uc, em, args, stack):
+        record, frame, context, dispatcher = args
+        if not exceptionStack or not record or record != exceptionStack[-1].p_record or CppFrameInfo.word(uc, record, 4) != cls.code:
+            return DISP_CONTINUE_SEARCH
+        info = exceptionStack[-1]
+        event = getattr(info, 'cpp', None)
+        if event is None:
+            rec = readExceptionRecord(uc, record, em.arch)
+            if rec.NumberParameters != (4 if em.arch == 64 else 3) or rec.ExceptionInformation[0] != cls.magic:
+                return DISP_CONTINUE_SEARCH
+            a = rec.ExceptionInformation
+            info.cpp = event = cls(uc, em, a[1], a[2], a[3] if em.arch == 64 else 0)
+        if not event.metadata or not event.value:
+            return DISP_CONTINUE_SEARCH
+        if not event.record:
+            event.record, event.context = info.p_record, info.p_context
+        entry = CppFrameInfo(uc, em, frame, dispatcher)
+        owner = None
+        if em.arch == 64:
+            owner = cls.catchOwner64(info.unwind_context)
+            if owner is not None:
+                entry.frame = owner.target.frame
+        if CppFrameInfo.word(uc, record + 4, 4) & EXCEPTION_UNWINDING:
+            if event.target is None:
+                event.actions = entry.cleanups(uc, -1)
+                if not event.actions:
+                    return DISP_CONTINUE_SEARCH
+                event.stack = stack
+                event.countThrow(uc, em, 1)
+                event.actions.extend([('endForeignFrame',), ('search64',)])
+                event.drive(uc, em, info)
+                return None
+            target = frame == event.target.physical
+            event.actions = entry.cleanups(uc, event.choice[0] if target else -1)
+            if target:
+                event.resumeContext = readContext(uc, info.pending_pctx_record, 64)
+                event.leaveSameFrame()
+                event.actions.append(('catch',))
+            else:
+                event.actions.append(('search64',))
+            event.drive(uc, em, info)
+            return None
+        event.frames[frame] = entry
+        choice = entry.handler(uc, event)
+        if choice is None:
+            return DISP_CONTINUE_SEARCH
+        event.target, event.choice = entry, choice
+        event.stack = stack
+        if em.arch == 64:
+            event.callerContext = copyContext(info.unwind_context, 64) if owner is None else copyContext(owner.callerContext, 64)
+        if em.arch == 32:
+            popDispatcherMarker(uc, em, info)
+            event.targetStack = CppFrameInfo.word(uc, frame - 4, 4)
+        event.buildCatch(uc, em)
+        event.actions.append(('unwind',))
+        event.drive(uc, em, info)
+        return None
+
+    def queueFrames32(self, uc, em, target):
+        frame = self.head
+        visited = set()
+        while frame != target:
+            if frame in (0, SEH_CHAIN_END_32) or frame in visited or len(visited) >= 1024:
+                raise ValueError('C++ unwind target missing from SEH chain')
+            visited.add(frame)
+            following, handler = struct.unpack('<II', uc.mem_read(frame, 8))
+            self.actions.append(('head', frame))
+            if frame in self.frames:
+                self.actions.extend(self.frames[frame].cleanups(uc, -1))
+            elif isExceptHandler4(uc, handler, frame, em) or isExceptHandler3(uc, handler, frame, em):
+                level = CppFrameInfo.word(uc, frame + 12, 4)
+                end = EH4_TOPMOST_TRY_LEVEL if isExceptHandler4(uc, handler, frame, em) else EH3_TOPMOST_TRY_LEVEL
+                for ebp, fn in collectFinallys(uc, em, frame, level, end):
+                    self.actions.append(('finally', fn, ebp))
+            else:
+                self.actions.append(('seh', handler, frame))
+            for older in reversed(exceptionStack[:-1]):
+                owner = getattr(older, 'cpp', None)
+                if owner is not None and owner.callback == 'catch' and owner.target.frame == frame:
+                    self.actions.append(('leave', owner))
+            frame = following
+        self.actions.append(('head', frame))
+
+    def unwind32(self, uc, em):
+        self.queueFrames32(uc, em, self.target.frame)
+        self.actions.extend(self.target.cleanups(uc, self.choice[0]))
+        self.leaveSameFrame()
+        self.actions.append(('catch',))
+
+    def unwindToStructured32(self, uc, em, info, targetFinallys, continuation):
+        self.stack = min(uc.reg_read(UC_X86_REG_ESP), info.saved_esp)
+        self.countThrow(uc, em, 1)
+        flags = CppFrameInfo.word(uc, info.p_record + 4, 4)
+        uc.mem_write(info.p_record + 4, struct.pack('<I', flags | EXCEPTION_UNWINDING))
+        self.queueFrames32(uc, em, info.frame)
+        self.actions.extend(('finally', fn, ebp) for ebp, fn in targetFinallys)
+        self.actions.append(('structuredCatch', continuation, flags))
+        self.drive(uc, em, info)
+
+    def leaveSameFrame(self):
+        for item in reversed(exceptionStack[:-1]):
+            owner = getattr(item, 'cpp', None)
+            if owner is None or owner.callback != 'catch' or owner.target.frame != self.target.frame:
+                continue
+            if self.choice[0] > owner.choice[0]:
+                break
+            self.actions.append(('leave', owner))
+            if self.width == 8:
+                self.resumeContext = copyContext(owner.resumeContext, 64)
+            else:
+                self.targetStack = owner.targetStack
+
+    def countThrow(self, uc, em, delta):
+        from .DLLs.emu_helpers.crtCore import CrtCore
+        core = CrtCore()
+        count = core.readThreadValue(uc, em, 'cppProcessingThrow')
+        core.writeThreadValue(uc, em, 'cppProcessingThrow', count + delta)
+
+    def call(self, uc, em, address, args=(), this=None, frame=None, kind='cleanup'):
+        pointer = self.returnAddress(em.arch)
+        if self.width == 8:
+            sp = (self.stack & ~15) - 40
+            uc.mem_write(sp, struct.pack('<Q', pointer))
+            values = ((this,) + args) if this is not None else args
+            for register, value in zip((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9), values):
+                uc.reg_write(register, value)
+            if frame is not None:
+                uc.reg_write(UC_X86_REG_RDX, frame)
+            uc.reg_write(UC_X86_REG_RSP, sp)
+            uc.reg_write(UC_X86_REG_RIP, address)
+        else:
+            sp = (self.stack & ~15) - 4 * (len(args) + 1)
+            uc.mem_write(sp, struct.pack('<' + 'I' * (len(args) + 1), pointer, *args))
+            if this is not None:
+                uc.reg_write(UC_X86_REG_ECX, this)
+            if frame is not None:
+                uc.reg_write(UC_X86_REG_EBP, frame)
+            uc.reg_write(UC_X86_REG_ESP, sp)
+            uc.reg_write(UC_X86_REG_EIP, address)
+        self.callback = kind
+        if kind == 'catch':
+            self.catchReturnSp = sp + self.width
+
+    def drive(self, uc, em, info):
+        from .DLLs.emu_helpers.crtCore import CrtCore
+        core = CrtCore()
+        while self.actions:
+            action, *args = self.actions.pop(0)
+            if action == 'unwind':
+                self.countThrow(uc, em, 1)
+                flags = CppFrameInfo.word(uc, info.p_record + 4, 4)
+                uc.mem_write(info.p_record + 4, struct.pack('<I', flags | EXCEPTION_UNWINDING))
+                if self.width == 8:
+                    scratch = exceptionAlloc(uc, SIZEOF_CONTEXT64)
+                    writeContext(uc, scratch, em.arch, readContext(uc, info.p_context, em.arch))
+                    rtlpUnwindInternal(uc, em, UNW_FLAG_UHANDLER, self.target.physical, info.p_record, 0, scratch, 0)
+                    return
+                self.unwind32(uc, em)
+            elif action == 'state':
+                uc.mem_write(args[0] + 8, struct.pack('<i', args[1]))
+            elif action == 'head':
+                setSEHChainHead(uc, 32, args[0])
+            elif action == 'endForeignFrame':
+                self.countThrow(uc, em, -1)
+            elif action == 'structuredCatch':
+                self.countThrow(uc, em, -1)
+                uc.mem_write(info.p_record + 4, struct.pack('<I', args[1]))
+                args[0](uc, em)
+                return
+            elif action == 'search64':
+                uc.reg_write(UC_X86_REG_RAX, DISP_CONTINUE_SEARCH)
+                continueSEH64(uc, em)
+                return
+            elif action == 'leave':
+                owner = args[0]
+                if self.width == 4:
+                    owner.restoreSlots(uc, em)
+                else:
+                    self.actions.insert(0, ('restoreCatch', owner))
+                owner.callback = None
+                for index in range(len(exceptionStack) - 2, -1, -1):
+                    if getattr(exceptionStack[index], 'cpp', None) is owner:
+                        del exceptionStack[index]
+                        break
+                if owner.value != self.value:
+                    action = owner.destructor(uc)
+                    if action:
+                        self.actions.insert(0, action)
+            elif action == 'restoreCatch':
+                args[0].restoreSlots(uc, em)
+            elif action == 'walk64':
+                context, record, ctxRecord, dc, terminator = args
+                info.unwind_context = copyContext(context, 64)
+                writeContext(uc, ctxRecord, 64, info.unwind_context)
+                unwindWalk(uc, em, record, ctxRecord, dc, terminator)
+                return
+            elif action == 'catch':
+                self.countThrow(uc, em, -1)
+                if self.width == 4:
+                    uc.mem_write(self.target.frame + 8, struct.pack('<i', self.choice[1]))
+                flags = CppFrameInfo.word(uc, info.p_record + 4, 4)
+                uc.mem_write(info.p_record + 4, struct.pack('<I', flags & ~(EXCEPTION_UNWINDING | EXCEPTION_TARGET_UNWIND)))
+                self.previous = (core.readThreadValue(uc, em, 'cppExceptionRecord'), core.readThreadValue(uc, em, 'cppExceptionContext'))
+                core.writeThreadValue(uc, em, 'cppExceptionRecord', self.record)
+                core.writeThreadValue(uc, em, 'cppExceptionContext', self.context)
+                self.call(uc, em, self.choice[4], frame=self.target.frame + (12 if self.width == 4 else 0), kind='catch')
+                return
+            elif action == 'finish':
+                if self.width == 8:
+                    self.restoreSlots(uc, em)
+                exceptionStack.pop()
+                if self.width == 8:
+                    self.resumeContext.Rip = self.continuation
+                    restoreContext(uc, self.resumeContext, 64)
+                else:
+                    uc.mem_write(self.target.frame - 4, struct.pack('<I', self.targetStack))
+                    uc.reg_write(UC_X86_REG_EBP, self.target.frame + 12)
+                    uc.reg_write(UC_X86_REG_ESP, self.targetStack)
+                    uc.reg_write(UC_X86_REG_EIP, self.continuation)
+                return
+            else:
+                if action == 'member':
+                    self.call(uc, em, args[0], args[2], this=args[1])
+                elif action == 'seh':
+                    self.call(uc, em, args[0], (info.p_record, args[1], info.p_context, 0))
+                else:
+                    parent = args[1] + (12 if self.width == 4 and action == 'funclet' else 0)
+                    self.call(uc, em, args[0], frame=parent)
+                return
+
+    def restoreSlots(self, uc, em):
+        from .DLLs.emu_helpers.crtCore import CrtCore
+        core = CrtCore()
+        core.writeThreadValue(uc, em, 'cppExceptionRecord', self.previous[0])
+        core.writeThreadValue(uc, em, 'cppExceptionContext', self.previous[1])
+
+    def destructor(self, uc):
+        for item in exceptionStack:
+            owner = getattr(item, 'cpp', None)
+            if owner is not None and owner is not self and owner.callback == 'catch' and owner.value == self.value:
+                return None
+        destructor = CppFrameInfo.word(uc, self.metadata + 4, 4)
+        if destructor:
+            return 'member', self.base + destructor, self.value, ()
+        return None
+
+    @classmethod
+    def catchOwner64(cls, context):
+        if context.Rip != cls.returnAddress(64):
+            return None
+        for item in reversed(exceptionStack[:-1]):
+            owner = getattr(item, 'cpp', None)
+            if owner is not None and owner.callback == 'catch' and context.Rsp == owner.catchReturnSp:
+                return owner
+        return None
+
+    @classmethod
+    def crossCatch64(cls, uc, em, info, record, ctxRecord, dc, terminator):
+        owner = cls.catchOwner64(info.unwind_context)
+        if owner is None:
+            return False
+        if terminator:
+            if info.cpp.target is None:
+                info.cpp.stack = min(uc.reg_read(UC_X86_REG_RSP), info.saved_esp)
+            info.cpp.actions = [('leave', owner), ('walk64', owner.callerContext, record, ctxRecord, dc, terminator)]
+            info.cpp.drive(uc, em, info)
+        else:
+            info.unwind_context = copyContext(owner.callerContext, 64)
+            unwindWalk(uc, em, record, ctxRecord, dc, terminator)
+        return True
+
+    @classmethod
+    def resume(cls, uc, em):
+        info = exceptionStack[-1]
+        event = info.cpp
+        if event.callback == 'catch':
+            register = UC_X86_REG_RAX if em.arch == 64 else UC_X86_REG_EAX
+            event.continuation = uc.reg_read(register)
+            if event.width == 4:
+                event.restoreSlots(uc, em)
+            action = event.destructor(uc)
+            if action:
+                event.actions.append(action)
+            event.actions.append(('finish',))
+        event.callback = None
+        event.drive(uc, em, info)
+
+
 class WindowsException(UcError):
     def __init__(self, code, address=0, info=None):
         super().__init__(code)
@@ -231,7 +788,7 @@ def lookupExceptCode(except_code: int) -> str:
 # VEH  –  arch-agnostic (same handler list on x86 and x64)
 # ════════════════════════════════════════════════════════════════════════════
 
-def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address: int = 0, exception_information: list = None, resume_eip: int = None, parent_record: int = 0):
+def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address: int = 0, exception_information: list = None, resume_eip: int = None, parent_record: int = 0, cpp=None):
     handlers = em.vehHandlers
     is64 = (em.arch == 64)
     if em.verbose_exceptions:
@@ -283,6 +840,10 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address:
 
     try:
         context = snapshotContext(uc, em.arch)
+        if is64:
+            from .processThreadState import floatingContextBytes
+            context.FltSave = type(context.FltSave).from_buffer_copy(floatingContextBytes(uc, 64))
+            context.ContextFlags |= 8
 
         # apply esp/rsp override if set
         if em.esp_override:
@@ -352,6 +913,8 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address:
             p_ptrs       = p_ptrs,
             saved_esp    = saved_sp,
         )
+        if cpp is not None:
+            currentDispatch.cpp = cpp
         exceptionStack.append(currentDispatch)
 
         if not handlers:
@@ -401,7 +964,7 @@ def vehCallNext(uc, em):
         uc.reg_write(UC_X86_REG_EFLAGS, live_eflags & ~0x100)
     if is64:
         # x64 fastcall: first arg in RCX, shadow space + return address on stack
-        rsp = uc.reg_read(UC_X86_REG_RSP)
+        rsp = uc.reg_read(UC_X86_REG_RSP) & ~15
         rsp -= 32
         rsp -= 8;  uc.mem_write(rsp, VEH_RETURN_ADDR_64.to_bytes(8, 'little'))
         uc.reg_write(UC_X86_REG_RSP, rsp)
@@ -516,7 +1079,7 @@ def vchCallNext(uc, em):
     handler_va = h.data["handlerFunc"]
 
     if is64:
-        rsp = uc.reg_read(UC_X86_REG_RSP)
+        rsp = uc.reg_read(UC_X86_REG_RSP) & ~15
         rsp -= 32  # shadow space
         rsp -= 8;  uc.mem_write(rsp, VCH_RETURN_ADDR_64.to_bytes(8, 'little'))
         uc.reg_write(UC_X86_REG_RSP, rsp)
@@ -715,7 +1278,7 @@ def rtlpUnwindInternal(uc, em, handler_type: int, target_frame: int, pexc_record
 
     unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
-def beginCrtLocalUnwind64(uc, em, frame, target, stack):
+def beginCrtLocalUnwind64(uc, em, frame, target, stack, jump=None):
     from .DLLs.emu_helpers.sim_values import emuSimVals
     context = snapshotContext(uc, 64)
     context.Rip = int.from_bytes(uc.mem_read(stack, 8), 'little')
@@ -734,14 +1297,17 @@ def beginCrtLocalUnwind64(uc, em, frame, target, stack):
     saved = record + size
     pointers = saved + SIZEOF_CONTEXT64
     work = record + workOffset
-    writeExceptionRecord(uc, record, 64, exception_code=0xC0000027, exception_flags=EXCEPTION_UNWINDING, exception_address=context.Rip)
+    code = 0x80000026 if jump else 0xC0000027
+    parameters = [jump[0]] if jump else []
+    writeExceptionRecord(uc, record, 64, exception_code=code, exception_flags=EXCEPTION_UNWINDING, exception_address=context.Rip, number_parameters=len(parameters), exception_information=parameters)
     writeContext(uc, saved, 64, context)
     writeExceptionPointers(uc, pointers, 64, record, saved)
-    info = ExceptionDispatch(except_code=0xC0000027, except_flags=EXCEPTION_UNWINDING, except_addr=context.Rip, p_record=record, p_context=saved, p_ptrs=pointers, saved_esp=context.Rsp)
+    info = ExceptionDispatch(except_code=code, except_flags=EXCEPTION_UNWINDING, except_addr=context.Rip, p_record=record, p_context=saved, p_ptrs=pointers, saved_esp=context.Rsp)
+    info.crtJump = jump
     info.crtUnwindScratch = (work, work + SIZEOF_CONTEXT64, work + SIZEOF_CONTEXT64 + SIZEOF_DISPATCHER_CONTEXT)
     exceptionStack.append(info)
     try:
-        rtlUnwindChain64(uc, em, frame, record, 0, target)
+        rtlUnwindChain64(uc, em, frame, record, jump[2] if jump else 0, target)
     except Exception:
         if exceptionStack and exceptionStack[-1] is info:
             exceptionStack.pop()
@@ -759,6 +1325,9 @@ def unwindWalk(uc, em, pexc_record:int, pctx_record:int, dc:DISPATCHER_CONTEXT, 
 
     log(f"[SEH64] unwindWalk: RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
 
+    if unwindContext.Rip == CppExceptionDispatch.returnAddress(64) and getattr(info, 'cpp', None) is not None:
+        if CppExceptionDispatch.crossCatch64(uc, em, info, pexc_record, pctx_record, dc, terminator):
+            return
     functionEntry, imageBase = rtlLookupFunctionEntryInternal(uc, em, unwindContext.Rip)
 
     # Outcome 1: RF_CALLBACK table hit — must suspend to guest code, can't resolve synchronously
@@ -938,6 +1507,12 @@ def unwindFinalize(uc, em, pexc_record, pctx_record):
           f"target_ip=0x{info.unwind_target_ip:016X}  "
           f"return_value=0x{info.unwind_return_value:016X}")
 
+    jump = getattr(info, 'crtJump', None)
+    if jump is not None:
+        address, data, value, restore = jump
+        restore(uc, em, data, value)
+        exceptionStack.pop()
+        return
     final_ctx = readContext(uc, pctx_record, em.arch)
     log(f"[SEH64]   base ctx (pre-target-frame) RIP=0x{final_ctx.Rip:016X}  RSP=0x{final_ctx.Rsp:016X}")
 
@@ -1007,19 +1582,26 @@ def runHandler64(uc, em, pexc_record, establisherFrame, pctx_record, pdc):
     uc.reg_write(UC_X86_REG_RIP, handler)
 
 def prepareChildUnwindPage(process):
-    if process.em.arch != 64:
-        return
-    page = SEH_RETURN_ADDR_64 & ~0xfff
-    name = 'process:x64ExceptionReturns'
+    if process.em.arch == 32:
+        addresses = (SEH_RETURN_ADDR, UNWIND_RETURN_ADDR, VEH_RETURN_ADDR, VCH_RETURN_ADDR, CppExceptionDispatch.returnAddress(32))
+        name = 'process:x86ExceptionReturns'
+    else:
+        addresses = (SEH_RETURN_ADDR_64, UNWIND_RETURN_ADDR_64, VEH_RETURN_ADDR_64, VCH_RETURN_ADDR_64, C_SCOPE_RETURN_ADDR_64, CppExceptionDispatch.returnAddress(64))
+        name = 'process:x64ExceptionReturns'
+    page = addresses[0] & ~0xfff
     entry = process.maps.getByName(name)
     if entry is not None and entry['base'] == page:
         return
-    if process.loader.chooseAddress(0x1000, page) != page:
+    if process.loader.chooseAddress(0x1000, page, 0x1000) != page:
         from .DLLs.emu_helpers.handles import HandleOperationError
-        raise HandleOperationError(0xc0000018, 'child x64 exception return page overlaps an existing mapping', 487)
-    process.loader.mapRange(name, 0x1000, preferred=page, protect=0x20)
-    for address in (SEH_RETURN_ADDR_64, UNWIND_RETURN_ADDR_64, VEH_RETURN_ADDR_64, VCH_RETURN_ADDR_64, C_SCOPE_RETURN_ADDR_64):
+        raise HandleOperationError(0xc0000018, 'child exception return page overlaps an existing mapping', 487)
+    process.loader.mapRange(name, 0x1000, preferred=page, protect=0x20, alignment=0x1000)
+    for address in addresses:
         process.uc.mem_write(address, b'\xc3')
+    if process.em.arch == 32:
+        finalHandler = b'\xb8\x01\x00\x00\x00\xc2\x10\x00'
+        process.uc.mem_write(SEHOP_SENTINEL_DEFAULT, finalHandler)
+        process.uc.mem_write(SEH_DISPATCHER_MARKER_HANDLER, finalHandler)
 
 def cScopeDisposition64(uc, em, arguments, stack):
     record, frame, context, dispatcher = arguments
@@ -1357,15 +1939,13 @@ def continueUnhandledFilter64(uc, em):
     elif ret_val == 0:  # EXCEPTION_CONTINUE_SEARCH
         log(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
         print(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
-        em.unhandled_terminate = True
         exceptionStack.pop()
-        uc.emu_stop()
+        stopUnhandledProcess(uc, em, info.except_code)
     else:               # EXCEPTION_EXECUTE_HANDLER
         log(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
         print(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
-        em.unhandled_terminate = True
         exceptionStack.pop()
-        uc.emu_stop()
+        stopUnhandledProcess(uc, em, info.except_code)
 # ════════════════════════════════════════════════════════════════════════════
 # x86 SEH  –  fs:[0] chain walk  (renamed from dispatchSEH / continueSEH)
 # ════════════════════════════════════════════════════════════════════════════
@@ -1495,14 +2075,12 @@ def continueSEH32(uc, em):
                 log("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 print("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 exceptionStack.pop()
-                em.unhandled_terminate = True
-                uc.emu_stop()
+                stopUnhandledProcess(uc, em, info.except_code)
             else:
                 log(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 print(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 exceptionStack.pop()
-                em.unhandled_terminate = True
-                uc.emu_stop()
+                stopUnhandledProcess(uc, em, info.except_code)
             return
 
         ret_val = uc.reg_read(UC_X86_REG_EAX)
@@ -1604,8 +2182,56 @@ def getEH4VA():
     return EH4_VA
 
 
-def getSecurityCookie(uc, em) -> int:
+def eh4FrameCookie(uc, em, frame):
+    from .processLoader import findLoadedProcessModule
+    try:
+        handler, encoded = struct.unpack('<II', uc.mem_read(frame + 4, 8))
+        if not encoded:
+            return None
+        image = findLoadedProcessModule(em, address=handler, containing=True)
+        if image is None:
+            return None
+        directories = image.pe.OPTIONAL_HEADER.DATA_DIRECTORY
+        if len(directories) <= 10:
+            return None
+        config = directories[10]
+        rva = config.VirtualAddress
+        size = image.sizeOfImage
+        base = image.emBase
+        cookieOffset = 0x3c
+        required = cookieOffset + 4
+        if not rva or config.Size < required or rva + required > size:
+            return None
+        if CppFrameInfo.word(uc, base + rva, 4) < required:
+            return None
+        pointer = CppFrameInfo.word(uc, base + rva + cookieOffset, 4)
+        if not base <= pointer <= base + size - 4:
+            return None
+        cookie = CppFrameInfo.word(uc, pointer, 4)
+        scope = decodeScopePtr(encoded, cookie)
+        if cookie and base <= scope <= base + size - 16 and readableMemory(uc, scope, 16):
+            return cookie
+    except UcError:
+        pass
+    return None
+
+
+def getSecurityCookie(uc, em, frame=0) -> int:
     global cached_security_cookie, eh4cookieaddr
+    if frame and em.arch == 32:
+        cookie = eh4FrameCookie(uc, em, frame)
+        if cookie is not None:
+            return cookie
+    if not eh4cookieaddr and em.arch == 32:
+        process = getattr(em, 'process', None)
+        image = process.peDict.get('main') if process is not None else None
+        pe = getattr(image, 'pe', None)
+        config = getattr(pe, 'DIRECTORY_ENTRY_LOAD_CONFIG', None)
+        address = getattr(getattr(config, 'struct', None), 'SecurityCookie', 0)
+        if address:
+            offset = address - pe.OPTIONAL_HEADER.ImageBase
+            if 0 <= offset <= image.sizeOfImage - 4:
+                eh4cookieaddr = image.emBase + offset
     if eh4cookieaddr is not None and eh4cookieaddr != 0:
         try:
             if em.arch == 32:
@@ -1654,6 +2280,11 @@ def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
                 return (0x10000 < p < 0x80000000
                         and not (0x10000000 <= p <= 0x20000000)
                         and readableMemory(uc, p, 12))
+            if level_valid and ebp_valid:
+                cookie = eh4FrameCookie(uc, em, frame)
+                if cookie is not None and eh4ValidateCookies(uc, em, decodeScopePtr(raw_scope, cookie), frame + 0x10, cookie):
+                    info.is_eh4 = True
+                    return True
             if not inImage(raw_scope) and level_valid and ebp_valid:
                 cookie  = getSecurityCookie(uc, em)
                 decoded = decodeScopePtr(raw_scope, cookie)
@@ -1666,25 +2297,23 @@ def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
 
 
 def isExceptHandler3(uc, handler_va: int, frame: int = 0, em=None) -> bool:
-    info   = exceptionStack[-1]
-    eh3_va = getEH3VA()
-    if eh3_va and handler_va == eh3_va:
+    from .peInfo import st
+    info = exceptionStack[-1]
+    target = handler_va
+    try:
+        stub = bytes(uc.mem_read(handler_va, 6))
+        if stub[:2] == b'\xff\x25':
+            slot = int.from_bytes(stub[2:], 'little')
+            target = int.from_bytes(uc.mem_read(slot, 4), 'little')
+    except UcError:
+        pass
+    addresses = {entry['va'] for module in st.reverseExportsByName.values()
+                 if (entry := module.get('_except_handler3')) and entry.get('va')}
+    if not addresses:
+        addresses = {getEH3VA()}
+    if handler_va in addresses or (target in addresses and target != getEH4VA()):
         info.is_eh3 = True
         return True
-    if eh3_va:
-        try:
-            stub = bytes(uc.mem_read(handler_va, 6))
-            if stub[0] == 0xFF and stub[1] == 0x25:
-                iat_slot = int.from_bytes(stub[2:6], 'little')
-                target   = int.from_bytes(bytes(uc.mem_read(iat_slot, 4)), 'little')
-                if target == eh3_va:
-                    eh4_va = getEH4VA()
-                    if eh4_va and target == eh4_va:
-                        return False
-                    info.is_eh3 = True
-                    return True
-        except Exception:
-            pass
     return False
 
 
@@ -1733,8 +2362,9 @@ def isExceptHandler3Old(uc, handler_va: int, frame: int = 0, em=None) -> bool:
     return False
 
 
-def eh4ValidateCookies(uc, em, scope_header: int, frame_pointer: int):
-    cookie = getSecurityCookie(uc, em)
+def eh4ValidateCookies(uc, em, scope_header: int, frame_pointer: int, cookie=None):
+    if cookie is None:
+        cookie = getSecurityCookie(uc, em, frame_pointer - 0x10)
     def rd_s32(addr):
         return C.c_int32(int.from_bytes(bytes(uc.mem_read(addr, 4)), 'little')).value
     def rd_u32(addr):
@@ -1787,7 +2417,7 @@ def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int, for_e
         log(f"[UNWIND] cannot read scope ptr @ 0x{frame+8:x}: {e}")
         return []
     if is_eh4:
-        cookie     = getSecurityCookie(uc, em)
+        cookie     = getSecurityCookie(uc, em, frame)
         scope_base = decodeScopePtr(raw_scope, cookie) + 0x10
         topmost    = EH4_TOPMOST_TRY_LEVEL
     else:
@@ -1956,6 +2586,15 @@ def callSEHHandler(uc, em, handler: int):
     log(f"[SEH] → handler 0x{handler:x}  esp=0x{esp:x}")
 
 
+def stopUnhandledProcess(uc, em, code):
+    em.unhandled_terminate = True
+    if getattr(em, 'process', None) is not None and getattr(em, 'coverageReplayThread', None) is None and not getattr(em, 'restartCCInProgress', False):
+        from .processExecution import terminateCurrentProcess
+        terminateCurrentProcess(uc, em, code)
+    else:
+        uc.emu_stop()
+
+
 def dispatchUnhandled(uc, em) -> bool:
     is64 = (em.arch == 64)
     rip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
@@ -1963,10 +2602,9 @@ def dispatchUnhandled(uc, em) -> bool:
     if em.unhandled_exception_filter == 0:
         log("[SEH] no UnhandledExceptionFilter registered - stopping")
         print("[SEH] no UnhandledExceptionFilter registered - stopping")
-        exceptionStack.pop()
+        info = exceptionStack.pop()
         recordPostExceptionCoverage(uc, em, rip, False)
-        em.unhandled_terminate = True
-        uc.emu_stop()
+        stopUnhandledProcess(uc, em, info.except_code)
         return False
     info = exceptionStack[-1]
     log(f"[SEH] → UnhandledExceptionFilter at 0x{em.unhandled_exception_filter:x}")
@@ -1974,7 +2612,7 @@ def dispatchUnhandled(uc, em) -> bool:
 
     if is64:
         # x64: fastcall — EXCEPTION_POINTERS* in RCX, shadow space + return sentinel
-        rsp = info.saved_esp
+        rsp = info.saved_esp & ~15
         rsp -= 32  # shadow space
         rsp -= 8
         uc.mem_write(rsp, SEH_RETURN_ADDR_64.to_bytes(8, 'little'))
@@ -2096,7 +2734,9 @@ def eh3AcceptHandler(uc, em, entry):
           f"entry_level={entry_level} -> enclosing={enclosing_level}")
     unwind_queue = []
     f = getSEHChainHead(uc, em.arch)
-    while f not in (SEH_CHAIN_END_32, 0) and f != frame:
+    cpp = getattr(info, 'cpp', None)
+    cppUnwind = cpp is not None and cpp.target is None and bool(cpp.frames)
+    while not cppUnwind and f not in (SEH_CHAIN_END_32, 0) and f != frame:
         try:
             reg_f = readExceptionRegistration(uc, f, em.arch)
         except Exception as e:
@@ -2137,6 +2777,9 @@ def eh3AcceptHandler(uc, em, entry):
               f"EBP=0x{saved_ebp:x}  TryLevel now={enclosing_level}")
         exceptionStack.pop()
 
+    if cppUnwind:
+        cpp.unwindToStructured32(uc, em, info, unwind_queue, jumpToExcept)
+        return
     if not unwind_queue:
         jumpToExcept(uc, em)
         return
@@ -2163,7 +2806,7 @@ def handleEH4(uc, em, frame: int):
         try_level     = int.from_bytes(bytes(uc.mem_read(frame + 0x0C, 4)), 'little')
         saved_ebp     = frame + 0x10
         info          = exceptionStack[-1]
-        cookie        = getSecurityCookie(uc, em)
+        cookie        = getSecurityCookie(uc, em, frame)
         scope_ptr     = decodeScopePtr(raw_scope_ptr, cookie)
         scope_entries_base = scope_ptr + 0x10
         if try_level == EH4_TOPMOST_TRY_LEVEL or scope_ptr == 0:
@@ -2244,7 +2887,9 @@ def eh4AcceptHandler(uc, em, entry):
           f"stored_esp=0x{stored_esp:x}")
     unwind_queue = []
     f = getSEHChainHead(uc, em.arch)
-    while f not in (SEH_CHAIN_END_32, 0) and f != frame:
+    cpp = getattr(info, 'cpp', None)
+    cppUnwind = cpp is not None and cpp.target is None and bool(cpp.frames)
+    while not cppUnwind and f not in (SEH_CHAIN_END_32, 0) and f != frame:
         try:
             reg_f = readExceptionRegistration(uc, f, em.arch)
         except Exception as e:
@@ -2274,6 +2919,9 @@ def eh4AcceptHandler(uc, em, entry):
         exceptionStack.pop()
         log(f"[EH4] entered __except body @ 0x{handler_addr:x}")
 
+    if cppUnwind:
+        cpp.unwindToStructured32(uc, em, info, unwind_queue, jumpToExcept)
+        return
     if not unwind_queue:
         jumpToExcept(uc, em)
         return
@@ -2351,13 +2999,22 @@ def exceptionAlloc(uc, size: int) -> int:
         from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
         PAGE_SIZE   = 0x1000
         mapped_size = (size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
-        address     = emuSimVals.availMem
-        uc.mem_map(address, mapped_size)
-        emuSimVals.availMem += mapped_size
+        process = getattr(uc, 'beastProcess', None)
+        if process is not None and process.maps is not None:
+            address, mapped_size = process.maps.allocateVirtualMemory(uc, process.em, 0, size, 0x3000, 4, 'exception')
+        else:
+            address = (emuSimVals.availMem + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
+            for begin, last, permissions in sorted(uc.mem_regions()):
+                if begin >= address + mapped_size:
+                    break
+                if last >= address:
+                    address = (last + PAGE_SIZE) & ~(PAGE_SIZE - 1)
+            uc.mem_map(address, mapped_size)
+            emuSimVals.availMem = address + mapped_size
         log(f"[ALLOC] 0x{address:08X} size=0x{mapped_size:X}")
         return address
     except Exception as e:
-        log(f"[SEH] exceptionAlloc failed for size {size} at 0x{emuSimVals.availMem:08X}: {e}")
+        log(f"[SEH] exceptionAlloc failed for size {size}: {e}")
         return 0
 
 def initLog():
@@ -2369,7 +3026,8 @@ def initSEH(mu):
     global exceptOutFile
     if exceptOutFile is None:
         initLog()
-    for addr, label in ((SEH_RETURN_ADDR,    'SEH sentinel'),
+    for addr, label in ((CppExceptionDispatch.returnAddress(32), 'C++ callback return'),
+                        (SEH_RETURN_ADDR,    'SEH sentinel'),
                         (UNWIND_RETURN_ADDR, 'unwind sentinel'),
                         (VEH_RETURN_ADDR,    'VEH sentinel'),
                         (VCH_RETURN_ADDR,    'VCH sentinel')):
@@ -2393,7 +3051,8 @@ def initSEH(mu):
         except Exception as e:
             log(f"[SEH] failed to map x64 sentinel page: {e}")
 
-    for addr, label in ((SEH_RETURN_ADDR_64,    'SEH sentinel (x64)'),
+    for addr, label in ((CppExceptionDispatch.returnAddress(64), 'C++ callback return (x64)'),
+                        (SEH_RETURN_ADDR_64,    'SEH sentinel (x64)'),
                         (UNWIND_RETURN_ADDR_64, 'unwind sentinel (x64)'),
                         (VEH_RETURN_ADDR_64,    'VEH sentinel (x64)'),
                         (VCH_RETURN_ADDR_64,    'VCH sentinel (x64)'),

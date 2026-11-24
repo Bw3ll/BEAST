@@ -25,6 +25,529 @@ class CustomCRTs:
     crtCore = CrtCore()
     characterNames = {0: 'NUL', 9: 'TAB', 10: 'LF', 13: 'CR'}
 
+    def _CxxThrowException(self, uc, eip, esp, export_dict, callAddr, em):
+        entry = em.activeApiExport
+        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll'):
+            return None
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        value, metadata = makeArgVals(uc, em, stack, 2)
+        exceptions.CppExceptionDispatch.raiseException(uc, em, stack, value, metadata)
+        return (entry['apiName'], hex(callAddr), 'exception dispatched', 'void', [hex(value), hex(metadata)], ['void *', 'ThrowInfo *'], ['object', 'throwInfo'], False), 0
+
+    @add_alias('__CxxFrameHandler')
+    @add_alias('__CxxFrameHandler2')
+    @add_alias('__CxxFrameHandler3')
+    def cppFrameHandler3(self, uc, eip, esp, export_dict, callAddr, em):
+        entry = em.activeApiExport
+        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll'):
+            return None
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        if entry['apiName'] != '__CxxFrameHandler3':
+            loader = getattr(getattr(em, 'process', None), 'loader', None)
+            exports = loader.exports.get(entry['dllName'].lower(), {}) if loader is not None else {}
+            fh3 = exports.get('__CxxFrameHandler3')
+            if em.arch != 32 or not fh3 or entry.get('va') != fh3.get('va') or not exceptions.exceptionStack:
+                return None
+            funcInfo = uc.reg_read(UC_X86_REG_EAX)
+            if not exceptions.readableMemory(uc, funcInfo, 4) or exceptions.CppFrameInfo.word(uc, funcInfo, 4) & 0x1fffffff != 0x19930522:
+                return None
+        args = makeArgVals(uc, em, stack, 4)
+        try:
+            value = exceptions.CppExceptionDispatch.personality(uc, em, args, stack)
+            if value is None:
+                display = 'control transferred'
+                em.api_control_transferred = True
+            else:
+                regWriteEax(uc, em, value)
+                display = hex(value)
+        except (ValueError, UcError, HandleOperationError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0])
+        return (entry['apiName'], hex(callAddr), display, 'EXCEPTION_DISPOSITION', [hex(v) for v in args], ['EXCEPTION_RECORD *', 'void *', 'CONTEXT *', 'void *'], ['record', 'frame', 'context', 'dispatcher'], False), 0
+
+    @add_alias('__current_exception')
+    @add_alias('__current_exception_context')
+    def cppCurrentException(self, uc, eip, esp, export_dict, callAddr, em):
+        entry = em.activeApiExport
+        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'ucrtbase.dll', 'msvcrt.dll'):
+            return None
+        field = 'cppExceptionRecord' if entry['apiName'] == '__current_exception' else 'cppExceptionContext'
+        value = self.crtCore.threadValuePointer(uc, em, field)
+        regWriteEax(uc, em, value)
+        return (entry['apiName'], hex(callAddr), hex(value), 'void **', [], [], [], False), 0
+
+    @add_alias('__std_exception_copy')
+    @add_alias('__std_exception_destroy')
+    def cppExceptionMessage(self, uc, eip, esp, export_dict, callAddr, em):
+        entry = em.activeApiExport
+        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'ucrtbase.dll'):
+            return None
+        copying = entry['apiName'] == '__std_exception_copy'
+        args = makeArgVals(uc, em, esp, 2 if copying else 1)
+        width = em.arch // 8
+        dest = args[-1]
+        try:
+            emuHelpers.checkVirtualBuffer(uc, em, args[0], width + 1, access=1)
+            emuHelpers.checkVirtualBuffer(uc, em, dest, width + 1, access=2)
+            pointer = int.from_bytes(uc.mem_read(args[0], width), 'little')
+            owns = bool(uc.mem_read(args[0] + width, 1)[0])
+            if copying and owns and pointer:
+                source = pointer
+                size = self.crtCore.getLength(self.crtCore.makeReader(uc, em, source)) + 1
+                try:
+                    pointer = em.crt.malloc(uc, size, peInfo.maps, emuSimVals)
+                except MemoryError:
+                    pointer = 0
+                if pointer:
+                    exceptions.CppExceptionDispatch.copyObject(uc, em, pointer, source, size)
+                owns = bool(pointer)
+            elif copying:
+                owns = False
+            else:
+                if owns and pointer:
+                    em.crt.free(pointer)
+                pointer, owns = 0, False
+            uc.mem_write(dest, pointer.to_bytes(width, 'little') + bytes([owns]))
+            display = 'void'
+        except (UcError, HandleOperationError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0])
+        return (entry['apiName'], hex(callAddr), display, 'void', [hex(v) for v in args], ['__std_exception_data *'] * len(args), ['from', 'to'] if copying else ['data'], False), 0
+
+    @add_alias('?uncaught_exception@std@@YA_NXZ')
+    @add_alias('?uncaught_exceptions@std@@YAHXZ')
+    @add_alias('__uncaught_exceptions')
+    @add_alias('__processing_throw')
+    @add_alias('__uncaught_exception')
+    def cppProcessingThrow(self, uc, eip, esp, export_dict, callAddr, em):
+        entry = em.activeApiExport
+        if entry['dllName'].lower() not in ('ucrtbase.dll', 'vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll', 'msvcp140.dll', 'msvcp_win.dll'):
+            return None
+        slot = self.crtCore.threadValuePointer(uc, em, 'cppProcessingThrow')
+        pointer = entry['apiName'] == '__processing_throw'
+        value = slot if pointer else int(int.from_bytes(uc.mem_read(slot, 4), 'little', signed=True) > 0)
+        if entry['apiName'] in ('__uncaught_exceptions', '?uncaught_exceptions@std@@YAHXZ'):
+            value = int.from_bytes(uc.mem_read(slot, 4), 'little')
+        regWriteEax(uc, em, value)
+        resultType = 'int *' if pointer else ('int' if entry['apiName'] in ('__uncaught_exceptions', '?uncaught_exceptions@std@@YAHXZ') else 'bool')
+        return (entry['apiName'], hex(callAddr), hex(value), resultType, [], [], [], False), 0
+
+    @add_alias('?do_put@?$num_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@MEBA?AV?$ostreambuf_iterator@DU?$char_traits@D@std@@@2@V32@AEAVios_base@2@DK@Z')
+    def cppFormatUnsigned(self, uc, eip, esp, export_dict, callAddr, em):
+        entry = em.activeApiExport
+        if em.arch != 64 or entry['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        facet, result, iterator, ios, fill, value = makeArgVals(uc, em, esp, 6)
+        try:
+            table = em.crt.getStreamTable(uc)
+            operation = table.cppPutUnsigned(result, iterator, ios, fill, value)
+            frame = CrtCppStreamCleanupFrame(uc, em, operation, self, eip, export_dict, ios)
+            frame.result = result
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = hex(result)
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, ios)
+        return (entry['apiName'], hex(callAddr), display, 'ostreambuf_iterator', [hex(facet), hex(ios), hex(value & 0xffffffff)], ['num_put *', 'ios_base *', 'unsigned long'], ['this', 'stream', 'value'], False), 0
+
+    @add_alias('?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z')
+    def cppFileOpenNarrow(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.arch != 64 or em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['char const *', 'int', 'int']
+        pNames = ['filename', 'mode', 'protection']
+        args = makeArgVals(uc, em, esp, 3)
+        result, display = self.crtCore.streamOperation(uc, em, 'cppFileOpen', [args[0], args[1], args[2] & 0xffffffff, False], failure=0)
+        pVals = [display.get(0, hex(args[0])), hex(args[1] & 0xffffffff), hex(args[2] & 0xffffffff)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, result)
+        return (em.activeApiExport['apiName'], hex(callAddr), hex(result), 'FILE *', pVals, pTypes, pNames, False), 0
+
+    @add_alias('?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z')
+    @add_alias('?_Fiopen@std@@YAPEAU_iobuf@@PEBGHH@Z')
+    def cppFileOpenWide(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.arch != 64 or em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['wchar_t const *', 'int', 'int']
+        pNames = ['filename', 'mode', 'protection']
+        args = makeArgVals(uc, em, esp, 3)
+        result, display = self.crtCore.streamOperation(uc, em, 'cppFileOpen', [args[0], args[1], args[2] & 0xffffffff, True], failure=0)
+        pVals = [display.get(0, hex(args[0])), hex(args[1] & 0xffffffff), hex(args[2] & 0xffffffff)]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, result)
+        return (em.activeApiExport['apiName'], hex(callAddr), hex(result), 'FILE *', pVals, pTypes, pNames, False), 0
+
+    @add_alias('?_Pnavail@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBA_JXZ')
+    @add_alias('?_Pnavail@?$basic_streambuf@GU?$char_traits@G@std@@@std@@IEBA_JXZ')
+    @add_alias('?_Pnavail@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBA_JXZ')
+    def cppFilebufPutAvailable(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.arch != 64 or em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        this = uc.reg_read(UC_X86_REG_RCX)
+        try:
+            result = em.crt.getStreamTable(uc).cppPutAvailable(this)
+            regWriteEax(uc, em, result)
+            display = str(result)
+        except (exceptions.WindowsException, HandleOperationError, UcError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, this)
+        return (em.activeApiExport['apiName'], hex(callAddr), display, 'streamsize', [hex(this)], ['basic_streambuf *'], ['this'], False), 0
+
+    @add_alias('??0?$basic_ios@DU?$char_traits@D@std@@@std@@IAE@XZ')
+    @add_alias('??0?$basic_ios@DU?$char_traits@D@std@@@std@@IEAA@XZ')
+    def cppIosConstruct(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::basic_ios<char> *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            result = table.cppConstructIos(this, False)
+            regWriteEax(uc, em, result)
+            retValStr = hex(result)
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'std::basic_ios<char> *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??0?$basic_ios@_WU?$char_traits@_W@std@@@std@@IAE@XZ')
+    def cppWideIosConstruct(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::basic_ios<wchar_t> *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            result = table.cppConstructIos(this, True)
+            regWriteEax(uc, em, result)
+            retValStr = hex(result)
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'std::basic_ios<wchar_t> *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??1?$basic_ios@DU?$char_traits@D@std@@@std@@UAE@XZ')
+    @add_alias('??1?$basic_ios@_WU?$char_traits@_W@std@@@std@@UAE@XZ')
+    @add_alias('??1?$basic_ios@DU?$char_traits@D@std@@@std@@UEAA@XZ')
+    @add_alias('??1?$basic_ios@_WU?$char_traits@_W@std@@@std@@UEAA@XZ')
+    @add_alias('??1?$basic_ios@GU?$char_traits@G@std@@@std@@UAE@XZ')
+    @add_alias('??1?$basic_ios@GU?$char_traits@G@std@@@std@@UEAA@XZ')
+    @add_alias('??1ios_base@std@@UAE@XZ')
+    @add_alias('??1ios_base@std@@UEAA@XZ')
+    def cppIosDestroy(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::ios_base *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            operation = table.cppStreamCleanup(this, False)
+            frame = CrtCppStreamCleanupFrame(uc, em, operation, self, eip, export_dict, this)
+            if frame.callbacks:
+                self.crtCore.beginLifecycle(uc, em, frame)
+            retValStr = ''
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??0?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z')
+    def cppIstreamConstruct(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::basic_istream<char> *', 'std::basic_streambuf<char> *', 'bool', 'int']
+        pNames = ['this', 'buffer', 'isStandard', 'constructVirtualBase']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        buffer, standard, virtualBase = makeArgVals(uc, em, esp, 4)[1:]
+        standard = bool(standard & 0xff)
+        virtualBase = bool(virtualBase & 0xffffffff)
+        pVals = [hex(this), hex(buffer), str(standard), str(virtualBase)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            result = table.cppConstructIstream(this, buffer, standard, virtualBase)
+            regWriteEax(uc, em, result)
+            retValStr = hex(result)
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'std::basic_istream<char> *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??1?$basic_istream@DU?$char_traits@D@std@@@std@@UEAA@XZ')
+    def cppIstreamDestroy(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::basic_istream<char> *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            table.cppIstreamBase(this - 24)
+            retValStr = ''
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAA@XZ')
+    def cppStreambufConstruct(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::basic_streambuf<char> *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            result = table.cppConstructStreambuf(this)
+            regWriteEax(uc, em, result)
+            retValStr = hex(result)
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'std::basic_streambuf<char> *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??1?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAA@XZ')
+    def cppStreambufDestroy(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::basic_streambuf<char> *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            operation = table.cppStreamCleanup(this, True)
+            frame = CrtCppStreamCleanupFrame(uc, em, operation, self, eip, export_dict, this)
+            if frame.callbacks:
+                self.crtCore.beginLifecycle(uc, em, frame)
+            retValStr = ''
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXXZ')
+    @add_alias('?_Init@?$basic_streambuf@GU?$char_traits@G@std@@@std@@IEAAXXZ')
+    @add_alias('?_Init@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXXZ')
+    def cppStreambufInitialize(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::basic_streambuf<char> *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            table.cppInitStreambuf(this)
+            retValStr = ''
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('?register_callback@ios_base@std@@QAEXP6AXW4event@12@AAV12@H@ZH@Z')
+    @add_alias('?register_callback@ios_base@std@@QEAAXP6AXW4event@12@AEAV12@H@ZH@Z')
+    def cppIosRegisterCallback(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::ios_base *', 'ios_base::event_callback', 'int']
+        pNames = ['this', 'callback', 'index']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        callback, index = makeArgVals(uc, em, esp, 3)[1:] if em.arch == 64 else makeArgVals(uc, em, esp, 2)
+        pVals = [hex(this), hex(callback), str(ctypes.c_int32(index).value)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            table.cppRegisterStreamCallback(this, callback, index)
+            retValStr = ''
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 8 if em.arch == 32 else 0
+
+    @add_alias('?_Addstd@ios_base@std@@SAXPAV12@@Z')
+    @add_alias('?_Addstd@ios_base@std@@SAXPEAV12@@Z')
+    def cppIosAddStandard(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::ios_base *']
+        pNames = ['stream']
+        this = makeArgVals(uc, em, esp, 1)[0]
+        pVals = [hex(this)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            table.cppStandardStream(this, True)
+            retValStr = ''
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('?_Ios_base_dtor@ios_base@std@@CAXPAV12@@Z')
+    @add_alias('?_Ios_base_dtor@ios_base@std@@CAXPEAV12@@Z')
+    def cppIosBaseCleanup(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::ios_base *']
+        pNames = ['stream']
+        this = makeArgVals(uc, em, esp, 1)[0]
+        pVals = [hex(this)]
+        try:
+            table = em.crt.getStreamTable(uc)
+            operation = table.cppStreamCleanup(this, False, baseHelper=True)
+            frame = CrtCppStreamCleanupFrame(uc, em, operation, self, eip, export_dict, this)
+            if frame.callbacks:
+                self.crtCore.beginLifecycle(uc, em, frame)
+            retValStr = ''
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('?sync@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAHXZ')
+    @add_alias('?sync@?$basic_streambuf@GU?$char_traits@G@std@@@std@@MEAAHXZ')
+    @add_alias('?sync@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAHXZ')
+    @add_alias('?showmanyc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JXZ')
+    @add_alias('?showmanyc@?$basic_streambuf@GU?$char_traits@G@std@@@std@@MEAA_JXZ')
+    @add_alias('?showmanyc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JXZ')
+    @add_alias('?do_encoding@?$codecvt@_SDU_Mbstatet@@@std@@MEBAHXZ')
+    def cppStreambufSync(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::basic_streambuf<char> *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            from .emu_helpers.emuSubsystems import CrtImportedData
+            target = CrtImportedData.cppExport(uc, em, '?sync@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAHXZ')
+            if target != CrtImportedData.cppExport(uc, em, em.activeApiExport['apiName']):
+                return None
+            regWriteEax(uc, em, 0)
+            retValStr = '0'
+        except (exceptions.WindowsException, HandleOperationError, UcError, ValueError, MemoryError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??0Init@ios_base@std@@QAE@XZ')
+    @add_alias('??0Init@ios_base@std@@QEAA@XZ')
+    def cppNarrowStreamConstruct(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::ios_base::Init *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        em.crt.getStreamTable(uc).cppStreamInitializer(False, True)
+        regWriteEax(uc, em, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), hex(this), 'std::ios_base::Init *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??1Init@ios_base@std@@QAE@XZ')
+    @add_alias('??1Init@ios_base@std@@QEAA@XZ')
+    def cppNarrowStreamDestroy(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::ios_base::Init *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        em.crt.getStreamTable(uc).cppStreamInitializer(False, False)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), '', 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??0_Winit@std@@QAE@XZ')
+    @add_alias('??0_Winit@std@@QEAA@XZ')
+    def cppWideStreamConstruct(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::_Winit *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        em.crt.getStreamTable(uc).cppStreamInitializer(True, True)
+        regWriteEax(uc, em, this)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), hex(this), 'std::_Winit *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('??1_Winit@std@@QAE@XZ')
+    @add_alias('??1_Winit@std@@QEAA@XZ')
+    def cppWideStreamDestroy(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::_Winit *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        em.crt.getStreamTable(uc).cppStreamInitializer(True, False)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), '', 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('?_Incref@facet@locale@std@@UAEXXZ')
+    @add_alias('?_Incref@facet@locale@std@@UEAAXXZ')
+    def cppFacetAcquire(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::locale::facet *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            em.crt.getLocaleState(uc).cppFacetReference(this, 1)
+            retValStr = ''
+        except (UcError, HandleOperationError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this + em.arch // 8)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('?_Decref@facet@locale@std@@UAEPAV_Facet_base@3@XZ')
+    @add_alias('?_Decref@facet@locale@std@@UEAAPEAV_Facet_base@3@XZ')
+    def cppFacetRelease(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['std::locale::facet *']
+        pNames = ['this']
+        this = uc.reg_read(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX)
+        pVals = [hex(this)]
+        try:
+            result = em.crt.getLocaleState(uc).cppFacetReference(this, -1)
+            regWriteEax(uc, em, result)
+            retValStr = hex(result)
+        except (UcError, HandleOperationError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, this + em.arch // 8)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), retValStr, 'std::_Facet_base *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('?_Getgloballocale@locale@std@@CAPAV_Locimp@12@XZ')
+    @add_alias('?_Getgloballocale@locale@std@@CAPEAV_Locimp@12@XZ')
+    def cppLocaleGetGlobal(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = []
+        pNames = []
+        pVals = []
+        result = em.crt.getLocaleState(uc).cppGlobalLocale(False)
+        regWriteEax(uc, em, result)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), hex(result), 'std::locale::_Locimp *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('?_Init@locale@std@@CAPAV_Locimp@12@_N@Z')
+    @add_alias('?_Init@locale@std@@CAPEAV_Locimp@12@_N@Z')
+    def cppLocaleInitialize(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.activeApiExport['dllName'].lower() != 'msvcp_win.dll':
+            return None
+        pTypes = ['bool']
+        pNames = ['acquire']
+        acquire = bool(makeArgVals(uc, em, esp, 1)[0] & 0xff)
+        pVals = [str(acquire)]
+        result = em.crt.getLocaleState(uc).cppGlobalLocale(True, acquire)
+        regWriteEax(uc, em, result)
+        loggedCalls = (em.activeApiExport['apiName'], hex(callAddr), hex(result), 'std::locale::_Locimp *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
     @add_alias('__initterm_e')
     def _initterm_e(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
         try:
@@ -123,24 +646,145 @@ class CustomCRTs:
             logged_calls = ('_initterm_e', hex(callAddr), hex(0), 'int', [], [], [], False)
             return (logged_calls, 0)
 
+    def dispatchCrtJumpFault(self, uc, em, eip, exportDict, error, access, fallbackAddress):
+        active = getattr(em, 'activeApiExport', None)
+        entry = eip
+        if active is not None and exportDict.get(entry) is not active:
+            target = active.get('va')
+            if exportDict.get(target) is active:
+                entry = target
+            else:
+                entry = next((va for va, record in exportDict.items() if record is active), eip)
+        if isinstance(error, exceptions.WindowsException):
+            status = error.errno
+            information = error.exception_information
+        elif isinstance(error, MemoryError):
+            status = 0xC0000017
+            information = None
+        else:
+            status = error.status if isinstance(error, HandleOperationError) else exceptions.STATUS_ACCESS_VIOLATION
+            information = [access, fallbackAddress] if status == exceptions.STATUS_ACCESS_VIOLATION else None
+        flags = 0 if status in (exceptions.STATUS_ACCESS_VIOLATION, exceptions.STATUS_GUARD_PAGE_VIOLATION) else 1
+        exceptions.dispatchVEH(uc, em, status, except_flags=flags, except_address=entry, exception_information=information, resume_eip=entry)
+        em.api_control_transferred = True
+        return hookAPIs.getLookUpVal(status, hookAPIs.ReverseLookUps.NTSTATUS)
+
+    @add_alias('__intrinsic_setjmp')
     def _setjmp(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['jmp_buf *']
         pNames = ['buffer']
         stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
-        pVals = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = []
         try:
+            if em.arch == 32:
+                self.crtCore.checkJumpAccess(uc, em, stack + 4, 4, 1)
+            pVals = makeArgVals(uc, em, stack, len(pTypes))
             self.crtCore.saveJumpBuffer(uc, em, pVals[0], stack)
-        except (HandleOperationError, UcError):
-            exceptions.dispatchVEH(uc, em, 0xC0000005, except_address=callAddr, exception_information=[1, pVals[0]], resume_eip=callAddr)
-            em.api_control_transferred = True
-            retValStr = 'STATUS_ACCESS_VIOLATION'
+        except (HandleOperationError, UcError) as error:
+            retValStr = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, pVals[0] if pVals else stack + 4)
         else:
-            retVal = 0
-            regWriteEax(uc, em, retVal)
+            regWriteEax(uc, em, 0)
             retValStr = '0'
-        pVals[0] = hex(pVals[0])
+        pVals = [hex(value) for value in pVals]
         logged_calls = ('_setjmp', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
         return logged_calls, 0
+
+    def unsupportedCrtJumpProfile(self, uc, em, callAddr, name):
+        exceptions.dispatchVEH(uc, em, 0xC000001D, except_address=callAddr)
+        em.api_control_transferred = True
+        return (name, hex(callAddr), 'STATUS_ILLEGAL_INSTRUCTION', 'void', [], [], [], False), 0
+
+    def crtSaveExtendedJump(self, uc, em, eip, esp, exportDict, callAddr, name):
+        from ctypes import c_int32
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pTypes = ['jmp_buf *', 'int' if em.arch == 32 else 'void *']
+        pNames = ['buffer', 'count' if em.arch == 32 else 'frame']
+        pVals = []
+        try:
+            if em.arch == 32:
+                self.crtCore.checkJumpAccess(uc, em, stack + 4, 8, 1)
+            pVals = makeArgVals(uc, em, stack, 2)
+            address, argument = pVals
+            if em.arch == 32:
+                count = max(0, min(8, c_int32(argument).value))
+                extra = []
+                if count:
+                    raw = self.crtCore.readJumpMemory(uc, em, stack + 12, count * 4)
+                    extra = list(unpack('<' + 'I' * count, raw))
+                self.crtCore.saveJumpBuffer(uc, em, address, stack, extra=extra)
+            else:
+                self.crtCore.saveJumpBuffer(uc, em, address, stack, frame=argument)
+            regWriteEax(uc, em, 0)
+            result = '0'
+        except (HandleOperationError, UcError) as error:
+            result = self.dispatchCrtJumpFault(uc, em, eip, exportDict, error, 1, pVals[0] if pVals else stack + 4)
+        return (name, hex(callAddr), result, 'int', [hex(value) for value in pVals], pTypes, pNames, False), 0
+
+    def _setjmp3(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.arch != 32:
+            return self.unsupportedCrtJumpProfile(uc, em, callAddr, '_setjmp3')
+        return self.crtSaveExtendedJump(uc, em, eip, esp, export_dict, callAddr, '_setjmp3')
+
+    @add_alias('__intrinsic_setjmpex')
+    def _setjmpex(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.arch != 64:
+            return self.unsupportedCrtJumpProfile(uc, em, callAddr, '_setjmpex')
+        return self.crtSaveExtendedJump(uc, em, eip, esp, export_dict, callAddr, '_setjmpex')
+
+    def longjmp(self, uc, eip, esp, export_dict, callAddr, em):
+        from ctypes import c_int32
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        pVals = []
+        result = 'control transferred'
+        try:
+            if em.arch == 32:
+                self.crtCore.checkJumpAccess(uc, em, stack + 4, 8, 1)
+            pVals = makeArgVals(uc, em, stack, 2)
+            self.crtCore.jumpToBuffer(uc, em, pVals[0], pVals[1], stack)
+        except (HandleOperationError, MemoryError, UcError) as error:
+            result = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, pVals[0] if pVals else stack + 4)
+        em.api_control_transferred = True
+        if pVals:
+            pVals = [hex(pVals[0]), str(c_int32(pVals[1]).value)]
+        return ('longjmp', hex(callAddr), result, 'void', pVals, ['jmp_buf *', 'int'], ['buffer', 'value'], False), 0
+
+    @add_alias('__intrinsic_abnormal_termination')
+    def _abnormal_termination(self, uc, eip, esp, export_dict, callAddr, em):
+        active = exceptions.exceptionStack[-1] if exceptions.exceptionStack else None
+        if em.arch == 64:
+            pending = getattr(active, 'cScopeCalls', None)
+            result = int(bool(pending and not pending[-1][3]))
+        else:
+            result = int(bool(active and active.in_finally))
+        regWriteEax(uc, em, result)
+        return ('_abnormal_termination', hex(callAddr), str(result), 'int', [], [], [], False), 0
+
+    def _EH_prolog(self, uc, eip, esp, export_dict, callAddr, em):
+        if em.arch != 32:
+            return self.unsupportedCrtJumpProfile(uc, em, callAddr, '_EH_prolog')
+        from struct import pack
+        from unicorn.x86_const import UC_X86_REG_EBP
+        from ..modules import getTIBAddr
+        thread = getattr(em.process, 'threads', {}).get(getattr(emuSimVals, 'currentThread', None))
+        teb = getattr(thread, 'tebAddress', 0) or getTIBAddr(32)
+        frame = esp - 12
+        try:
+            oldHead = int.from_bytes(self.crtCore.readJumpMemory(uc, em, teb, 4), 'little')
+            resume = int.from_bytes(self.crtCore.readJumpMemory(uc, em, esp, 4), 'little')
+            self.crtCore.checkJumpAccess(uc, em, frame, 16, 2)
+            self.crtCore.checkJumpAccess(uc, em, teb, 4, 2)
+            handler = uc.reg_read(UC_X86_REG_EAX)
+            uc.mem_write(frame, pack('<4I', oldHead, handler, 0xffffffff, uc.reg_read(UC_X86_REG_EBP)))
+            uc.mem_write(teb, pack('<I', frame))
+        except (HandleOperationError, UcError) as error:
+            result = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, frame)
+            return ('_EH_prolog', hex(callAddr), result, 'void', [], [], [], False), 0
+        uc.reg_write(UC_X86_REG_EBP, esp)
+        uc.reg_write(UC_X86_REG_EAX, resume)
+        uc.reg_write(UC_X86_REG_ESP, frame)
+        uc.reg_write(UC_X86_REG_EIP, resume)
+        em.api_control_transferred = True
+        return ('_EH_prolog', hex(callAddr), 'control transferred', 'void', [], [], [], False), 0
 
     def _local_unwind(self, uc, eip, esp, export_dict, callAddr, em):
         pTypes = ['void *', 'void *']
@@ -322,7 +966,7 @@ class CustomCRTs:
             crtData['appType'] = appType
             pVals[0] = hex(appType)
             if emuHelpers.crtStartupStateDebug:
-                print('[CRT STATE] _set_app_type appType:', hex(appType))
+                debugAPI('__set_app_type: _set_app_type appType: {}'.format(hex(appType)))
             regWriteEax(uc, em, 0)
             logged_calls = ('_set_app_type', hex(callAddr), 'NONE', 'void', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -345,6 +989,363 @@ class CustomCRTs:
         if not em.api_control_transferred:
             regWriteEax(uc, em, retVal & 0xFFFFFFFF)
         loggedCalls = ('_query_app_type', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias("__GetMainArgs")
+    def crtLegacyGetMainArgs(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ["int *","char ***","char ***","int"]
+        pNames = ["argc","argv","env","doWildCard"]
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        retVal = -1
+        try:
+            argcOut, argvOut, envOut, wildcard = pVals
+            startInfo = 0
+            if not argcOut or not argvOut or not envOut:
+                raise CrtParameterError('CRT main argument output is null')
+            for address, size in ((argcOut, 4), (argvOut, em.arch // 8), (envOut, em.arch // 8)):
+                emuHelpers.checkVirtualBuffer(uc, em, address, size, access=2)
+            if startInfo:
+                emuHelpers.checkVirtualBuffer(uc, em, startInfo, 4, access=1)
+            startup = em.crt.getStartupState(uc)
+            crtData, width = startup.ensureGlobals()
+            startup.configure(False, 2 if wildcard else 1)
+            crtData['newMode'] = 0
+            if startInfo:
+                crtData['newMode'] = int.from_bytes(uc.mem_read(startInfo, 4), 'little')
+            uc.mem_write(argcOut, crtData['argc'].to_bytes(4, 'little'))
+            uc.mem_write(argvOut, crtData['argvVa'].to_bytes(width, 'little'))
+            uc.mem_write(envOut, crtData['initialEnvVa'].to_bytes(width, 'little'))
+            retVal = 0
+        except CrtParameterError as error:
+            debugAPI('__GetMainArgs: {}'.format(error))
+            self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=22)
+        except (UcError, HandleOperationError) as error:
+            debugAPI('__GetMainArgs: {}'.format(error))
+            em.crt.errno = 14
+        except MemoryError as error:
+            debugAPI('__GetMainArgs: {}'.format(error))
+            em.crt.errno = 12
+        pVals = [hex(value) for value in pVals]
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('__GetMainArgs', hex(callAddr), hex(retVal & ((1 << em.arch) - 1)), 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_encode_pointer')
+    def crtEncodePointer(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['void *']
+        pNames = ['pointer']
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            process = emuSimVals.getProcessByPid(emuSimVals.getCurrentProcessId())
+            processCookie = process.getProcessInfo().get('processCookie', 0x12345678) & ((1 << em.arch) - 1)
+            pointer = pVals[0]
+            retVal = pointer ^ processCookie if pointer not in (0, processCookie) else pointer
+            pVals = [hex(value) for value in pVals]
+        except Exception as error:
+            print('crtEncodePointer', error, traceback.format_exc())
+            raise
+        if not getattr(em, 'api_control_transferred', False):
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        retValStr = hex(retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_encode_pointer', hex(callAddr), retValStr, 'void *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_decode_pointer')
+    def crtDecodePointer(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['void *']
+        pNames = ['pointer']
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            process = emuSimVals.getProcessByPid(emuSimVals.getCurrentProcessId())
+            processCookie = process.getProcessInfo().get('processCookie', 0x12345678) & ((1 << em.arch) - 1)
+            pointer = pVals[0]
+            retVal = pointer ^ processCookie if pointer not in (0, processCookie) else pointer
+            pVals = [hex(value) for value in pVals]
+        except Exception as error:
+            print('crtDecodePointer', error, traceback.format_exc())
+            raise
+        if not getattr(em, 'api_control_transferred', False):
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        retValStr = hex(retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_decode_pointer', hex(callAddr), retValStr, 'void *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_encoded_null')
+    def crtEncodedNull(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            process = emuSimVals.getProcessByPid(emuSimVals.getCurrentProcessId())
+            processCookie = process.getProcessInfo().get('processCookie', 0x12345678) & ((1 << em.arch) - 1)
+            pointer = 0
+            retVal = pointer ^ processCookie if pointer not in (0, processCookie) else pointer
+            pVals = [hex(value) for value in pVals]
+        except Exception as error:
+            print('crtEncodedNull', error, traceback.format_exc())
+            raise
+        if not getattr(em, 'api_control_transferred', False):
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        retValStr = hex(retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('_encoded_null', hex(callAddr), retValStr, 'void *', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_purecall')
+    def crtPurecall(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            self.crtCore.deliverSignal(uc, em, 22, abort=True)
+        except Exception as error:
+            print('crtPurecall', error, traceback.format_exc())
+            raise
+        retValStr = 'ABORT_HANDLER_OR_TERMINATION'
+        loggedCalls = ('_purecall', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('terminate')
+    def crtTerminate(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            self.crtCore.deliverSignal(uc, em, 22, abort=True)
+        except Exception as error:
+            print('crtTerminate', error, traceback.format_exc())
+            raise
+        retValStr = 'None'
+        loggedCalls = ('terminate', hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__std_terminate')
+    def crtStdTerminate(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            self.crtCore.deliverSignal(uc, em, 22, abort=True)
+        except Exception as error:
+            print('crtStdTerminate', error, traceback.format_exc())
+            raise
+        retValStr = 'None'
+        loggedCalls = ('__std_terminate', hex(callAddr), retValStr, 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__uninitialize_lconv_for_unsigned_char')
+    def crtUninitializeUnsignedLconv(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            retVal = 0
+        except Exception as error:
+            print('crtUninitializeUnsignedLconv', error, traceback.format_exc())
+            raise
+        if not getattr(em, 'api_control_transferred', False):
+            regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+        retValStr = hex(retVal & ((1 << em.arch) - 1))
+        loggedCalls = ('__uninitialize_lconv_for_unsigned_char', hex(callAddr), retValStr, 'int', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('_malloc_crt')
+    def crtMallocInternal(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        debugCall = self.crtCore.routeDebugAllocation(uc, em, esp, callAddr, 'malloc')
+        if debugCall is not None:
+            return debugCall
+        try:
+            pTypes = ['size_t']
+            pNames = ['size']
+            pVals = makeArgVals(uc, em, esp, len(pTypes))
+            size = pVals[0]
+            self.crtCore.threadState(uc, em)
+            try:
+                retVal = em.crt.malloc(uc, size, peInfo.maps, emuSimVals)
+            except MemoryError as error:
+                em.crt.errno = 12
+                retVal = 0
+                print('malloc: ENOMEM (12):', error)
+                retVal = self.crtCore.callNewHandler(uc, em, size, em.crt.malloc, [uc, size, peInfo.maps, emuSimVals], {})
+            pTypes, pVals = emuHelpers.findStringsParms(uc, pTypes, pVals, skip=[])
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, retVal)
+            logged_calls = ('_malloc_crt', hex(callAddr), hex(retVal), 'void*', pVals, pTypes, pNames, False)
+            return (self.crtCore.attachAllocationLog(uc, em, logged_calls), 0)
+        except Exception as e:
+            print(e, traceback.format_exc())
+
+    @add_alias('_calloc_crt')
+    def crtCallocInternal(self, uc, eip, esp, export_dict, callAddr, em):
+        debugCall = self.crtCore.routeDebugAllocation(uc, em, esp, callAddr, 'calloc')
+        if debugCall is not None:
+            return debugCall        
+        pTypes = ['size_t', 'size_t']
+        pNames = ['number', 'size']
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        self.crtCore.threadState(uc, em)
+        retVal = 0
+        errorCode = 0
+        try:
+            retVal = em.crt.calloc(uc, pVals[0], pVals[1], peInfo.maps, emuSimVals)
+        except MemoryError as error:
+            errorCode = 12
+            em.crt.errno = errorCode
+            print('calloc: ENOMEM (12):', error)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[0] * pVals[1], em.crt.calloc, [uc, pVals[0], pVals[1], peInfo.maps, emuSimVals], {})
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
+        resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
+        loggedCalls = ('_calloc_crt', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
+
+    @add_alias('_realloc_crt')
+    def crtReallocInternal(self, uc, eip, esp, export_dict, callAddr, em):
+        debugCall = self.crtCore.routeDebugAllocation(uc, em, esp, callAddr, 'realloc')
+        if debugCall is not None:
+            return debugCall        
+        pTypes = ['void *', 'size_t']
+        pNames = ['memblock', 'size']
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        self.crtCore.threadState(uc, em)
+        retVal = 0
+        errorCode = 0
+        try:
+            retVal = em.crt.realloc(uc, pVals[0], pVals[1], peInfo.maps, emuSimVals)
+        except CrtParameterError as error:
+            errorCode = 22
+            print('realloc: EINVAL (22):', error)
+        except MemoryError as error:
+            errorCode = 12
+            em.crt.errno = errorCode
+            print('realloc: ENOMEM (12):', error)
+            retVal = self.crtCore.callNewHandler(uc, em, pVals[1], em.crt.realloc, [uc, pVals[0], pVals[1], peInfo.maps, emuSimVals], {})
+        pVals[0] = hex(pVals[0])
+        if not em.api_control_transferred:
+            regWriteEax(uc, em, retVal)
+        resultText = hex(retVal) + (' [EINVAL (22)]' if errorCode == 22 else ' [ENOMEM (12)]' if errorCode == 12 else '')
+        loggedCalls = ('_realloc_crt', hex(callAddr), resultText, 'void *', pVals, pTypes, pNames, False)
+        if errorCode == 22:
+            self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
+        return self.crtCore.attachAllocationLog(uc, em, loggedCalls), 0
+
+    @add_alias('_Query_perf_counter')
+    def crtQueryPerfCounter(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        pVals = []
+        try:
+            from beast.beast import processExecution
+            retVal = em.currentTimeQPC()
+            regWriteEax(uc, em, retVal)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+            loggedCalls = ('_Query_perf_counter', hex(callAddr), str(retVal), 'long long', pVals, pTypes, pNames, False)
+            return loggedCalls, 0
+        except Exception as error:
+            print('_Query_perf_counter', error, traceback.format_exc())
+            raise
+
+    @add_alias('_Query_perf_frequency')
+    def crtQueryPerfFrequency(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        pVals = []
+        try:
+            from beast.beast import processExecution
+            retVal = 10000000
+            regWriteEax(uc, em, retVal)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+            loggedCalls = ('_Query_perf_frequency', hex(callAddr), str(retVal), 'long long', pVals, pTypes, pNames, False)
+            return loggedCalls, 0
+        except Exception as error:
+            print('_Query_perf_frequency', error, traceback.format_exc())
+            raise
+
+    @add_alias('_Xtime_get_ticks')
+    def crtXtimeTicks(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        pVals = []
+        try:
+            from beast.beast import processExecution
+            retVal = em.currentFileTime() - 116444736000000000
+            regWriteEax(uc, em, retVal)
+            if em.arch == 32:
+                uc.reg_write(UC_X86_REG_EDX, (retVal >> 32) & 0xFFFFFFFF)
+            loggedCalls = ('_Xtime_get_ticks', hex(callAddr), str(retVal), 'long long', pVals, pTypes, pNames, False)
+            return loggedCalls, 0
+        except Exception as error:
+            print('_Xtime_get_ticks', error, traceback.format_exc())
+            raise
+
+    @add_alias('?GetCurrentThreadId@platform@details@Concurrency@@YAJXZ')
+    @add_alias('_Thrd_id')
+    def crtThreadId(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = []
+        pNames = []
+        pVals = []
+        try:
+            from beast.beast import processExecution
+            retVal = processExecution.ensureInitialThread(uc, em).threadId
+            regWriteEax(uc, em, retVal)
+            loggedCalls = ('_Thrd_id', hex(callAddr), str(retVal), 'unsigned int', pVals, pTypes, pNames, False)
+            return loggedCalls, 0
+        except Exception as error:
+            print('_Thrd_id', error, traceback.format_exc())
+            raise
+
+    @add_alias('_sleep')
+    def crtLegacySleep(self, uc, eip, esp, export_dict, callAddr, em):
+        pTypes = ['unsigned long']
+        pNames = ['duration']
+        if em.arch == 64:
+            esp = uc.reg_read(UC_X86_REG_RSP)
+        pVals = makeArgVals(uc, em, esp, 1)
+        try:
+            from beast.beast import processApc, processThreads
+            milliseconds = pVals[0] & 0xFFFFFFFF
+            retVal = processApc.waitForThreadDelay(uc, em, milliseconds, False)
+            loggedCalls = ('_sleep', hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+            return processThreads.attachThreadWaitLog(em, loggedCalls), 0
+        except Exception as error:
+            print('_sleep', error, traceback.format_exc())
+            raise
+
+    @add_alias('?_Random_device@std@@YAIXZ')
+    @add_alias('?_Random_device@tr1@std@@YAIXZ')
+    def _Random_device(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = []
+        pNames = []
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        try:
+            retVal = self.crtCore.randomDevice()
+        except Exception as error:
+            print('_Random_device', error, traceback.format_exc())
+            raise
+        regWriteEax(uc, em, retVal)
+        loggedCalls = ('_Random_device', hex(callAddr), hex(retVal), 'unsigned int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
 
     @add_alias("__getmainargs")
@@ -373,13 +1374,13 @@ class CustomCRTs:
             uc.mem_write(envOut, crtData['initialEnvVa'].to_bytes(width, 'little'))
             retVal = 0
         except CrtParameterError as error:
-            print('[CRT MAIN ARGS]', error)
+            debugAPI('__getmainargs: {}'.format(error))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=22)
         except (UcError, HandleOperationError) as error:
-            print('[CRT MAIN ARGS]', error)
+            debugAPI('__getmainargs: {}'.format(error))
             em.crt.errno = 14
         except MemoryError as error:
-            print('[CRT MAIN ARGS]', error)
+            debugAPI('__getmainargs: {}'.format(error))
             em.crt.errno = 12
         pVals = [hex(value) for value in pVals]
         if not em.api_control_transferred:
@@ -413,13 +1414,13 @@ class CustomCRTs:
             uc.mem_write(envOut, crtData['initialWenvVa'].to_bytes(width, 'little'))
             retVal = 0
         except CrtParameterError as error:
-            print('[CRT MAIN ARGS]', error)
+            debugAPI('__wgetmainargs: {}'.format(error))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=22)
         except (UcError, HandleOperationError) as error:
-            print('[CRT MAIN ARGS]', error)
+            debugAPI('__wgetmainargs: {}'.format(error))
             em.crt.errno = 14
         except MemoryError as error:
-            print('[CRT MAIN ARGS]', error)
+            debugAPI('__wgetmainargs: {}'.format(error))
             em.crt.errno = 12
         pVals = [hex(value) for value in pVals]
         if not em.api_control_transferred:
@@ -440,11 +1441,11 @@ class CustomCRTs:
             startup.ensureGlobals()
             retVal = startup.configure(False, pVals[0] & 4294967295)
         except CrtParameterError as error:
-            print('[CRT ARGV]', error)
+            debugAPI('__configure_narrow_argv: {}'.format(error))
             retVal = 22
             self.crtCore.beginInvalidParameter(uc, em, result=22, errnoValue=22)
         except MemoryError as error:
-            print('[CRT ARGV]', error)
+            debugAPI('__configure_narrow_argv: {}'.format(error))
             retVal = 12
             em.crt.errno = 12
         pVals[0] = str(pVals[0]) + ' ' + {0: 'no_arguments', 1: 'unexpanded_arguments', 2: 'expanded_arguments'}.get(int(pVals[0]), 'invalid')
@@ -467,11 +1468,11 @@ class CustomCRTs:
             startup.ensureGlobals()
             retVal = startup.configure(True, pVals[0] & 0xFFFFFFFF)
         except CrtParameterError as error:
-            print('[CRT ARGV]', error)
+            debugAPI('__configure_wide_argv: {}'.format(error))
             retVal = 22
             self.crtCore.beginInvalidParameter(uc, em, result=22, errnoValue=22)
         except MemoryError as error:
-            print('[CRT ARGV]', error)
+            debugAPI('__configure_wide_argv: {}'.format(error))
             retVal = 12
             em.crt.errno = 12
         pVals[0] = str(pVals[0]) + ' ' + {0: 'no_arguments', 1: 'unexpanded_arguments', 2: 'expanded_arguments'}.get(int(pVals[0]), 'invalid')
@@ -489,7 +1490,7 @@ class CustomCRTs:
             retVal = crt.getNarrowWinmainCommandLineVa(uc, em)
             try:
                 if emuHelpers.crtCommandLineDebug:
-                    print('[CRT CMD] _get_narrow_winmain_command_line ret:', hex(retVal))
+                    debugAPI('__get_narrow_winmain_command_line: _get_narrow_winmain_command_line ret: {}'.format(hex(retVal)))
             except Exception:
                 pass
             regWriteEax(uc, em, retVal)
@@ -524,7 +1525,7 @@ class CustomCRTs:
             pVals = []
             crtData, ptrSize = crt.ensureCrtArgvGlobals(uc, em)
             retVal = int(crtData['argcVa'])
-            print('[CRT ARGV] __p___argc argcVa:', hex(retVal), 'argc:', int(crtData.get('argc', 1)))
+            debugAPI('__p___argc: argcVa: {} argc: {}'.format(hex(retVal), int(crtData.get('argc', 1))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p___argc', hex(callAddr), hex(retVal), 'int *', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -544,7 +1545,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtArgvEnvGlobals(uc, em)
             retVal = int(crtData['wargcVa'])
             if emuHelpers.crtArgvEnvDebug:
-                print('[CRT ARGV] __p___wargc wargcVa:', hex(retVal), 'argc:', int(crtData.get('argc', 1)))
+                debugAPI('__p___wargc: wargcVa: {} argc: {}'.format(hex(retVal), int(crtData.get('argc', 1))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p___wargc', hex(callAddr), hex(retVal), 'int *', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -563,7 +1564,7 @@ class CustomCRTs:
             pVals = []
             crtData, ptrSize = crt.ensureCrtArgvGlobals(uc, em)
             retVal = int(crtData['argvGlobalVa'])
-            print('[CRT ARGV] __p___argv argvGlobalVa:', hex(retVal), 'argvVa:', hex(int(crtData.get('argvVa', 0))))
+            debugAPI('__p___argv: argvGlobalVa: {} argvVa: {}'.format(hex(retVal), hex(int(crtData.get('argvVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p___argv', hex(callAddr), hex(retVal), 'char ***', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -584,7 +1585,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtArgvEnvGlobals(uc, em)
             retVal = int(crtData['wargvGlobalVa'])
             if emuHelpers.crtArgvEnvDebug:
-                print('[CRT ARGV] __p___wargv wargvGlobalVa:', hex(retVal), 'wargvVa:', hex(int(crtData.get('wargvVa', 0))))
+                debugAPI('__p___wargv: wargvGlobalVa: {} wargvVa: {}'.format(hex(retVal), hex(int(crtData.get('wargvVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p___wargv', hex(callAddr), hex(retVal), 'wchar_t ***', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -605,7 +1606,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtCommandLineGlobals(uc, em)
             retVal = int(crtData['acmdlnGlobalVa'])
             if emuHelpers.crtCommandLineDebug:
-                print('[CRT CMD] __p__acmdln acmdlnGlobalVa:', hex(retVal), 'acmdlnVa:', hex(int(crtData.get('acmdlnVa', 0))))
+                debugAPI('__p__acmdln: acmdlnGlobalVa: {} acmdlnVa: {}'.format(hex(retVal), hex(int(crtData.get('acmdlnVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p__acmdln', hex(callAddr), hex(retVal), 'char **', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -626,7 +1627,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtCommandLineGlobals(uc, em)
             retVal = int(crtData['wcmdlnGlobalVa'])
             if emuHelpers.crtCommandLineDebug:
-                print('[CRT CMD] __p__wcmdln wcmdlnGlobalVa:', hex(retVal), 'wcmdlnVa:', hex(int(crtData.get('wcmdlnVa', 0))))
+                debugAPI('__p__wcmdln: wcmdlnGlobalVa: {} wcmdlnVa: {}'.format(hex(retVal), hex(int(crtData.get('wcmdlnVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p__wcmdln', hex(callAddr), hex(retVal), 'wchar_t **', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -653,7 +1654,7 @@ class CustomCRTs:
                 retVal = 0
             pVals[0] = hex(pValue)
             if emuHelpers.crtCommandLineDebug:
-                print('[CRT CMD] _get_pgmptr pValue:', hex(pValue), 'pgmptrVa:', hex(int(crtData.get('pgmptrVa', 0))), 'ret:', hex(retVal))
+                debugAPI('__get_pgmptr: _get_pgmptr pValue: {} pgmptrVa: {} ret: {}'.format(hex(pValue), hex(int(crtData.get('pgmptrVa', 0))), hex(retVal)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('_get_pgmptr', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -680,7 +1681,7 @@ class CustomCRTs:
                 retVal = 0
             pVals[0] = hex(pValue)
             if emuHelpers.crtCommandLineDebug:
-                print('[CRT CMD] _get_wpgmptr pValue:', hex(pValue), 'wpgmptrVa:', hex(int(crtData.get('wpgmptrVa', 0))), 'ret:', hex(retVal))
+                debugAPI('__get_wpgmptr: _get_wpgmptr pValue: {} wpgmptrVa: {} ret: {}'.format(hex(pValue), hex(int(crtData.get('wpgmptrVa', 0))), hex(retVal)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('_get_wpgmptr', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -701,7 +1702,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtCommandLineGlobals(uc, em)
             retVal = int(crtData['pgmptrGlobalVa'])
             if emuHelpers.crtCommandLineDebug:
-                print('[CRT CMD] __p__pgmptr pgmptrGlobalVa:', hex(retVal), 'pgmptrVa:', hex(int(crtData.get('pgmptrVa', 0))))
+                debugAPI('__p__pgmptr: pgmptrGlobalVa: {} pgmptrVa: {}'.format(hex(retVal), hex(int(crtData.get('pgmptrVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p__pgmptr', hex(callAddr), hex(retVal), 'char **', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -722,7 +1723,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtCommandLineGlobals(uc, em)
             retVal = int(crtData['wpgmptrGlobalVa'])
             if emuHelpers.crtCommandLineDebug:
-                print('[CRT CMD] __p__wpgmptr wpgmptrGlobalVa:', hex(retVal), 'wpgmptrVa:', hex(int(crtData.get('wpgmptrVa', 0))))
+                debugAPI('__p__wpgmptr: wpgmptrGlobalVa: {} wpgmptrVa: {}'.format(hex(retVal), hex(int(crtData.get('wpgmptrVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p__wpgmptr', hex(callAddr), hex(retVal), 'wchar_t **', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -768,7 +1769,7 @@ class CustomCRTs:
             pVals = []
             crtData, ptrSize = crt.ensureCrtArgvGlobals(uc, em)
             retVal = int(crtData.get('initialEnvVa', 0))
-            print('[CRT ENV] _get_initial_narrow_environment initialEnvVa:', hex(retVal))
+            debugAPI('__get_initial_narrow_environment: _get_initial_narrow_environment initialEnvVa: {}'.format(hex(retVal)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('_get_initial_narrow_environment', hex(callAddr), hex(retVal), 'char **', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -788,7 +1789,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtArgvEnvGlobals(uc, em)
             retVal = int(crtData['initialWenvVa'])
             if emuHelpers.crtArgvEnvDebug:
-                print('[CRT ENV] _get_initial_wide_environment initialWenvVa:', hex(retVal))
+                debugAPI('__get_initial_wide_environment: _get_initial_wide_environment initialWenvVa: {}'.format(hex(retVal)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('_get_initial_wide_environment', hex(callAddr), hex(retVal), 'wchar_t **', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -860,7 +1861,7 @@ class CustomCRTs:
             crtData['narrowEnvironmentInitialized'] = True
             retVal = 0
             regWriteEax(uc, em, retVal)
-            print('[CRT ENV] _initialize_narrow_environment envVa:', hex(int(crtData.get('envVa', 0))), 'ret:', hex(retVal))
+            debugAPI('__initialize_narrow_environment: _initialize_narrow_environment envVa: {} ret: {}'.format(hex(int(crtData.get('envVa', 0))), hex(retVal)))
             logged_calls = ('_initialize_narrow_environment', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
         except Exception as e:
@@ -882,7 +1883,7 @@ class CustomCRTs:
             retVal = 0
             regWriteEax(uc, em, retVal)
             if emuHelpers.crtArgvEnvDebug:
-                print('[CRT ENV] _initialize_wide_environment wenvVa:', hex(int(crtData.get('wenvVa', 0))), 'ret:', hex(retVal))
+                debugAPI('__initialize_wide_environment: _initialize_wide_environment wenvVa: {} ret: {}'.format(hex(int(crtData.get('wenvVa', 0))), hex(retVal)))
             logged_calls = ('_initialize_wide_environment', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
         except Exception as e:
@@ -901,7 +1902,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtArgvEnvGlobals(uc, em)
             retVal = int(crtData['initenvGlobalVa'])
             if emuHelpers.crtArgvEnvDebug:
-                print('[CRT ENV] __p___initenv initenvGlobalVa:', hex(retVal), 'envVa:', hex(int(crtData.get('envVa', 0))))
+                debugAPI('__p___initenv: initenvGlobalVa: {} envVa: {}'.format(hex(retVal), hex(int(crtData.get('envVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p___initenv', hex(callAddr), hex(retVal), 'char ***', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -921,7 +1922,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtArgvEnvGlobals(uc, em)
             retVal = int(crtData['winitenvGlobalVa'])
             if emuHelpers.crtArgvEnvDebug:
-                print('[CRT ENV] __p___winitenv winitenvGlobalVa:', hex(retVal), 'wenvVa:', hex(int(crtData.get('wenvVa', 0))))
+                debugAPI('__p___winitenv: winitenvGlobalVa: {} wenvVa: {}'.format(hex(retVal), hex(int(crtData.get('wenvVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p___winitenv', hex(callAddr), hex(retVal), 'wchar_t ***', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -942,7 +1943,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtArgvEnvGlobals(uc, em)
             retVal = int(crtData['environGlobalVa'])
             if emuHelpers.crtArgvEnvDebug:
-                print('[CRT ENV] __p__environ environGlobalVa:', hex(retVal), 'envVa:', hex(int(crtData.get('envVa', 0))))
+                debugAPI('__p__environ: environGlobalVa: {} envVa: {}'.format(hex(retVal), hex(int(crtData.get('envVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p__environ', hex(callAddr), hex(retVal), 'char ***', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -963,7 +1964,7 @@ class CustomCRTs:
             crtData, ptrSize = crt.ensureCrtArgvEnvGlobals(uc, em)
             retVal = int(crtData['wenvironGlobalVa'])
             if emuHelpers.crtArgvEnvDebug:
-                print('[CRT ENV] __p__wenviron wenvironGlobalVa:', hex(retVal), 'wenvVa:', hex(int(crtData.get('wenvVa', 0))))
+                debugAPI('__p__wenviron: wenvironGlobalVa: {} wenvVa: {}'.format(hex(retVal), hex(int(crtData.get('wenvVa', 0)))))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p__wenviron', hex(callAddr), hex(retVal), 'wchar_t ***', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -1075,7 +2076,7 @@ class CustomCRTs:
                     ownerName = owner['name'] if owner else 'none'
                 except Exception:
                     ownerName = 'none'
-                print('[CRT ATEXIT] atexit callback:', hex(callback), 'owner:', ownerName, 'count:', crtData['atexitCallbackCount'], 'ret:', hex(retVal))
+                debugAPI('__atexit: atexit callback: {} owner: {} count: {} ret: {}'.format(hex(callback), ownerName, crtData['atexitCallbackCount'], hex(retVal)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('atexit', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -1138,7 +2139,7 @@ class CustomCRTs:
                     ownerName = owner['name'] if owner else 'none'
                 except Exception:
                     ownerName = 'none'
-                print('[CRT QUICK EXIT] _crt_at_quick_exit callback:', hex(callback), 'owner:', ownerName, 'count:', crtData['quickExitCallbackCount'], 'ret:', hex(retVal))
+                debugAPI('__crt_at_quick_exit: _crt_at_quick_exit callback: {} owner: {} count: {} ret: {}'.format(hex(callback), ownerName, crtData['quickExitCallbackCount'], hex(retVal)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('_crt_at_quick_exit', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -1173,7 +2174,7 @@ class CustomCRTs:
                     ownerName = owner['name'] if owner else 'none'
                 except Exception:
                     ownerName = 'none'
-                print('[CRT ATEXIT] callback:', hex(callback), 'owner:', ownerName, 'count:', crtData['atexitCallbackCount'])
+                debugAPI('__crt_atexit: callback: {} owner: {} count: {}'.format(hex(callback), ownerName, crtData['atexitCallbackCount']))
             retVal = 0
             regWriteEax(uc, em, retVal)
             logged_calls = ('_crt_atexit', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
@@ -1253,9 +2254,9 @@ class CustomCRTs:
                         ownerName = owner['name'] if owner else 'none'
                     except Exception:
                         ownerName = 'none'
-                    print('[CRT DLLONEXIT] function:', hex(function), 'owner:', ownerName, 'pbegin:', hex(pbegin), 'pend:', hex(pend), 'first:', hex(int(tableInfo['first'])), 'last:', hex(last), 'count:', len(callbacks), 'ret:', hex(retVal))
+                    debugAPI('__dllonexit: function: {} owner: {} pbegin: {} pend: {} first: {} last: {} count: {} ret: {}'.format(hex(function), ownerName, hex(pbegin), hex(pend), hex(int(tableInfo['first'])), hex(last), len(callbacks), hex(retVal)))
             elif emuHelpers.crtDllOnExitDebug:
-                print('[CRT DLLONEXIT] invalid args function:', hex(function), 'pbegin:', hex(pbegin), 'pend:', hex(pend))
+                debugAPI('__dllonexit: invalid args function: {} pbegin: {} pend: {}'.format(hex(function), hex(pbegin), hex(pend)))
             pVals[0] = hex(function)
             pVals[1] = hex(pbegin)
             pVals[2] = hex(pend)
@@ -1296,7 +2297,7 @@ class CustomCRTs:
             execCallbacks = list(reversed(callbacks))
             pVals[0] = hex(table)
             if emuHelpers.crtOnExitDebug:
-                print('[CRT ONEXIT] _execute_onexit_table table:', hex(table), 'callbacks:', len(callbacks), 'exec:', [hex(x) for x in execCallbacks])
+                debugAPI('__execute_onexit_table: _execute_onexit_table table: {} callbacks: {} exec: {}'.format(hex(table), len(callbacks), [hex(x) for x in execCallbacks]))
             if not execCallbacks:
                 retVal = 0
                 regWriteEax(uc, em, retVal)
@@ -1321,7 +2322,7 @@ class CustomCRTs:
             if not hasattr(em, 'inittermContinueVa') or int(getattr(em, 'inittermContinueVa', 0) or 0) == 0:
                 em.inittermContinueVa = crtCore.initInittermContinueThunk(uc, em)
             if emuHelpers.crtOnExitDebug:
-                print('[CRT ONEXIT] dispatching first onexit callback:', hex(int(execCallbacks[0])), 'return:', hex(int(origRet)), 'continue:', hex(int(em.inittermContinueVa)))
+                debugAPI('__execute_onexit_table: dispatching first onexit callback: {} return: {} continue: {}'.format(hex(int(execCallbacks[0])), hex(int(origRet)), hex(int(em.inittermContinueVa))))
             crtCore.dispatchInittermCallback(uc, em, execCallbacks[0])
             em.api_control_transferred = True
             logged_calls = ('_execute_onexit_table', hex(callAddr), hex(0), 'int', pVals, pTypes, pNames, False)
@@ -1361,7 +2362,7 @@ class CustomCRTs:
                 pass
             pVals[0] = hex(status)
             if emuHelpers.crtExitDebug:
-                print('[CRT EXIT] _exit status:', hex(status), 'callbacks not run')
+                debugAPI('__exit: _exit status: {} callbacks not run'.format(hex(status)))
             logged_calls = ('_exit', hex(callAddr), '', 'void', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
         except Exception as e:
@@ -1390,7 +2391,7 @@ class CustomCRTs:
                 retVal = 22
             pVals[0] = hex(table)
             if emuHelpers.crtOnExitDebug:
-                print('[CRT ONEXIT] _initialize_onexit_table table:', hex(table), 'ret:', hex(retVal))
+                debugAPI('__initialize_onexit_table: _initialize_onexit_table table: {} ret: {}'.format(hex(table), hex(retVal)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('_initialize_onexit_table', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -1428,7 +2429,7 @@ class CustomCRTs:
                     ownerName = owner['name'] if owner else 'none'
                 except Exception:
                     ownerName = 'none'
-                print('[CRT ONEXIT] _onexit callback:', hex(callback), 'owner:', ownerName, 'count:', crtData['atexitCallbackCount'], 'ret:', hex(retVal))
+                debugAPI('__onexit: _onexit callback: {} owner: {} count: {} ret: {}'.format(hex(callback), ownerName, crtData['atexitCallbackCount'], hex(retVal)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('_onexit', hex(callAddr), hex(retVal), '_onexit_t', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -1450,7 +2451,7 @@ class CustomCRTs:
             execCallbacks = list(reversed(callbacks))
             pVals[0] = hex(status)
             if emuHelpers.crtQuickExitDebug:
-                print('[CRT QUICK EXIT] quick_exit status:', hex(status), 'callbacks:', len(callbacks), 'exec:', [hex(x) for x in execCallbacks])
+                debugAPI('quick_exit: status: {} callbacks: {} exec: {}'.format(hex(status), len(callbacks), [hex(x) for x in execCallbacks]))
             if execCallbacks:
                 crtData['quickExitCallbacks'] = []
                 sp = emuHelpers.getStackPointer(uc, em)
@@ -1459,7 +2460,7 @@ class CustomCRTs:
                 if not hasattr(em, 'inittermContinueVa') or int(getattr(em, 'inittermContinueVa', 0)) == 0:
                     em.inittermContinueVa = crtCore.initInittermContinueThunk(uc, em)
                 if emuHelpers.crtQuickExitDebug:
-                    print('[CRT QUICK EXIT] dispatching first callback:', hex(int(execCallbacks[0])), 'continue:', hex(int(em.inittermContinueVa)))
+                    debugAPI('quick_exit: dispatching first callback: {} continue: {}'.format(hex(int(execCallbacks[0])), hex(int(em.inittermContinueVa))))
                 crtCore.dispatchInittermCallback(uc, em, execCallbacks[0])
                 em.api_control_transferred = True
                 logged_calls = ('quick_exit', hex(callAddr), '', 'void', pVals, pTypes, pNames, False)
@@ -1522,7 +2523,7 @@ class CustomCRTs:
                     ownerName = owner['name'] if owner else 'none'
                 except Exception:
                     ownerName = 'none'
-                print('[CRT ONEXIT] _register_onexit_function table:', hex(table), 'function:', hex(function), 'owner:', ownerName, 'count:', len(callbacks))
+                debugAPI('__register_onexit_function: _register_onexit_function table: {} function: {} owner: {} count: {}'.format(hex(table), hex(function), ownerName, len(callbacks)))
             retVal = 0
             regWriteEax(uc, em, retVal)
             pVals[0] = hex(table)
@@ -1607,7 +2608,7 @@ class CustomCRTs:
         try:
             retVal = self.crtCore.deliverSignal(uc, em, pVals[0] & 0xFFFFFFFF)
         except CrtParameterError as error:
-            print('[CRT RAISE]', error)
+            debugAPI('raise: {}'.format(error))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=22)
         pVals[0] = str(pVals[0])
         if not em.api_control_transferred:
@@ -1716,7 +2717,7 @@ class CustomCRTs:
         try:
             retVal = self.crtCore.signalHandler(uc, em, pVals[0] & 0xFFFFFFFF, pVals[1])
         except CrtParameterError as error:
-            print('[CRT SIGNAL]', error)
+            debugAPI('signal: {}'.format(error))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=22)
         pVals = [str(pVals[0]), {0: 'SIG_DFL', 1: 'SIG_IGN', 2: 'SIG_GET'}.get(pVals[1], hex(pVals[1]))]
         if not em.api_control_transferred:
@@ -2085,11 +3086,11 @@ class CustomCRTs:
         try:
             retVal = self.crtCore.createCrtThread(uc, em, 0, pVals[1], pVals[0], pVals[2], 0, 0, legacy=True)
         except CrtParameterError as error:
-            print('[CRT THREAD]', error)
+            debugAPI('__beginthread: {}'.format(error))
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
         except (HandleOperationError, UcError, MemoryError) as error:
             code = error.winError if isinstance(error, HandleOperationError) else 8 if isinstance(error, MemoryError) else 998
-            print('[CRT THREAD]', error)
+            debugAPI('__beginthread: {}'.format(error))
             state = self.crtCore.threadState(uc, em)
             state.writeError('doserrno', code)
             state.writeError('errno', {5: 13, 8: 12, 14: 12, 87: 22, 998: 14}.get(code, 11))
@@ -2111,11 +3112,11 @@ class CustomCRTs:
         try:
             retVal = self.crtCore.createCrtThread(uc, em, pVals[0], pVals[1], pVals[2], pVals[3], pVals[4] & 0xFFFFFFFF, pVals[5])
         except CrtParameterError as error:
-            print('[CRT THREAD]', error)
+            debugAPI('__beginthreadex: {}'.format(error))
             self.crtCore.beginInvalidParameter(uc, em, result=retVal, errnoValue=22)
         except (HandleOperationError, UcError, MemoryError) as error:
             code = error.winError if isinstance(error, HandleOperationError) else 8 if isinstance(error, MemoryError) else 998
-            print('[CRT THREAD]', error)
+            debugAPI('__beginthreadex: {}'.format(error))
             state = self.crtCore.threadState(uc, em)
             state.writeError('doserrno', code)
             state.writeError('errno', {5: 13, 8: 12, 14: 12, 87: 22, 998: 14}.get(code, 11))
@@ -3305,7 +4306,7 @@ class CustomCRTs:
             crtData['newMode'] = newMode
             pVals[0] = hex(newMode)
             if emuHelpers.crtStartupStateDebug:
-                print('[CRT STATE] _set_new_mode newMode:', hex(newMode), 'prev:', hex(prevMode))
+                debugAPI('__set_new_mode: _set_new_mode newMode: {} prev: {}'.format(hex(newMode), hex(prevMode)))
             regWriteEax(uc, em, prevMode)
             logged_calls = ('_set_new_mode', hex(callAddr), hex(prevMode), 'int', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -11813,7 +12814,7 @@ class CustomCRTs:
         pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), {0})
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[1], pVals[2], pVals[4], pVals[6], wide=False, options=pVals[0], locale=pVals[5], secure=True, maxCount=pVals[3])
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__stdio_common_vsnprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -11832,7 +12833,7 @@ class CustomCRTs:
         pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), {0})
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[1], pVals[2], pVals[4], pVals[6], wide=True, options=pVals[0], locale=pVals[5], secure=True, maxCount=pVals[3])
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__stdio_common_vsnwprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -11851,7 +12852,7 @@ class CustomCRTs:
         pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), {0})
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[1], pVals[2], pVals[3], pVals[5], wide=False, options=pVals[0], locale=pVals[4], secure=False, maxCount=None)
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__stdio_common_vsprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -11870,7 +12871,7 @@ class CustomCRTs:
         pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), {0})
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[1], pVals[2], pVals[3], pVals[5], wide=False, options=pVals[0], locale=pVals[4], secure=True, maxCount=None)
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__stdio_common_vsprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -11889,7 +12890,7 @@ class CustomCRTs:
         pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), {0})
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[1], pVals[2], pVals[3], pVals[5], wide=True, options=pVals[0], locale=pVals[4], secure=False, maxCount=None)
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__stdio_common_vswprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -11908,7 +12909,7 @@ class CustomCRTs:
         pVals = makeArgValsWith64BitSupport(uc, em, esp, len(pTypes), {0})
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[1], pVals[2], pVals[3], pVals[5], wide=True, options=pVals[0], locale=pVals[4], secure=True, maxCount=None)
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__stdio_common_vswprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12010,7 +13011,7 @@ class CustomCRTs:
         pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[1], pVals[2], pVals[3], pVals[5], wide=False, options=pVals[0], locale=pVals[4], secure=False, positional=True)
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__stdio_common_vsprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12028,7 +13029,7 @@ class CustomCRTs:
         pVals = makeArgValsWith64BitSupport(uc, em, stack, len(pTypes), {0})
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[1], pVals[2], pVals[3], pVals[5], wide=True, options=pVals[0], locale=pVals[4], secure=False, positional=True)
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__stdio_common_vswprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12048,7 +13049,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=False, options=2, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__scprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12068,7 +13069,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=2, locale=pVals[1], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__scprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12088,7 +13089,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=2, locale=0, secure=False, maxCount=None, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__scprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12107,7 +13108,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=2, locale=pVals[1], secure=False, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__scprintf_p_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12127,7 +13128,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], pVals[-1], wide=False, options=2, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vscprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12147,7 +13148,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], pVals[2], wide=False, options=2, locale=pVals[1], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vscprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12167,7 +13168,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], pVals[1], wide=False, options=2, locale=0, secure=False, maxCount=None, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vscprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12186,7 +13187,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], pVals[2], wide=False, options=2, locale=pVals[1], secure=False, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vscprintf_p_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12206,7 +13207,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=True, options=6, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__scwprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12226,7 +13227,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=True, options=6, locale=pVals[1], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__scwprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12246,7 +13247,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=True, options=6, locale=0, secure=False, maxCount=None, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__scwprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12265,7 +13266,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=True, options=6, locale=pVals[1], secure=False, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__scwprintf_p_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12285,7 +13286,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], pVals[-1], wide=True, options=6, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vscwprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12305,7 +13306,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], pVals[2], wide=True, options=6, locale=pVals[1], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vscwprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12325,7 +13326,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], pVals[1], wide=True, options=6, locale=0, secure=False, maxCount=None, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vscwprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12344,7 +13345,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, 0, 0, pVals[0], pVals[2], wide=True, options=6, locale=pVals[1], secure=False, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vscwprintf_p_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12363,7 +13364,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=False, options=2, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('snprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12383,7 +13384,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=False, options=1, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__snprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12403,7 +13404,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[3], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=False, options=0, secure=True, maxCount=pVals[2])
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__snprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12423,7 +13424,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=1, locale=pVals[3], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__snprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12443,7 +13444,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[3], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=0, locale=pVals[4], secure=True, maxCount=pVals[2], positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__snprintf_s_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12462,7 +13463,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[-1], wide=False, options=2, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('vsnprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12482,7 +13483,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[-1], wide=False, options=1, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsnprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12502,7 +13503,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[3], pVals[-1], wide=False, options=0, secure=True, maxCount=pVals[2])
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsnprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12522,7 +13523,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[4], wide=False, options=1, locale=pVals[3], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsnprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12542,7 +13543,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[3], pVals[5], wide=False, options=0, locale=pVals[4], secure=True, maxCount=pVals[2], positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsnprintf_s_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12562,7 +13563,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=True, options=5, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__snwprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12582,7 +13583,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[3], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=True, options=4, secure=True, maxCount=pVals[2])
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__snwprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12602,7 +13603,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=True, options=5, locale=pVals[3], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__snwprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12622,7 +13623,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[3], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=True, options=4, locale=pVals[4], secure=True, maxCount=pVals[2], positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__snwprintf_s_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12642,7 +13643,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[-1], wide=True, options=5, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsnwprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12662,7 +13663,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[3], pVals[-1], wide=True, options=4, secure=True, maxCount=pVals[2])
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsnwprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12682,7 +13683,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[4], wide=True, options=5, locale=pVals[3], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsnwprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12702,7 +13703,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[3], pVals[5], wide=True, options=4, locale=pVals[4], secure=True, maxCount=pVals[2], positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsnwprintf_s_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12721,7 +13722,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], (1 << em.arch) - 1, pVals[1], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=False, options=1, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('sprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12740,7 +13741,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=False, options=0, secure=True, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('sprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12760,7 +13761,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], ((1 << em.arch) - 1), pVals[1], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=1, locale=pVals[2], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__sprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12780,7 +13781,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=0, locale=pVals[3], secure=True, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__sprintf_s_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12800,7 +13801,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=0, locale=0, secure=False, maxCount=None, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__sprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12819,7 +13820,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=False, options=0, locale=pVals[3], secure=False, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__sprintf_p_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12838,7 +13839,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], (1 << em.arch) - 1, pVals[1], pVals[-1], wide=False, options=1, secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('vsprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12857,7 +13858,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[-1], wide=False, options=0, secure=True, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('vsprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12877,7 +13878,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], ((1 << em.arch) - 1), pVals[1], pVals[3], wide=False, options=1, locale=pVals[2], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12896,7 +13897,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[4], wide=False, options=0, locale=pVals[3], secure=True, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsprintf_s_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12915,7 +13916,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[3], wide=False, options=0, locale=0, secure=False, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12935,7 +13936,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[4], wide=False, options=0, locale=pVals[3], secure=False, maxCount=None, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vsprintf_p_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12963,7 +13964,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], ((1 << em.arch) - 1 if legacy else pVals[1]), pVals[formatIndex], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=True, options=(5 if legacy else 4), secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__swprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -12982,7 +13983,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, esp, len(pTypes)), wide=True, options=4, secure=True, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('swprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13012,7 +14013,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], ((1 << em.arch) - 1 if legacy else pVals[1]), pVals[formatIndex], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=True, options=4, locale=pVals[formatIndex + 1], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__swprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13032,7 +14033,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=True, options=4, locale=pVals[3], secure=True, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__swprintf_s_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13052,7 +14053,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=True, options=4, locale=0, secure=False, maxCount=None, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__swprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13072,7 +14073,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], CrtFormatArguments(uc, em, stack, len(pTypes)), wide=True, options=4, locale=pVals[3], secure=False, maxCount=None, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__swprintf_p_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13100,7 +14101,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], ((1 << em.arch) - 1 if legacy else pVals[1]), pVals[formatIndex], pVals[-1], wide=True, options=(5 if legacy else 4), secure=False, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vswprintf: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13119,7 +14120,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[-1], wide=True, options=4, secure=True, maxCount=None)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('vswprintf_s: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13149,7 +14150,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], ((1 << em.arch) - 1 if legacy else pVals[1]), pVals[formatIndex], pVals[formatIndex + 2], wide=True, options=4, locale=pVals[formatIndex + 1], secure=False, maxCount=None, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vswprintf_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13168,7 +14169,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[4], wide=True, options=4, locale=pVals[3], secure=True, positional=False)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vswprintf_s_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13188,7 +14189,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[3], wide=True, options=4, locale=0, secure=False, maxCount=None, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vswprintf_p: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -13207,7 +14208,7 @@ class CustomCRTs:
         retVal, formatText, failure = self.crtCore.formatBuffer(uc, em, pVals[0], pVals[1], pVals[2], pVals[4], wide=True, options=4, locale=pVals[3], secure=False, positional=True)
         retVal = -1 if retVal < 0 else retVal
         if failure is not None:
-            print('[CRT FORMAT]', failure[1])
+            debugAPI('__vswprintf_p_l: {}'.format(failure[1]))
             self.crtCore.beginInvalidParameter(uc, em, result=-1, errnoValue=failure[0])
         pVals = [hex(value) for value in pVals]
         if formatText is not None:
@@ -16032,7 +17033,7 @@ class CustomCRTs:
                 retVal = 0
             pVals[0] = hex(pMode)
             if emuHelpers.crtCommandLineDebug:
-                print('[CRT STATE] _get_fmode pMode:', hex(pMode), 'value:', hex(int(crtData.get('fmode', 0))), 'ret:', hex(retVal))
+                debugAPI('__get_fmode: _get_fmode pMode: {} value: {} ret: {}'.format(hex(pMode), hex(int(crtData.get('fmode', 0))), hex(retVal)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('_get_fmode', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -16209,7 +17210,7 @@ class CustomCRTs:
             retVal = int(crtData['fmodeVa'])
             if emuHelpers.crtCommandLineDebug:
                 value = crt.readCrtDwordState(uc, crtData, 'fmode', 0)
-                print('[CRT STATE] __p__fmode fmodeVa:', hex(retVal), 'value:', hex(value))
+                debugAPI('__p__fmode: fmodeVa: {} value: {}'.format(hex(retVal), hex(value)))
             regWriteEax(uc, em, retVal)
             logged_calls = ('__p__fmode', hex(callAddr), hex(retVal), 'int *', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
@@ -16377,7 +17378,7 @@ class CustomCRTs:
             crt.writeCrtDwordState(uc, crtData, 'fmode', mode)
             pVals[0] = hex(mode)
             if emuHelpers.crtStartupStateDebug:
-                print('[CRT STATE] _set_fmode mode:', hex(mode), 'fmodeVa:', hex(int(crtData.get('fmodeVa', 0) or 0)))
+                debugAPI('__set_fmode: _set_fmode mode: {} fmodeVa: {}'.format(hex(mode), hex(int(crtData.get('fmodeVa', 0) or 0))))
             retVal = 0
             regWriteEax(uc, em, retVal)
             logged_calls = ('_set_fmode', hex(callAddr), hex(retVal), 'int', pVals, pTypes, pNames, False)
@@ -19657,7 +20658,7 @@ class CustomCRTs:
             pVals[0] = hex(currentState)
             pVals[1] = hex(newValue)
             pVals[2] = hex(mask)
-            print('[CRT CONTROLFP] _controlfp_s currentState:', hex(currentState), 'newValue:', hex(newValue), 'mask:', hex(mask), 'old:', hex(oldState), 'new:', hex(newState))
+            debugAPI('__controlfp_s: _controlfp_s currentState: {} newValue: {} mask: {} old: {} new: {}'.format(hex(currentState), hex(newValue), hex(mask), hex(oldState), hex(newState)))
             if not em.api_control_transferred:
                 regWriteEax(uc, em, retVal)
             logged_calls = ('_controlfp_s', hex(callAddr), hex(retVal), 'errno_t', pVals, pTypes, pNames, False)
@@ -23909,6 +24910,106 @@ class CustomCRTs:
         regWriteEax(uc, em, retVal)
         loggedCalls = ('_ValidateExecute', hex(callAddr), str(retVal), 'int', pVals, pTypes, pNames, False)
         return loggedCalls, 0
+
+
+    @add_alias('__telemetry_main_invoke_trigger')
+    def _telemetry_main_invoke_trigger(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE']
+        pNames = ['Instance']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        loggedCalls = ('__telemetry_main_invoke_trigger', hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+    @add_alias('__telemetry_main_return_trigger')
+    def _telemetry_main_return_trigger(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes = ['HINSTANCE']
+        pNames = ['Instance']
+        pVals = makeArgVals(uc, em, esp, len(pTypes))
+        loggedCalls = ('__telemetry_main_return_trigger', hex(callAddr), 'None', 'void', pVals, pTypes, pNames, False)
+        return loggedCalls, 0
+
+
+    def crtSynchronizationCall(self, uc, em, esp, callAddr, name, pTypes, pNames, retType):
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        values = makeArgVals(uc, em, stack, len(pTypes))
+        sync = crt.CrtSynchronization(uc, em)
+        try:
+            if name.startswith('_Thrd_'):
+                result = sync.threadOperation(name, values)
+            else:
+                module = (getattr(em, 'activeApiExport', None) or {}).get('dllName', '').lower()
+                legacy = module.startswith(('msvcp110', 'msvcp120'))
+                result = sync.operate(name, values, legacy)
+        except MemoryError:
+            result = 1
+        except (HandleOperationError, UcError, ValueError):
+            result = 4
+        if retType != 'void':
+            regWriteEax(uc, em, result)
+        record = (name, hex(callAddr), str(result) if retType != 'void' else 'None', retType, values, pTypes, pNames, False)
+        return processThreads.attachThreadWaitLog(em, record), 0
+
+    def _Mtx_init(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Mtx_init', ['_Mtx_t *', 'int'], ['mutex', 'type'], 'int')
+
+    def _Mtx_init_in_situ(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Mtx_init_in_situ', ['_Mtx_t', 'int'], ['mutex', 'type'], 'void')
+
+    def _Mtx_destroy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Mtx_destroy', ['_Mtx_t'], ['mutex'], 'void')
+
+    def _Mtx_destroy_in_situ(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Mtx_destroy_in_situ', ['_Mtx_t'], ['mutex'], 'void')
+
+    def _Mtx_lock(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Mtx_lock', ['_Mtx_t'], ['mutex'], 'int')
+
+    def _Mtx_trylock(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Mtx_trylock', ['_Mtx_t'], ['mutex'], 'int')
+
+    def _Mtx_unlock(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Mtx_unlock', ['_Mtx_t'], ['mutex'], 'int')
+
+    def _Cnd_init(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Cnd_init', ['_Cnd_t *'], ['condition'], 'int')
+
+    def _Cnd_init_in_situ(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Cnd_init_in_situ', ['_Cnd_t'], ['condition'], 'void')
+
+    def _Cnd_destroy(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Cnd_destroy', ['_Cnd_t'], ['condition'], 'void')
+
+    def _Cnd_destroy_in_situ(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Cnd_destroy_in_situ', ['_Cnd_t'], ['condition'], 'void')
+
+    def _Cnd_wait(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Cnd_wait', ['_Cnd_t', '_Mtx_t'], ['condition', 'mutex'], 'int')
+
+    def _Cnd_timedwait(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Cnd_timedwait', ['_Cnd_t', '_Mtx_t', 'const _timespec64 *'], ['condition', 'mutex', 'deadline'], 'int')
+
+    def _Cnd_signal(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Cnd_signal', ['_Cnd_t'], ['condition'], 'int')
+
+    def _Cnd_broadcast(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Cnd_broadcast', ['_Cnd_t'], ['condition'], 'int')
+
+    def _Thrd_join(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes, pNames = (['HANDLE', 'DWORD'], ['handle', 'threadId']) if em.arch == 32 else (['_Thrd_t *'], ['thread'])
+        pTypes.append('int *')
+        pNames.append('exitCode')
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Thrd_join', pTypes, pNames, 'int')
+
+    def _Thrd_detach(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        pTypes, pNames = (['HANDLE', 'DWORD'], ['handle', 'threadId']) if em.arch == 32 else (['_Thrd_t *'], ['thread'])
+        return self.crtSynchronizationCall(uc, em, esp, callAddr, '_Thrd_detach', pTypes, pNames, 'int')
+
+    @add_alias('__vcrt_InitializeCriticalSectionEx')
+    def vcrt_InitializeCriticalSectionEx(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        record, cleanBytes = self.InitializeCriticalSectionEx(uc, eip, esp, export_dict, callAddr, em)
+        return ('__vcrt_InitializeCriticalSectionEx',) + tuple(record[1:]), 0
+
+
 
 
 

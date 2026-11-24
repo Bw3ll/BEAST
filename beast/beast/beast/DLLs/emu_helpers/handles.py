@@ -19,7 +19,7 @@ _CMDLINE_TEXT   = None
 HandlesDict: 'dict[int,Handle]' = {}  # Dictionary of All Handles
 
 
-handleErrorCodes = {0xC0000001: 31, 0xC0000005: 998, 0xC0000008: 6, 0xC000000D: 87, 0xC0000017: 8, 0xC0000022: 5, 0xC0000024: 6, 0xC00000BB: 50, 0xC0000235: 5}
+handleErrorCodes = {0xC0000001: 31, 0xC0000005: 998, 0xC0000008: 6, 0xC000000D: 87, 0xC0000017: 8, 0xC0000022: 5, 0xC0000024: 6, 0xC00000BB: 50, 0xC0000135: 126, 0xC0000235: 5}
 handleAccessNames = {0x10000: "DELETE", 0x20000: "READ_CONTROL", 0x40000: "WRITE_DAC", 0x80000: "WRITE_OWNER", 0x100000: "SYNCHRONIZE", 0x1000000: "ACCESS_SYSTEM_SECURITY", 0x2000000: "MAXIMUM_ALLOWED", 0x10000000: "GENERIC_ALL", 0x20000000: "GENERIC_EXECUTE", 0x40000000: "GENERIC_WRITE", 0x80000000: "GENERIC_READ"}
 fileHandleAccessNames = {**handleAccessNames, 1: "FILE_READ_DATA", 2: "FILE_WRITE_DATA", 4: "FILE_APPEND_DATA", 8: "FILE_READ_EA", 16: "FILE_WRITE_EA", 32: "FILE_EXECUTE", 64: "FILE_DELETE_CHILD", 128: "FILE_READ_ATTRIBUTES", 256: "FILE_WRITE_ATTRIBUTES"}
 processHandleAccessNames = {**handleAccessNames, 1: "PROCESS_TERMINATE", 2: "PROCESS_CREATE_THREAD", 8: "PROCESS_VM_OPERATION", 16: "PROCESS_VM_READ", 32: "PROCESS_VM_WRITE", 64: "PROCESS_DUP_HANDLE", 128: "PROCESS_CREATE_PROCESS", 256: "PROCESS_SET_QUOTA", 512: "PROCESS_SET_INFORMATION", 1024: "PROCESS_QUERY_INFORMATION", 2048: "PROCESS_SUSPEND_RESUME", 4096: "PROCESS_QUERY_LIMITED_INFORMATION", 8192: "PROCESS_SET_LIMITED_INFORMATION"}
@@ -155,6 +155,25 @@ class HandleType(Enum):
     RegisteredWait = auto()
     TimerQueue = auto()
     TimerQueueTimer = auto()
+    JobObject = auto()
+
+
+    GraphicsAdapter = auto()
+
+    GdiplusToken = auto()
+
+    GdiplusImage = auto()
+
+    DrawDib = auto()
+
+    VideoCodec = auto()
+
+    FeatureChangeRegistration = auto()
+
+
+    DebugObject = auto()
+
+
 # Process-wide standard handle table (created on first use)
 _StdHandles: dict[Literal['stdin', 'stdout', 'stderr'], Handle] = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
 
@@ -556,13 +575,13 @@ def duplicateHandle(uc, em, args, display, native=False):
             duplicate.forceHandleRelease()
         raise
 
-def closeHandle(value, native=False):
-    handle = getHandle(value)
+def closeHandle(value, native=False, processID=None):
+    handle = getHandle(value, processID)
     if handle.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE, HandleType.HDESK, HandleType.HWINSTA) or handle.type == HandleType.HKEY and not native:
         raise HandleOperationError(0xC0000008, "handle requires its own close API")
     if getattr(handle, "protectFromClose", False):
         raise HandleOperationError(0xC0000235, "handle is protected from closing")
-    if not handle.relinquishHandle():
+    if not handle.relinquishHandle(processID):
         raise HandleOperationError(0xC0000008, "handle could not be closed")
     return 0 if native else 1
 
@@ -891,7 +910,7 @@ def cancelWaitableTimerCore(hValue):
 
 
 
-def rtlWaitOnAddress(uc: Uc, em: EMU, address: int, compareAddress: int, addressSize: Literal[1,2,4,8], timeout: Union[int, None]):
+def rtlWaitOnAddress(uc: Uc, em: EMU, address: int, compareAddress: int, addressSize: Literal[1,2,4,8], timeout: Union[int, None], resultType='NTSTATUS'):
     """Waits for the value at the specified address to change.
     
     Arguments:
@@ -907,38 +926,12 @@ def rtlWaitOnAddress(uc: Uc, em: EMU, address: int, compareAddress: int, address
             - A positive value specifies an absolute time, measured in 100-nanosecond intervals since January 1, 1601 (UTC).
     """
 
-    STATUS_SUCCESS = 0x0
-    STATUS_TIMEOUT = 0x102
-    STATUS_UNSUCCESSFUL = 0xC0000001
-    STATUS_INVALID_PARAMETER = 0xC000000D
-    
-    if addressSize in [1, 2, 4, 8]:
-        Data = uc.mem_read(address, addressSize)
-        CompareData = uc.mem_read(compareAddress, addressSize)
-
-        if Data == CompareData:
-            if timeout is None: # Infinite
-                em.emuSleep(1000) # 1000 ns
-                return STATUS_SUCCESS
-            elif timeout < 0: # Relative interval
-                em.emuSleep(-timeout * 100)
-                return STATUS_TIMEOUT
-            else: # Absolute time
-                currentTime = em.currentFileTime() # simulated time in 100ns intervals
-                if currentTime >= timeout:
-                    # If the current time is greater than the target time, just return success
-                    return STATUS_SUCCESS
-                else:
-                    wait_time = timeout - currentTime
-                    em.emuSleep(wait_time * 100)
-                    return STATUS_TIMEOUT
-        else:
-            return STATUS_SUCCESS
-    else:
-        return STATUS_INVALID_PARAMETER
-    
-    # Should never reach this point
-    return STATUS_UNSUCCESSFUL
+    from ...processSync import GuestWait
+    milliseconds = None
+    if timeout is not None:
+        remaining = -timeout if timeout < 0 else max(0, timeout - em.currentFileTime())
+        milliseconds = (remaining + 9999) // 10000
+    return GuestWait.address(uc, em, address, compareAddress, addressSize, milliseconds, resultType)
 
 
 

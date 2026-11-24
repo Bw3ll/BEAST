@@ -99,6 +99,61 @@ class Heap:
             raise
 
     @classmethod
+    def create(cls, uc, em, flags, reserve, commit, base=0, lock=0, parameters=0):
+        from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
+        flags &= 0xFFFFFFFF
+        if base or lock or parameters:
+            raise HandleOperationError(0xC00000BB, 'caller-owned heap memory, locks and commit callbacks are not modeled', 50)
+        if flags & ~0x4000F:
+            raise HandleOperationError(0xC000000D, 'unsupported heap creation flags', 87)
+        maximum = 0 if flags & 2 else reserve or 0x100000
+        memoryMap = em.process.maps if getattr(em, 'process', None) is not None else None
+        return cls(uc, 0, commit or 0x1000, em, memoryMap, flags, maximum)
+
+    def validate(self, uc, address=0):
+        from beast.beast.DLLs.emu_helpers.structures import getHeap
+        self.checkOwner(uc)
+        if getHeap(uc, self.headerAddress, self.em.arch).Signature != 0xEEFFEEFF:
+            return False
+        if address:
+            allocation = self.allocations.get(address)
+            if allocation is None:
+                return False
+            self.checkBacking(allocation.address, allocation.capacity, allocation.region)
+            return True
+        used, occupied = 0, 0
+        previousEnd = 0
+        live = {base: 0 for base in self.regions}
+        ranges = {base: [] for base in self.regions}
+        for pointer, allocation in sorted(self.allocations.items()):
+            region = allocation.region
+            if pointer != allocation.address or pointer < previousEnd or allocation.size < 0 or allocation.capacity < max(1, allocation.size) or self.regions.get(region['base']) is not region:
+                return False
+            self.checkBacking(pointer, allocation.capacity, region)
+            previousEnd = pointer + allocation.capacity
+            live[region['base']] += 1
+            ranges[region['base']].append((pointer, pointer + allocation.capacity))
+            used += allocation.size
+            occupied += allocation.capacity
+        if used != self.usedSize or occupied != self.occupiedSize or any(region['live'] != live[base] for base, region in self.regions.items()):
+            return False
+        for pointer, (size, region) in self.freeByAddress.items():
+            if size <= 0 or self.regions.get(region['base']) is not region or pointer < region['base'] + region['prefix'] or pointer + size > region['base'] + region['committed']:
+                return False
+            if self.freeByEnd.get(pointer + size) != pointer or pointer not in self.freeBySize.get(size, {}):
+                return False
+            ranges[region['base']].append((pointer, pointer + size))
+        for base, region in self.regions.items():
+            cursor = base + region['prefix']
+            for start, end in sorted(ranges[base]):
+                if start != cursor or end <= start:
+                    return False
+                cursor = end
+            if cursor != base + region['committed']:
+                return False
+        return self.availableSize == sum(region['committed'] for region in self.regions.values()) and self.reservedSize == sum(region['size'] for region in self.regions.values())
+
+    @classmethod
     def obtain(cls, uc, em, handle, memoryMap=None, create=True):
         process = getattr(uc, 'beastProcess', None) or getattr(em, 'process', None)
         registry = process.heaps if process is not None else HeapsDict
@@ -369,6 +424,8 @@ class Heap:
 
     def destroy(self, uc):
         self.checkOwner(uc)
+        if self.processHeap:
+            raise self.error(0xC000000D, 'the process heap cannot be destroyed', 87)
         for region in tuple(self.regions.values()):
             self.maps.freeVirtualMemory(uc, self.em, region['base'], 0, 0x8000)
             for address, allocation in tuple(self.allocations.items()):
