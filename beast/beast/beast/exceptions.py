@@ -110,6 +110,7 @@ class ExceptionDispatch:
 
     # SEH states (x86 chain walk)
     frame:               int  = 0
+    start_frame32:       Optional[int] = None
     in_unhandled_filter: bool = False
 
     # EH3/EH4 states (x86 only)
@@ -272,6 +273,7 @@ class CppFrameInfo:
             address = self.base + self.words(uc, dc.HandlerData, 1)[0]
         else:
             address = uc.reg_read(UC_X86_REG_EAX)
+        self.funcInfo = address
         magic, states, unwind, tries, blocks, ips, table = self.words(uc, address, 7)
         if magic & 0x1fffffff != 0x19930522:
             raise ValueError('unsupported FH3 FuncInfo format')
@@ -370,6 +372,33 @@ class CppExceptionDispatch:
         self.record = self.context = 0
         self.catchReturnSp = 0
 
+    def crossingTranslator(self, uc, em, info, position, terminator=False):
+        callback = getattr(self, 'translationCallback', None)
+        if callback is None:
+            return False
+        if self.width == 8:
+            if position.Rip != callback.translationReturn or position.Rsp != callback.expectedSp:
+                return False
+        elif position != callback.translationHead:
+            return False
+        from .DLLs.emu_helpers.crtCore import LegacyCrtExceptions
+        legacy = LegacyCrtExceptions(uc, em, self.runtimeOwner)
+        if terminator:
+            legacy.finishTranslation(info, self, callback)
+        elif self.width == 8:
+            scratch = exceptionAlloc(uc, SIZEOF_CONTEXT64)
+            writeContext(uc, scratch, 64, readContext(uc, info.p_context, 64))
+            flags = CppFrameInfo.word(uc, info.p_record + 4, 4)
+            uc.mem_write(info.p_record + 4, struct.pack('<I', flags | EXCEPTION_UNWINDING))
+            rtlpUnwindInternal(uc, em, UNW_FLAG_UHANDLER, 0, info.p_record, 0, scratch, 0)
+        else:
+            self.stack = min(uc.reg_read(UC_X86_REG_ESP), info.saved_esp)
+            uc.mem_write(info.p_record + 4, struct.pack('<I', EXCEPTION_UNWINDING | 1))
+            self.queueFrames32(uc, em, callback.translationHead)
+            self.actions.append(('finishTranslation', legacy, callback))
+            self.drive(uc, em, info)
+        return True
+
     @staticmethod
     def returnAddress(arch):
         return (SEH_RETURN_ADDR_64 if arch == 64 else SEH_RETURN_ADDR) + 0x90
@@ -384,6 +413,10 @@ class CppExceptionDispatch:
             if mapping is not None:
                 base = mapping['base']
         event = cls(uc, em, value, metadata, base)
+        event.runtimeOwner = (getattr(em, 'activeApiExport', None) or {}).get('dllName', '').lower()
+        if event.runtimeOwner in ('msvcrt.dll', 'msvcr80.dll'):
+            from .DLLs.emu_helpers.crtCore import LegacyCrtExceptions
+            event.translationCallback = LegacyCrtExceptions(uc, em, event.runtimeOwner).translationBoundary()
         if not metadata and not value:
             for info in reversed(exceptionStack):
                 owner = getattr(info, 'cpp', None)
@@ -450,6 +483,11 @@ class CppExceptionDispatch:
         if not offset or conversion is None:
             return
         target = self.target.frame + offset + (12 if self.width == 4 else 0)
+        action = self.copyCatchTo(uc, em, target, flags, conversion)
+        if action:
+            self.actions.append(action)
+
+    def copyCatchTo(self, uc, em, target, flags, conversion):
         properties, typeRva, member, vbptr, slot, size, copyEntry = conversion
         if flags & 8:
             uc.mem_write(target, self.adjust(uc, self.value, conversion).to_bytes(self.width, 'little'))
@@ -462,7 +500,7 @@ class CppExceptionDispatch:
         else:
             source = self.adjust(uc, self.value, conversion)
             if copyEntry:
-                self.actions.append(('member', self.base + (copyEntry & 0xffffffff), target, (source, 1) if properties & 4 else (source,)))
+                return 'member', self.base + (copyEntry & 0xffffffff), target, (source, 1) if properties & 4 else (source,)
             else:
                 self.copyObject(uc, em, target, source, size)
 
@@ -674,6 +712,9 @@ class CppExceptionDispatch:
                 core.writeThreadValue(uc, em, 'cppExceptionContext', self.context)
                 self.call(uc, em, self.choice[4], frame=self.target.frame + (12 if self.width == 4 else 0), kind='catch')
                 return
+            elif action == 'finishTranslation':
+                args[0].finishTranslation(info, self, args[1])
+                return
             elif action == 'finish':
                 if self.width == 8:
                     self.restoreSlots(uc, em)
@@ -756,7 +797,7 @@ class CppExceptionDispatch:
 
 
 class WindowsException(UcError):
-    def __init__(self, code, address=0, info=None):
+    def __init__(self, code, address=None, info=None):
         super().__init__(code)
         self.fault_address = address
         self.exception_information = info
@@ -788,14 +829,19 @@ def lookupExceptCode(except_code: int) -> str:
 # VEH  –  arch-agnostic (same handler list on x86 and x64)
 # ════════════════════════════════════════════════════════════════════════════
 
-def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address: int = 0, exception_information: list = None, resume_eip: int = None, parent_record: int = 0, cpp=None):
+def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address: int = 0, exception_information: list = None, resume_eip: int = None, parent_record: int = 0, cpp=None, debugDeclined=False, startFrame32=None):
+    monitor = getattr(getattr(em, 'process', None), 'guestDebugger', None)
+    if monitor is not None and not debugDeclined:
+        return monitor.exception(uc, em, except_code, except_flags, except_address, exception_information, resume_eip, parent_record, cpp, True, startFrame32)
     handlers = em.vehHandlers
     is64 = (em.arch == 64)
     if em.verbose_exceptions:
         global trace_on
         trace_on = True
-    emuLog(f"\n[VEH] dispatchVEH called at 0x{except_address:016X}" if is64 else f"\n[VEH] dispatchVEH called at 0x{except_address:08X}")
-    log(f"\n[VEH] dispatchVEH called at 0x{except_address:016X}" if is64 else f"\n[VEH] dispatchVEH called at 0x{except_address:08X}")
+    message = f"\n[VEH] dispatchVEH called at 0x{except_address:0{16 if is64 else 8}X}"
+    if em.verbose:
+        emuLog(message)
+    log(message)
     log(f"[VEH]   except_code    = {lookupExceptCode(except_code)}")
     log(f"[VEH]   except_flags   = 0x{except_flags:08X}")
     log(f"[VEH]   except_address = 0x{except_address:016X}" if is64
@@ -807,13 +853,8 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address:
         live_rsp = uc.reg_read(UC_X86_REG_RSP)
         log(f"[VEH]   RSP = 0x{live_rsp:016X}")
     else:
-        ebp = uc.reg_read(UC_X86_REG_EBP)
-        ebp_minus_18 = (ebp - 0x18) & 0xFFFFFFFF
-        try:
-            stored_esp = int.from_bytes(bytes(uc.mem_read(ebp_minus_18, 4)), 'little')
-        except Exception:
-            stored_esp = 0
-        log(f"[VEH]   ESP = 0x{stored_esp:08X}")
+        live_esp = uc.reg_read(UC_X86_REG_ESP)
+        log(f"[VEH]   ESP = 0x{live_esp:08X}")
 
     for i, hv in enumerate(handlers):
         h = HandlesDict.get(hv)
@@ -879,9 +920,11 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address:
         ctx_size = SIZEOF_CONTEXT64          if is64 else SIZEOF_CONTEXT32
         ptr_size = SIZEOF_EXCEPTION_POINTERS64 if is64 else SIZEOF_EXCEPTION_POINTERS32
 
-        p_record  = exceptionAlloc(uc, rec_size)
-        p_context = exceptionAlloc(uc, ctx_size)
-        p_ptrs    = exceptionAlloc(uc, ptr_size)
+        contextOffset = (rec_size + 15) & ~15
+        pointersOffset = (contextOffset + ctx_size + 15) & ~15
+        p_record = exceptionAlloc(uc, pointersOffset + ptr_size)
+        p_context = p_record + contextOffset if p_record else 0
+        p_ptrs = p_record + pointersOffset if p_record else 0
 
         log(f"[VEH]   alloc: p_record=0x{p_record:08X}  p_context=0x{p_context:08X}  p_ptrs=0x{p_ptrs:08X}")
 
@@ -907,6 +950,7 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address:
             except_flags = except_flags,
             except_addr  = except_address,
             exc_info     = exception_information,
+            start_frame32 = startFrame32,
             prev_pc      = except_address,
             p_record     = p_record,
             p_context    = p_context,
@@ -1325,6 +1369,9 @@ def unwindWalk(uc, em, pexc_record:int, pctx_record:int, dc:DISPATCHER_CONTEXT, 
 
     log(f"[SEH64] unwindWalk: RIP=0x{unwindContext.Rip:016X}  RSP=0x{unwindContext.Rsp:016X}")
 
+    event = getattr(info, 'cpp', None)
+    if getattr(event, 'translationCallback', None) and event.crossingTranslator(uc, em, info, unwindContext, terminator):
+        return
     if unwindContext.Rip == CppExceptionDispatch.returnAddress(64) and getattr(info, 'cpp', None) is not None:
         if CppExceptionDispatch.crossCatch64(uc, em, info, pexc_record, pctx_record, dc, terminator):
             return
@@ -1441,6 +1488,81 @@ def unwindProcessFrame(uc, em, pexc_record:int, pctx_record:int, dc:DISPATCHER_C
 
     unwindWalk(uc, em, pexc_record, pctx_record, dc, terminator)
 
+class GrowableFunctionTables:
+    def __init__(self):
+        self.tables = {}
+
+    @classmethod
+    def add(cls, uc, em, out, array, count, capacity, base, end):
+        from .helper.emuHelpers import checkVirtualBuffer
+        from .DLLs.emu_helpers.handles import HandleOperationError
+        if em.arch != 64 or not array or not capacity or count > capacity or end <= base:
+            raise HandleOperationError(0xC000000D, 'invalid growable function table')
+        checkVirtualBuffer(uc, em, out, 8, access=2)
+        if count:
+            checkVirtualBuffer(uc, em, array, count * 12, access=1)
+        owner = em.process
+        state = getattr(owner, 'growableFunctionTables', None)
+        if state is None:
+            state = owner.growableFunctionTables = cls()
+        from .DLLs.emu_helpers.emuSubsystems import GuestOwnedBuffer
+        lease = GuestOwnedBuffer(uc, em, bytes(8), 'Growable function table')
+        published = (None, array, bytes(uc.mem_read(array, count * 12))) if count else None
+        uc.mem_write(out, struct.pack('<Q', lease.address))
+        state.tables = dict(state.tables)
+        state.tables[lease.address] = (array, count, capacity, base, end, lease, published)
+        return 0
+
+    def grow(self, uc, em, token, count):
+        from .helper.emuHelpers import checkVirtualBuffer
+        current = self.tables.get(token)
+        if current is None:
+            return
+        array, old, capacity, base, end, lease, published = current
+        if old < count <= capacity:
+            checkVirtualBuffer(uc, em, array + old * 12, (count - old) * 12, access=1)
+            added = bytes(uc.mem_read(array + old * 12, (count - old) * 12))
+            self.tables = dict(self.tables)
+            self.tables[token] = (array, count, capacity, base, end, lease, (published, array + old * 12, added))
+
+    def remove(self, em, token):
+        if token in self.tables:
+            self.tables = dict(self.tables)
+            del self.tables[token]
+
+    def restore(self, uc, saved):
+        self.tables = saved if saved is not None else {}
+        for array, count, capacity, base, end, lease, published in self.tables.values():
+            while published is not None:
+                published, address, raw = published
+                uc.mem_write(address, raw)
+
+    def lookup(self, uc, rip):
+        for array, count, capacity, base, end, lease, published in self.tables.values():
+            if not base <= rip < end:
+                continue
+            rva = rip - base
+            low, high = 0, count
+            while low < high:
+                index = (low + high) // 2
+                address = array + 12 * index
+                entry = readRuntimeFunction(uc, address)
+                if rva < entry.BeginAddress:
+                    high = index
+                elif rva >= entry.EndAddress:
+                    low = index + 1
+                else:
+                    seen = set()
+                    while entry.UnwindData & 1:
+                        address = base + (entry.UnwindData & ~1)
+                        if address in seen or len(seen) >= 64:
+                            raise ValueError('cyclic indirect growable function entry')
+                        seen.add(address)
+                        entry = readRuntimeFunction(uc, address)
+                    return address, base
+        return 0, 0
+
+
 def findDynamicTable(uc, em, rip):
     for addr in em.dynamicTableAddresses:
         t = readDynamicTable(uc, addr)
@@ -1527,6 +1649,17 @@ def unwindFinalize(uc, em, pexc_record, pctx_record):
     # info.finalized = True
 
 def rtlLookupFunctionEntryInternal(uc, em, rip: int):
+    entry, base = lookupEstablishedRuntimeFunction(uc, em, rip)
+    if entry is None:
+        state = getattr(getattr(em, 'process', None), 'growableFunctionTables', None)
+        if state is not None:
+            address, growBase = state.lookup(uc, rip)
+            if address:
+                return readRuntimeFunction(uc, address), growBase
+    return entry, base
+
+
+def lookupEstablishedRuntimeFunction(uc, em, rip: int):
     from .peInfo import maps, peDict
     process = getattr(em, 'process', None)
     imageMaps = process.maps if process is not None else maps
@@ -1940,15 +2073,39 @@ def continueUnhandledFilter64(uc, em):
         log(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
         print(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
         exceptionStack.pop()
-        stopUnhandledProcess(uc, em, info.except_code)
+        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
     else:               # EXCEPTION_EXECUTE_HANDLER
         log(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
         print(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
         exceptionStack.pop()
-        stopUnhandledProcess(uc, em, info.except_code)
+        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
 # ════════════════════════════════════════════════════════════════════════════
 # x86 SEH  –  fs:[0] chain walk  (renamed from dispatchSEH / continueSEH)
 # ════════════════════════════════════════════════════════════════════════════
+
+def nextDispatchFrame32(uc, em, info, frame):
+    active = getattr(em, 'dispatcher_marker_stack', ())
+    if not active:
+        return frame
+    visited = set()
+    while frame not in (0, SEH_CHAIN_END_32):
+        if frame in visited:
+            return SEH_CHAIN_END_32
+        visited.add(frame)
+        marker = next((registration for owner, registration, sp, address in reversed(active)
+                       if frame == address), None)
+        if marker is not None:
+            frame = marker
+            continue
+        repeated = any(registration == frame and owner.except_code == info.except_code
+                       and owner.except_addr == info.except_addr and owner.exc_info == info.exc_info
+                       for owner, registration, sp, address in active)
+        if not repeated:
+            break
+        log(f"[SEH] nested fault already active in frame {frame:#x} at {info.except_addr:#x}; searching outer frames")
+        frame = readExceptionRegistration(uc, frame, 32).Next
+    return frame
+
 
 def dispatchSEH32(uc, em):
     try:
@@ -1974,15 +2131,18 @@ def dispatchSEH32(uc, em):
             log(f"[SEHOP] OK: {reason}")
         else:
             log(f"[SEHOP] REJECT: {reason}")
-            if getattr(em, "sehop_enforce", False):
-                log(f"[SEHOP] enforcement enabled — terminating dispatch")
-                uc.emu_stop()
-                em.unhandled_terminate = True
+            if getattr(em, "sehop_enforce", False) or getattr(em, "unhandled_terminate", False):
+                log("[SEHOP] terminating dispatch")
+                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, "SEHOP: " + reason)
                 return False
 
+        head = nextDispatchFrame32(uc, em, info, head if info.start_frame32 is None else info.start_frame32)
         if head == SEH_CHAIN_END_32 or head == 0:
             return dispatchUnhandled(uc, em)
 
+        event = getattr(info, 'cpp', None)
+        if getattr(event, 'translationCallback', None) and event.crossingTranslator(uc, em, info, head):
+            return True
         info.frame = head
         reg        = readExceptionRegistration(uc, head, em.arch)
         sentinel   = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
@@ -1998,8 +2158,7 @@ def dispatchSEH32(uc, em):
         if not allowed:
             log(f"[SafeSEH] REJECT @ frame 0x{head:x}: {reason}")
             if getattr(em, "safeseh_enforce", False):
-                uc.emu_stop()
-                em.unhandled_terminate = True
+                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, "SafeSEH: " + reason)
                 return False
         else:
             log(f"[SafeSEH] OK @ frame 0x{head:x}: {reason}")
@@ -2075,12 +2234,12 @@ def continueSEH32(uc, em):
                 log("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 print("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 exceptionStack.pop()
-                stopUnhandledProcess(uc, em, info.except_code)
+                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
             else:
                 log(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 print(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 exceptionStack.pop()
-                stopUnhandledProcess(uc, em, info.except_code)
+                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
             return
 
         ret_val = uc.reg_read(UC_X86_REG_EAX)
@@ -2105,12 +2264,15 @@ def continueSEH32(uc, em):
                 exceptionStack.pop()
                 restoreContext(uc, ctx, em.arch)
                 log(f"[SEH] context restored — resuming execution")
-        elif ret_val == DISP_CONTINUE_SEARCH:
+        elif ret_val in (DISP_CONTINUE_SEARCH, 2, 3):
             reg        = readExceptionRegistration(uc, info.frame, em.arch)
-            next_frame = reg.Next
+            next_frame = nextDispatchFrame32(uc, em, info, reg.Next)
             if next_frame == SEH_CHAIN_END_32 or next_frame == 0:
                 dispatchUnhandled(uc, em)
             else:
+                event = getattr(info, 'cpp', None)
+                if getattr(event, 'translationCallback', None) and event.crossingTranslator(uc, em, info, next_frame):
+                    return
                 info.frame  = next_frame
                 next_reg    = readExceptionRegistration(uc, next_frame, em.arch)
                 sentinel    = getattr(em, "sehop_sentinel", SEHOP_SENTINEL_DEFAULT)
@@ -2122,8 +2284,7 @@ def continueSEH32(uc, em):
                 if not allowed:
                     log(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
                     if getattr(em, "safeseh_enforce", False):
-                        em.unhandled_terminate = True
-                        uc.emu_stop()
+                        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, "SafeSEH: " + reason)
                         return
                 if isExceptHandler4(uc, next_reg.Handler, frame=next_frame, em=em):
                     handleEH4(uc, em, next_frame)
@@ -2133,23 +2294,15 @@ def continueSEH32(uc, em):
                     pushDispatcherMarker(uc, em, info, frame=next_frame)
                     callSEHHandler(uc, em, next_reg.Handler)
 
-        elif ret_val in (2, 3):
-            reg        = readExceptionRegistration(uc, info.frame, em.arch)
-            next_frame = reg.Next
-            if next_frame in (SEH_CHAIN_END_32, 0):
-                dispatchUnhandled(uc, em)
-            else:
-                info.frame = next_frame
-                next_reg   = readExceptionRegistration(uc, next_frame, em.arch)
-                if isExceptHandler4(uc, next_reg.Handler, frame=next_frame, em=em):
-                    handleEH4(uc, em, next_frame)
-                elif isExceptHandler3(uc, next_reg.Handler, frame=next_frame, em=em):
-                    handleEH3(uc, em, next_frame)
-                else:
-                    callSEHHandler(uc, em, next_reg.Handler)
         else:
-            log(f"[SEH] unexpected return value: 0x{ret_val:x} - stopping")
-            print(f"[SEH] unexpected return value: 0x{ret_val:x} - stopping")
+            log(f"[SEH] invalid handler disposition {ret_val:#x} for exception {info.except_code:#010x} at {info.except_addr:#x}")
+            outer = readExceptionRegistration(uc, info.frame, 32).Next
+            exceptionStack.pop()
+            restoreContext(uc, readContext(uc, info.p_context, 32), 32)
+            delivered = dispatchVEH(uc, em, 0xC0000026, except_flags=1, except_address=info.except_addr,
+                                    parent_record=info.p_record, startFrame32=outer)
+            if not delivered and not em.unhandled_terminate:
+                stopUnhandledProcess(uc, em, 0xC0000026, info.except_addr)
 
     except Exception as e:
         log(f"[SEH] continueSEH32 EXCEPTION: {e}")
@@ -2251,6 +2404,35 @@ def decodeScopePtr(raw: int, cookie: int):
     return (raw ^ cookie) & 0xFFFFFFFF
 
 
+def callsLegacyEh4Common(uc, em, handler):
+    from .processLoader import findLoadedProcessModule
+    image = findLoadedProcessModule(em, address=handler, containing=True)
+    if image is None or getattr(image, 'systemWin', False):
+        return False
+    slots = getattr(image, 'legacyEh4Slots', None)
+    if slots is None:
+        pe = image.pe
+        slots = image.legacyEh4Slots = {image.emBase + imp.address - pe.OPTIONAL_HEADER.ImageBase
+            for dll in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', ())
+            if dll.dll.lower() in (b'msvcr80.dll', b'msvcr90.dll')
+            for imp in dll.imports if imp.name == b'_except_handler4_common'}
+    if not slots:
+        return False
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+    size = min(96, image.emBase + image.sizeOfImage - handler)
+    for insn in Cs(CS_ARCH_X86, CS_MODE_32).disasm(bytes(uc.mem_read(handler, size)), handler):
+        data = bytes(insn.bytes)
+        if data[:2] == b'\xff\x15' and len(data) == 6:
+            return int.from_bytes(data[2:], 'little') in slots
+        if data[:1] == b'\xe8' and len(data) == 5:
+            target = (insn.address + 5 + int.from_bytes(data[1:], 'little', signed=True)) & 0xffffffff
+            thunk = bytes(uc.mem_read(target, 6))
+            return thunk[:2] == b'\xff\x25' and int.from_bytes(thunk[2:], 'little') in slots
+        if insn.mnemonic.startswith(('j', 'ret', 'int', 'call')):
+            return False
+    return False
+
+
 def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
     info   = exceptionStack[-1]
     eh4_va = getEH4VA()
@@ -2283,12 +2465,16 @@ def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
             if level_valid and ebp_valid:
                 cookie = eh4FrameCookie(uc, em, frame)
                 if cookie is not None and eh4ValidateCookies(uc, em, decodeScopePtr(raw_scope, cookie), frame + 0x10, cookie):
+                    if callsLegacyEh4Common(uc, em, handler_va):
+                        return False
                     info.is_eh4 = True
                     return True
             if not inImage(raw_scope) and level_valid and ebp_valid:
                 cookie  = getSecurityCookie(uc, em)
                 decoded = decodeScopePtr(raw_scope, cookie)
                 if cookie and inImage(decoded):
+                    if callsLegacyEh4Common(uc, em, handler_va):
+                        return False
                     info.is_eh4 = True
                     return True
         except Exception as e:
@@ -2298,23 +2484,51 @@ def isExceptHandler4(uc, handler_va: int, frame: int = 0, em=None) -> bool:
 
 def isExceptHandler3(uc, handler_va: int, frame: int = 0, em=None) -> bool:
     from .peInfo import st
-    info = exceptionStack[-1]
-    target = handler_va
-    try:
-        stub = bytes(uc.mem_read(handler_va, 6))
-        if stub[:2] == b'\xff\x25':
-            slot = int.from_bytes(stub[2:], 'little')
-            target = int.from_bytes(uc.mem_read(slot, 4), 'little')
-    except UcError:
-        pass
     addresses = {entry['va'] for module in st.reverseExportsByName.values()
                  if (entry := module.get('_except_handler3')) and entry.get('va')}
-    if not addresses:
-        addresses = {getEH3VA()}
-    if handler_va in addresses or (target in addresses and target != getEH4VA()):
-        info.is_eh3 = True
-        return True
+    if not addresses and getEH3VA():
+        addresses.add(getEH3VA())
+    target = handler_va
+    visited = set()
+    while target and target not in visited and len(visited) < 16:
+        if target in addresses:
+            exceptionStack[-1].is_eh3 = True
+            return True
+        visited.add(target)
+        try:
+            opcode = bytes(uc.mem_read(target, 1))
+            if opcode == b'\xe9' or opcode == b'\xeb':
+                size = 4 if opcode == b'\xe9' else 1
+                delta = int.from_bytes(uc.mem_read(target + 1, size), 'little', signed=True)
+                target = (target + 1 + size + delta) & 0xffffffff
+            elif opcode == b'\xff' and bytes(uc.mem_read(target + 1, 1)) == b'\x25':
+                slot = int.from_bytes(uc.mem_read(target + 2, 4), 'little')
+                target = int.from_bytes(uc.mem_read(slot, 4), 'little')
+            else:
+                break
+        except UcError:
+            break
     return False
+
+
+
+def dispatchActiveEH3(uc, em, esp):
+    if em.arch != 32 or not exceptionStack:
+        return False
+    info = exceptionStack[-1]
+    if not info.dispatcher_marker_active:
+        return False
+    try:
+        arguments = struct.unpack('<4I', uc.mem_read(esp, 16))
+    except UcError:
+        return False
+    if arguments != (SEH_RETURN_ADDR, info.p_record, info.frame, info.p_context):
+        return False
+    popDispatcherMarker(uc, em, info)
+    info.is_eh3 = True
+    log(f"[EH3] registered handler tail-called _except_handler3 for frame {info.frame:#x}")
+    handleEH3(uc, em, info.frame)
+    return True
 
 
 def isExceptHandler3Old(uc, handler_va: int, frame: int = 0, em=None) -> bool:
@@ -2586,10 +2800,15 @@ def callSEHHandler(uc, em, handler: int):
     log(f"[SEH] → handler 0x{handler:x}  esp=0x{esp:x}")
 
 
-def stopUnhandledProcess(uc, em, code):
+def stopUnhandledProcess(uc, em, code, address=None, information=None, rejection=None):
     em.unhandled_terminate = True
     if getattr(em, 'process', None) is not None and getattr(em, 'coverageReplayThread', None) is None and not getattr(em, 'restartCCInProgress', False):
         from .processExecution import terminateCurrentProcess
+        if address is not None:
+            from .DLLs.emu_helpers.sim_values import emuSimVals
+            em.process.unhandledFault = (code, address, emuSimVals.currentThread, information)
+            em.process.exceptionDispatchFailure = rejection
+            uc.reg_write(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP, address)
         terminateCurrentProcess(uc, em, code)
     else:
         uc.emu_stop()
@@ -2597,6 +2816,13 @@ def stopUnhandledProcess(uc, em, code):
 
 def dispatchUnhandled(uc, em) -> bool:
     is64 = (em.arch == 64)
+    monitor = getattr(getattr(em, 'process', None), 'guestDebugger', None)
+    if monitor is not None and exceptionStack:
+        info = exceptionStack.pop()
+        restoreContext(uc, readContext(uc, info.p_context, em.arch), em.arch)
+        em.esp_override = None
+        return monitor.exception(uc, em, info.except_code, info.except_flags, info.except_addr,
+                                 info.exc_info, None, 0, getattr(info, 'cpp', None), False)
     rip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
     log(f"[SEH] dispatchUnhandled called from RIP=0x{rip:016X}")
     if em.unhandled_exception_filter == 0:
@@ -2604,7 +2830,7 @@ def dispatchUnhandled(uc, em) -> bool:
         print("[SEH] no UnhandledExceptionFilter registered - stopping")
         info = exceptionStack.pop()
         recordPostExceptionCoverage(uc, em, rip, False)
-        stopUnhandledProcess(uc, em, info.except_code)
+        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
         return False
     info = exceptionStack[-1]
     log(f"[SEH] → UnhandledExceptionFilter at 0x{em.unhandled_exception_filter:x}")
@@ -3073,34 +3299,44 @@ def initSEH(mu):
 def pushDispatcherMarker(uc, em, info, frame: int = None):
     if em.arch != 32:
         return
+    previousHead = getSEHChainHead(uc, em.arch)
     if frame is None:
-        frame = getSEHChainHead(uc, em.arch)
-    if frame == SEH_DISPATCHER_MARKER_FRAME:
-        return
+        frame = previousHead
+    stack = uc.reg_read(UC_X86_REG_ESP)
+    address = stack - 8
+    if not readableMemory(uc, address, 8):
+        address = SEH_DISPATCHER_MARKER_FRAME
     try:
-        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME, frame.to_bytes(4, 'little'))
-        uc.mem_write(SEH_DISPATCHER_MARKER_FRAME + 4, SEH_DISPATCHER_MARKER_HANDLER.to_bytes(4, 'little'))
-        setSEHChainHead(uc, em.arch, SEH_DISPATCHER_MARKER_FRAME)
-    except Exception as e:
-        log(f"[SEH] _pushDispatcherMarker write failed: {e}")
+        uc.mem_write(address, struct.pack('<II', frame, SEH_DISPATCHER_MARKER_HANDLER))
+        setSEHChainHead(uc, 32, address)
+        if address != SEH_DISPATCHER_MARKER_FRAME:
+            uc.reg_write(UC_X86_REG_ESP, address)
+    except UcError as error:
+        log(f"[SEH] dispatcher marker write failed: {error}")
         return
+    info.dispatcher_marker_active = True
+    info.dispatcher_marker_saved_fs0 = previousHead
     if not hasattr(em, 'dispatcher_marker_stack'):
         em.dispatcher_marker_stack = []
-    em.dispatcher_marker_stack.append(frame)
-    log(f"[SEH] marker pushed  shadows frame=0x{frame:x}  depth={len(em.dispatcher_marker_stack)}")
+    em.dispatcher_marker_stack.append((info, frame, stack, address))
+
 
 def popDispatcherMarker(uc, em, info):
     stack = getattr(em, 'dispatcher_marker_stack', None)
-    if not stack:
+    if not stack or (info is not None and not info.dispatcher_marker_active):
         return
-    saved = stack.pop()
-    try:
-        setSEHChainHead(uc, em.arch, saved)
-    except Exception as e:
-        log(f"[SEH] _popDispatcherMarker failed: {e}")
-        stack.append(saved)  # put it back, restoration failed
-        return
-    log(f"[SEH] marker popped  fs:[0] restored to 0x{saved:x}  depth={len(stack)}")
+    index = len(stack) - 1
+    if info is not None:
+        while index >= 0 and stack[index][0] is not info:
+            index -= 1
+        if index < 0:
+            return
+    owner, frame, previousSp, address = stack[index]
+    setSEHChainHead(uc, 32, owner.dispatcher_marker_saved_fs0)
+    if address != SEH_DISPATCHER_MARKER_FRAME and uc.reg_read(UC_X86_REG_ESP) <= address:
+        uc.reg_write(UC_X86_REG_ESP, previousSp)
+    owner.dispatcher_marker_active = False
+    del stack[index]
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -3219,6 +3455,88 @@ def validateSEHChain(uc, em):
 # hooks
 # ════════════════════════════════════════════════════════════════════════════
 
+class UnicornDivideDelivery:
+    @staticmethod
+    def acknowledge(uc, arch):
+        try:
+            if not hasattr(uc, 'beastDivideContextLayout'):
+                uc.beastDivideContextLayout = UnicornDivideDelivery.qualify(arch)
+            layout = uc.beastDivideContextLayout
+            if layout is not None:
+                UnicornDivideDelivery.clearPendingDivide(uc, *layout)
+        except (UcError, AttributeError, TypeError, ValueError, NotImplementedError) as error:
+            uc.beastDivideContextLayout = None
+            log(f'[SEH] Unicorn divide acknowledgement unavailable: {error}')
+
+    @staticmethod
+    def clearPendingDivide(uc, size, offset):
+        current = uc.context_save()
+        if current.size != size:
+            return False
+        data = bytes(current)
+        if data[offset:offset + 4] != bytes(4):
+            return False
+        acknowledged = type(current).__new__(type(current))
+        acknowledged.__setstate__((data[:offset] + b'\xff' * 4 + data[offset + 4:], size, current.arch, current.mode))
+        uc.context_restore(acknowledged)
+        return True
+
+    @classmethod
+    def qualify(cls, arch):
+        import unicorn
+        if unicorn.__version__ != '2.1.4' or unicorn.uc_version()[2] != 0x020104ff:
+            return None
+        mode = unicorn.UC_MODE_64 if arch == 64 else unicorn.UC_MODE_32
+        test = unicorn.Uc(unicorn.UC_ARCH_X86, mode)
+        test.mem_map(0x1000, 0x1000)
+        test.mem_write(0x1000, b'\xf7\xf1')
+        test.mem_write(0x1010, b'\x8e\xd8')
+        test.reg_write(UC_X86_REG_EAX, 0x100)
+        test.reg_write(UC_X86_REG_XMM3, 0x13579bdf2468ace0)
+        clean = test.context_save()
+        vectors = []
+        states = []
+        def interrupt(cpu, vector, user):
+            vectors.append(vector)
+            states.append(bytes(cpu.context_save()))
+            cpu.emu_stop()
+        handle = test.hook_add(unicorn.UC_HOOK_INTR, interrupt)
+        try:
+            test.emu_start(0x1000, 0x1002, count=1)
+            test.emu_start(0x1000, 0x1002, count=1)
+            if vectors != [0, 8]:
+                return None
+            test.context_restore(clean)
+            test.emu_start(0x1010, 0x1012, count=1)
+            if vectors != [0, 8, 13]:
+                return None
+            before = bytes(clean)
+            offsets = [pos for pos in range(0, len(before) - 3, 4)
+                       if before[pos:pos + 4] == b'\xff' * 4 and
+                       all(record[pos:pos + 4] == vector.to_bytes(4, 'little') for record, vector in zip(states, vectors))]
+            if len(offsets) != 1:
+                return None
+            offset = offsets[0]
+            test.context_restore(clean)
+            for _ in range(3):
+                test.emu_start(0x1000, 0x1002, count=1)
+                if vectors[-1] != 0:
+                    return None
+                verification = test.context_save()
+                interrupted = bytes(verification)
+                if not cls.clearPendingDivide(test, len(before), offset):
+                    return None
+                test.context_update(verification)
+                restored = bytes(verification)
+                if restored != interrupted[:offset] + b'\xff' * 4 + interrupted[offset + 4:]:
+                    return None
+                if test.reg_read(UC_X86_REG_EAX) != 0x100 or test.reg_read(UC_X86_REG_XMM3) != 0x13579bdf2468ace0:
+                    return None
+            return len(before), offset
+        finally:
+            test.hook_del(handle)
+
+
 def hook_interrupt(uc, intnum, user_data):
     """UC_HOOK_INTR callback — handles hardware faults and software interrupts."""
     em  = user_data
@@ -3227,6 +3545,8 @@ def hook_interrupt(uc, intnum, user_data):
     log(f"[SEH] hook_interrupt: intnum=0x{intnum:x}  "
           f"{'RIP' if is64 else 'EIP'}=0x{eip:x}")
 
+    if intnum == 0:
+        UnicornDivideDelivery.acknowledge(uc, em.arch)
     if intnum in (0, 5, 6, 13, 14, 17):
         recordPostExceptionCoverage(uc, em, eip)
     elif intnum == 3:
@@ -3327,7 +3647,20 @@ def hook_invalid_mem(uc, access, address, size, value, user_data):
         ip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
         em.pendingGuardException = WindowsException(STATUS_GUARD_PAGE_VIOLATION, ip, [operation, address])
         return False
-    em.last_mem_fault = {'access': access, 'address': address, 'size': size}
+    ip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+    em.last_mem_fault = {'access': access, 'address': address, 'size': size, 'ip': ip}
+    owner = process if process is not None else em
+    if not getattr(owner, 'firstMemoryFaultLogged', False) or getattr(em, 'verbose_exceptions', False):
+        owner.firstMemoryFaultLogged = True
+        from unicorn import UC_MEM_WRITE_UNMAPPED
+        operation = 'execute' if access in (UC_MEM_FETCH_PROT, UC_MEM_FETCH_UNMAPPED) else 'write' if access in (UC_MEM_WRITE_PROT, UC_MEM_WRITE_UNMAPPED) else 'read'
+        try:
+            raw = bytes(uc.mem_read(ip, min(15, 0x1000 - (ip & 0xfff)))).hex(' ')
+        except UcError:
+            raw = 'unreadable'
+        registers = (('RAX', UC_X86_REG_RAX), ('RCX', UC_X86_REG_RCX), ('RDX', UC_X86_REG_RDX), ('R8', UC_X86_REG_R8)) if em.arch == 64 else (('EAX', UC_X86_REG_EAX), ('ECX', UC_X86_REG_ECX), ('EDX', UC_X86_REG_EDX))
+        values = ' '.join(f'{name}={uc.reg_read(reg):#x}' for name, reg in registers)
+        log(f'[MEMFAULT] pc={ip:#x} {operation}={address:#x} size={size} bytes={raw} {values}')
     return False
 
 def consumeMemoryFault(em, error):
@@ -3390,7 +3723,7 @@ def dispatchReplayFault(uc, em, error):
     info = None
     if isinstance(error, WindowsException):
         code = error.errno
-        ip = error.fault_address or ip
+        ip = error.fault_address if error.fault_address is not None else ip
         info = error.exception_information
         if code == STATUS_ILLEGAL_INSTRUCTION:
             recordPostExceptionCoverage(uc, em, ip)
@@ -3415,6 +3748,7 @@ def dispatchReplayFault(uc, em, error):
             return False
         code = STATUS_ACCESS_VIOLATION
         info = [access[1], fault['address']]
+        ip = fault.get('ip', ip)
     return dispatchVEH(uc, em, except_code=code, except_address=ip, exception_information=info)
 
 class UnwindContextPointers(C.Structure):
@@ -3487,6 +3821,17 @@ def virtualUnwindEpilogue(uc, imageBase, rip, function, uwInfo, ctx, contextPoin
 
 
 def lookupRuntimeFunctionAddress(uc, em, rip):
+    address, base, callback = lookupEstablishedFunctionAddress(uc, em, rip)
+    if not address and callback is None:
+        state = getattr(getattr(em, 'process', None), 'growableFunctionTables', None)
+        if state is not None:
+            entry, growBase = state.lookup(uc, rip)
+            if entry:
+                return entry, growBase, None
+    return address, base, callback
+
+
+def lookupEstablishedFunctionAddress(uc, em, rip):
     from .peInfo import maps, peDict
     process = getattr(em, 'process', None)
     imageMaps = process.maps if process is not None else maps

@@ -1,4 +1,5 @@
 import ctypes
+import hashlib
 import ntpath
 import os
 import re
@@ -311,6 +312,12 @@ class WindowsPathQuery:
         return None
 
 
+MFC42U_X86_HASHES = frozenset((
+    '1accefc72a3831f82a56cbf0c50aa3556a5cbcd60bc8e46a54891e23f2a3f334',
+    'b11d844f75b4ba99231f912d8c97db3ff6b541fbd8ce547975087c4cf54e534e',
+))
+
+
 class DllResolver:
     def __init__(self, windowsRoot=None, nativeQuery=None, schemaPaths=None):
         self.lock = threading.RLock()
@@ -331,6 +338,7 @@ class DllResolver:
             self.machineCache = {}
             self.resolutions = {}
             self.schemaErrors = {}
+            self.mfcHashes = {}
             self.scanCount = 0
             self.systemPathRoots = None
 
@@ -468,7 +476,37 @@ class DllResolver:
             return ()
         return tuple(sorted((path for path in self.buildIndex(root).get(name, ()) if self.matches(path, is64)), key=self.rankPath))
 
+    @staticmethod
+    def clusterGuestImage(is64):
+        name = 'clusapi_guest64.dll' if is64 else 'clusapi_guest32.dll'
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'DLLs', name)
+
+    @staticmethod
+    def unicodeMfcReference():
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'DLLs', 'reference', 'x86', 'mfc42u.dll')
+
+    def qualifiedUnicodeMfc(self, path):
+        try:
+            st = os.stat(path)
+            key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns)
+            with self.lock:
+                if key not in self.mfcHashes:
+                    if not 0 < st.st_size <= 4 * 1024 * 1024:
+                        return False
+                    with open(path, 'rb') as src:
+                        self.mfcHashes[key] = hashlib.sha256(src.read()).hexdigest() in MFC42U_X86_HASHES
+                return self.mfcHashes[key]
+        except OSError:
+            return False
+
     def isSystemPath(self, path):
+        if path and os.path.basename(path).lower() == 'mfc42u.dll':
+            if os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(self.unicodeMfcReference())):
+                return self.qualifiedUnicodeMfc(path)
+        if path and os.path.basename(path).lower() in ('clusapi_guest32.dll', 'clusapi_guest64.dll'):
+            candidate = self.clusterGuestImage(os.path.basename(path).lower() == 'clusapi_guest64.dll')
+            if os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(candidate)):
+                return True
         if not self.windowsRoot or not path:
             return False
         path = os.path.normcase(os.path.realpath(path))
@@ -540,6 +578,17 @@ class DllResolver:
                     if candidates:
                         result = DllResolution(candidates[0], name, 'recursive fallback; binding not proven', candidates)
                         break
+            if systemSearch and not is64 and name == 'mfc42u.dll':
+                reference = self.unicodeMfcReference()
+                if os.path.isfile(reference) and (result is None or (
+                        result.method != 'activation-context search' and self.isSystemPath(result.path)
+                        and not self.qualifiedUnicodeMfc(result.path))):
+                    if self.qualifiedUnicodeMfc(reference):
+                        result = DllResolution(reference, name, 'qualified x86 MFC reference')
+            if result is None and systemSearch and name == 'clusapi.dll':
+                path = self.clusterGuestImage(is64)
+                if self.matches(path, is64):
+                    result = DllResolution(path, name, 'guest cluster exports')
             if result is not None:
                 self.resolutions[key] = result
             return result

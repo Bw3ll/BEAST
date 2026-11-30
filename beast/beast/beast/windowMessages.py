@@ -34,6 +34,8 @@ def windowFlags(value, names):
     return ' | '.join(labels) + ' (' + hex(value & 0xFFFFFFFF) + ')'
 
 def getWindowDesktop(uc, em):
+    if uc is not None:
+        processExecution.ensureInitialThread(uc, em).guiConverted = True
     primary = processExecution.getSchedulerProcess(em)
     desktop = getattr(primary.em, 'windowDesktop', None)
     if desktop is None:
@@ -42,6 +44,9 @@ def getWindowDesktop(uc, em):
         desktop.windowHooks = []
         desktop.nextClassAtom = 0xC000
         primary.em.windowDesktop = desktop
+    objects = getattr(desktop, 'userObjects', None)
+    if objects and len(objects.desktops) > 1:
+        return getattr(getWindowThread(uc, em), 'desktopScene', desktop)
     return desktop
 
 def getWindowThread(uc, em):
@@ -130,13 +135,14 @@ def windowReturnAddress(uc, em):
         em.process.windowReturnAddress = address
     return address
 
-def beginWindowOperation(uc, em, esp, paramCount, record, operation, failure=0, outputs=None, thread=None):
+def beginWindowOperation(uc, em, esp, paramCount, record, operation, failure=0, outputs=None, thread=None, onResult=None):
     if thread is None:
         thread = getWindowThread(uc, em)
     elif not hasattr(thread, 'windowFrames'):
         thread.windowFrames = []
     width = em.arch // 8
     frame = {'operation': operation, 'context': uc.context_save(), 'returnAddress': int.from_bytes(uc.mem_read(esp, width), 'little'), 'returnSp': esp + width + (paramCount * 4 if width == 4 else 0), 'apiSp': esp, 'record': record, 'failure': failure, 'hook': None, 'waiting': None, 'outputs': outputs or []}
+    frame['onResult'] = onResult
     thread.windowFrames.append(frame)
     em.api_control_transferred = True
     advanceWindowOperation(uc, em, thread, frame, None)
@@ -155,7 +161,18 @@ def advanceWindowOperation(uc, em, thread, frame, value):
         uc.reg_write(UC_X86_REG_RSP if width == 8 else UC_X86_REG_ESP, frame['returnSp'])
         uc.reg_write(UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP, frame['returnAddress'])
         hookAPIs.regWriteEax(uc, em, result)
-        frame['record'][2] = ('TRUE' if result else 'FALSE') if frame['record'][3] == 'BOOL' and result in (0, 1) else hex(result)
+        if callable(frame['record']):
+            if result == 0:
+                frame['waiting'] = None
+                hookAPIs.cleanBytes = 0
+                hookAPIs.extraAddrDoCleanup = False
+                hookAPIs.cleanStackFlag = False
+                return
+            frame['record'] = frame['record']()
+        if frame.get('onResult'):
+            frame['record'][2] = frame['onResult'](result)
+        else:
+            frame['record'][2] = ('TRUE' if result else 'FALSE') if frame['record'][3] == 'BOOL' and result in (0, 1) else hex(result)
         for index, outputUc, address, previous in frame['outputs']:
             try:
                 if isinstance(previous, dict) and previous.get('text'):
@@ -171,6 +188,8 @@ def advanceWindowOperation(uc, em, thread, frame, value):
                 frame['record'][4][index] = output
             except (WindowApiError, HandleOperationError, FileOperationError, UcError) as error:
                 frame['record'][4][index] = hex(address) + ' (output unavailable: ' + str(error) + ')'
+        if frame['record'][0] in hookAPIs.NoisyApis.polls:
+            hookAPIs.NoisyApis.settlePoll(em, frame['record'])
         frame['waiting'] = None
         hookAPIs.cleanBytes = 0
         hookAPIs.extraAddrDoCleanup = False
@@ -183,13 +202,23 @@ def advanceWindowOperation(uc, em, thread, frame, value):
         uc.reg_write(UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP, frame['returnAddress'])
         emuSimVals.lastErrorCode = getattr(error, 'winError', getattr(error, 'code', 998))
         hookAPIs.regWriteEax(uc, em, frame['failure'] & mask)
-        frame['record'][2] = hex(frame['failure'] & mask) + ' (' + windowErrors.get(emuSimVals.lastErrorCode, str(emuSimVals.lastErrorCode)) + ')'
+        failure = frame['failure'] & mask
+        if callable(frame['record']):
+            frame['record'] = frame['record']()
+        status = frame['onResult'](failure) if frame.get('onResult') else hex(failure)
+        frame['record'][2] = status + ' (' + windowErrors.get(emuSimVals.lastErrorCode, str(emuSimVals.lastErrorCode)) + ')'
+        if frame['record'][0] in hookAPIs.NoisyApis.polls:
+            hookAPIs.NoisyApis.settlePoll(em, frame['record'])
         print('[WINDOW API ERROR]', frame['record'][0], str(error))
         return
+    if callable(frame['record']):
+        frame['record'] = frame['record']()
     if request.get('wait') is not None:
+        if request['wait'].get('kind') == 'get':
+            thread.process.inputIdleReached = True
         frame['waiting'] = request['wait']
         uc.reg_write(UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP, windowReturnAddress(uc, em))
-        thread.waitRequest = {'window': True, 'objects': [], 'all': False, 'deadline': None, 'native': False, 'record': None}
+        thread.waitRequest = {'window': True, 'objects': [], 'all': False, 'deadline': request['wait'].get('deadline'), 'native': False, 'record': None}
         thread.pendingWait = True
         processExecution.getSchedulerProcess(em).em.processExecutionPending = True
         return
@@ -207,7 +236,7 @@ def advanceWindowOperation(uc, em, thread, frame, value):
         uc.mem_write(callbackSp, returnAddress.to_bytes(width, 'little') + bytes(32) + b''.join((int(item) & mask).to_bytes(width, 'little') for item in arguments[4:]))
         for register, item in zip((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9), arguments):
             uc.reg_write(register, int(item) & mask)
-    frame['expectedSp'] = callbackSp + (required if width == 4 else 8)
+    frame['expectedSp'] = callbackSp + (required if width == 4 and not request.get('cdecl') else width)
     frame['callback'] = request
     if em.process.outFile is not None:
         em.process.outFile.write('[WINDOW CALLBACK] ' + request['name'] + ' pid=' + str(em.process.processInfo.getProcessID()) + ' tid=' + str(thread.threadId) + ' target=' + hex(target) + ' args=' + ', '.join(hex(int(item) & mask) for item in arguments) + '\n')
@@ -234,15 +263,19 @@ def settleWindowWait(thread):
         raise RuntimeError('window wait has no continuation')
     wait = frame['waiting']
     ready = bool(getattr(thread, 'sentMessages', ()))
-    if wait['kind'] == 'initOnce':
+    if wait['kind']=='xfs':
+        ready = wait['canceled'] or thread.process.em.currentTimeMs()>=wait['deadline']
+    elif wait['kind'] == 'initOnce':
         ready = wait['once'].ready()
     elif wait['kind'] == 'send':
         target = wait['request']['target']
-        if target.state in ('completed', 'faulted', 'limited'):
+        if not wait['request']['done'] and target.state in ('completed', 'faulted', 'limited'):
             wait['request']['error'] = 1400
             wait['request']['done'] = True
-        ready = ready or wait['request']['done']
+        deadline = wait.get('deadline')
+        ready = ready or wait['request']['done'] or deadline is not None and thread.process.em.currentTimeMs() >= deadline
     else:
+        ready = ready or (wait.get('deadline') is not None and thread.process.em.currentTimeMs()>=wait['deadline'])
         ready = ready or bool(getattr(thread, 'winEvents', None))
         ready = ready or selectWindowMessage(thread, wait['desktop'], wait['hwnd'], wait['minimum'], wait['maximum'], False) is not None
     if ready and not thread.suspendCount:
@@ -251,13 +284,26 @@ def settleWindowWait(thread):
         thread.state = 'ready'
     return ready
 
-def selectWindowMessage(thread, desktop, hwnd, minimum, maximum, remove):
+def selectWindowMessage(thread, desktop, hwnd, minimum, maximum, remove, categories=0):
+    manager = getattr(thread.process,'xfsManager',None)
+    if manager and manager.requests:
+        manager.pump()
+    registry = getattr(thread.process, "winsockNotifications", None)
+    if registry is not None:
+        registry.poll(thread, desktop)
+    if getattr(thread,'mouseTracking',None):
+        from .DLLs.emu_helpers.emuSubsystems import DesktopControls
+        DesktopControls(thread.process.uc,thread.process.em).pollMouse(thread)
     allowed = None if not hwnd else {0} if hwnd & ((1 << thread.process.em.arch) - 1) == (1 << thread.process.em.arch) - 1 else {hwnd, *windowDescendants(desktop, hwnd)}
     for index, message in enumerate(thread.windowQueue.queue):
+        if categories and not message.category & categories:
+            continue
         if message.message == 18 or ((allowed is None or message.hwnd in allowed) and (minimum == maximum == 0 or minimum <= message.message <= maximum)):
             if remove:
                 del thread.windowQueue.queue[index]
             return message
+    if categories and not categories & 0x10:
+        return None
     for timerId in sorted(thread.windowTimer.pending_timers):
         timer = thread.windowTimer.pending_timers[timerId]
         if timer.active and thread.windowTimer.hasElapsedMs(timer.target_time_ms) and (allowed is None or timer.hwnd in allowed) and (minimum == maximum == 0 or minimum <= 275 <= maximum):
@@ -323,16 +369,48 @@ def processSentWindowMessages(uc, em, desktop):
     thread = getWindowThread(uc, em)
     while thread.sentMessages:
         request = thread.sentMessages.popleft()
+        previous = getattr(thread, 'activeWindowSend', None)
+        thread.activeWindowSend = request if 'window' in request else None
         try:
-            request['result'] = yield from deliverWindowMessage(uc, em, desktop, request['window'], request['message'], request['wParam'], request['lParam'], request['wide'], request['sender'])
+            if 'deviceNotice' in request:
+                result = yield from em.process.deviceNotifications.windowEvent(uc, em, desktop, request)
+            elif 'ddeWork' in request:
+                result = yield from request['ddeWork']
+            else:
+                result = yield from deliverWindowMessage(uc, em, desktop, request['window'], request['message'], request['wParam'], request['lParam'], request['wide'], request['sender'])
+            if not request['done']:
+                request['result'] = result
         except GeneratorExit:
-            request['error'], request['result'] = 1400, 0
+            if not request['done']:
+                request['error'], request['result'] = 1400, 0
             raise
         except (WindowApiError, HandleOperationError, UcError) as error:
-            request['error'] = getattr(error, 'winError', 998)
-            request['result'] = 0
+            if not request['done']:
+                request['error'], request['result'] = getattr(error, 'winError', 998), 0
         finally:
             request['done'] = True
+            thread.activeWindowSend = previous
+
+def sentMessageFlags(thread):
+    request = getattr(thread, 'activeWindowSend', None)
+    if request is None:
+        return 0
+    return request.get('sendType', 1) | (8 if request.get('replied') else 0)
+
+def replyToSend(thread, result):
+    request = getattr(thread, 'activeWindowSend', None)
+    if request is None:
+        return 0
+    if request.get('sendType', 1) == 2 or request.get('replied'):
+        return 1
+    if request['done']:
+        return 0
+    request['result'], request['replied'], request['done'] = result, True, True
+    sender = request['sender']
+    if getattr(sender, 'windowFrames', None) and sender.windowFrames[-1].get('waiting'):
+        settleWindowWait(sender)
+    return 1
+
 
 def sendWindowOperation(uc, em, desktop, window, message, wParam, lParam, wide, notify=False):
     thread = getWindowThread(uc, em)
@@ -345,7 +423,7 @@ def sendWindowOperation(uc, em, desktop, window, message, wParam, lParam, wide, 
         result = yield from deliverWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide, thread)
         return 1 if notify else result
     prepareWindowThread(target)
-    request = {'target': target, 'sender': thread, 'window': window, 'message': message, 'wParam': wParam, 'lParam': lParam, 'wide': wide, 'done': False, 'result': 0, 'error': 0}
+    request = {'target': target, 'sender': thread, 'window': window, 'message': message, 'wParam': wParam, 'lParam': lParam, 'wide': wide, 'sendType': 2 if notify else 1, 'done': False, 'result': 0, 'error': 0}
     target.sentMessages.append(request)
     if notify:
         return 1
@@ -357,14 +435,63 @@ def sendWindowOperation(uc, em, desktop, window, message, wParam, lParam, wide, 
         raise WindowApiError(request['error'], 'target window message failed')
     return request['result']
 
-def retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, remove, blocking, record):
+def peekWindowMessage(uc, em, esp, name, callAddr, compactReport):
     from .DLLs import hookAPIs
-    from .DLLs.emu_helpers.emuSubsystems import WinEvents, WindowAccess
+    raw = hookAPIs.makeArgVals(uc, em, esp, 5)
+    output, hwnd, minimum, maximum, flags = raw
+    minimum &= 0xffff
+    maximum &= 0xffff
+    record = None
+
+    def details():
+        nonlocal record
+        if record is None:
+            types = ['LPMSG', 'HWND', 'UINT', 'UINT', 'UINT']
+            names = ['lpMsg', 'hWnd', 'wMsgFilterMin', 'wMsgFilterMax', 'wRemoveMsg']
+            values = list(raw)
+            values[2] = hookAPIs.getLookUpVal(minimum, windowMessageNames)
+            values[3] = hookAPIs.getLookUpVal(maximum, windowMessageNames)
+            values[4] = windowFlags(flags, {1: 'PM_REMOVE', 2: 'PM_NOYIELD', 458752: 'PM_QS_INPUT', 9961472: 'PM_QS_POSTMESSAGE', 2097152: 'PM_QS_PAINT', 4194304: 'PM_QS_SENDMESSAGE'}) if flags else 'PM_NOREMOVE'
+            types, values = hookAPIs.findStringsParms(uc, types, values, skip=[i for i,value in enumerate(values) if not isinstance(value, int)])
+            record = [name, hex(callAddr), 'PENDING', 'BOOL', values, types, names, False]
+        return record
+
+    try:
+        desktop = getWindowDesktop(uc, em)
+        thread = getWindowThread(uc, em)
+        size = ctypes.sizeof(hookAPIs.MSG.ARCH64 if em.arch == 64 else hookAPIs.MSG.ARCH32)
+        hookAPIs.checkVirtualBuffer(uc, em, output, size, 2)
+        if hwnd and hwnd & ((1 << em.arch) - 1) != (1 << em.arch) - 1 and requireWindow(desktop, hwnd).get('thread') is not thread:
+            raise WindowApiError(1400, 'message filter window belongs to another thread')
+        if minimum > maximum:
+            raise WindowApiError(87, 'message filter minimum exceeds maximum')
+        if (flags >> 16) & ~0x1dff:
+            raise WindowApiError(87, 'invalid PeekMessage queue categories')
+        if flags & 0xfffc:
+            raise WindowApiError(87, 'invalid PeekMessage removal flags')
+        report = details if compactReport else details()
+        operation = retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, bool(flags & 1), False, report, flags >> 16)
+        beginWindowOperation(uc, em, esp, 5, report, operation)
+        return record if record is not None else 0, 0
+    except (WindowApiError, HandleOperationError, UcError) as error:
+        emuSimVals.lastErrorCode = getattr(error, 'winError', 998)
+        hookAPIs.debugAPI(f'{name}: {error}')
+        details()[2] = '0x0 (' + windowErrors.get(emuSimVals.lastErrorCode, str(emuSimVals.lastErrorCode)) + ')'
+        hookAPIs.regWriteEax(uc, em, 0)
+        return record, hookAPIs.stackCleanup(uc, em, esp, 5)
+
+
+def retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, remove, blocking, record, categories=0):
+    from .DLLs import hookAPIs
+    from .DLLs.emu_helpers.emuSubsystems import WinEvents, WindowAccess, MessageWait
     thread = getWindowThread(uc, em)
     while True:
         yield from WinEvents(uc, em).drain()
-        yield from processSentWindowMessages(uc, em, desktop)
-        message = selectWindowMessage(thread, desktop, hwnd, minimum, maximum, remove)
+        if not categories or categories & 0x40:
+            yield from processSentWindowMessages(uc, em, desktop)
+        mask = MessageWait.readMask(minimum, maximum, categories)
+        message = selectWindowMessage(thread, desktop, hwnd, minimum, maximum, remove, categories)
+        MessageWait.acknowledgeRead(thread, mask)
         if message is not None:
             message.queueObserved = True
             if getattr(message, 'is_timer', False) and not remove:
@@ -377,10 +504,12 @@ def retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, rem
                 eaten = yield from hookWindowOperation(uc, em, desktop, 2, 0 if remove else 3, message.wparam, message.lparam)
                 if eaten:
                     if not remove:
-                        selectWindowMessage(thread, desktop, hwnd, minimum, maximum, True)
+                        selectWindowMessage(thread, desktop, hwnd, minimum, maximum, True, categories)
                     continue
             if remove and message.message in (256, 257, 260, 261):
                 WindowAccess(em).keyboardMessage(uc, message)
+            if callable(record):
+                record = record()
             value = hookAPIs.MSG.ARCH64() if em.arch == 64 else hookAPIs.MSG.ARCH32()
             value.hwnd, value.message, value.wParam, value.lParam, value.time = message.hwnd, message.message, message.wparam, message.lparam, message.time_ms & 0xFFFFFFFF
             point = getattr(message, 'point', getattr(thread, 'cursorPosition', (0, 0)))
@@ -395,7 +524,15 @@ def retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, rem
             return int(not blocking or value.message != 18)
         if not blocking:
             return 0
-        yield {'wait': {'kind': 'get', 'desktop': desktop, 'hwnd': hwnd, 'minimum': minimum, 'maximum': maximum}}
+        deadline = None
+        if getattr(thread,'mouseTracking',None):
+            now = em.currentTimeMs()
+            deadline = min([now+16]+[max(now+1,e['due']) for e in thread.mouseTracking.values() if e['flags']&1])
+        manager = getattr(em.process,'xfsManager',None)
+        if manager and manager.requests:
+            due = min(item['due'] for item in manager.requests.values())
+            deadline = min(due,deadline) if deadline is not None else due
+        yield {'wait': {'kind': 'get', 'desktop': desktop, 'hwnd': hwnd, 'minimum': minimum, 'maximum': maximum, 'deadline':deadline}}
 
 
 
@@ -403,8 +540,37 @@ def deliverWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide,
     from .DLLs import hookAPIs
     if window.get('destroyed'):
         raise WindowApiError(1400, 'window was destroyed before message delivery')
+    if message==0x111 and not lParam and not wParam >> 16 and window.get('oleMenu'):
+        from .DLLs.emu_helpers.emuSubsystems import WindowMenus
+        (menu,groups),active,_ = window['oleMenu']
+        target = desktop.getWindowData(active)
+        if menu and target and target is not window and not target.get('destroyed'):
+            menus = WindowMenus(em)
+            root = menus.require(menu)['items']
+            offset = 0
+            for group,count in enumerate(groups):
+                if group & 1:
+                    for item in root[offset:offset+count]:
+                        belongs = item['id']==wParam and not item['submenu']
+                        if item['submenu']:
+                            try:
+                                menus.locate(item['submenu'],wParam,False)
+                                belongs = True
+                            except WindowApiError:
+                                pass
+                        if belongs:
+                            return (yield from sendWindowOperation(uc,em,desktop,target,message,wParam,lParam,wide))
+                offset += count
     scratch = 0
     thread = getWindowThread(uc, em)
+    if message in (0x211, 0x212, 0x231, 0x232):
+        flags = getattr(thread, 'guiModalFlags', 0)
+        if message in (0x211, 0x212):
+            thread.menuOwner = window['hWnd'].value if message == 0x211 else 0
+            thread.guiModalFlags = (flags & ~20) | ((4 | (16 if wParam else 0)) if message == 0x211 else 0)
+        else:
+            thread.moveSizeWindow = window['hWnd'].value if message == 0x231 else 0
+            thread.guiModalFlags = (flags & ~2) | (2 if message == 0x231 else 0)
     messagePointer = lParam
     if sender is not None and sender.process is not em.process and message in (12, 13):
         if message == 12:
@@ -454,6 +620,24 @@ def deliverWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide,
 
 def defaultWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide):
     from .DLLs import hookAPIs
+    if 'autoCompleteFlags' in window and message==258:
+        from .DLLs.emu_helpers.emuSubsystems import DesktopControls
+        controls = DesktopControls(uc,em)
+        if controls.editChar(window,wParam):
+            parent = desktop.getWindowData(controls.access.parentHandle(desktop,window))
+            if parent:
+                yield from sendWindowOperation(uc,em,desktop,parent,273,0x3000000|(window.get('id',0)&0xffff),window['hWnd'].value,wide)
+            return 0
+    if 'autoCompleteFlags' in window and message==12:
+        window.pop('typedPrefix',None)
+    capture = window.get('capture')
+    if capture and 1024 <= message <= 1224:
+        return (yield from capture.message(uc,window,message,wParam,lParam))
+    toolbar = window.get('toolbar')
+    if toolbar and (message >= 1024 or message in (513, 514)):
+        return (yield from toolbar.message(uc, desktop, window, message, wParam, lParam, wide))
+    if toolbar and message == 130:
+        toolbar.release()
     if message == 71:
         from struct import unpack
         from .DLLs.emu_helpers.emuSubsystems import WindowAccess
@@ -485,6 +669,9 @@ def defaultWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide)
     if message == 16:
         yield from destroyWindowOperation(uc, em, desktop, window)
         return 0
+    if message in (0xD0, 0xD1, 0x44C) and window.get('class', {}).get('richEdit10'):
+        from .DLLs.emu_helpers.emuSubsystems import RichEditControl
+        return (yield from RichEditControl.message(uc, em, window, message, wParam, lParam))
     if window['className'].casefold() == 'button' and 240 <= message <= 245:
         return (yield from DialogSession.controlMessage(uc, em, desktop, window, message, wParam, lParam, wide))
     if window['className'].casefold() != 'syslistview32':
@@ -682,8 +869,27 @@ def destroyWindowOperation(uc, em, desktop, window):
     if cancelled:
         return 0
     window['destroying'] = True
+    notices = getattr(em.process, 'deviceNotifications', None)
+    if notices is not None:
+        notices.releaseTarget(window)
     from .DLLs.emu_helpers.emuSubsystems import WindowDrawing
-    WindowDrawing.release(desktop, window['hWnd'].value)
+    if window.get('oleMenu') or window['hWnd'].value in getattr(desktop,'oleDropTargets',{}):
+        from .DLLs.emu_helpers.emuSubsystems import OleDesktop
+        ole = OleDesktop(uc,em,em.comRuntime)
+        if window.get('oleMenu'):
+            yield from ole.menuSet(0,window['hWnd'].value,0,0,0)
+        if window['hWnd'].value in getattr(desktop,'oleDropTargets',{}):
+            yield from ole.revokeDrop(window['hWnd'].value)
+    hwnd = window['hWnd'].value
+    if hwnd in getattr(desktop,'appBars',{}):
+        from .DLLs.emu_helpers.emuSubsystems import DesktopControls
+        del desktop.appBars[hwnd]
+        DesktopControls(uc,em).barNotify(hwnd)
+    thread = window.get('thread')
+    if getattr(thread,'mouseTracking',None):
+        for key in ((hwnd,False),(hwnd,True)):
+            thread.mouseTracking.pop(key,None)
+    WindowDrawing.release(desktop, hwnd)
     clipboard = getattr(desktop, 'clipboardState', None)
     if clipboard is not None:
         yield from clipboard.destroyOwner(uc, em, window)
@@ -705,9 +911,20 @@ def nativeWindowOperation(uc, em, operation, resultInfo, record):
         record[4][4] = hex(resultInfo) + ' -> ' + hex(result & ((1 << em.arch) - 1))
     return 1
 
+def removeWindowHook(desktop, hook, api, **fields):
+    hook['active'] = False
+    desktop.windowHooks.remove(hook)
+    hook['handle'].forceHandleRelease()
+    if hook.get('activity') is not None:
+        hook['activity'].windowsHook(api, 'removed', hook, **fields)
+
 def releaseThreadWindows(thread):
     primary = thread.owner
-    desktop = getattr(primary.em, 'windowDesktop', None) if primary is not None else None
+    dde = getattr(thread.process, 'ddeRuntime', None)
+    if dde:
+        dde.endThread(thread)
+    defaultDesktop = getattr(primary.em, 'windowDesktop', None) if primary is not None else None
+    desktop = getattr(thread, 'desktopScene', defaultDesktop)
     if desktop is None:
         return
     clipboard = getattr(desktop, 'clipboardState', None)
@@ -716,11 +933,21 @@ def releaseThreadWindows(thread):
     for window in desktop.allWindowData():
         if window.get('thread') is thread:
             from .DLLs.emu_helpers.emuSubsystems import WindowDrawing
-            WindowDrawing.release(desktop, window['hWnd'].value)
-            desktop.removeOpenWindow(window['hWnd'].value)
-    for hook in desktop.windowHooks:
-        if hook.get('ownerThread') is thread:
-            hook['active'] = False
+            if window.get('toolbar'):
+                window['toolbar'].release()
+            hwnd = window['hWnd'].value
+            if hwnd in getattr(desktop,'appBars',{}):
+                from .DLLs.emu_helpers.emuSubsystems import DesktopControls
+                del desktop.appBars[hwnd]
+                DesktopControls(thread.process.uc,thread.process.em).barNotify(hwnd)
+            notices = getattr(thread.process, 'deviceNotifications', None)
+            if notices is not None:
+                notices.releaseTarget(window)
+            WindowDrawing.release(desktop, hwnd)
+            desktop.removeOpenWindow(hwnd)
+    for hook in tuple(desktop.windowHooks):
+        if hook['active'] and (hook.get('ownerThread') is thread or hook['threadId'] == thread.threadId):
+            removeWindowHook(desktop, hook, 'threadExit', threadExited=thread.threadId)
     from .DLLs.emu_helpers.handles import HandlesDict, getHandle
     for value, entry in list(getattr(desktop, 'eventHooks', {}).items()):
         if entry['owner'] is thread:
@@ -801,7 +1028,16 @@ class DialogSession:
             registered = next((value for value in candidates if value.get('builtin') or value['style'] & 16384), None)
         if registered is not None:
             return registered
+        if isinstance(className, str) and className.casefold() == 'richedit':
+            from .DLLs.emu_helpers.emuSubsystems import RichEditControl
+            registered = RichEditControl.register(self.uc, self.em, self.desktop)
+            if registered is not None:
+                return registered
         if not isinstance(className, str) or className.casefold() not in ('button', 'edit', 'static', 'listbox', 'combobox', 'scrollbar', 'mdiclient', '#32770', 'syslistview32'):
+            from .DLLs.emu_helpers.emuSubsystems import WindowAccess
+            generic = WindowAccess.genericWindowClass(self.uc, self.em, className, self.instance, self.wide)
+            if generic is not None:
+                return generic
             raise WindowApiError(1407, 'window class is not registered')
         registered = {'name': className, 'atom': 0, 'process': self.em.process, 'instance': 0, 'style': 0, 'classExtra': bytearray(), 'windowExtraSize': self.em.arch // 8 if className.casefold() == 'syslistview32' else 0, 'icon': 0, 'smallIcon': 0, 'cursor': 0, 'background': 0, 'menu': 0, 'wide': self.wide, 'builtin': True}
         address = self.em.process.maps.allocateRegion('window:procedure:' + className.casefold(), 4096)
@@ -855,7 +1091,7 @@ class DialogSession:
         self.ended = True
         if self.thread.pendingWait and self.window is not None:
             from .helper.systemevents import QueuedMessage
-            self.thread.windowQueue.queue.append(QueuedMessage(self.window['hWnd'].value, 0, 0, 0, self.thread.windowTimer.currentTimeTicks() & 4294967295))
+            self.thread.windowQueue.enqueue(QueuedMessage(self.window['hWnd'].value, 0, 0, 0, self.thread.windowTimer.currentTimeTicks() & 4294967295))
         return 1
 
     def run(self):

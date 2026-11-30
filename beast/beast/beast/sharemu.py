@@ -4,6 +4,7 @@ from __future__ import print_function
 from beast.beast import peDiagnostics
 from . import processProvenance
 from . import sectionMemory
+from .processThreadState import PrimaryStartupFrame
 from beast.beast.helper.variable import Variables
 from unicorn import *
 from unicorn.unicorn_py3.arch.intel import UcIntel, UcRegMMR, UcRegMSR
@@ -21,6 +22,8 @@ from .DLLs.dict5_signatures import *
 from .DLLs.dict6 import *
 from .DLLs.dict7 import *
 from .DLLs.hookAPIs import *
+from .DLLs.hookAPIs import _NOISY_SYNC_APIS
+from .DLLs.emu_helpers.emuSubsystems import ReturnOnlyExports, ExportBehaviors
 from .DLLs.hookCRT import CustomApiHooks
 from .DLLs.syscall_signatures import *
 from .helper.emuHelpers import *
@@ -36,7 +39,7 @@ from dataclasses import dataclass
 from typing import Iterable, Iterator, Sequence
 from . import exceptions as exp
 from .DLLs.emu_helpers.crtCore import dispatchInittermCallback, finishInittermCallbacks, finishCrtExitCallbacks, finishCrtQuickExitCallbacks
-from beast.beast.helper.finalResults import BeastResults,DefaultResultCall
+from beast.beast.helper.finalResults import BeastResults,DefaultResultCall,CallJournal
 
 import collections
 from collections import OrderedDict
@@ -168,6 +171,105 @@ class Coverage():
             self.regs = {'rax': 0x0, 'rbx': 0x0, 'rcx': 0x0, 'rdx': 0x0, 'rdi': 0x0, 'rsi': 0x0, 'r8': 0x0, 'r9': 0x0, 'r10': 0x0, 'r11': 0x0, 'r12': 0x0, 'r13': 0x0, 'r14': 0x0, 'r15': 0x0, 'rsp': 0x0, 'rbp': 0x0, 'eflags': 0x0}
         self.stack = b''
         self.ebpStack=b''
+        if getattr(em.process, 'waitReplayActive', False):
+            from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
+            self.guestWaitState = CallbackTasks.captureWaitState(em.process)
+        self.setupDiskOwner = em.process
+        if getattr(em.process, 'setupDiskLists', None):
+            from .DLLs.emu_helpers.emuSubsystems import SetupDiskSpaceList
+            self.setupDiskCheckpoint = SetupDiskSpaceList.capture(em.process)
+        watch = getattr(uc, 'writeWatch', None)
+        if watch is not None:
+            self.writeWatchCheckpoint = watch.capture()
+        if getattr(em.process, 'hasPowerRequests', False):
+            self.powerRequestCheckpoint = SystemProfile.capturePowerRequests(em.process)
+        if getattr(em.timer.clockState, 'coverageTimers', None):
+            from .DLLs.emu_helpers.emuSubsystems import NativeTimers
+            self.timerCheckpoint = NativeTimers.captureTimers(em)
+        self.firmwareCheckpoint = getattr(em.timer.clockState, 'firmwareStore', None)
+        self.wallAdjustmentCheckpoint = getattr(em.timer.clockState, 'wallAdjustment', None)
+        ports = getattr(Handle.nativeDirectoryRoot, 'alpc', None)
+        if ports is not None and ports.ports:
+            self.alpcCheckpoint = ports.captureState()
+        factories = getattr(em.process, 'workerFactories', ())
+        if factories or ports is not None and ports.ports:
+            from .DLLs.emu_helpers.emuSubsystems import CompletionPort
+            completions = {f.port for f in factories}
+            if ports is not None:
+                completions.update(p.association[0] for p in ports.ports if p.association)
+            if completions:
+                self.completionCheckpoint = CompletionPort.capture(completions)
+        if factories:
+            from .DLLs.emu_helpers.emuSubsystems import WorkerFactories
+            self.workerFactoryCheckpoint = WorkerFactories.capture(em.process)
+        if getattr(Handle.nativeDirectoryRoot, 'wnf', None):
+            from .DLLs.emu_helpers.emuSubsystems import WnfState
+            self.wnfCheckpoint = WnfState.capture()
+        wnf = getattr(Handle.nativeDirectoryRoot, 'wnf', None)
+        clients = wnf['clients'].values() if wnf else ()
+        self.scheduleManagedReplay = bool(factories or any(c.callbacks for c in clients))
+        if self.scheduleManagedReplay:
+            from .processExecution import ManagedThreadCheckpoint
+            threads = {t for f in factories for t in f.workers}
+            threads.update(t for c in clients for t in c.running.values())
+            if threads:
+                self.managedThreadCheckpoint = ManagedThreadCheckpoint(em.process, threads)
+        root = Handle.nativeDirectoryRoot
+        if getattr(root, 'registryReplay', None) is not None:
+            self.registryTransactionCheckpoint = root.registryReplay.capture()
+        if getattr(root, 'privateNamespaces', None) or getattr(root, 'namespaceSerial', 0):
+            from .DLLs.emu_helpers.emuSubsystems import NativeObjects
+            self.namespaceCheckpoint = NativeObjects.captureNamespaces(root)
+        self.atomCheckpoint = AtomTable.capture()
+        self.loaderStateOwner = em.process
+        contexts = getattr(em.process, 'activationContexts', None)
+        if contexts is not None and contexts.contexts:
+            self.activationCheckpoint = contexts.capture()
+        tables = getattr(em.process, 'growableFunctionTables', None)
+        if tables is not None and tables.tables:
+            self.growableCheckpoint = tables.tables
+        clock = em.timer.clockState
+        if getattr(clock, 'resolverAnswers', None):
+            if getattr(clock, 'resolverSnapshot', None) is None:
+                clock.resolverSnapshot = dict(clock.resolverAnswers)
+            self.resolverCheckpoint = clock.resolverSnapshot
+        providers = getattr(em.process, 'traceProviders', None)
+        if providers is not None and providers.providers:
+            self.providerSettingsCheckpoint = providers, providers.settingsSnapshot()
+        if getattr(em.process, 'shellReplayActive', False) or getattr(em.timer.clockState, 'shellRecycleActive', False):
+            from .DLLs.emu_helpers.emuSubsystems import ShellSupport
+            self.shellCheckpoint = em.process, ShellSupport.checkpoint(em)
+        if getattr(em.process,'desktopStateUsed',False):
+            from .DLLs.emu_helpers.emuSubsystems import WindowAccess
+            self.displayCheckpoint = em.process, WindowAccess.displayCheckpoint(em.process)
+        if getattr(em.process, 'cppLocaleGeneration', 0):
+            self.cppLocaleCheckpoint = (em.process, em.process.cppLocaleGeneration,
+                {p: bytes(uc.mem_read(p,12)) for p in em.process.cppTrackedFacets
+                 if em.process.maps.getVirtualAccessSize(uc, em, p, 12, 1) == 12})
+        provider = getattr(em.process, 'sspiProvider', None)
+        if provider is not None and provider.generation:
+            self.sspiCheckpoint = provider, provider.generation
+        from .DLLs.emu_helpers.emuSubsystems import DeviceNotifications
+        self.deviceEventCheckpoint = DeviceNotifications.checkpoint(em)
+        self.sessionPolicyGeneration = getattr(em.process,'sessionPolicyGeneration',0)
+        reader = getattr(em.process,'eventReader',None)
+        if reader is not None:
+            self.eventReaderCheckpoint = reader, reader.capture()
+        trust = getattr(em.process, 'certTrustState', None)
+        if trust is not None:
+            self.certTrustCheckpoint = trust, trust.capture()
+        cng = getattr(em.process, 'cngState', None)
+        if cng is not None:
+            self.cngCheckpoint = cng, cng.capture()
+        profile = getattr(em.process, 'profileReplay', None)
+        if profile is not None and (profile.hives or profile.blocks or profile.current):
+            self.profileCheckpoint = profile, profile.capture(uc)
+        sessions = getattr(em.process, 'restartSessions', None)
+        if sessions is not None and (sessions.handles or sessions.pipes or sessions.changes):
+            self.restartSessionCheckpoint = sessions.capture(em.process)
+        replay = getattr(em.process, 'lookupReplay', None)
+        if replay is not None and (replay.sockets or replay.pending):
+            self.lookupCheckpoint = (replay, replay.capture(uc))
         self.inProgress = False
         self.coverage_num=coverage_num
         self.createdFrom = 0
@@ -261,6 +363,26 @@ class Coverage():
         coverageLiveAdds.add(address)
 
 
+    @staticmethod
+    def restoreStackWindow(uc, address, data):
+        if not data:
+            return
+        end = address + len(data)
+        gran = maps.hookGran
+        first, last = address & -gran, (end - 1) & -gran
+        if first not in maps.hookPages and (first == last or
+                not any(page in maps.hookPages for page in range(first + gran, last + 1, gran))):
+            uc.mem_write(address, data)
+            return
+        offset = 0
+        while address < end:
+            size = min(end - address, 0x1000 - (address & 0xfff))
+            saved = data[offset:offset + size]
+            if uc.mem_read(address, size) != saved:
+                uc.mem_write(address, saved)
+            address += size
+            offset += size
+
     def captureStackWindow(self, uc, center, amount):
         lo = max(0, center - amount)
         hi = min(1 << em.arch, center + amount)
@@ -319,6 +441,82 @@ class Coverage():
         return lo, b''
 
     def missingRestoreWindow(self, uc):
+        watch = getattr(uc, 'writeWatch', None)
+        records = getattr(self, 'writeWatchCheckpoint', ())
+        if (records and watch is None) or (watch is not None and not watch.compatible(records)):
+            return 'write-watch reservation or commitment changed', self.address, 0, self.address
+        if getattr(em.process, 'waitReplayActive', False) or hasattr(self, 'guestWaitState'):
+            from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
+            reason = CallbackTasks.waitRestoreError(em.process, getattr(self, 'guestWaitState', (self.setupDiskOwner, 0, (), {}, False, 0, ())))
+            if reason:
+                return reason, self.address, 0, self.address
+        if getattr(self, 'setupDiskOwner', em.process) is not em.process and (getattr(self, 'setupDiskCheckpoint', None) or getattr(em.process, 'setupDiskLists', None)):
+            return 'disk-space lists belong to another process', self.address, 0, self.address
+        providers = getattr(em.process, 'traceProviders', None)
+        saved = getattr(self, 'providerSettingsCheckpoint', None)
+        if saved and (any(saved[1].values()) or providers is not None and any(p.get('settings') for p in providers.providers.values())):
+            if providers is not saved[0] or saved[1].keys() != providers.providers.keys():
+                return 'guest provider registration lifetime changed', self.address, 0, self.address
+        elif not saved and providers is not None and any(p.get('settings') for p in providers.providers.values()):
+            return 'guest provider registration lifetime changed', self.address, 0, self.address
+        if hasattr(self, 'shellCheckpoint') or getattr(em.process, 'shellReplayActive', False) or getattr(em.timer.clockState, 'shellRecycleActive', False):
+            from .DLLs.emu_helpers.emuSubsystems import ShellSupport
+            owner, saved = getattr(self, 'shellCheckpoint', (em.process, ShellSupport.emptyCheckpoint))
+            reason = 'Shell state belongs to another process' if owner is not em.process else ShellSupport.replayError(em, saved)
+            if reason:
+                return reason, self.address, 0, self.address
+        if hasattr(self,'displayCheckpoint') or getattr(em.process,'desktopStateUsed',False):
+            from .DLLs.emu_helpers.emuSubsystems import WindowAccess
+            owner,saved = getattr(self,'displayCheckpoint',(em.process,WindowAccess.emptyDisplayCheckpoint))
+            reason = 'desktop state belongs to another guest process' if owner is not em.process else WindowAccess.displayReplayError(em.process,saved)
+            if reason:
+                return reason,self.address,0,self.address
+        if getattr(em.process, 'cppLocaleGeneration', 0) or hasattr(self, 'cppLocaleCheckpoint'):
+            owner, generation, facets = getattr(self, 'cppLocaleCheckpoint', (em.process, 0, {}))
+            if owner is not em.process or generation != getattr(em.process, 'cppLocaleGeneration', 0):
+                return 'MSVC locale, lock or stream lifetime changed', self.address, 0, self.address
+            if any(em.process.maps.getVirtualAccessSize(uc, em, p, 12, 1) != 12 or
+                   bytes(uc.mem_read(p,8)) != data[:8] or em.process.maps.getVirtualAccessSize(uc, em, p + 8, 4, 2) != 4
+                   for p, data in facets.items()):
+                return 'MSVC facet object changed', self.address, 0, self.address
+        provider = getattr(em.process, 'sspiProvider', None)
+        current = (provider, provider.generation) if provider is not None and provider.generation else None
+        if current != getattr(self, 'sspiCheckpoint', None):
+            return 'SSPI credential, context or buffer lifetime changed', self.address, 0, self.address
+        from .DLLs.emu_helpers.emuSubsystems import DeviceNotifications
+        if getattr(self, 'deviceEventCheckpoint', None) != DeviceNotifications.checkpoint(em):
+            return 'guest device or notification state changed', self.address, 0, self.address
+        if getattr(self,'sessionPolicyGeneration',0) != getattr(em.process,'sessionPolicyGeneration',0):
+            return 'WTS, LSA or NetAPI resource lifetime changed', self.address, 0, self.address
+        reader = getattr(em.process,'eventReader',None)
+        saved = getattr(self,'eventReaderCheckpoint',None)
+        if saved and saved[0] is not reader or reader is not None and not reader.compatible(saved[1] if saved else None):
+            return 'Event Log cursor, channel or ETW session dependency', self.address, 0, self.address
+        trust = getattr(em.process, 'certTrustState', None)
+        saved = getattr(self, 'certTrustCheckpoint', None)
+        if saved and saved[0] is not trust or trust is not None and not trust.compatible(saved[1] if saved else None):
+            return 'Certificate chain, store, message or catalog dependency', self.address, 0, self.address
+        cng = getattr(em.process, 'cngState', None)
+        saved = getattr(self, 'cngCheckpoint', None)
+        if saved and saved[0] is not cng or cng is not None and not cng.compatible(saved[1] if saved else None):
+            return 'CNG key, provider allocation or catalog dependency', self.address, 0, self.address
+        profile = getattr(em.process, 'profileReplay', None)
+        saved = getattr(self, 'profileCheckpoint', None)
+        if saved and saved[0] is not profile or profile is not None and not profile.compatible(uc, saved[1] if saved else None):
+            return 'registry hive or environment dependency', self.address, 0, self.address
+        sessions = getattr(em.process, 'restartSessions', None)
+        if sessions is not None and not sessions.compatible(em.process, getattr(self, 'restartSessionCheckpoint', None)):
+            return 'Restart Manager or pipe peer dependency', self.address, 0, self.address
+        checkpoint = getattr(self, 'lookupCheckpoint', None)
+        if checkpoint and (checkpoint[0].em.process is not em.process or not checkpoint[0].compatible(uc, checkpoint[1])):
+            return 'extended network dependency', self.address, 0, self.address
+        if getattr(self, 'loaderStateOwner', em.process) is not em.process and (
+                getattr(self, 'activationCheckpoint', None) or getattr(self, 'growableCheckpoint', None) or
+                getattr(em.process, 'activationContexts', None) or getattr(em.process, 'growableFunctionTables', None)):
+            return 'loader state belongs to another process', self.address, 0, self.address
+        for array, count, capacity, base, end, lease, published in getattr(self, 'growableCheckpoint', {}).values():
+            if published and em.process.maps.getVirtualAccessSize(uc, em, array, count * 12, 1) != count * 12:
+                return 'growable unwind table', array, count * 12, self.address
         if not hasattr(self, 'stackStart'):
             return None
         for label, address, data in (('stack', self.stackStart, self.stack), ('frame', self.frameStart, self.ebpStack)):
@@ -360,6 +558,90 @@ class Coverage():
 
 
     def dump_saved_info(self, uc):
+        em.timer.clockState.firmwareStore = self.firmwareCheckpoint
+        if getattr(em.timer.clockState, 'wallAdjustment', None) != self.wallAdjustmentCheckpoint:
+            em.timer.clockState.wallAdjustment = self.wallAdjustmentCheckpoint
+            from . import processApc
+            processApc.refreshAbsoluteTimers(em)
+        if hasattr(self, 'timerCheckpoint') or getattr(em.timer.clockState, 'coverageTimers', None):
+            from .DLLs.emu_helpers.emuSubsystems import NativeTimers
+            NativeTimers.restoreTimers(em, getattr(self, 'timerCheckpoint', ()))
+        ports = getattr(Handle.nativeDirectoryRoot, 'alpc', None)
+        if ports is not None and (ports.ports or hasattr(self, 'alpcCheckpoint')):
+            ports.restoreState(getattr(self, 'alpcCheckpoint', None))
+        if hasattr(self, 'workerFactoryCheckpoint') or getattr(em.process, 'workerFactories', None):
+            from .DLLs.emu_helpers.emuSubsystems import WorkerFactories
+            WorkerFactories.restore(em.process, getattr(self, 'workerFactoryCheckpoint', None))
+        if hasattr(self, 'completionCheckpoint'):
+            from .DLLs.emu_helpers.emuSubsystems import CompletionPort
+            CompletionPort.restore(self.completionCheckpoint)
+        if getattr(Handle.nativeDirectoryRoot, 'wnf', None):
+            from .DLLs.emu_helpers.emuSubsystems import WnfState
+            WnfState.restore(getattr(self, 'wnfCheckpoint', None))
+        if hasattr(self, 'managedThreadCheckpoint'):
+            self.managedThreadCheckpoint.restore()
+        root = Handle.nativeDirectoryRoot
+        if getattr(root, 'registryReplay', None) is not None:
+            root.registryReplay.restore(getattr(self, 'registryTransactionCheckpoint', None))
+        if getattr(root, 'namespaceSerial', 0):
+            from .DLLs.emu_helpers.emuSubsystems import NativeObjects
+            NativeObjects.restoreNamespaces(root, getattr(self, 'namespaceCheckpoint', None))
+        AtomTable.restore(self.atomCheckpoint)
+        if hasattr(self, 'cppLocaleCheckpoint'):
+            for pointer, data in self.cppLocaleCheckpoint[2].items():
+                uc.mem_write(pointer + 8, data[8:12])
+        if getattr(em.process, 'hasPowerRequests', False):
+            SystemProfile.restorePowerRequests(em.process, getattr(self, 'powerRequestCheckpoint', {}))
+        records = getattr(self, 'writeWatchCheckpoint', ())
+        if records:
+            uc.writeWatch.restore(records)
+        contexts = getattr(em.process, 'activationContexts', None)
+        if contexts is not None:
+            contexts.restore(getattr(self, 'activationCheckpoint', None))
+        tables = getattr(em.process, 'growableFunctionTables', None)
+        if tables is not None:
+            tables.restore(uc, getattr(self, 'growableCheckpoint', None))
+        clock = em.timer.clockState
+        if hasattr(clock, 'resolverAnswers'):
+            savedAnswers = getattr(self, 'resolverCheckpoint', None)
+            clock.resolverAnswers.clear()
+            if savedAnswers:
+                clock.resolverAnswers.update(savedAnswers)
+            clock.resolverSnapshot = savedAnswers
+        providerSettings = getattr(self, 'providerSettingsCheckpoint', None)
+        if providerSettings and providerSettings[0] is getattr(em.process, 'traceProviders', None):
+            providerSettings[0].restoreSettings(providerSettings[1])
+        if hasattr(self, 'shellCheckpoint') or getattr(em.process, 'shellReplayActive', False) or getattr(em.timer.clockState, 'shellRecycleActive', False):
+            from .DLLs.emu_helpers.emuSubsystems import ShellSupport
+            ShellSupport.restore(em, getattr(self, 'shellCheckpoint', (None, ShellSupport.emptyCheckpoint))[1])
+        if hasattr(self,'displayCheckpoint') or getattr(em.process,'desktopStateUsed',False):
+            from .DLLs.emu_helpers.emuSubsystems import WindowAccess
+            WindowAccess.restoreDisplay(em.process,getattr(self,'displayCheckpoint',(None,WindowAccess.emptyDisplayCheckpoint))[1])
+        saved = getattr(self,'eventReaderCheckpoint',None)
+        if saved:
+            saved[0].restore(saved[1])
+        saved = getattr(self, 'certTrustCheckpoint', None)
+        if saved:
+            saved[0].restore(saved[1])
+        saved = getattr(self, 'cngCheckpoint', None)
+        if saved:
+            saved[0].restore(saved[1])
+        saved = getattr(self, 'profileCheckpoint', None)
+        if saved:
+            saved[0].restore(uc, saved[1])
+        sessions = getattr(em.process, 'restartSessions', None)
+        if sessions is not None:
+            sessions.restore(getattr(self, 'restartSessionCheckpoint', None))
+        replay = getattr(em.process, 'lookupReplay', None)
+        checkpoint = getattr(self, 'lookupCheckpoint', None)
+        if replay is not None and (checkpoint or replay.sockets or replay.pending):
+            replay.restore(uc, checkpoint[1] if checkpoint else ((), ()))
+        if getattr(em.process, 'waitReplayActive', False) or hasattr(self, 'guestWaitState'):
+            from .DLLs.emu_helpers.emuSubsystems import CallbackTasks
+            CallbackTasks.restoreWaitState(em.process, getattr(self, 'guestWaitState', (self.setupDiskOwner, 0, (), {}, False, 0, ())))
+        if getattr(em.process, 'setupDiskLists', None) or getattr(self, 'setupDiskCheckpoint', None):
+            from .DLLs.emu_helpers.emuSubsystems import SetupDiskSpaceList
+            SetupDiskSpaceList.restore(em.process, getattr(self, 'setupDiskCheckpoint', ()))
         # Dump registers
         controller = getattr(uc, 'beastHybridHooks', None)
         if isinstance(controller, HybridCoverageHooks) and controller.snapshotRegs is not None and callable(getattr(uc, '_do_reg_write_batch', None)) and tuple(self.regs) == controller.registerNames:
@@ -385,29 +667,29 @@ class Coverage():
         amt =  em.codeCoverageStackAmt
         if hasattr(self, 'stackStart'):
             if self.stack:
-                uc.mem_write(self.stackStart, self.stack)
+                self.restoreStackWindow(uc, self.stackStart, self.stack)
             if self.ebpStack:
-                uc.mem_write(self.frameStart, self.ebpStack)
+                self.restoreStackWindow(uc, self.frameStart, self.ebpStack)
         elif em.arch == 32:
             stackStart=self.regs['esp']-amt
             stackStartEBP=self.regs['ebp']-amt
             try:
-                uc.mem_write(stackStart, self.stack)
+                self.restoreStackWindow(uc, stackStart, self.stack)
             except:
                  print ("\tComplete code coverage: restoring memory pointed to by esp,", hex(self.regs['esp']), ", failed for coverage object", self.coverage_num, ".")
             try:
-                uc.mem_write(stackStartEBP, self.ebpStack)
+                self.restoreStackWindow(uc, stackStartEBP, self.ebpStack)
             except:
                  print ("\tComplete code coverage: restoring memory pointed to by ebp,", hex(self.regs['ebp']), ", failed for coverage object", self.coverage_num, ". This may be correct behavior.")
         else:
             stackStart=self.regs['rsp']-amt
             stackStartEBP=self.regs['rbp']-amt
             try:
-                uc.mem_write(stackStart, self.stack)
+                self.restoreStackWindow(uc, stackStart, self.stack)
             except:
                  print ("\tComplete code coverage: restoring memory pointed to by rsp,", hex(self.regs['rsp']), ", failed for coverage object", self.coverage_num, ".")
             try:
-                uc.mem_write(stackStartEBP, self.ebpStack)
+                self.restoreStackWindow(uc, stackStartEBP, self.ebpStack)
             except:
                  print ("\tComplete code coverage: restoring memory pointed to by rbp,", hex(self.regs['rbp']), ", failed for coverage object", self.coverage_num, ". This may be correct behavior.")
 
@@ -485,8 +767,7 @@ MOD_LOW = 0x14100000
 MOD_HIGH = 0x14100000
 SYSRET_ADDR = 0x24000000
 codeLen = 0
-with open(os.path.join(os.path.dirname(__file__), 'WinSysCalls.json'), 'r') as syscall_file:
-    syscall_dict = json.load(syscall_file)
+from .helper.versioning import SyscallProfile
 
 with open(os.path.join(os.path.dirname(__file__), 'skipAddressesCCC.json'), 'r') as jsonCCC:
     skipJmpCCC = json.load(jsonCCC)
@@ -971,8 +1252,13 @@ def catchComThunk(uc, address, size, thunkAddress, em, valInstruction=None):
         push(uc, em.arch, nextAddr)
 
     esp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
+    order = CallJournal.nextOrder()
     funcInfo, cleanBytes = hookComMethod(uc, esp, thunkAddress, address, em)
-    logCall(funcInfo[0], funcInfo)
+    logCall(funcInfo[0], funcInfo, em, order=order)
+    if getattr(em, 'api_control_transferred', False):
+        em.api_control_transferred = False
+        cleanBytes, extraAddrDoCleanup = 0, False
+        return nextAddr
     extraAddrDoCleanup = cleanBytes > 0
     regWriteIP(uc, em, EXTRA_ADDR)
     return nextAddr
@@ -1375,7 +1661,7 @@ def isApiHookTarget(address):
     name = dllName.lower()
     info = peDict.get(name) or peDict.get(dllName) or peDict.get(name.upper())
     if info is not None:
-        if name == "mfc42.dll" and getattr(info, "mfcModuleStateQualified", False) and "rva" in entry:
+        if getattr(info, "mfcModuleStateQualified", False) and "rva" in entry:
             if address != entry.get("apiMappingBase", info.emBase) + entry["rva"]:
                 return False
         return bool(getattr(info, "systemWin", False))
@@ -1401,6 +1687,74 @@ def getApiHookName(funcName, arch=None):
             return ntName
 
     return funcName
+def registeredApiHooks(entry, arch):
+    name = entry['apiName']
+    if name.startswith('Nt'):
+        candidates = (name, 'Zw' + name[2:])
+    elif name.startswith('Zw'):
+        candidates = (name, 'Nt' + name[2:])
+    else:
+        candidates = (name,)
+    hooks = []
+    previous = None
+    for candidate in candidates:
+        if entry.get('crtStreamOperation'):
+            hookName = 'legacyStreamMember'
+        elif candidate in entry.get('cppOperations', ()):
+            hookName = 'cppRuntimeMember'
+        else:
+            hookName = getApiHookName(candidate, arch)
+        if candidate == 'DllCanUnloadNow' and entry['dllName'].lower() == 'msctfp.dll':
+            hookName = 'msctfpDllCanUnloadNow'
+        if hookName != previous:
+            previous = hookName
+            hook = getattr(WinAPI, hookName, None)
+            if hook is not None:
+                hooks.append((candidate, hookName, hook))
+    return hooks
+
+
+def resolveExportBehavior(uc, entry, address):
+    catalog = ExportBehaviors.candidates(entry['dllName'], em.arch)
+    record = catalog.get(entry['apiName']) if catalog else None
+    if record is None:
+        return entry, address, (), None
+    modules = em.process.peDict if em.process is not None else peDict
+    info = modules.get(entry['dllName'].lower())
+    source = entry, address, (), None
+    visited = set()
+    while record is not None:
+        if address in visited:
+            return source
+        visited.add(address)
+        detail = ExportBehaviors.verified(uc, em, info, entry, address, record)
+        if detail is None:
+            return entry, address, (), None
+        if record['type'] != 'direct jump':
+            return entry, address, (), (record, *detail)
+        rva, names = detail
+        target = info.emBase + rva
+        live = st.liveExportDict.get(target)
+        if (not live or not isApiHookTarget(target) or live['dllName'].lower() != entry['dllName'].lower()
+                or live.get('rva') != rva or live.get('forwarder')):
+            return entry, address, (), None
+        choices = []
+        for name in names:
+            candidate = dict(live, apiName=name)
+            hooks = registeredApiHooks(candidate, em.arch)
+            choices.append((candidate, hooks))
+        candidate, hooks = choices[0]
+        if len(choices) > 1:
+            functions = tuple(hook for _, _, hook in hooks)
+            if not functions or any(tuple(hook for _, _, hook in other) != functions for _, other in choices[1:]):
+                return entry, address, (), None
+        entry, address = candidate, target
+        if hooks:
+            return entry, address, hooks, None
+        record = catalog.get(entry['apiName'])
+    return entry, address, (), None
+
+
 @peDiagnostics.measured("Windows API handling")
 def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPushReturn=True):
     global outFile
@@ -1409,6 +1763,8 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
     global cleanBytes
     global extraAddrDoCleanup
     apiTraceCall = None
+    ambiguousExit = False
+    deferredApiTrace = False
     timingApiModeled = False
     em.timingPollTick = None
 
@@ -1464,9 +1820,57 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
 
         # entry = st.liveExportDict.get(funcAddress)
         entry = apiEntry
-        if entry and entry['apiName'] == 'FatalExit' and entry['dllName'].lower() in ('kernel32.dll', 'kernelbase.dll') and em.process is not None:
-            from beast.beast.peInfo import importedProcessExit
-            entry = importedProcessExit(uc, em, addr, funcAddress, entry['dllName']) or entry
+        if entry and entry.get('sharedOrdinal') and em.process is not None:
+            from .peInfo import sharedOrdinalImport
+            entry = sharedOrdinalImport(uc, em, addr, funcAddress, entry)
+        if entry and entry['apiName'].startswith('ord_'):
+            exports = em.process.reverseExportsByName if em.process is not None else st.reverseExportsByName
+            modules = em.process.peDict if em.process is not None else peDict
+            entry = ReturnOnlyExports.namedEntry(entry, funcAddress, exports, modules)
+        allowBehavior = True
+        if entry and entry.get('behaviorAliases') and em.process is not None:
+            selected = ExportBehaviors.importedEntry(uc, em, addr, funcAddress, entry)
+            if selected is None:
+                allowBehavior = False
+            else:
+                entry = selected
+        if entry and entry['apiName'] in ('FatalExit', 'ExitProcess') and entry['dllName'].lower() in ('kernel32.dll', 'kernelbase.dll') and em.process is not None:
+            from .peInfo import importedProcessExit
+            resolved = importedProcessExit(uc, em, addr, funcAddress, entry['dllName'])
+            if resolved is not None:
+                entry = resolved
+            else:
+                exports = em.process.reverseExportsByName.get(entry['dllName'].lower(), {})
+                ambiguousExit = all(exports.get(name, {}).get('va') == funcAddress for name in ('ExitProcess', 'FatalExit'))
+        elif entry and entry['apiName'] in ('RestoreClusterDatabase', 'SetClusterServiceAccountPassword') and em.arch == 64 and entry['dllName'].lower() == 'clusapi.dll' and em.process is not None:
+            from beast.beast.peInfo import clusterCompatibilityExport
+            entry = clusterCompatibilityExport(uc, em, addr, funcAddress, entry)
+        elif entry and entry['apiName'] in ('ReadClassStg', 'ReadStorageProperties', 'GetThemeColor', 'GetThemeInt', 'GetSoftwareUpdateInfo', 'SetSoftwareUpdateAdvertisementState') and em.process is not None:
+            from beast.beast.peInfo import sharedNamedImport
+            if entry['dllName'].lower() == 'ole32.dll':
+                entry = sharedNamedImport(uc, em, addr, funcAddress, entry, ('ReadClassStg', 'ReadStorageProperties'))
+            elif entry['dllName'].lower() == 'uxtheme.dll':
+                entry = sharedNamedImport(uc, em, addr, funcAddress, entry, ('GetThemeColor', 'GetThemeInt'))
+            elif entry['dllName'].lower() == 'urlmon.dll':
+                entry = sharedNamedImport(uc, em, addr, funcAddress, entry, ('GetSoftwareUpdateInfo', 'SetSoftwareUpdateAdvertisementState'))
+        if entry and entry['apiName'] in NoisyApis.byteOrder and entry['dllName'].lower() in ('ws2_32.dll', 'wsock32.dll'):
+            from .peInfo import sharedNamedImport
+            names = ('htons', 'ntohs') if entry['apiName'].endswith('s') else ('htonl', 'ntohl')
+            entry = sharedNamedImport(uc, em, addr, funcAddress, entry, names)
+        if entry and len(entry.get('cppAliases', ())) > 1:
+            from .peInfo import sharedNamedImport
+            actual = sharedNamedImport(uc, em, addr, funcAddress, entry, entry['cppAliases'])
+            entry = dict(entry, apiName=actual['apiName'])
+        if entry and entry.get('crtStreamAliases'):
+            from beast.beast.peInfo import sharedNamedImport
+            actual = sharedNamedImport(uc, em, addr, funcAddress, entry, entry['crtStreamAliases'])
+            if actual['apiName'] != entry['apiName']:
+                from .DLLs.emu_helpers.crtCore import CrtStreamTable
+                entry = dict(entry, apiName=actual['apiName'], crtStreamOperation=CrtStreamTable.legacyStreamBindings(em.arch)[actual['apiName']])
+        hooks = registeredApiHooks(entry, em.arch) if entry else ()
+        behavior = None
+        if entry and allowBehavior and not hooks and entry['apiName'] != '_except_handler3':
+            entry, funcAddress, hooks, behavior = resolveExportBehavior(uc, entry, funcAddress)
         em.activeApiExport = entry
 
         # print ("we are trying entry", entry)
@@ -1477,6 +1881,9 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         else:
             funcName = entry["apiName"]
             dllName = entry["dllName"]
+            if funcName == '_except_handler3' and dllName.lower().startswith(('msvcr', 'ucrtbase')) and exp.dispatchActiveEH3(uc, em, esp):
+                cleanBytes, extraAddrDoCleanup = 0, False
+                return ret
 
             
             # print("WinAPI:", whi,hex(addr), gre,funcName, yel,dllName,res)
@@ -1484,7 +1891,18 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             #     outFile.write("\n\t^*^*^*^*  CALL TO:\t" +funcName +"\t"+dllName)
             # except:
             #     print ("outfile.write failed for ", funcName)
-            apiTraceCall = beginApiTrace(em, addr, funcName, dllName, outFile, (whi, gre, yel, cya, res), emuSimVals.currentThread)
+            if funcName not in _NOISY_SYNC_APIS:
+                counts = getattr(em, 'apiCallCounts', None)
+                previous = counts.get(dllName.lower() + '!' + funcName) if counts else None
+                if previous is not None:
+                    limit = previous['detailLimit']
+                    deferredApiTrace = limit is not None and previous['total'] >= limit
+            if funcName not in _NOISY_SYNC_APIS and not deferredApiTrace:
+                apiTraceCall = beginApiTrace(em, addr, 'ExitProcess / FatalExit' if ambiguousExit else funcName, dllName, outFile, (whi, gre, yel, cya, res), emuSimVals.currentThread)
+            else:
+                trace = getattr(em, 'apiTrace', None)
+                if trace is not None and trace.history:
+                    trace.finish()
 
 
         dll = dllName[0:-4]
@@ -1505,25 +1923,14 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         # stopProcess = True
         # uc.emu_stop()
         # return ret
-    if funcName.startswith('Nt'):
-        candidates = (funcName, 'Zw' + funcName[2:])
-    elif funcName.startswith('Zw'):
-        candidates = (funcName, 'Nt' + funcName[2:])
-    else:
-        candidates = (funcName,)
-    previousHook = None
-    customHookFound = False
-    for candidate in candidates:
-        hookName = getApiHookName(candidate, em.arch)
-        if hookName == previousHook:
-            continue
-        previousHook = hookName
-        hook = getattr(WinAPI, hookName, None)
-        if hook is None:
-            continue
-        customHookFound = True
+    reportThread = emuSimVals.currentThread
+    order = CallJournal.nextOrder()
+    for candidate, hookName, hook in hooks:
         try:
-            result = hook(uc, eip, esp, st.liveExportDict, addr, em)
+            if candidate == funcName == hookName and hookName in NoisyApis.compactable and NoisyApis.compact(em, hookName, dllName):
+                result = hook(uc, eip, esp, st.liveExportDict, addr, em, compactReport=True)
+            else:
+                result = hook(uc, eip, esp, st.liveExportDict, addr, em)
             if result is None:
                 continue
             funcInfo, cleanBytes = result
@@ -1532,7 +1939,10 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
             if candidate in apiHookArchAliases:
                 funcInfo = (candidate,) + funcInfo[1:]
             logName = hookName if candidate == funcName and candidate.startswith('Zw') and hookName.startswith('Nt') else candidate
-            logCall(logName, funcInfo)
+            if ambiguousExit:
+                logName = 'ExitProcess / FatalExit'
+                funcInfo = (logName,) + funcInfo[1:]
+            retained = logCall(logName, funcInfo, em, dllName, reportThread, order=order)
         except BdbQuit:
             raise
         except Exception:
@@ -1542,20 +1952,32 @@ def catch_windows_api(uc, addr, ret, size, funcAddress,valInstruction=None, bPus
         break
     else:
         funcInfo, cleanBytes = hook_default(uc, eip, esp, funcAddress, funcName, addr,
-                                            customHookFound=customHookFound)
-        if funcInfo is not None and em.arch == 32:
+                                            customHookFound=bool(hooks), recordCall=False, behavior=behavior)
+        retained = funcInfo is not None and logCall(funcName, funcInfo, em, dllName, reportThread, order=order)
+        if funcInfo is not None and em.arch == 32 and not isinstance(funcInfo, VerifiedExportCall):
             cleanBytes = adjustStackCleanBytes(funcName, cleanBytes, dllName)
+    if funcName == 'Sleep' and funcInfo is not None and funcInfo[2] in ('PENDING', 'None') and not getattr(funcInfo, 'isDefaultResult', False):
+        trace = getattr(em, 'apiTrace', None)
+        if trace is None or (trace.console or trace.fileEnabled) and (not trace.limit100Calls or trace.fileEnabled and trace.sleepCalls < trace.sleepLimit):
+            limited = trace.limit100Calls if trace is not None else (getattr(em, 'apiTraceSettings', None) or {}).get('limit100Calls', True)
+            apiTraceCall = beginApiTrace(em, addr, funcName, dllName, outFile, (whi, gre, yel, cya, res), reportThread, noisy=True, fileOnly=limited)
+    elif deferredApiTrace and retained:
+        apiTraceCall = beginApiTrace(em, addr, funcName, dllName, outFile, (whi, gre, yel, cya, res), reportThread, noisy=True)
+    elif funcName in NoisyApis.names and retained:
+        visible = NoisyApis.consoleVisible(funcName, funcInfo[2])
+        if visible or (getattr(em, 'apiTraceSettings', None) or {}).get('file', False):
+            apiTraceCall = beginApiTrace(em, addr, funcName, dllName, outFile, (whi, gre, yel, cya, res), reportThread, noisy=True, fileOnly=not visible)
     if getattr(em, "api_control_transferred", False):
         endApiTrace(apiTraceCall)
         em.api_control_transferred = False
         return ret
 
-    retVal=uc.reg_read(UC_X86_REG_EAX) if em.arch == 32 else uc.reg_read(UC_X86_REG_RAX)
-    # returnreg = "eax" if em.arch == 32 else "rax"
-    # print(cya,f"\treturn val:", yel, hex(retVal),res)
-    if timingApiModeled and isCall and funcName in ('GetTickCount', 'GetTickCount64', 'NtGetTickCount', 'ZwGetTickCount') and dllName.casefold() in ('kernel32.dll', 'kernelbase.dll', 'ntdll.dll'):
-        em.timingPollTick = (addr, funcAddress, funcName, retVal, em.programCounter)
-    endApiTrace(apiTraceCall, retVal)
+    timingPoll = timingApiModeled and isCall and funcName in ('GetTickCount', 'GetTickCount64', 'NtGetTickCount', 'ZwGetTickCount') and dllName.casefold() in ('kernel32.dll', 'kernelbase.dll', 'ntdll.dll')
+    if apiTraceCall is not None or timingPoll:
+        retVal = uc.reg_read(UC_X86_REG_EAX if em.arch == 32 else UC_X86_REG_RAX)
+        if timingPoll:
+            em.timingPollTick = (addr, funcAddress, funcName, retVal, em.programCounter)
+        endApiTrace(apiTraceCall, retVal)
     fRaw.add(funcAddress, funcName)
     if exitAPI(funcName) and (funcName != 'TerminateProcess' or getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
         stopProcess = True
@@ -2333,6 +2755,73 @@ class HookReturnDispatch(dict):
         return False
 
 
+class ExecutionProgress:
+    def __init__(self, em, clock):
+        self.clock = clock
+        self.lastTime = clock()
+        self.nextTime = self.lastTime + 180
+        self.lastCount = em.timer.clockState.executedInstructions
+
+    @classmethod
+    def atBoundary(cls, uc, em, address):
+        progress = getattr(uc, 'beastProgress', None)
+        if progress is None:
+            from time import perf_counter
+            progress = uc.beastProgress = cls(em, perf_counter)
+        progress.checkpoint(em, address, progress.clock())
+
+    def checkpoint(self, em, address, now):
+        if now < self.nextTime:
+            return
+        count = em.timer.clockState.executedInstructions
+        rate = (count - self.lastCount) / (now - self.lastTime)
+        self.lastTime = now
+        self.lastCount = count
+        self.nextTime = now + 180
+        reg = 'EIP' if em.arch == 32 else 'RIP'
+        message = f"[Progress] {reg}=0x{address:0{em.arch // 4}X}  instructions={count:,}  recent={rate:,.0f} instr/s"
+        loops = (state for state in em.loopStates.values() if state['start'] <= address <= state['end'])
+        active = max(loops, key=lambda state: state['total'], default=None)
+        if active is not None:
+            message += f"  active loop=0x{active['start']:X}..0x{active['end']:X} ({active['total']:,} iterations)"
+        print(message, flush=True)
+
+
+def recordPeStop(uc, em, reason, scope='Emulation', count=None, limit=None):
+    register = 'EIP' if em.arch == 32 else 'RIP'
+    pc = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
+    address = f"0x{pc:0{em.arch // 4}X}"
+    metadata = getattr(em, 'peRunMetadata', None)
+    if metadata is not None and scope in ('Emulation', 'Coverage replay'):
+        stop = metadata if scope == 'Emulation' else metadata.setdefault('coverageReplayStop', {})
+        stop.update({'stopReason': reason, 'final' + register: address})
+        if scope == 'Emulation':
+            process = getattr(em, 'process', None)
+            fault = getattr(process, 'unhandledFault', None)
+            if fault is not None:
+                code, ip, tid, information = fault
+                detail = {'code': f'0x{code:08X}', 'pc': f'0x{ip:0{em.arch // 4}X}', 'threadId': tid}
+                if code == exp.STATUS_ACCESS_VIOLATION and information and len(information) >= 2:
+                    detail['access'] = {0: 'read', 1: 'write', 8: 'execute'}.get(information[0], 'unknown')
+                    detail['address'] = f'0x{information[1]:0{em.arch // 4}X}'
+                if getattr(process, 'exceptionDispatchFailure', None):
+                    detail['dispatchFailure'] = process.exceptionDispatchFailure
+                stop['unhandledException'] = detail
+            if getattr(process, 'unsupportedRuntime', None):
+                stop['unsupportedRuntime'] = dict(process.unsupportedRuntime)
+        if count is not None:
+            stop['stopInstructionCount'] = count
+        if limit is not None:
+            stop['instructionLimit'] = limit
+    return register, address
+
+
+def reportInstructionLimit(uc, em, count, limit, scope):
+    reg, address = recordPeStop(uc, em, 'instruction limit', scope, count, limit)
+    message = f"[STOP] {scope} instruction limit reached  {reg}={address}  instructions={count:,}  limit={limit:,}"
+    print(message, flush=True)
+
+
 def hook_code(uc, address, size, user_data):
     global cleanBytes, verbose
     global outFile
@@ -2453,13 +2942,10 @@ def hook_code(uc, address, size, user_data):
 
     # em.maxCounter=400000
     if em.programCounter >= em.maxCounter and em.maxCounter > 0:
-        if em.restartCCInProgress and getattr(em, 'maxCoverageInstr', 0):
-            uc.emu_stop()
-            return
-        programCounter += 1
-        em.programCounter += 1
-        print(red + "\t[*] " +res2+" Exiting emulation because max counter of "  +gre +  str(em.maxCounter) + res2 + " reached.\n")
-        print (red,"uc.emu_stop() 2",res) 
+        scope = 'Coverage replay' if em.restartCCInProgress else 'Emulation'
+        reportInstructionLimit(uc, em, em.programCounter, em.maxCounter, scope)
+        if not em.restartCCInProgress:
+            uc.beastPrimaryLimitReached = True
         uc.emu_stop()
         return
 
@@ -2506,6 +2992,8 @@ def hook_code(uc, address, size, user_data):
             ret = catch_windows_api(uc, address, address, 0, address, "api-entry", False)
             return
 
+    if not 1 <= size <= 15:
+        raise UcError(UC_ERR_INSN_INVALID)
     shells = b''
     try:
         shells = mem_read_fast(uc, address, size)
@@ -2539,7 +3027,7 @@ def hook_code(uc, address, size, user_data):
     #myhere
     if em.runSigsBefore:
         # m = bsp.getLibraryMatchByRvaStart(peDict["main"], address2)
-        m = bsp.getLibraryMatchByEmuVaStart(peDict["main"], address)
+        m = bsp.getLibraryMatchByEmuVaStart(peDict.get("main"), address)
         if m != None:
             name= bsp.matchDisplayName(m)
             print(blu,"library code", whi,hex(address), mag,name[:20],res)
@@ -2554,11 +3042,10 @@ def hook_code(uc, address, size, user_data):
 
     # if shell_hex.startswith('0f33'):    # RDPMC - 2 bytes
     if shells.startswith(b"\x0f\x33"):  # more efficient!!        
-        tsc = em.currentTimeRDTSC()
-        uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
-        uc.reg_write(UC_X86_REG_EIP, address + 2)
-        print(f"\t[RDPMC] TSC={tsc}")
+        tsc = writeGuestTSC(uc, em)
+        regWriteIP(uc, em, address + 2)
+        if timingApiConsoleEnabled(em):
+            print(f"\t[RDPMC] TSC={tsc}")
 
     # disabled for performance
     if 1==2: # temp comment out:
@@ -2617,7 +3104,7 @@ def hook_code(uc, address, size, user_data):
                 del em.loopStates[key]
 
     if jumpAddr is None:
-        jumpAddr = controlFlow(uc, em, mnemonic, op_str, address, i_size)
+        jumpAddr = controlFlow(uc, em, mnemonic, op_str, address, i_size, shells)
 
     # If jmp instruction, increment jmp counter to track for infinite loop and track in code coverage
     jmpFlag = ""
@@ -2724,6 +3211,8 @@ def hook_code(uc, address, size, user_data):
         retTarget = None
         try:
             retTarget, retSp, retPtrSize = readStackPointerForRet(uc, em)
+            if retTarget == getattr(uc, 'beastPrimaryEntryReturn', None) and PrimaryStartupFrame.finish(uc, em, retSp):
+                return
 
             if (int(retTarget) & ~0xFFFF) in maps.hookPages:
                 if int(retTarget) in st.liveExportDict and isApiHookTarget(retTarget):
@@ -2761,7 +3250,7 @@ def hook_code(uc, address, size, user_data):
     #     raise exp.WindowsException(exp.STATUS_ACCESS_VIOLATION, address=address)
   
     if jumpAddr != -1:
-        if jumpAddr in runtimeThunkNames:
+        if not jmpFlag and jumpAddr in runtimeThunkNames:
             if not valInstruction:
                 valInstruction = mnemonic + " " + op_str
             thunkName = runtimeThunkNames[int(jumpAddr)]
@@ -2769,7 +3258,7 @@ def hook_code(uc, address, size, user_data):
                 ret = catchThunk(uc, address, address, i_size, int(jumpAddr), thunkName, em, valInstruction)
             else:
                 ret = catchThunk(uc, address, ret, size, int(jumpAddr), thunkName, em, valInstruction)        
-        elif (int(jumpAddr) & ~0xFFFF) in maps.hookPages and jumpAddr in st.liveExportDict and isApiHookTarget(jumpAddr):
+        elif not jmpFlag and (int(jumpAddr) & ~0xFFFF) in maps.hookPages and jumpAddr in st.liveExportDict and isApiHookTarget(jumpAddr):
             ##### need a more precise look up - this could also inflate bigger values
             # print ("\t",hex(address),"jumpAddr", hex(jumpAddr))#, hex(MOD_LOW), hex(MOD_HIGH))
 
@@ -2877,188 +3366,123 @@ def hook_timing(uc: UcIntel, callback: Callable, user_data = None, begin: int = 
     
     return getattr(uc, '_Uc__do_hook_add')(UC_HOOK_INSN, __hook_insn_timing_cb, begin, end, _insn)
 
-def hook_rdtscp(uc: UcIntel, em: EMU):
+def timingApiConsoleEnabled(em):
+    trace = getattr(em, 'apiTrace', None)
+    enabled = trace.console if trace is not None else (getattr(em, 'apiTraceSettings', None) or {}).get('console', True)
+    if not enabled:
+        return False
+    process = getattr(em, 'process', None)
+    return (getattr(getattr(process, 'execution', None), 'primary', True)
+            and not getattr(getattr(process, 'outFile', None), 'discardChildLog', False))
+
+def writeGuestTSC(uc, em):
     tsc = em.currentTimeRDTSC()
-    uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
-    uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
-    uc.reg_write(UC_X86_REG_ECX, 0)
-    print(f"\t[RDTSCP] TSC={tsc} ECX=0x0")
+    if em.arch == 64:
+        low, high = UC_X86_REG_RAX, UC_X86_REG_RDX
+    else:
+        low, high = UC_X86_REG_EAX, UC_X86_REG_EDX
+    uc.reg_write(low, tsc & 0xFFFFFFFF)
+    uc.reg_write(high, (tsc >> 32) & 0xFFFFFFFF)
+    return tsc
+
+def hook_rdtscp(uc: UcIntel, em: EMU):
+    tsc = writeGuestTSC(uc, em)
+    uc.reg_write(UC_X86_REG_RCX if em.arch == 64 else UC_X86_REG_ECX, 0)
+    if timingApiConsoleEnabled(em):
+        print(f"\t[RDTSCP] TSC={tsc} ECX=0x0")
     return True
 
 def hook_rdtsc(uc: UcIntel, em: EMU):
-    tsc = em.currentTimeRDTSC()
-    uc.reg_write(UC_X86_REG_EAX, tsc & 0xFFFFFFFF)
-    uc.reg_write(UC_X86_REG_EDX, (tsc >> 32) & 0xFFFFFFFF)
-    eax_check = uc.reg_read(UC_X86_REG_EAX)
-    edx_check = uc.reg_read(UC_X86_REG_EDX)
-    print(f"\t[RDTSC] TSC={tsc} wrote EAX=0x{tsc & 0xFFFFFFFF:x} EDX=0x{(tsc>>32) & 0xFFFFFFFF:x}")
-    print(f"\t[RDTSC] verify EAX=0x{eax_check:x} EDX=0x{edx_check:x}")
-    print(f"\t[RDTSC] TSC={tsc}")
+    tsc = writeGuestTSC(uc, em)
+    if timingApiConsoleEnabled(em):
+        eax_check = uc.reg_read(UC_X86_REG_EAX)
+        edx_check = uc.reg_read(UC_X86_REG_EDX)
+        print(f"\t[RDTSC] TSC={tsc} wrote EAX=0x{tsc & 0xFFFFFFFF:x} EDX=0x{(tsc >> 32) & 0xFFFFFFFF:x}")
+        print(f"\t[RDTSC] verify EAX=0x{eax_check:x} EDX=0x{edx_check:x}")
+        print(f"\t[RDTSC] TSC={tsc}")
     return True
 
-def hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, syscallID):
-    try:
-        try:
-            apiDict = dict_kernel32[funcName]
-        except:
-            try:
-                apiDict = dict_ntdll[funcName]
-            except:
-                apiDict = dict_user32[funcName]
+def recordSyscallIssue(uc, em, name, number, address, reason, status, returnType='NTSTATUS', detail=''):
+    value = status if returnType == 'NTSTATUS' else 0
+    regWriteEax(uc, em, value)
+    issues = getattr(em, 'syscallDiagnostics', None)
+    if issues is None:
+        issues = em.syscallDiagnostics = {}
+    key = reason + ' ' + name + ' ' + hex(number)
+    issue = issues.get(key)
+    if issue is None:
+        statusName = getLookUpVal(value, ReverseLookUps.NTSTATUS) if returnType == 'NTSTATUS' else hex(value)
+        issue = issues[key] = {'reason': reason, 'service': name, 'id': hex(number), 'firstCall': hex(address),
+                               'status': statusName, 'value': hex(value), 'count': 0}
+        if detail:
+            issue['detail'] = detail
+        if getattr(em, 'apiTraceSettings', {}).get('console', True):
+            print('[Syscall] ' + key + ' at ' + hex(address) + ' returned ' + str(statusName))
+    issue['count'] += 1
 
-        paramVals = getParams(uc, esp, apiDict, 'dict1')
-
-        paramTypes = ['DWORD'] * len(paramVals)
-        paramNames = ['arg'] * len(paramVals)
-
-        retVal, retValStr = findRetVal(funcName, syscallRS)
-
-        uc.reg_write(UC_X86_REG_EAX, retVal)
-        logDefault(funcName)
-
-
-        funcInfo = (funcName, hex(callLoc),retValStr, 'INT', paramVals, paramTypes, paramNames, False, syscallID)
-        logDefault(funcName)
-        funcInfo = DefaultResultCall(funcInfo)
-        logSysCall(funcName, funcInfo)
-    except Exception as e:
-        print("Error!", e)
-        print(traceback.format_exc())
-
-
-def hook_syscallDefault(uc, eip, esp, funcAddress, funcName, sysCallID, callLoc):
-    returnType, paramVals, paramTypes, paramNames, nt_tuple = '', '', '', '', ()
-    dll = 'ntdll'
-
-    try:
-        # print (1, funcName)
-
-        nt_tuple = syscall_signature[funcName]
-        paramVals = getParams(uc, esp, nt_tuple, 'ntdict')
-        paramTypes = nt_tuple[1]
-
-        paramNames = nt_tuple[2]
-        returnType = nt_tuple[3]
-
-        retVal, retValStr = findRetVal(funcName, syscallRS)
-
-
-        funcInfo = (funcName, hex(callLoc), retValStr, returnType, paramVals, paramTypes, paramNames, False, sysCallID)
-        logDefault(funcName)
-        funcInfo = DefaultResultCall(funcInfo)
-        logSysCall(funcName, funcInfo)
-
-    except:
-        hook_syscallBackup(uc, eip, esp, funcAddress, funcName, callLoc, sysCallID)
 
 def hook_sysCall(uc, address, size):
-    global logged_dlls
-    global stopProcess
-    syscallID = uc.reg_read(UC_X86_REG_EAX)
-    sysCallName = syscall_dict.get(em.winVersion, {}).get(em.winSP, {}).get(str(syscallID))
-    if sysCallName is None and syscallID & 0x1000:
-        names = ('NtUserMessageCall', 'NtGdiDdDDIEnumAdapters', 'NtGdiDdDDIEnumAdapters2',
-                 'NtGdiDdDDIQueryAdapterInfo', 'NtGdiDdDDICloseAdapter')
-        numbers = getattr(em.process, 'windowSyscallNumbers', None)
-        if numbers is None:
-            numbers = {}
-            if em.winVersion == 'Windows 10' and em.winSP == '21H1':
-                ids = (0x1007, 0x11DB, 0x11DC, 0x1224, 0x11B8) if em.arch == 64 else (0x135A, 0x1090, 0x1091, 0x10D7, 0x106F)
-                numbers.update(zip(ids, names))
-            else:
-                from csv import DictReader
-                fileName = 'win32k64.csv' if em.arch == 64 else 'win32k.csv'
-                column = em.winVersion + ' (' + em.winSP + ')'
-                with open(os.path.join(os.path.dirname(__file__), fileName), newline='', encoding='utf-8-sig') as inputFile:
-                    for row in DictReader(inputFile):
-                        if row['System call'] in names and row.get(column):
-                            numbers[int(row[column], 16)] = row['System call']
-            em.process.windowSyscallNumbers = numbers
-        if syscallID not in numbers:
-            for module in em.process.peDict.values():
-                pe = getattr(module, 'pe', None)
-                exports = getattr(getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', ())
-                windowModule = str(getattr(module, 'peName', '')).lower() == 'win32u.dll'
-                for symbol in exports:
-                    if symbol.forwarder or not symbol.name or not (windowModule or symbol.name == b'NtUserMessageCall'):
-                        continue
-                    name = symbol.name.decode('ascii', 'replace')
-                    if name not in names:
-                        continue
-                    data = pe.get_data(symbol.address, 32)
-                    offset = 3 if data.startswith(bytes.fromhex('4c8bd1b8')) else 0
-                    if len(data) >= offset + 5 and data[offset] == 0xB8:
-                        numbers[int.from_bytes(data[offset+1:offset+5], 'little')] = name
-        sysCallName = numbers.get(syscallID)
-    if sysCallName is None:
-        raise RuntimeError('unmapped syscall ' + hex(syscallID) + ' for ' + em.winVersion + ' ' + em.winSP + ' x' + str(em.arch))
-    ret = address + size
-    stackRegister = UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP
+    global stopProcess, extraAddrDoCleanup
+    extraAddrDoCleanup = False
+    number = uc.reg_read(UC_X86_REG_EAX)
+    gui = bool(number & 0x1000)
+    name, complete = SyscallProfile.lookup(uc, em, number)
+    stackReg = UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP
+    ipReg = UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP
     width = em.arch // 8
-    stack = uc.reg_read(stackRegister) - width
-    uc.mem_write(stack, ret.to_bytes(width, 'little'))
-    uc.reg_write(stackRegister, stack)
-    exportAddress = 0
-    eip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
-    esp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
+    stack = uc.reg_read(stackReg) - width
+    uc.mem_write(stack, (address + size).to_bytes(width, 'little'))
+    uc.reg_write(stackReg, stack)
     em.api_control_transferred = False
-    try:
-        funcInfo = getattr(WinSysCall, sysCallName)(uc, eip, esp, address, em)
-        funcInfo.append(syscallID)
-        logSysCall(sysCallName, funcInfo)
-    except:
-        try:
-            hook_syscallDefault(uc, eip, esp, exportAddress, sysCallName, syscallID, address)
-        except Exception as e:
-            print("\n\tHook failed at " + str(hex(exportAddress)) + ".")
+    if name is None:
+        reason = 'invalid service ID' if complete else 'profile mapping unavailable'
+        recordSyscallIssue(uc, em, 'win32k' if gui else 'ntdll', number, address, reason,
+                           0xc000001c if complete else 0xc0000002)
+    else:
+        traceCall = beginApiTrace(em, address, name, '', outFile, (whi, gre, yel, cya, res), emuSimVals.currentThread, syscallId=number)
+        handler = getattr(WinSysCall, name, None)
+        returnType = syscall_signature[name][3] if name in syscall_signature else ('unknown' if gui else 'NTSTATUS')
+        if handler is None:
+            recordSyscallIssue(uc, em, name, number, address, 'unimplemented service', 0xc0000002, returnType)
+        else:
+            order = CallJournal.nextOrder()
+            previous = getattr(uc, 'beastSyscallStack', None)
+            uc.beastSyscallStack = stack
+            try:
+                call = handler(uc, uc.reg_read(ipReg), stack, address, em)
+                if not isinstance(call, (list, tuple)) or len(call) != 8 or not isinstance(call[4], (list, tuple)):
+                    raise ValueError("Invalid syscall report from " + name)
+                if isinstance(call, list):
+                    call.append(number)
+                else:
+                    call = call + (number,)
+                logSysCall(name, call)
+                CallJournal.record(em, order, 'Syscall', call)
+            except UcError as error:
+                recordSyscallIssue(uc, em, name, number, address, 'guest memory error', 0xc0000005, returnType, str(error))
+            except Exception as error:
+                recordSyscallIssue(uc, em, name, number, address, 'handler error', 0xc0000001, returnType,
+                                   type(error).__name__ + ': ' + str(error))
+            finally:
+                uc.beastSyscallStack = previous
+        if traceCall is not None:
+            value = None if getattr(em, 'api_control_transferred', False) else uc.reg_read(UC_X86_REG_RAX if em.arch == 64 else UC_X86_REG_EAX)
+            endApiTrace(traceCall, value)
     if getattr(em, 'api_control_transferred', False):
         em.api_control_transferred = False
         return
-    if sysCallName == 'NtTerminateProcess' and (getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
+    if name == 'NtTerminateProcess' and (getattr(em, 'process', None) is None or em.process.exited):
         stopProcess = True
         print("Stop: NtTerminateProcess syscall")
-    if 'LoadLibrary' in sysCallName and uc.reg_read(UC_X86_REG_EAX) == 0:
-        print("\t[*] LoadLibrary failed. Emulation ceasing.")
     regWriteIP(uc, em, EXTRA_ADDR)
-
-def hook_sysCallOld2(uc, address, size):
-    # print ("hook_sysCall")
-    global logged_dlls
-    global stopProcess
-
-    ret = address + size
-    push(uc, em.arch, ret)
-
-    syscallID = uc.reg_read(UC_X86_REG_EAX)
-    sysCallName = syscall_dict[em.winVersion][em.winSP][str(syscallID)]
-    exportAddress = 0
-    eip = uc.reg_read(UC_X86_REG_EIP)
-    esp = uc.reg_read(UC_X86_REG_ESP)
-
-    try:
-        funcInfo = getattr(WinSysCall, sysCallName)(uc, eip, esp, address, em)
-        funcInfo.append(syscallID)
-        logSysCall(sysCallName, funcInfo)
-    except:
-        try:
-            hook_syscallDefault(uc, eip, esp, exportAddress, sysCallName, syscallID, address)
-        except Exception as e:
-            print("\n\tHook failed at " + str(hex(exportAddress)) + ".")
-    if sysCallName == 'NtTerminateProcess' and (getattr(em, 'process', None) is None or getattr(em.process, 'exited', False)):
-        stopProcess = True
-        print ("Stop: NtTerminateProcess syscall")
-    if 'LoadLibrary' in sysCallName and uc.reg_read(UC_X86_REG_EAX) == 0:
-        print("\t[*] LoadLibrary failed. Emulation ceasing.")
-        # stopProcess = True
-        # print ("Stop: LoadLibraryFailed")
-
-    # uc.reg_write(UC_X86_REG_EIP, EXTRA_ADDR)
-    regWriteIP(uc,em, EXTRA_ADDR)
 
 
 def read_kuser_shared_data(uc: Uc, offset: int, size: int, ud: KUSER_SHARED_DATA):
     process = getattr(uc, 'beastProcess', None)
-    ud.update_dynamic_fields(process.em if process is not None else em)
+    active = process.em if process is not None else em
+    ud.update_dynamic_fields(active)
+    if (offset < 0x2c and offset + size > 0x20 or offset < 0x244 and offset + size > 0x240) and ud._namedGuestZone:
+        ud.set_guest_timezone(active)
 
     result = bytes(ud._buffer[offset:offset+size])
     return int.from_bytes(result, byteorder='little', signed=False)
@@ -3139,8 +3563,13 @@ def findDict(funcAddress, funcName, dll=None, debug=False):
         if not any(name.casefold().removesuffix('.dll') == module for name in logged_dlls):
             logged_dlls.append(dll)
 
+    if dll and dll.casefold().removesuffix('.dll') == 'win32u' and funcName in windowServiceSignatures:
+        return windowServiceSignature(funcName, em.winVersion), 'dict2', dll
+
     for kind in ('dict6', 'dict5', 'dict2', 'dict4', 'dict3', 'dict3_w32', 'dict7', 'dict1'):
         if kind == 'dict3_w32':
+            if funcName.startswith('ord_') and funcName[4:].isdecimal():
+                continue
             table = dict3_w32
         else:
             table = tryDictLocate('dict' if kind == 'dict1' else kind, dll)
@@ -3148,6 +3577,8 @@ def findDict(funcAddress, funcName, dll=None, debug=False):
         if signature is not None:
             return signature, kind, dll
 
+    if funcName.startswith('ord_') and funcName[4:].isdecimal():
+        return None, None, dll
     prototype = st.prototypeDictByAPI.get(funcName)
     if prototype is not None:
         return prototype[0], prototype[1], dll
@@ -3167,7 +3598,7 @@ def dllNameFromVA(maps, va):
         return None   # (dllName, base)
     return entry["name"]
 
-def getParams(uc, esp, apiDict, dictName, withCleanup=False):
+def getParams(uc, esp, apiDict, dictName, withCleanup=False, verifiedCleanup=None):
     # print (red,"apiDict",yel, apiDict,res)
     global cleanBytes
 
@@ -3186,7 +3617,14 @@ def getParams(uc, esp, apiDict, dictName, withCleanup=False):
                          'ULARGE_INTEGER', 'DOUBLE', '__INT64', 'UNSIGNED __INT64',
                          'LONG LONG', 'UNSIGNED LONG LONG', 'INT64_T', 'UINT64_T', 'FILETIME'}
             wideArgs = [i for i, arg in enumerate(apiDict[1]) if arg.strip().upper().removeprefix('CONST ') in wideTypes]
-        paramVals = makeArgValsWith64BitSupport(uc, em, esp, numParams, wideArgs)
+        hiddenThis = (verifiedCleanup is not None and em.arch == 32 and numParams > 0
+                      and apiDict[2][0] == 'this' and '__hidden' in apiDict[1][0]
+                      and verifiedCleanup == 4 * (numParams - 1 + len(wideArgs)))
+        if hiddenThis:
+            tail = makeArgValsWith64BitSupport(uc, em, esp, numParams - 1, [i - 1 for i in wideArgs])
+            paramVals = [uc.reg_read(UC_X86_REG_ECX), *tail]
+        else:
+            paramVals = makeArgValsWith64BitSupport(uc, em, esp, numParams, wideArgs)
         cleanBytes = stackCleanup(uc, em, esp, numParams + len(wideArgs))
         # print ("paramVals 2", paramVals)
 
@@ -3212,7 +3650,7 @@ def getParams(uc, esp, apiDict, dictName, withCleanup=False):
                     pass
 
             # Check if the type is a string
-            elif "STR" in apiDict[1][i]:
+            elif "STR" in apiDict[1][i] and "STRUCT" not in apiDict[1][i].upper():
                 try:
                     paramVals[i] = read_string(uc, paramVals[i])
                 except:
@@ -3239,9 +3677,41 @@ def getParams(uc, esp, apiDict, dictName, withCleanup=False):
 
 # If we haven't manually implemented the function, we send it to this function
 # This function will simply find parameters, then log the call in our dictionary
-def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False, *, customHookFound=False):
-    logDefault(funcName)
+class VerifiedExportCall(tuple):
+    __slots__ = ()
+
+
+ReturnOnlyCall = VerifiedExportCall
+
+
+def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False, *, customHookFound=False, recordCall=True, behavior=None):
     try:
+        entry = getattr(em, 'activeApiExport', None)
+        if not entry or entry.get('apiName') != funcName:
+            entry = st.liveExportDict.get(funcAddress)
+        if funcName == 'ThunRTMain' and em.arch == 32 and entry and entry['dllName'].casefold() == 'msvbvm60.dll' and not customHookFound and behavior is None:
+            try:
+                project = getStackVal(uc, em, esp, 1)
+                vb6 = bytes(uc.mem_read(project, 4)) == b'VB5!'
+            except UcError:
+                vb6 = False
+            if vb6 and em.process is not None:
+                from .processExecution import terminateCurrentProcess
+                detail = {'dll': entry['dllName'], 'function': funcName, 'callSite': f'0x{callLoc:08X}', 'projectHeader': hex(project)}
+                info = (funcName, hex(callLoc), 'unsupported VB6 startup', 'void', [hex(project)], ['VBHeader*'], ['project'], False)
+                if recordCall:
+                    logCall(funcName, info, em)
+                em.api_control_transferred = True
+                if getattr(em, 'coverageReplayThread', None) is not None or getattr(em, 'restartCCInProgress', False):
+                    uc.emu_stop()
+                else:
+                    em.process.unsupportedRuntime = detail
+                    terminateCurrentProcess(uc, em, 0xC0000002)
+                return info, 0
+        modules = em.process.peDict if em.process is not None else peDict
+        cleanup = behavior[1] if behavior is not None else ReturnOnlyExports.cleanup(em, modules, entry, funcAddress)
+        if cleanup is None:
+            logDefault(funcName)
         apiDict, dictName, dll = findDict(funcAddress, funcName)
         module = dll.casefold().removesuffix('.dll')
         if apiDict is None and module == 'ntdll' and funcName.startswith(('Nt', 'Zw')):
@@ -3250,18 +3720,37 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False, *, c
         if apiDict is None and module == 'wsock32':
             apiDict, dictName, dll = findDict(funcAddress, funcName, 'ws2_32')
 
+        if behavior is not None and behavior[0]['type'] == 'field Struct' and (apiDict is None or dictName == 'dict1'):
+            apiDict = (1, ['P' + behavior[0]['structure']], ['Table'])
+            dictName = 'dict2'
         if apiDict is None:
-            if not customHookFound:
+            if cleanup is None and not customHookFound:
                 print(f"{cya}{funcName} is unimplemented - no signature exists.{res}")
             paramVals, paramTypes, paramNames = [], [], []
             cleanBytes = 0
         else:
-            paramVals, cleanBytes = getParams(uc, esp, apiDict, dictName, withCleanup=True)
+            try:
+                paramVals, cleanBytes = getParams(uc, esp, apiDict, dictName, withCleanup=True, verifiedCleanup=cleanup)
+            except UcError:
+                if cleanup is None:
+                    raise
+                paramVals, cleanBytes = ['<unreadable>'] * apiDict[0], cleanup
             if dictName == 'dict1':
                 paramTypes = ['DWORD'] * len(paramVals)
                 paramNames = ['arg'] * len(paramVals)
             else:
                 paramTypes, paramNames = apiDict[1], apiDict[2]
+        if cleanup is not None:
+            if behavior is None:
+                bits64 = em.arch == 64
+                value = hex(uc.reg_read(UC_X86_REG_RAX if bits64 else UC_X86_REG_EAX))
+                label = 'RAX preserved' if bits64 else 'EAX preserved'
+            else:
+                value, label = ExportBehaviors.apply(uc, em, funcAddress, behavior[0], behavior[2], em.process.maps if em.process is not None else maps)
+            info = VerifiedExportCall((funcName, hex(callLoc), value, label, paramVals, paramTypes, paramNames, False))
+            if recordCall:
+                logCall(funcName, info, em)
+            return info, cleanup
         retVal, retValStr = findRetVal(funcName, globals().get('dictRS_' + dll, {}))
         regWriteEax(uc, em, retVal)
         if retValStr == 32:
@@ -3269,7 +3758,8 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False, *, c
         else:
             funcInfo = (funcName, hex(callLoc), retValStr, '', paramVals, paramTypes, paramNames, False)
         funcInfo = DefaultResultCall(funcInfo)
-        logCall(funcName, funcInfo)
+        if recordCall:
+            logCall(funcName, funcInfo, em)
         return funcInfo, cleanBytes
     except BdbQuit:
         raise
@@ -3280,8 +3770,10 @@ def hook_default(uc, eip, esp, funcAddress, funcName, callLoc, debug=False, *, c
 
 def logSysCall(syscallName, syscallInfo):
     global paramValues
+    NoisyApis.boundary(em)
     var = Variables()
-    var.logged_syscalls.append(syscallInfo)
+    if var.logged_syscalls is not logged_syscalls:
+        var.logged_syscalls.append(syscallInfo)
     logged_syscalls.append(syscallInfo)
     paramValues += syscallInfo[4]
 
@@ -3293,15 +3785,7 @@ def logDefault(funcName: str):
 def findArtifacts():
     Regex = Artifacts_regex()
     Regex.initializeRegex()
-    for p in paramValues:
-        for candidate in Regex.pathTexts(p):
-            art.path_artifacts += re.findall(Regex.total_findPaths, candidate, re.IGNORECASE)
-        art.file_artifacts += re.findall(Regex.find_totalFiles,str(p))
-        art.file_artifacts += re.findall(Regex.find_totalFilesBeginning,str(p),re.IGNORECASE)
-        art.commandLine_artifacts += re.findall(Regex.total_commandLineArguments, str(p), re.IGNORECASE)
-        art.web_artifacts += re.findall(Regex.total_webTraffic, str(p), re.IGNORECASE)
-        art.registry_artifacts += re.findall(Regex.total_Registry, str(p), re.IGNORECASE)
-        art.exe_dll_artifacts.extend(Regex.executablePaths(p))
+    Regex.collectParameters(art, paramValues)
     art.combineRegexEmuCMDline()
     art.exePathToCategory()
     art.regexIntoMisc()
@@ -3379,32 +3863,40 @@ def test_i386(mode, code):
     mu = sectionMemory.SectionUc(UC_ARCH_X86, mode, cpu_model)
     startLoc = CODE_ADDR + em.entryOffset
 
+    registerPrimaryProcess(mu, em)
     try:
         codeLen = len(code)
         try:
             mu.mem_map(0x00000000, 0x23050000)
+            mu.beastPrimaryBacking = (0, 0x23050000)
         except:
             print("memory loading error")
 
+        mu.mem_map(STACK_ADDR - STACK_SIZE, STACK_SIZE)
         exp.initSEH(mu)			
         mods = loadDlls(mu)
         mu.mem_write(CODE_ADDR, code)
         address_range.append([CODE_ADDR, len(code)])
         mu.mem_write(EXTRA_ADDR, b'\xC3')
-        mu.reg_write(UC_X86_REG_ESP, STACK_ADDR - 600)
-        mu.reg_write(UC_X86_REG_EBP, STACK_ADDR)
+        em.stack_bottom = STACK_ADDR - STACK_SIZE
+        em.stack_top = STACK_ADDR - 0x600
+        mu.reg_write(UC_X86_REG_ESP if em.arch == 32 else UC_X86_REG_RSP, em.stack_top)
+        mu.reg_write(UC_X86_REG_EBP if em.arch == 32 else UC_X86_REG_RBP, STACK_ADDR)
         push(mu, em.arch, ENTRY_ADDR)
         mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90')
         #print (red,"Before",res)
         if mode == UC_MODE_32:
             print(cya + "\n\t[*]" + res2 + " Emulating x86 shellcode")
             cs = Cs(CS_ARCH_X86, CS_MODE_32)
-            allocateWinStructs32(mu, mods)
+            addresses = allocateWinStructs32(mu, mods)
+            mu.msr_write(0xc0000100, addresses.tib_addr)
 
         elif mode == UC_MODE_64:
             print(cya + "\n\t[*]" + res2 + " Emulating x86_64 shellcode")
             cs = Cs(CS_ARCH_X86, CS_MODE_64)
-            allocateWinStructs64(mu, mods)
+            addresses = allocateWinStructs64(mu, mods)
+            mu.msr_write(0xc0000101, addresses.tib_addr)
+        em.process.winStructs = addresses
         mu.hook_add(UC_HOOK_MEM_WRITE, hook_mem_access)
         mu.hook_add(UC_HOOK_MEM_READ, hook_mem_access)
         mu.hook_add(UC_HOOK_CODE, hook_code)
@@ -3920,19 +4412,7 @@ class HybridExecutionHooks:
         return self.declineLoopPlan(head, pc, 'cycle or 64-instruction limit')
 
 
-    def countedLoopTouchesDevice(self, uc, start, end):
-        regions = getattr(uc, '_mmio_callbacks', None)
-        if not isinstance(regions, dict):
-            return True
-        for region in regions:
-            if not isinstance(region, tuple) or len(region) != 2:
-                return True
-            lo, hi = region
-            if not isinstance(lo, int) or not isinstance(hi, int) or lo < 0 or hi <= lo:
-                return True
-            if start < hi and lo < end:
-                return True
-        return False
+    countedLoopTouchesDevice = staticmethod(memoryRangeTouchesDevice)
 
     def countedLoopBudget(self, uc, plan):
         starts, blocks, counter, steps, reads, edges, persistent, output, bound, branch = plan
@@ -3964,6 +4444,9 @@ class HybridExecutionHooks:
             laps = min(laps, (quantum - pos) // n - 2)
         elif getattr(em.process, 'callbackTasks', None) is not None:
             laps = min(laps, ((-pos) & 1023) // n - 2)
+        schedulerLimit = getattr(self.thread, 'schedulerSliceLimit', 0)
+        if schedulerLimit:
+            laps = min(laps, (schedulerLimit - pos) // n)
         if em.breakOutOfLoops or em.loopBreakHotkey:
             tick = getattr(em, 'timingPollTick', None)
             if (em.breakOutOfLoops and em.maxLoop == 1) or (tick is not None and any(dst <= tick[0] < src and src - dst < 768 for src, dst in edges)):
@@ -4131,6 +4614,8 @@ class HybridExecutionHooks:
                     Uc.mem_write(uc, window[0], saved)
                 uc.context_restore(context)
                 self.loopNextCheck = self.em.programCounter + 65536
+                if retry:
+                    self.em.last_mem_fault = None
                 return retry
         finally:
             if readSuspended:
@@ -4173,7 +4658,8 @@ class HybridExecutionHooks:
             self.progressCounter = self.em.programCounter + 65536
             now = self.progressClock()
             if now >= self.nextProgress:
-                self.nextProgress = now + 15
+                self.progress.checkpoint(self.em, address, now)
+                self.nextProgress = min(now + 15, self.progress.nextTime)
                 if peDiagnostics.current() is not None:
                     print(f"* primary {now - self.progressStart:.1f}s pc={address:#x} instructions={self.em.programCounter:,} queued={len(coverage_objects) if self.em.codeCoverage else 0} coverage={'on' if self.em.codeCoverage else 'off'} counted={self.loopInstructions:,} bursts={self.loopBursts:,}", flush=True)
         if address == self.loopHead:
@@ -4383,7 +4869,8 @@ class HybridExecutionHooks:
             return False
         first = starts[0]
         dispatch = e.codeReturnDispatch[e.arch]
-        if dispatch and not dispatch.keys().isdisjoint(starts):
+        single = len(starts) == 1
+        if dispatch and (first in dispatch if single else not dispatch.keys().isdisjoint(starts)):
             return False
         version = getattr(uc, 'beastCodeHookVersion', None)
         if version != self.codeHookVersion:
@@ -4406,14 +4893,19 @@ class HybridExecutionHooks:
         elif (thread.pendingSuspend or thread.pendingWait or thread.apcPending or thread.apcFrames
                 or thread.specialApcQueue or getattr(thread, 'pendingFileRead', None) is not None
                 or getattr(thread, 'serviceFrames', None) or getattr(thread, 'windowFrames', None)
-                or getattr(e, 'processExecutionPending', False) or getattr(e, 'pendingProcessThreads', ())):
+                or getattr(e, 'processExecutionPending', False) or getattr(e, 'processExecutionYielded', False)):
             return False
         if ((exp.cached_security_cookie is None and exp.eh4cookieaddr)
                 or first <= EXTRA_ADDR < end or first <= ourAutomaticEnd < end
                 or (first & ~0xffff) in maps.hookPages
-                or (runtimeThunkNames and not runtimeThunkNames.keys().isdisjoint(starts))):
+                or (runtimeThunkNames and (first in runtimeThunkNames if single else not runtimeThunkNames.keys().isdisjoint(starts)))):
             return False
 
+        schedulerLimit = getattr(thread, 'schedulerSliceLimit', 0)
+        if schedulerLimit and thread.sliceInstructions + len(starts) > schedulerLimit:
+            return False
+        if e.restartCCInProgress and getattr(e, 'pendingProcessThreads', ()):
+            return False
         if nativeBudget:
             # The native hook enforces both limits before each counted instruction.
             return True
@@ -4664,7 +5156,10 @@ class HybridExecutionHooks:
         self.guardReadOperands = 0
         self.pointerLoopInstructions = self.pointerLoopBursts = 0
         from time import perf_counter
-        self.progressClock = perf_counter
+        self.progress = getattr(uc, 'beastProgress', None)
+        if self.progress is None:
+            self.progress = uc.beastProgress = ExecutionProgress(em, perf_counter)
+        self.progressClock = self.progress.clock
         self.progressStart = self.progressClock()
         self.nextProgress = self.progressStart + 15
         self.progressCounter = 0
@@ -4742,6 +5237,7 @@ class HybridExecutionHooks:
 
 
 class HybridCoverageHooks(HybridExecutionHooks):
+    providesInstructionCount = True
 
     def __init__(self):
         super().__init__()
@@ -5877,7 +6373,8 @@ class HybridCoverageHooks(HybridExecutionHooks):
         fast = False
         if site and len(site) == 4 and size == len(site[0]):
             reader = site[3]
-            if site[1] == 'ret':
+            if site[1] == 'ret' and not (getattr(uc, 'beastStandardMemory', False)
+                    and not uc.beastHostRanges and getattr(uc, '_mmio_callbacks', None) == {}):
                 sp = uc.reg_read(UC_X86_REG_RSP if em.arch == 64 else UC_X86_REG_ESP)
                 if not self.ordinaryTransferRange(uc, sp, sp + em.arch // 8):
                     return False
@@ -5988,6 +6485,8 @@ class HybridCoverageHooks(HybridExecutionHooks):
         self.blocks += 1
         if em.restartCCInProgress:
             self.replayBlocks += 1
+            if self.replayBlocks & 0xfff == 0:
+                self.progress.checkpoint(em, address, self.progressClock())
         if self.retired or self.exactObserverMode:
             return
         if self.inSlice and not em.restartCCInProgress:
@@ -6412,6 +6911,11 @@ class HybridCoverageHooks(HybridExecutionHooks):
                      or self.ordinaryTransferRange(uc, address, end)) or
                 (self.fixed and not self.fixed.isdisjoint(starts))):
             return False
+        callTarget = getattr(site, 'directCallTarget', None)
+        if callTarget is not None and (em.codeCoverage or callTarget in (0x1000, 0x5000, EXTRA_ADDR, ourAutomaticEnd)
+                or callTarget in em.codeReturnDispatch[em.arch] or callTarget in runtimeThunkNames
+                or (callTarget & ~0xffff) in maps.hookPages):
+            return False
         guardedBranch = target is not None and target <= starts[-1]
         if guardedBranch and em.restartCCInProgress:
             return False
@@ -6465,6 +6969,9 @@ class HybridCoverageHooks(HybridExecutionHooks):
             sliceLimit = getattr(em, 'threadTimeSlice', 1024)
             nextCheck = ((sliceLimit if pos < sliceLimit else pos) + 1023) & ~1023
             repeatBudget = min(repeatBudget, max(0, nextCheck - pos))
+            schedulerLimit = getattr(self.thread, 'schedulerSliceLimit', 0)
+            if schedulerLimit:
+                repeatBudget = min(repeatBudget, schedulerLimit - pos)
             if address <= self.until < end:
                 repeatBudget = 0
             if pair is not None:
@@ -6530,8 +7037,11 @@ class HybridCoverageHooks(HybridExecutionHooks):
             lastAddress = finalAddress = starts[lastIndex]
             usesCrtFromDll = showInstructions = False
             bad_instruct_count = 0
-            if target is not None and lastIndex + 1 == len(starts):
-                self.em.includeJmpInCC = False
+            if lastIndex + 1 == len(starts):
+                if target is not None:
+                    self.em.includeJmpInCC = False
+                elif getattr(site, 'directCallTarget', None) is not None:
+                    self.internalCalls += 1
             if self.em.restartCCInProgress:
                 self.replayBatched += count
             self.nativeCounted += count
@@ -6573,7 +7083,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
         stop = address
         stores = 0
         hasMemory = False
-        target = None
+        target = callTarget = None
         for offset, width, name, operands in self.decodeBlock(raw):
             if len(starts) == 64:
                 break
@@ -6582,6 +7092,11 @@ class HybridCoverageHooks(HybridExecutionHooks):
                 break
             data = raw[offset:offset + width]
             access = self.instructionAccess(name, operands, True, data)
+            if access is None and name == 'call' and width == 5 and data[0] == 0xe8 and pc + width == end:
+                dest = (end + int.from_bytes(data[1:], 'little', signed=True)) & ((1 << self.em.arch) - 1)
+                if self.imageStart <= dest < self.imageEnd and not self.em.codeCoverage:
+                    callTarget = dest
+                    access = 2
             if access is None:
                 branch = self.branchSites.get(pc)
                 if not (branch and not branch[4] and (branch[2] > pc or branch[1] in self.directConditions) and
@@ -6605,6 +7120,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
         raw = raw[:stop-address]
         native = self.chainGate.countPlan(starts, stop, stores, raw)
         site = self.chainGate.countSite(address, raw, UC_X86_REG_EFLAGS, UC_X86_REG_DR7, native)
+        site.directCallTarget = callTarget
         if target is not None and target <= starts[-1]:
             branch = self.branchSites[starts[-1]]
             native.contents.branchCondition = (branch[0][0 if len(branch[0]) == 2 else 1] & 15) + 1
@@ -6775,6 +7291,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
         try:
             # mu.mem_map(0x00000000, 0x23050000)
             mu.mem_map(0x00001000, 0x2304F000)
+            mu.beastPrimaryBacking = (0x1000, 0x23050000)
 
             # if mode == UC_MODE_64:
             #	 mu.mem_map(0xFFFF000000000000, 0xFFFF00000000FFFF)
@@ -6794,7 +7311,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
             print(f"Failed to initialize IDT: {traceback.format_exc()}")
         try:
             shared_data = KUSER_SHARED_DATA.create_page_buffer()
-            shared_data.set_static_fields()
+            shared_data.set_static_fields(em)
             mu.mmio_map(0x7FFE0000, 4096, read_kuser_shared_data, shared_data, None, None)
         except Exception as e:
             breakpoint()
@@ -6855,16 +7372,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
             mu.reg_write(UC_X86_REG_RSP, stackTop)
             mu.reg_write(UC_X86_REG_RBP, STACK_ADDR)
 
-        # Push entry point addr to top of stack. Represents calling of entry point.
-        if mode == UC_MODE_32:
-            push(mu, em.arch, ENTRY_ADDR)
-            mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90')
-        elif mode == UC_MODE_64:
-            rsp = mu.reg_read(UC_X86_REG_RSP)
-            rsp -= 8
-            mu.mem_write(rsp, ENTRY_ADDR.to_bytes(8, "little"))
-            mu.reg_write(UC_X86_REG_RSP, rsp)
-            mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
+        PrimaryStartupFrame.install(mu, em, stackTop, peDict, ENTRY_ADDR)
+        if mode == UC_MODE_64:
             emuSimVals.availMem = 0x444444444000
 
         
@@ -6875,7 +7384,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
         em.guard_page_addr = initial_guard
         exp.installSEHTerminator(mu, em, STACK_ADDR)
         exp.log(f"[DEBUG] right after installSEHTerminator: em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)}")
-        term_addr = (em.stack_top - 8) & 0xFFFFFFFF
+        term_addr = em.sehop_terminator
         raw = bytes(mu.mem_read(term_addr, 8))
         exp.log(f"[DEBUG] terminator raw bytes @ 0x{term_addr:x} immediately after install: {raw.hex()}")
         # addImgsToEmulation(peDict,mu)
@@ -6897,6 +7406,11 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
             controller.install(mu, em, instructionHook, None)
         else:
             mu.hook_add(UC_HOOK_CODE, instructionHook)
+        em.peCounterAvailable = not block or getattr(controller, 'providesInstructionCount', False)
+        if getattr(em, 'peRunMetadata', None) is not None:
+            em.peRunMetadata['executionMode'] = 'hybrid' if block else 'instruction'
+            em.peRunMetadata['coverageEnabled'] = bool(em.codeCoverage)
+            em.peRunMetadata['batchedInstructionCount'] = 0
 
 
         mu.hook_add(UC_HOOK_INSN, hook_cpuid, None, aux1 = UC_X86_INS_CPUID)
@@ -6911,6 +7425,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
         else:
             startLoc = CODE_ADDR + em.entryOffset
     except Exception as e:
+        if getattr(em, 'peRunMetadata', None) is not None:
+            em.peRunMetadata['setupError'] = f'{type(e).__name__}: {e}'
         if block:
             controller = getattr(mu, 'beastHybridHooks', None)
             if controller is not None:
@@ -6958,6 +7474,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
     currentStart = ourEntryPoint
     peDiagnostics.phase("primary execution")
     pePrimaryStart = _peWallClock()
+    stopReason = None
 
     em.stack_overflow = False
     em.unhandled_terminate = False
@@ -7002,11 +7519,15 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
             runProcessEmulation(mu, em, currentStart, 0)
 
             from .processExecution import processStopMessage
-            print(processStopMessage(em))
+            if not getattr(mu, 'beastPrimaryLimitReached', False):
+                message = processStopMessage(em)
+                stopReason = message.removeprefix('[Process] ')
+                print(message)
 
             break  # completed normally
 
         except UcError as e:
+            stopReason = f'Emulation error ({e})'
             if isinstance(e, exp.WindowsException) or e.errno == UC_ERR_EXCEPTION:
                 if mode == UC_MODE_32:
                     eip = mu.reg_read(UC_X86_REG_EIP)
@@ -7020,6 +7541,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
                     exc_info	   = None
                     if isinstance(e, exp.WindowsException):
                         except_code	= e.errno
+                        if e.fault_address is not None:
+                            except_address = e.fault_address
                         exc_info	   = getattr(e, 'exception_information', None)
                     elif instr == b'\xcc':		# INT3
                         except_code = exp.STATUS_BREAKPOINT
@@ -7029,7 +7552,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
                     handled = exp.dispatchVEH(
                         mu, em,
                         except_code=except_code,
-                        except_address=except_address
+                        except_address=except_address, exception_information=exc_info
                     )
                     if em.unhandled_terminate:
                         print("[SEH] unhandled terminate occurred. Exception Info:", e)
@@ -7056,6 +7579,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
                     exc_info	   = None
                     if isinstance(e, exp.WindowsException):
                         except_code	= e.errno
+                        if e.fault_address is not None:
+                            except_address = e.fault_address
                         exc_info	   = getattr(e, 'exception_information', None)
                     elif instr == b'\xcc':		# INT3
                         except_code = exp.STATUS_BREAKPOINT
@@ -7087,6 +7612,7 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
 
                 fault = getattr(em, 'last_mem_fault', None)
                 if fault:
+                    instr = fault.get('ip', instr)
                     is_write   = fault['access'] in (UC_MEM_WRITE_UNMAPPED, UC_MEM_WRITE_PROT)
                     fault_addr = fault['address']
                     em.last_mem_fault = None
@@ -7121,6 +7647,16 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
                 #breakpoint()
                 break
     pePrimarySeconds = _peWallClock() - pePrimaryStart
+    metadata = getattr(em, 'peRunMetadata', None)
+    if metadata is not None:
+        if 'stopReason' not in metadata:
+            from .processExecution import processStopMessage
+            if em.unhandled_terminate or stopReason is None:
+                stopReason = processStopMessage(em).removeprefix('[Process] ')
+            recordPeStop(mu, em, stopReason, count=em.programCounter)
+        hooks = getattr(mu, 'beastHybridHooks', None)
+        metadata['primaryBatchedInstructionCount'] = getattr(hooks, 'batched', 0)
+        metadata['batchedInstructionCount'] = metadata['primaryBatchedInstructionCount']
     peDiagnostics.phase("primary finalization")
     mu.beastPrimaryWallSeconds = pePrimarySeconds
     print(f"* Primary execution (coverage {'on' if em.codeCoverage else 'off'}): {pePrimarySeconds:.3f} s")
@@ -7208,6 +7744,7 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         try:
             # mu.mem_map(0x00000000, 0x23050000)
             mu.mem_map(0x00001000, 0x2304F000)
+            mu.beastPrimaryBacking = (0x1000, 0x23050000)
 
             # if mode == UC_MODE_64:
             #    mu.mem_map(0xFFFF000000000000, 0xFFFF00000000FFFF)
@@ -7227,7 +7764,7 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             print(f"Failed to initialize IDT: {traceback.format_exc()}")
         try:
             shared_data = KUSER_SHARED_DATA.create_page_buffer()
-            shared_data.set_static_fields()
+            shared_data.set_static_fields(em)
             mu.mmio_map(0x7FFE0000, 4096, read_kuser_shared_data, shared_data, None, None)
         except Exception as e:
             breakpoint()
@@ -7288,16 +7825,8 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             mu.reg_write(UC_X86_REG_RSP, stackTop)
             mu.reg_write(UC_X86_REG_RBP, STACK_ADDR)
 
-        # Push entry point addr to top of stack. Represents calling of entry point.
-        if mode == UC_MODE_32:
-            push(mu, em.arch, ENTRY_ADDR)
-            mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90')
-        elif mode == UC_MODE_64:
-            rsp = mu.reg_read(UC_X86_REG_RSP)
-            rsp -= 8
-            mu.mem_write(rsp, ENTRY_ADDR.to_bytes(8, "little"))
-            mu.reg_write(UC_X86_REG_RSP, rsp)
-            mu.mem_write(ENTRY_ADDR, b'\x90\x90\x90\x90\x90\x90\x90\x90')
+        PrimaryStartupFrame.install(mu, em, stackTop, peDict, ENTRY_ADDR)
+        if mode == UC_MODE_64:
             emuSimVals.availMem = 0x444444444000
 
         
@@ -7308,7 +7837,7 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
         em.guard_page_addr = initial_guard
         exp.installSEHTerminator(mu, em, STACK_ADDR)
         exp.log(f"[DEBUG] right after installSEHTerminator: em.stack_top={hex(em.stack_top)} em.stack_bottom={hex(em.stack_bottom)}")
-        term_addr = (em.stack_top - 8) & 0xFFFFFFFF
+        term_addr = em.sehop_terminator
         raw = bytes(mu.mem_read(term_addr, 8))
         exp.log(f"[DEBUG] terminator raw bytes @ 0x{term_addr:x} immediately after install: {raw.hex()}")
         # addImgsToEmulation(peDict,mu)
@@ -7420,7 +7949,8 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
             runProcessEmulation(mu, em, currentStart, 0)
 
             from .processExecution import processStopMessage
-            print(processStopMessage(em))
+            if not getattr(mu, 'beastPrimaryLimitReached', False):
+                print(processStopMessage(em))
 
             break  # completed normally
 
@@ -7438,6 +7968,8 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                     exc_info       = None
                     if isinstance(e, exp.WindowsException):
                         except_code = e.errno
+                        if e.fault_address is not None:
+                            except_address = e.fault_address
                         exc_info       = getattr(e, 'exception_information', None)
                     elif instr == b'\xcc':      # INT3
                         except_code = exp.STATUS_BREAKPOINT
@@ -7447,7 +7979,7 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                     handled = exp.dispatchVEH(
                         mu, em,
                         except_code=except_code,
-                        except_address=except_address
+                        except_address=except_address, exception_information=exc_info
                     )
                     if em.unhandled_terminate:
                         print("[SEH] unhandled terminate occurred. Exception Info:", e)
@@ -7474,6 +8006,8 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
                     exc_info       = None
                     if isinstance(e, exp.WindowsException):
                         except_code = e.errno
+                        if e.fault_address is not None:
+                            except_address = e.fault_address
                         exc_info       = getattr(e, 'exception_information', None)
                     elif instr == b'\xcc':      # INT3
                         except_code = exp.STATUS_BREAKPOINT
@@ -7505,6 +8039,7 @@ def test_i386PE_org(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU):
 
                 fault = getattr(em, 'last_mem_fault', None)
                 if fault:
+                    instr = fault.get('ip', instr)
                     is_write   = fault['access'] in (UC_MEM_WRITE_UNMAPPED, UC_MEM_WRITE_PROT)
                     fault_addr = fault['address']
                     em.last_mem_fault = None
@@ -7656,7 +8191,9 @@ def restartEmu(mu, mode, code):
 
 
     except Exception as e:
-        raise RuntimeError(f"Coverage restore failed at destination {startLoc:#x}") from e
+        message = f"Coverage restore failed at destination {startLoc:#x}"
+        recordPeStop(mu, em, f'{message}: {e}', 'Coverage replay', count=programCounter)
+        raise RuntimeError(message) from e
 
     try:
         if mode == UC_MODE_32:
@@ -7716,7 +8253,9 @@ def restartEmu(mu, mode, code):
                 em.completedDllReplayThread = thread
             while True:
                 try:
-                    if isinstance(controller, HybridCoverageHooks):
+                    if curCoverageObject.scheduleManagedReplay:
+                        runProcessEmulation(mu, em, startLoc, until)
+                    elif isinstance(controller, HybridCoverageHooks):
                         controller.run(mu, startLoc, until, em.process.initialThread)
                     else:
                         mu.emu_start(startLoc, until)
@@ -9184,13 +9723,44 @@ def runSigs(patSigs, peDict):
     # exit()
 
 from beast.beast.DLLs.emu_helpers import binaryArtifacts
+
+def startEmuPE(data, vb, fullPath, PE_path, n, sBy, em, *, deferSummary=False):
+    if isinstance(outFile, BeastLogFile):
+        outFile.configure(em)
+    em.peRunMetadata = {'executionMode': 'unavailable', 'coverageEnabled': bool(em.codeCoverage)}
+    em.peCounterAvailable = False
+    started = _peWallClock()
+    try:
+        return _runEmuPE(data, vb, fullPath, PE_path, n, sBy, em)
+    finally:
+        em.peRunMetadata.setdefault('elapsedSeconds', _peWallClock() - started)
+        em.peRunMetadata['instructionCount'] = programCounter if em.peCounterAvailable else None
+        if not deferSummary:
+            print(BeastResults.executionSummary(em.peRunMetadata))
+
+
 @binaryArtifacts.withArtifactCapture
 @peDiagnostics.forRun
-def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
+def _runEmuPE(data, vb, fullPath, PE_path, n, sBy, em):
+    em.syscallDiagnostics = {}
+    em.syscallProfileInfo = {}
     global traversedAdds
     global traversedAddsTotalSizepu
     global traversedAddsDict
 
+    resetNoisyApiCounts(em)
+    CallJournal.prune(em, loggedList, logged_syscalls)
+    art.process_activity = None
+    art.network_activity.web.clear()
+    art.network_activity.events.clear()
+    art.identity_activity.groups.clear()
+    art.desktop_activity.groups.clear()
+    em.serviceActivityRows = art.service_activity = []
+    em.timer.clockState.serviceActivitySequence = 0
+    em.timer.clockState.firmwareStore = None
+    em.timer.clockState.wallAdjustment = None
+    if hasattr(em.timer.clockState, "coverageTimers"):
+        em.timer.clockState.coverageTimers.clear()
     em.childTraceEnabled = bool(getattr(em, 'verboseChildLogs', False) and em.verbose)
     em.childTraceFiles = 0
 
@@ -9312,7 +9882,12 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
 
     peDiagnostics.replayCount("stale snapshots pruned", pruned)
     if peHasReplay:
-        runCoverageRestarts(mu, UC_MODE_32 if em.arch == 32 else UC_MODE_64, data, em, 10002)
+        try:
+            runCoverageRestarts(mu, UC_MODE_32 if em.arch == 32 else UC_MODE_64, data, em, 10002)
+        finally:
+            hooks = getattr(mu, 'beastHybridHooks', None)
+            em.peRunMetadata['batchedInstructionCount'] = getattr(hooks, 'batched', 0)
+            em.peRunMetadata['replayBatchedInstructionCount'] = getattr(hooks, 'replayBatched', 0)
 
     failures = getattr(mu, 'beastRestoreFailures', None)
     if failures:
@@ -9332,20 +9907,18 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         if peDiagnostics.current() is not None:
             print(f"* Coverage replay (including queue preparation): {peReportStart - peReplayStart:.3f} s; pending={len(coverage_objects)}")
 
-    def printPeEndTime():
+    def finishPeTiming():
         finished = _peWallClock()
-        if peDiagnostics.current() is not None:
-            print(f"* Primary execution: {mu.beastPrimaryWallSeconds:.3f} s")
+        em.peRunMetadata['elapsedSeconds'] = finished - peStarted
+        if peDiagnostics.current() is None:
+            return
+        print(f"* Primary execution: {mu.beastPrimaryWallSeconds:.3f} s")
         if peHasReplay:
-            if peDiagnostics.current() is not None:
-                print(f"* Before first coverage restart: {peRestartStart - peStarted:.3f} s from PE start; restart loop: {peReportStart - peRestartStart:.3f} s")
+            print(f"* Before first coverage restart: {peRestartStart - peStarted:.3f} s from PE start; restart loop: {peReportStart - peRestartStart:.3f} s")
         else:
-            if peDiagnostics.current() is not None:
-                print("* Coverage replay: not run")
-        if peDiagnostics.current() is not None:
-            print(f"* Reports and cleanup: {finished - peReportStart:.3f} s; total PE time: {finished - peStarted:.3f} s")
-        else:
-            print(f"* Total PE time: {finished - peStarted:.3f} s")        
+            print("* Coverage replay: not run")
+        print(f"* Reports and cleanup: {finished - peReportStart:.3f} s")
+
     if binaryArtifacts.captureMemory:
         maps.finalizeSectionArtifacts(mu)
     maps.clearSectionViews(mu)  
@@ -9367,7 +9940,7 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
     if binaryArtifacts.guestFiles is not None:
         binaryArtifacts.saveRunArtifacts(em, peDict['main'].peName)
     if not em.codeCoverage:
-        printPeEndTime()
+        finishPeTiming()
 
     if em.codeCoverage:
         if advancedAnalytics:
@@ -9539,20 +10112,26 @@ def startEmuPE(data, vb,fullPath, PE_path,n,sBy,em):
         printRestartedCovObjErrors()
         if em.verboseCoverageLogging:
             print ("printed restarted cov obj errors.")
-        printPeEndTime()
+        finishPeTiming()
 
         exit()
 
-def startEmu(data, vb):
+def startEmu(data, vb, arch=None):
+    if isinstance(outFile, BeastLogFile):
+        outFile.configure(em)
+    em.syscallDiagnostics = {}
+    em.syscallProfileInfo = {}
+    resetNoisyApiCounts(em)
+    CallJournal.prune(em, loggedList, logged_syscalls)
     global verbose
     global programCounter
     programCounter=0
     verbose = vb
     calculateAddressesSkipCCC()
-    if peDict["main"].magic == 0x10B:
-        em.arch=32
-    elif peDict["main"].magic == 0x20B:
-        em.arch=64
+    if arch is not None:
+        if arch not in (32, 64):
+            raise ValueError("Shellcode architecture must be 32 or 64")
+        em.arch = arch
     
     # for item in peDict:
     #	 print ("***",item)

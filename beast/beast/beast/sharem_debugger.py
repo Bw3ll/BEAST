@@ -2,7 +2,7 @@ from colorama import Fore, Style
 from unicorn.x86_const import *
 
 def prompt():
-    print(f"{Fore.RED}SHAREMDebug>{Style.RESET_ALL}", end=' ')
+    print(f"{Fore.RED}BEASTDebug>{Style.RESET_ALL}", end=' ')
     command = input().split(' ')
     if len(command) == 1:
         command = command[0]

@@ -15,4 +15,7 @@ class SharemWrapper(object):
 		file = open(os.path.join(os.path.dirname(__file__), "..", "logs", "default", "jsondefault.json"), "r")
 		data = json.load(file)
 		file.close()
-		return data	
+		return data
+
+
+BeastWrapper = SharemWrapper

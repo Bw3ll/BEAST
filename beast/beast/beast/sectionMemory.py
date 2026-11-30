@@ -4,14 +4,16 @@ from unicorn.unicorn_py3.arch.intel import UcIntel
 
 
 class SectionUc(UcIntel):
-    def __new__(cls, arch, mode, cpu=None):
+    def __new__(cls, arch, mode, cpu=None, *, translationCacheSize=None):
         if arch != UC_ARCH_X86:
             raise UcError(UC_ERR_ARCH)
         if uc_version()[:2] != version_bind()[:2]:
             raise UcError(UC_ERR_VERSION)
         return object.__new__(cls)
-    def __init__(self, arch, mode, cpu=None):
+    def __init__(self, arch, mode, cpu=None, *, translationCacheSize=None):
         super().__init__(arch, mode, cpu)
+        if translationCacheSize is not None and hasattr(self, 'ctl_set_tcg_buffer_size'):
+            self.ctl_set_tcg_buffer_size(translationCacheSize)
         from unicorn import UC_MODE_32
         from unicorn.x86_const import UC_X86_REG_FPCW, UC_X86_REG_FPSW, UC_X86_REG_FPTAG, UC_X86_REG_MXCSR
         self.reg_write(UC_X86_REG_FPCW, 0x27F if mode & UC_MODE_32 else 0x37F)
@@ -307,6 +309,8 @@ class SectionUc(UcIntel):
             result = super().mem_write(address, data)
         process = getattr(self, 'beastProcess', None)
         if size and process is not None and process.maps is not None:
+            if getattr(process.maps, 'trimmedPages', None):
+                process.maps.touchWorkingSet(self, address, size)
             process.maps.recordApiWrite(self, address, size)
         if size and self.beastSectionMaps is not None:
             end = address + size
@@ -373,6 +377,107 @@ def sectionGuestWrite(uc, access, address, size, value, userData):
         end = min(address + size, userData[1])
         if begin < end:
             uc.beastSectionMaps.recordImageWrite(uc, begin, end - begin, guest=True)
+
+
+class WriteWatchCheckpoint:
+    def __init__(self, dirty, layout):
+        self.dirty = frozenset(dirty)
+        self.layout = layout
+        self.pages = {}
+
+
+class WriteWatch:
+    def __init__(self, uc):
+        self.uc = uc
+        self.ranges = {}
+        self.writer = uc.mem_write
+        self.previousWriter = uc.__dict__.get('mem_write')
+
+    def add(self, maps, em, base, size):
+        from weakref import WeakSet
+        first = not self.ranges
+        counts = getattr(self.uc, 'beastOrdinaryWriteCounts', None)
+        if first:
+            self.counts = counts
+            self.deferred = counts.allowDeferred if counts is not None else False
+            self.observers = dict(self.uc.beastLoopObservers) if self.deferred else None
+        item = dict(base=base, end=base + size, dirty=set(), maps=maps, em=em, layout=0,
+                    checkpoints=WeakSet(), latest=None)
+        item['hook'] = self.uc.hook_add(UC_HOOK_MEM_WRITE, self.guestWrite, item,
+                                        begin=max(1, base - 0x1000), end=base + size - 1)
+        self.ranges[base] = item
+        self.uc.beastOrdinaryPages.clear()
+        if first:
+            self.uc.mem_write = self.hostWrite
+            self.uc.writeWatch = self
+
+    def remove(self, base):
+        item = self.ranges.pop(base)
+        self.uc.hook_del(item['hook'])
+        if not self.ranges:
+            if self.previousWriter is None:
+                del self.uc.mem_write
+            else:
+                self.uc.mem_write = self.previousWriter
+            if (self.deferred and self.counts is getattr(self.uc, 'beastOrdinaryWriteCounts', None)
+                    and self.uc.beastLoopObservers == self.observers):
+                self.counts.allowDeferred = 1
+            del self.uc.writeWatch
+
+    def beforeWrite(self, item, start, end):
+        pages = range(start & ~0xfff, end, 0x1000)
+        for page in pages:
+            old = None
+            for saved in item['checkpoints']:
+                if saved.layout == item['layout'] and page not in saved.pages:
+                    if old is None:
+                        old = bytes(self.uc.mem_read(page, 0x1000))
+                    saved.pages[page] = old
+        item['latest'] = None
+        return pages
+
+    def guestWrite(self, uc, access, address, size, value, item):
+        start, end = max(address, item['base']), min(address + size, item['end'])
+        if start >= end:
+            return
+        if not item['checkpoints'] and start >> 12 == (end - 1) >> 12 and start & ~0xfff in item['dirty']:
+            return
+        if item['maps'].getVirtualAccessSize(uc, item['em'], address, size, 2) != size:
+            return
+        item['dirty'].update(self.beforeWrite(item, start, end))
+
+    def hostWrite(self, address, data):
+        writes = []
+        for item in self.ranges.values():
+            start, end = max(address, item['base']), min(address + len(data), item['end'])
+            if start < end:
+                writes.append((item, self.beforeWrite(item, start, end)))
+        result = self.writer(address, data)
+        for item, pages in writes:
+            item['dirty'].update(pages)
+        return result
+
+    def capture(self):
+        records = []
+        for base, item in self.ranges.items():
+            if item['latest'] is None:
+                saved = WriteWatchCheckpoint(item['dirty'], item['layout'])
+                item['checkpoints'].add(saved)
+                item['latest'] = saved
+            records.append((base, item, item['latest']))
+        return tuple(records)
+
+    def compatible(self, records):
+        return len(records) == len(self.ranges) and all(
+            self.ranges.get(base) is item and saved.layout == item['layout'] for base, item, saved in records)
+
+    def restore(self, records):
+        for base, item, saved in records:
+            for page, data in tuple(saved.pages.items()):
+                self.beforeWrite(item, page, page + 0x1000)
+                self.writer(page, data)
+            item['dirty'] = set(saved.dirty)
+            item['latest'] = saved
 
 
 class CoverageSectionUc(SectionUc):

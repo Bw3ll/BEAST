@@ -25,21 +25,956 @@ class CustomCRTs:
     crtCore = CrtCore()
     characterNames = {0: 'NUL', 9: 'TAB', 10: 'LF', 13: 'CR'}
 
-    def _CxxThrowException(self, uc, eip, esp, export_dict, callAddr, em):
+    @add_alias('_o____lc_codepage_func')
+    @add_alias('_o____mb_cur_max_func')
+    @add_alias('_o___p__fmode')
+    @add_alias('_o___pctype_func')
+    @add_alias('_o___std_exception_copy')
+    @add_alias('_o___std_exception_destroy')
+    @add_alias('_o__errno')
+    @add_alias('_o__isctype')
+    @add_alias('_o__ismbblead')
+    @add_alias('_o__mbclen')
+    @add_alias('_o__mbschr')
+    @add_alias('_o__mbsinc')
+    @add_alias('_o__mbslen')
+    @add_alias('_o__mbsrchr')
+    @add_alias('_o__set_fmode')
+    @add_alias('_o__set_new_mode')
+    @add_alias('_o__wtoi')
+    @add_alias('_o__wtol')
+    @add_alias('_o_atoi')
+    @add_alias('_o_atol')
+    @add_alias('_o_isalnum')
+    @add_alias('_o_isalpha')
+    @add_alias('_o_iscntrl')
+    @add_alias('_o_isdigit')
+    @add_alias('_o_isgraph')
+    @add_alias('_o_islower')
+    @add_alias('_o_isprint')
+    @add_alias('_o_ispunct')
+    @add_alias('_o_isspace')
+    @add_alias('_o_isupper')
+    @add_alias('_o_iswalnum')
+    @add_alias('_o_iswalpha')
+    @add_alias('_o_iswdigit')
+    @add_alias('_o_iswlower')
+    @add_alias('_o_iswspace')
+    @add_alias('_o_iswupper')
+    @add_alias('_o_iswxdigit')
+    @add_alias('_o_isxdigit')
+    @add_alias('_o_localeconv')
+    @add_alias('_o_rand')
+    @add_alias('_o_srand')
+    @add_alias('_o_strerror')
+    @add_alias('_o_strtol')
+    @add_alias('_o_strtoul')
+    @add_alias('_o_tolower')
+    @add_alias('_o_toupper')
+    @add_alias('_o_towlower')
+    @add_alias('_o_towupper')
+    @add_alias('_o_wcstoul')
+    def crtOsCall(self, uc, eip, esp, export_dict, callAddr, em):
         entry = em.activeApiExport
-        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll'):
+        name = entry['apiName']
+        if entry['dllName'].lower() != 'ucrtbase.dll' or not name.startswith('_o_'):
+            return None
+        previous = em.crt.osMode
+        em.crt.osMode = True
+        try:
+            if name in ('_o___p__fmode', '_o__set_fmode', '_o__set_new_mode'):
+                return self.crtOsFileOrNewMode(uc, esp, callAddr, em, name)
+            public = name[3:]
+            target = emuHelpers.apiHookAliases.get(public, public)
+            loggedCalls, _ = getattr(self, target)(uc, eip, esp, export_dict, callAddr, em)
+            return (name,) + loggedCalls[1:], 0
+        finally:
+            em.crt.osMode = previous
+
+    def crtOsFileOrNewMode(self, uc, esp, callAddr, em, name):
+        data, _ = crt.getCrtStateForHook(uc, em)
+        if name == '_o___p__fmode':
+            result = crt.ensureCrtDwordVa(uc, data, 'osFmode', 0x4000)
+            regWriteEax(uc, em, result)
+            return (name, hex(callAddr), hex(result), 'int *', [], [], [], False), 0
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        mode = makeArgVals(uc, em, stack, 1)[0] & 0xFFFFFFFF
+        if name == '_o__set_new_mode':
+            if mode in (0, 1):
+                result = data.get('osNewMode', 0)
+                data['osNewMode'] = mode
+            else:
+                em.crt.errno = 22
+                result = -1
+        elif mode in (0x4000, 0x8000, 0x10000):
+            crt.ensureCrtDwordVa(uc, data, 'osFmode', 0x4000)
+            crt.writeCrtDwordState(uc, data, 'osFmode', mode)
+            result = 0
+        else:
+            em.crt.errno = 22
+            result = 22
+        regWriteEax(uc, em, result & 0xFFFFFFFF)
+        return (name, hex(callAddr), str(result), 'int', [hex(mode)], ['int'], ['mode'], False), 0
+
+    cppMemberParameters = {
+        'lock': [('int','kind')], 'locinfo': [('const char *','name')], 'facet': [('size_t','refs')],
+        'init': [('bool','acquire')], 'category': [('const facet **','output'), ('const locale *','locale')],
+        'collation': [('_Collvec *','result')], 'getcoll': [('_Collvec *','result')],
+        'ctype': [('_Ctypevec *','result')], 'legacyCtype': [('_Ctypevec *','result')],
+        'memberCtype': [('_Ctypevec *','result')], 'number': [('unsigned long','value')],
+        'manipulator': [('ostream &(__cdecl *)(ostream &)','function')],
+        'sputn': [('const wchar_t *','source'),('streamsize','count')],
+        'setstate': [('ios::iostate','state'),('bool','rethrow')], 'clear': [('ios::iostate','state'),('bool','rethrow')],
+    }
+
+    def cppRuntimeMember(self, uc, eip, esp, export_dict, callAddr, em):
+        entry = em.activeApiExport
+        name = entry['apiName']
+        op = entry['cppOperations'][name]
+        module = em.process.peDict[entry['dllName'].lower()]
+        loc = em.crt.getLocaleState(uc)
+        table = em.crt.getStreamTable(uc)
+        static = op in ('global', 'init', 'category', 'ctype', 'legacyCtype', 'getcoll')
+        parameters = self.cppMemberParameters.get(op, ())
+        wide = em.arch == 64
+        stack = uc.reg_read(UC_X86_REG_RSP) if wide else esp
+        words = len(parameters) + int(op == 'sputn')
+        args = makeArgVals(uc, em, stack, words + int(wide and not static))
+        this = 0 if static else args.pop(0) if wide else uc.reg_read(UC_X86_REG_ECX)
+        result = frame = None
+        kind = 'void'
+        try:
+            if em.codeCoverage:
+                loc.cppCoverageChange(op, this)
+            if op == 'lock':
+                result, kind = loc.cppLock(this, args[0] & 0xffffffff), 'std::_Lockit *'
+            elif op == 'unlock':
+                loc.cppLock(this, table.cppRead(this, 4), release=True)
+            elif op == 'locinfo':
+                if not args[0]:
+                    from .emu_helpers.emuSubsystems import CrtImportedData
+                    vtable, metadata = CrtImportedData.localeErrorLayout(em, module)
+                    text = loc.blob(('locale-runtime-error',), b'bad locale name\0')
+                    value = exceptions.exceptionAlloc(uc, 24)
+                    uc.mem_write(value, pack('<QQQ', vtable, text, 0))
+                    exceptions.CppExceptionDispatch.raiseException(uc, em, stack, value, metadata)
+                else:
+                    result = loc.cppLocinfo(this, args[0])
+                kind = 'std::_Locinfo *'
+            elif op == 'endLocinfo':
+                loc.cppEndLocinfo(this)
+            elif op == 'facet':
+                from .emu_helpers.emuSubsystems import CrtImportedData
+                vtable = CrtImportedData.cppVtable(uc, em, '??_7facet@locale@std@@6B@', 3, module.modName)
+                table.cppWrite(this, vtable, 8)
+                table.cppWrite(this + 8, args[0] & 0xffffffff, 4)
+                result, kind = this, 'std::locale::facet *'
+            elif op in ('incref', 'decref'):
+                pointer = loc.cppFacetReference(this, 1 if op == 'incref' else -1)
+                if op == 'decref':
+                    result, kind = pointer, 'std::_Facet_base *'
+            elif op in ('init', 'global'):
+                result = loc.cppGlobalLocale(op == 'init', bool(args and args[0] & 255), module.modName)
+                kind = 'std::locale::_Locimp *'
+            elif op == 'category':
+                result, kind = loc.cppCategory(module, *args), 'size_t'
+            elif op in ('ctype', 'legacyCtype', 'memberCtype', 'collation', 'getcoll'):
+                collate = op in ('collation','getcoll')
+                result = loc.cppVector(args[0], 'collation' if collate else op)
+                kind = '_Collvec' if collate else '_Ctypevec'
+            elif op in ('clear', 'setstate'):
+                state = args[0] | (table.cppRead(this + 12, 4) if op == 'setstate' else 0)
+                table.wideState(module, this, state, args[1] & 255, stack)
+            else:
+                kind = 'streamsize' if op == 'sputn' else 'std::wostream &'
+                outcome = {}
+                def manipulator():
+                    outcome['result'] = yield args[0], (this,), None
+                if op == 'sputn':
+                    operation = table.wideBulk(module, this, *args, outcome)
+                elif op in ('number', 'flush'):
+                    operation = table.wideNumber(this, args[0] if args else None, outcome)
+                else:
+                    operation = manipulator()
+                frame = CrtCppStreamCleanupFrame(uc, em, operation, self, eip, export_dict, this)
+                frame.cppWideResult = module, table, outcome
+                frame.wideCount = op == 'sputn'
+                frame.memberCleanup = words * 4
+                frame.result = this
+                self.crtCore.beginLifecycle(uc, em, frame)
+                result = frame.result if not em.api_control_transferred else None
+            if result is not None and not em.api_control_transferred:
+                regWriteEax(uc, em, result & ((1 << em.arch) - 1))
+            display = hex(result) if result is not None else '' if kind == 'void' else 'guest return'
+        except (UcError, HandleOperationError, exceptions.WindowsException) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, this or (args[0] if args else 0))
+        values = [hex(i) for i in args]
+        if op == 'sputn':
+            values = [values[0], str(ctypes.c_int64(args[1] | args[2] << 32).value)]
+        if not static:
+            parameters = [('void *', 'this'), *parameters]
+            values.insert(0, hex(this))
+        record = (name, hex(callAddr), display, kind, values, [p[0] for p in parameters], [p[1] for p in parameters], False)
+        if frame is not None:
+            record = list(record)
+            frame.cppLog = record
+        return processThreads.attachThreadWaitLog(em, record), 0 if wide else words * 4
+
+    def legacyStreamMember(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        from unicorn.x86_const import UC_X86_REG_ECX
+        entry = em.activeApiExport
+        name, op = entry['apiName'], entry['crtStreamOperation']
+        module = em.process.peDict[entry['dllName'].lower()]
+        table = em.crt.getStreamTable(uc)
+        w = em.arch // 8
+        stack = uc.reg_read(UC_X86_REG_RSP) if w == 8 else esp
+        pNames, pTypes = [], []
+        if op.startswith('open'):
+            pNames = ['filename', 'mode', 'protection', 'constructVirtualBase']
+            pTypes = ['const char *', 'ios::openmode', 'int', 'int']
+        elif op.startswith('number'):
+            pNames, pTypes = ['value'], [{'numberInt':'int','numberLong':'long','numberUshort':'unsigned short','numberUint':'unsigned int','numberUlong':'unsigned long'}[op]]
+        elif op in ('setstate', 'clear', 'baseClear'):
+            pNames, pTypes = ['state', 'rethrow'], ['ios::iostate', 'bool']
+        elif op.startswith('set') or op == 'overflow':
+            pNames, pTypes = ['value'], [{'setflags':'ios::fmtflags','setwidth':'streamsize','setfill':'char','settie':'ostream *','setrdbuf':'streambuf *','setexceptions':'ios::iostate','overflow':'int_type'}[op]]
+        args = makeArgVals(uc, em, stack, len(pTypes) + int(w == 8))
+        this = args.pop(0) if w == 8 else uc.reg_read(UC_X86_REG_ECX)
+        pVals = [hex(item) for item in args]
+        retVal, kind = None, 'void'
+        display = None
+        flags = hookAPIs.getLookUpVal
+        bits = args[0] & 0xffffffff if args else 0
+        stateAt = 2*w
+        bufferAt = 40 if w == 4 else 72
+        fileAt = 76 if w == 4 else 136
+        try:
+            if op.startswith('open'):
+                path, mode, share, hidden = args
+                pVals = [self.crtCore.textPointerDisplay(uc, em, path), flags(mode, table.legacyModeNames, True, True), flags(share, table.legacyShareNames, withHex=True), flags(hidden, {0:'FALSE',1:'TRUE'}, withHex=True)]
+                inputFile = op == 'openifstream'
+                buf = table.legacyConstruct(module, this, op[4:], hidden)
+                file, ignored = self.crtCore.streamOperation(uc, em, 'cppFileOpen', [path, mode | (1 if inputFile else 2), share, False, True], failure=0)
+                table.legacyBufferFile(buf, file, True)
+                if not file:
+                    table.cppWrite(table.legacyIos(this) + stateAt, 2, 4)
+                retVal, kind = this, op[4:] + ' *'
+            elif op.startswith(('close', 'destroy')):
+                inputFile = op.endswith('ifstream')
+                buf = this + (2 if inputFile else 1)*w
+                file = table.cppRead(buf + fileAt, w)
+                closed = self.crtCore.streamOperation(uc, em, 'close', [file])[0] if file else -1
+                table.legacyBufferFile(buf, 0, False)
+                ios = table.legacyIos(this)
+                if op.startswith('destroy'):
+                    pointers = em.process.loader.exports[module.modName]
+                    table.cppWrite(ios, pointers['??_7ios_base@std@@6B@']['va'], w)
+                    table.cppWrite(buf, pointers['??_7?$basic_streambuf@DU?$char_traits@D@std@@@std@@6B@']['va'], w)
+                    lock = table.cppRead(buf + w, w)
+                    processSync.CriticalSections.forProcess(em).require(uc, lock).delete()
+                    for slot in (buf + w, buf + (56 if w == 4 else 104), ios + (36 if w == 4 else 64)):
+                        allocation = table.cppRead(slot, w)
+                        if allocation:
+                            em.crt.free(allocation)
+                            table.cppWrite(slot, 0, w)
+                elif closed:
+                    table.legacySetState(module, ios, table.cppRead(ios + stateAt, 4) | 2, False, stack)
+            elif op.startswith('number'):
+                outcome = {}
+                frame = CrtCppStreamCleanupFrame(uc, em, table.legacyNumber(module, this, op, bits, outcome), self, eip, export_dict, this)
+                frame.legacyNumberOutcome = module, table, outcome
+                frame.result = this
+                frame.memberCleanup = 4 if w == 4 else 0
+                self.crtCore.beginLifecycle(uc, em, frame)
+                kind, display = 'ostream &', hex(this)
+                pVals[0] = hex(bits & (0xffff if op == 'numberUshort' else 0xffffffff))
+            elif op in ('lockMutex','unlockMutex'):
+                table.legacyStreamLock(this, op == 'unlockMutex')
+            elif op in ('overflow','uflow','sync'):
+                file = table.cppRead(this + fileAt, w)
+                kind = 'int' if op == 'sync' else 'int_type'
+                if op == 'overflow':
+                    pVals[0] = flags(bits, {0xffffffff:'EOF', 10:'LF', 13:'CR'}, withHex=True)
+                if not file:
+                    retVal = 0 if op == 'sync' else -1
+                elif op == 'uflow':
+                    retVal = self.crtCore.streamOperation(uc, em, 'readCharacter', [file])[0]
+                elif op == 'sync':
+                    retVal = self.crtCore.streamOperation(uc, em, 'flush', [file])[0]
+                elif bits == 0xffffffff:
+                    retVal = 0
+                else:
+                    retVal = self.crtCore.streamOperation(uc, em, 'writeCharacter', [bits & 255, file])[0]
+                display = flags(retVal & 0xffffffff, {0xffffffff:'EOF'}, withHex=True) if op != 'sync' else hex(retVal & 0xffffffff)
+            elif op in ('setstate', 'clear', 'baseClear', 'setexceptions'):
+                pVals[0] = flags(bits & 0xffffffff, table.legacyStateNames, True, True)
+                if len(args) > 1:
+                    pVals[1] = flags(args[1] & 255, {0:'FALSE',1:'TRUE'}, withHex=True)
+                if op == 'setexceptions':
+                    table.cppWrite(this + stateAt + 4, bits & 0x17, 4)
+                    bits = table.cppRead(this + stateAt, 4)
+                if op != 'setstate' or bits:
+                    if op == 'setstate':
+                        bits |= table.cppRead(this + stateAt, 4)
+                    if op in ('clear', 'setstate') and not table.cppRead(this + bufferAt,w):
+                        bits |= 4
+                    table.legacySetState(module, this, bits, len(args) > 1 and args[1] & 255, stack)
+            else:
+                prop = op[3:] if op.startswith('set') else op
+                fields = {'fill':(48 if w == 4 else 88, 1, 'char'), 'rdbuf':(bufferAt, w, 'streambuf *'),
+                          'tie':(bufferAt+w,w,'ostream *'), 'good':(stateAt,4,'bool'), 'rdstate':(stateAt,4,'ios::iostate'),
+                          'exceptions':(stateAt+4,4,'ios::iostate'), 'flags':(stateAt+8,4,'ios::fmtflags'),
+                          'width':(24 if w == 4 else 40,w,'streamsize'), 'gcount':(w,w,'streamsize')}
+                offset, size, kind = fields[prop]
+                retVal = table.cppRead(this + offset, size)
+                if op.startswith('set'):
+                    table.cppWrite(this + offset, args[0], size)
+                    if prop == 'rdbuf':
+                        table.legacySetState(module, this, 0 if args[0] else 4, False, stack)
+                    if prop == 'flags':
+                        pVals[0] = flags(bits,table.legacyFormatNames, True, True)
+                if op == 'good':
+                    retVal = int(retVal == 0)
+                    display = flags(retVal, {0:'FALSE',1:'TRUE'}, withHex=True)
+                elif prop in ('flags','rdstate','exceptions'):
+                    display = flags(retVal,table.legacyFormatNames if prop == 'flags' else table.legacyStateNames, True, True)
+            if retVal is not None and not getattr(em, 'api_control_transferred', False):
+                regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
+            if display is None:
+                display = 'void' if retVal is None else hex(retVal & ((1 << em.arch) - 1))
+        except MemoryError:
+            if module.modName.lower() != 'msvcp80.dll':
+                raise
+            self.crtCore.throwVc8BadAlloc(uc, em, stack)
+            display = flags(exceptions.CppExceptionDispatch.code, {0xe06d7363:'MSVC C++ exception (std::bad_alloc)'}, withHex=True)
+        except (exceptions.WindowsException, UcError, HandleOperationError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, this, withHex=True)
+        logged_calls = (name, hex(callAddr), display, kind, [hex(this)] + pVals, ['void *'] + pTypes, ['this'] + pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    @add_alias('??0exception@@QAE@ABQBD@Z')
+    @add_alias('??0exception@@QAE@ABV0@@Z')
+    @add_alias('??1exception@@UAE@XZ')
+    @add_alias('??1type_info@@UAE@XZ')
+    @add_alias('??4exception@@QAEAAV0@ABV0@@Z')
+    @add_alias('?what@exception@@UBEPBDXZ')
+    def legacyExceptionMember(self, uc, eip, esp, export_dict, callAddr, em):
+        from unicorn.x86_const import UC_X86_REG_ECX
+        from .emu_helpers.emuSubsystems import CrtImportedData
+        entry = em.activeApiExport
+        if em.arch != 32 or entry['dllName'].lower() != 'msvcrt.dll':
+            return None
+        name = entry['apiName']
+        module = em.process.peDict.get('msvcrt.dll')
+        loader = getattr(em.process, 'loader', None)
+        if not module or not module.systemWin or not loader:
+            return None
+        data = CrtImportedData.legacyExceptionData(uc, module, name, loader.exports.get('msvcrt.dll', {}))
+        if data is None:
+            return None
+        this = uc.reg_read(UC_X86_REG_ECX)
+        args = makeArgVals(uc, em, esp, 1) if name.startswith(('??0', '??4')) else []
+        resultType = 'void' if name.startswith('??1') else 'const char *' if name.startswith('?what') else 'exception *'
+        pNames, pTypes = ['this'], ['void *']
+        if args:
+            message = name == '??0exception@@QAE@ABQBD@Z'
+            pNames.append('message' if message else 'source')
+            pTypes.append('const char * const *' if message else 'const exception *')
+        try:
+            value = self.crtCore.legacyExceptionObject(uc, em, name, this, args, data)
+            if value is not None:
+                regWriteEax(uc, em, value)
+            display = hex(value) if value is not None else 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, this)
+        return (name, hex(callAddr), display, resultType, [hex(x) for x in [this] + args], pTypes, pNames, False), len(args) * 4
+
+    @add_alias('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z')
+    @add_alias('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV01@@Z')
+    @add_alias('??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ')
+    @add_alias('?c_str@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEPBDXZ')
+    @add_alias('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QEAA@PEBD@Z')
+    @add_alias('??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QEAA@AEBV01@@Z')
+    @add_alias('??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QEAA@XZ')
+    @add_alias('?c_str@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QEBAPEBDXZ')
+    def vc8StringMemberHook(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        from unicorn.x86_const import UC_X86_REG_ECX
+        entry = em.activeApiExport
+        name = entry['apiName']
+        module = em.process.peDict.get('msvcp80.dll')
+        if entry['dllName'].lower() != 'msvcp80.dll' or not hasattr(module, 'vc8TypeList'):
+            return None
+        operation = CrtCore.vc8Names[em.arch][name][1]
+        pTypes = ['const char *'] if operation == 'text' else ['const basic_string *'] if operation == 'copy' else []
+        pNames = ['source'] if pTypes else []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        args = makeArgVals(uc, em, stack, len(pTypes) + int(em.arch == 64))
+        this = args.pop(0) if em.arch == 64 else uc.reg_read(UC_X86_REG_ECX)
+        resultType = 'void' if operation == 'destroy' else 'const char *' if operation == 'view' else 'basic_string *'
+        pVals = [hex(x) for x in args]
+        try:
+            retVal = self.crtCore.vc8StringMember(uc, em, operation, this, args[0] if args else 0)
+            if retVal is not None:
+                regWriteEax(uc, em, retVal)
+            display = 'void' if retVal is None else hex(retVal)
+            if operation == 'text':
+                pVals[0] = self.crtCore.textPointerDisplay(uc, em, args[0])
+            if operation == 'view' and retVal:
+                display = self.crtCore.textPointerDisplay(uc, em, retVal)
+        except MemoryError:
+            try:
+                self.crtCore.throwVc8BadAlloc(uc, em, stack)
+                display = hookAPIs.getLookUpVal(exceptions.CppExceptionDispatch.code, {0xe06d7363: 'MSVC C++ exception (std::bad_alloc)'}, withHex=True)
+            except (MemoryError, HandleOperationError, UcError) as error:
+                display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, this, withHex=True)
+        except ValueError:
+            fault = exceptions.WindowsException(0xc0000374, this)
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, fault, 0, this, withHex=True)
+        except (exceptions.WindowsException, UcError, HandleOperationError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, this, withHex=True)
+        logged_calls = (name, hex(callAddr), display, resultType, [hex(this)] + pVals, ['void *'] + pTypes, ['this'] + pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    @add_alias('?length@?$char_traits@D@std@@SAIPBD@Z')
+    @add_alias('?eq_int_type@?$char_traits@D@std@@SA_NABH0@Z')
+    @add_alias('?length@?$char_traits@D@std@@SA_KPEBD@Z')
+    @add_alias('?eq_int_type@?$char_traits@D@std@@SA_NAEBH0@Z')
+    def vc8TraitsHook(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        name = entry['apiName']
+        if entry['dllName'].lower() != 'msvcp80.dll' or not hasattr(em.process.peDict.get('msvcp80.dll'), 'vc8TypeList'):
+            return None
+        compare = name.startswith('?eq_int_type@')
+        pTypes = ['const int *', 'const int *'] if compare else ['const char *']
+        pNames = ['left', 'right'] if compare else ['text']
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        args = makeArgVals(uc, em, stack, len(pTypes))
+        pVals = [hex(x) for x in args]
+        try:
+            if compare:
+                values = [int.from_bytes(self.crtCore.readJumpMemory(uc, em, x, 4), 'little') for x in args]
+                pVals = [hex(x) + ' -> ' + hookAPIs.getLookUpVal(y, {0xffffffff: 'EOF'}, withHex=True) for x, y in zip(args, values)]
+                retVal = int(values[0] == values[1])
+                display = hookAPIs.getLookUpVal(retVal, hookAPIs.ReverseLookUps.winBoolean, withHex=True)
+            else:
+                retVal, preview = self.crtCore.vc8TextLength(uc, em, args[0])
+                pVals[0] += ' -> ' + repr(preview)
+                display = hex(retVal)
+            regWriteEax(uc, em, retVal)
+        except (exceptions.WindowsException, UcError, HandleOperationError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0], withHex=True)
+        logged_calls = (name, hex(callAddr), display, 'bool' if compare else 'size_t', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+    @add_alias('??0exception@std@@QAE@XZ')
+    @add_alias('??0exception@std@@QAE@ABQBD@Z')
+    @add_alias('??0exception@std@@QAE@ABV01@@Z')
+    @add_alias('??1exception@std@@UAE@XZ')
+    @add_alias('?what@exception@std@@UBEPBDXZ')
+    @add_alias('?_type_info_dtor_internal_method@type_info@@QAEXXZ')
+    @add_alias('??0exception@@QAE@XZ')
+    @add_alias('??0exception@std@@QEAA@XZ')
+    @add_alias('??0exception@std@@QEAA@AEBQEBD@Z')
+    @add_alias('??0exception@std@@QEAA@AEBV01@@Z')
+    @add_alias('??1exception@std@@UEAA@XZ')
+    @add_alias('?what@exception@std@@UEBAPEBDXZ')
+    @add_alias('?_type_info_dtor_internal_method@type_info@@QEAAXXZ')
+    @add_alias('??0exception@@QEAA@XZ')
+    @add_alias('?what@exception@@UEBAPEBDXZ')
+    @add_alias('??1exception@@UEAA@XZ')
+    def crtExceptionObjectMember(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        from unicorn.x86_const import UC_X86_REG_ECX
+        from .emu_helpers.emuSubsystems import CrtImportedData
+        entry = em.activeApiExport
+        name = entry['apiName']
+        owner, operation = CrtCore.vc8Names[em.arch][name]
+        module = em.process.peDict.get(owner)
+        if entry['dllName'].lower() != owner or not module or not module.systemWin or owner == 'msvcr80.dll' and not hasattr(module, 'vc8TypeList'):
+            return None
+        data = CrtImportedData.exceptionObjectData(uc, em, module)
+        if not data:
+            return None
+        pTypes = ['const char * const *'] if operation == 'message' else ['const exception *'] if operation == 'copy' else []
+        pNames = ['message'] if operation == 'message' else ['source'] if pTypes else []
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        args = makeArgVals(uc, em, stack, len(pTypes) + int(em.arch == 64))
+        this = args.pop(0) if em.arch == 64 else uc.reg_read(UC_X86_REG_ECX)
+        resultType = 'const char *' if operation == 'what' else 'void' if operation in ('destroy', 'typeDestroy') else 'exception *'
+        try:
+            value = self.crtCore.vc8ExceptionMember(uc, em, operation, this, args[0] if args else 0, module, *data)
+            if value is not None:
+                regWriteEax(uc, em, value)
+            display = hex(value) if value is not None else 'void'
+            if operation == 'what' and value:
+                display = self.crtCore.textPointerDisplay(uc, em, value)
+        except ValueError:
+            fault = exceptions.WindowsException(0xc0000374, this)
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, fault, 0, this, withHex=True)
+        except (exceptions.WindowsException, UcError, HandleOperationError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, this, withHex=True)
+        logged_calls = (name, hex(callAddr), display, resultType, [hex(this)] + [hex(x) for x in args], ['void *'] + pTypes, ['this'] + pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
+
+    @add_alias('?set_terminate@@YAP6AXXZP6AXXZ@Z')
+    def legacySetTerminate(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner not in ('msvcrt.dll', 'msvcr80.dll', 'msvcr90.dll'):
+            return None
+        pTypes = ['terminate_handler']
+        pNames = ['handler']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            value = legacy.handler('terminate', args[0])
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, value)
+            display = hex(value)
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'terminate_handler', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z')
+    @add_alias('?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z')
+    def legacySetTranslator(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner not in ('msvcrt.dll', 'msvcr80.dll'):
+            return None
+        pTypes = ['_se_translator_function']
+        pNames = ['translator']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            value = legacy.handler('translator', args[0])
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, value)
+            display = hex(value)
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, '_se_translator_function', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('?terminate@@YAXXZ')
+    def legacyTerminate(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner not in ('msvcrt.dll', 'msvcr80.dll', 'msvcr90.dll'):
+            return None
+        pTypes = []
+        pNames = []
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = []
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            legacy.terminate()
+            display = 'terminate handler or abort'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('__CxxQueryExceptionSize')
+    def vc8QueryExceptionSize(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcr80.dll':
+            return None
+        pTypes = []
+        pNames = []
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = []
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            value = 4 * legacy.width
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, value)
+            display = hex(value)
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'size_t', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('__CxxDetectRethrow')
+    def vc8DetectRethrow(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcr80.dll':
+            return None
+        pTypes = ['EXCEPTION_POINTERS *']
+        pNames = ['pointers']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            value = legacy.detect(args[0])
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, value)
+            display = hookAPIs.getLookUpVal(value, {0: 'FALSE', 1: 'TRUE'}, withHex=True)
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('__CxxRegisterExceptionObject')
+    def vc8RegisterException(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcr80.dll':
+            return None
+        pTypes = ['EXCEPTION_POINTERS *', 'void *']
+        pNames = ['pointers', 'storage']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            value = legacy.register(*args)
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, value)
+            display = hookAPIs.getLookUpVal(value, {0: 'FALSE', 1: 'TRUE'}, withHex=True)
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'int', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('__CxxUnregisterExceptionObject')
+    def vc8UnregisterException(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcr80.dll':
+            return None
+        pTypes = ['void *', 'int']
+        pNames = ['storage', 'rethrow']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        pVals[1] = hookAPIs.getLookUpVal(args[1], {0: 'FALSE', 1: 'TRUE'}, withHex=True)
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.unregister(*args), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+            display = 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('__CxxExceptionFilter')
+    def vc8ExceptionFilter(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcr80.dll':
+            return None
+        pTypes = ['EXCEPTION_POINTERS *', 'TypeDescriptor *', 'unsigned int', 'void *']
+        pNames = ['pointers', 'type', 'adjectives', 'catchObject']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        pVals[2] = hookAPIs.getLookUpVal(args[2], {1: 'HT_IsConst', 2: 'HT_IsVolatile', 4: 'HT_IsUnaligned', 8: 'HT_IsReference', 0x40: 'HT_IsStdDotDot'}, flags=True, withHex=True)
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.filter(*args), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+            if not em.api_control_transferred:
+                display = hookAPIs.getLookUpVal(frame.result, {0: 'EXCEPTION_CONTINUE_SEARCH', 1: 'EXCEPTION_EXECUTE_HANDLER'}, withHex=True)
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'LONG', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('__FrameUnwindFilter')
+    def vc8FrameUnwindFilter(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcr80.dll':
+            return None
+        pTypes = ['EXCEPTION_POINTERS *']
+        pNames = ['pointers']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            value = legacy.frameFilter(args[0])
+            if not em.api_control_transferred:
+                regWriteEax(uc, em, value)
+            display = 'terminate' if em.api_control_transferred else hookAPIs.getLookUpVal(value, {0: 'EXCEPTION_CONTINUE_SEARCH', 1: 'EXCEPTION_EXECUTE_HANDLER'}, withHex=True)
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'LONG', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('_except_handler4_common')
+    def legacyEh4Common(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if em.arch != 32 or owner not in ('msvcr80.dll', 'msvcr90.dll'):
+            return None
+        pTypes = ['unsigned int *', 'cookie_check', 'EXCEPTION_RECORD *', 'void *', 'CONTEXT *', 'void *']
+        pNames = ['cookie', 'checkCookie', 'record', 'frame', 'context', 'dispatcher']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.eh4(*args), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hookAPIs.getLookUpVal(frame.result, {0: 'ExceptionContinueExecution', 1: 'ExceptionContinueSearch'}, withHex=True)
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'EXCEPTION_DISPOSITION', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('_global_unwind2')
+    def legacyGlobalUnwind(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if em.arch != 32 or owner != 'crtdll.dll':
+            return None
+        pTypes = ['void *']
+        pNames = ['targetFrame']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.unwindChain(args[0]), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+            display = 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('?DoCallBackInDefaultDomain@<CrtImplementationDetails>@@YAXP6GJPAX@Z0@Z')
+    @add_alias('?DoCallBackInDefaultDomain@<CrtImplementationDetails>@@YAXP6AJPEAX@Z0@Z')
+    def vc8MixedDoCallBackInDefaultDomain(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcm80.dll':
+            return None
+        pTypes = ['HRESULT (CALLBACK *)(void *)', 'void *']
+        pNames = ['callback', 'argument']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.mixed(entry['apiName'], args, legacy.read(esp)), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+            display = 'CLR required' if getattr(em.process, 'exited', False) else 'guest callback' if em.api_control_transferred else 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('?DoDllLanguageSupportValidation@<CrtImplementationDetails>@@YAXXZ')
+    def vc8MixedDoDllLanguageSupportValidation(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcm80.dll':
+            return None
+        pTypes = []
+        pNames = []
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = []
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.mixed(entry['apiName'], args, legacy.read(esp)), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+            display = 'CLR required' if getattr(em.process, 'exited', False) else 'guest callback' if em.api_control_transferred else 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('?RegisterModuleUninitializer@<CrtImplementationDetails>@@YAXP$AAVEventHandler@System@@@Z')
+    @add_alias('?RegisterModuleUninitializer@<CrtImplementationDetails>@@YAXPE$AAVEventHandler@System@@@Z')
+    def vc8MixedRegisterModuleUninitializer(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcm80.dll':
+            return None
+        pTypes = ['System::EventHandler ^']
+        pNames = ['delegate']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.mixed(entry['apiName'], args, legacy.read(esp)), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+            display = 'CLR required' if getattr(em.process, 'exited', False) else 'guest callback' if em.api_control_transferred else 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('?ThrowModuleLoadException@<CrtImplementationDetails>@@YAXP$AAVString@System@@@Z')
+    @add_alias('?ThrowModuleLoadException@<CrtImplementationDetails>@@YAXPE$AAVString@System@@@Z')
+    def vc8MixedThrowModuleLoadException(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcm80.dll':
+            return None
+        pTypes = ['System::String ^']
+        pNames = ['message']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.mixed(entry['apiName'], args, legacy.read(esp)), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+            display = 'CLR required' if getattr(em.process, 'exited', False) else 'guest callback' if em.api_control_transferred else 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('?ThrowModuleLoadException@<CrtImplementationDetails>@@YAXP$AAVString@System@@P$AAVException@3@@Z')
+    @add_alias('?ThrowModuleLoadException@<CrtImplementationDetails>@@YAXPE$AAVString@System@@PE$AAVException@3@@Z')
+    def vc8MixedThrowModuleLoadExceptionInner(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcm80.dll':
+            return None
+        pTypes = ['System::String ^', 'System::Exception ^']
+        pNames = ['message', 'inner']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.mixed(entry['apiName'], args, legacy.read(esp)), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+            display = 'CLR required' if getattr(em.process, 'exited', False) else 'guest callback' if em.api_control_transferred else 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('?ThrowNestedModuleLoadException@<CrtImplementationDetails>@@YAXP$AAVException@System@@0@Z')
+    @add_alias('?ThrowNestedModuleLoadException@<CrtImplementationDetails>@@YAXPE$AAVException@System@@0@Z')
+    def vc8MixedThrowNestedModuleLoadException(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcm80.dll':
+            return None
+        pTypes = ['System::Exception ^', 'System::Exception ^']
+        pNames = ['primary', 'nested']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            frame = CrtExceptionCallbackFrame(uc, em, legacy.mixed(entry['apiName'], args, legacy.read(esp)), self, eip, export_dict)
+            frame.advance(uc, em, None)
+            self.crtCore.beginLifecycle(uc, em, frame)
+            display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+            display = 'CLR required' if getattr(em.process, 'exited', False) else 'guest callback' if em.api_control_transferred else 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'void', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    @add_alias('?_beginthreadex@@YAIPAXIP6MI0@Z0IPAI@Z')
+    @add_alias('?_beginthreadex@@YA_KPEAXIP6MI0@Z0IPEAI@Z')
+    def vc8Mixedbeginthreadex(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        owner = entry['dllName'].lower()
+        if owner != 'msvcm80.dll':
+            return None
+        pTypes = ['void *', 'unsigned', '__clrcall function', 'void *', 'unsigned', 'unsigned *']
+        pNames = ['security', 'stackSize', 'start', 'argument', 'initFlags', 'threadId']
+        args = makeArgVals(uc, em, esp, len(pTypes))
+        pVals = [hex(value) for value in args]
+        legacy = LegacyCrtExceptions(uc, em, owner)
+        try:
+            if not args[2]:
+                self.crtCore.beginInvalidParameter(uc, em, result=0, errnoValue=22)
+                display = 'invalid parameter'
+            else:
+                frame = CrtExceptionCallbackFrame(uc, em, legacy.mixed(entry['apiName'], args, legacy.read(esp)), self, eip, export_dict)
+                frame.advance(uc, em, None)
+                self.crtCore.beginLifecycle(uc, em, frame)
+                display = 'guest callback' if em.api_control_transferred else hex(frame.result)
+                display = 'CLR required' if getattr(em.process, 'exited', False) else 'guest callback' if em.api_control_transferred else 'void'
+        except (exceptions.WindowsException, UcError, HandleOperationError, ValueError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0] if args else esp, withHex=True)
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'uintptr_t', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
+
+
+    def _CxxThrowException(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        entry = em.activeApiExport
+        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll', 'msvcr80.dll'):
             return None
         stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
         value, metadata = makeArgVals(uc, em, stack, 2)
         exceptions.CppExceptionDispatch.raiseException(uc, em, stack, value, metadata)
-        return (entry['apiName'], hex(callAddr), 'exception dispatched', 'void', [hex(value), hex(metadata)], ['void *', 'ThrowInfo *'], ['object', 'throwInfo'], False), 0
+        pTypes = ['void *', 'ThrowInfo *']
+        pNames = ['object', 'throwInfo']
+        logged_calls = (entry['apiName'], hex(callAddr), 'exception dispatched', 'void', [hex(value), hex(metadata)], pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
 
     @add_alias('__CxxFrameHandler')
     @add_alias('__CxxFrameHandler2')
     @add_alias('__CxxFrameHandler3')
     def cppFrameHandler3(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
         entry = em.activeApiExport
-        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll'):
+        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll', 'msvcr80.dll'):
             return None
         stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
         if entry['apiName'] != '__CxxFrameHandler3':
@@ -53,16 +988,21 @@ class CustomCRTs:
                 return None
         args = makeArgVals(uc, em, stack, 4)
         try:
-            value = exceptions.CppExceptionDispatch.personality(uc, em, args, stack)
+            owner = entry['dllName'].lower()
+            translated = owner in ('msvcrt.dll', 'msvcr80.dll') and LegacyCrtExceptions(uc, em, owner).translate(args, stack, self, eip, export_dict)
+            value = None if translated else exceptions.CppExceptionDispatch.personality(uc, em, args, stack)
             if value is None:
                 display = 'control transferred'
                 em.api_control_transferred = True
             else:
                 regWriteEax(uc, em, value)
-                display = hex(value)
+                display = hookAPIs.getLookUpVal(value, {0: 'ExceptionContinueExecution', 1: 'ExceptionContinueSearch', 2: 'ExceptionNestedException', 3: 'ExceptionCollidedUnwind'}, withHex=True)
         except (ValueError, UcError, HandleOperationError) as error:
             display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 0, args[0])
-        return (entry['apiName'], hex(callAddr), display, 'EXCEPTION_DISPOSITION', [hex(v) for v in args], ['EXCEPTION_RECORD *', 'void *', 'CONTEXT *', 'void *'], ['record', 'frame', 'context', 'dispatcher'], False), 0
+        pTypes = ['EXCEPTION_RECORD *', 'void *', 'CONTEXT *', 'void *']
+        pNames = ['record', 'frame', 'context', 'dispatcher']
+        logged_calls = (entry['apiName'], hex(callAddr), display, 'EXCEPTION_DISPOSITION', [hex(v) for v in args], pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
 
     @add_alias('__current_exception')
     @add_alias('__current_exception_context')
@@ -79,9 +1019,9 @@ class CustomCRTs:
     @add_alias('__std_exception_destroy')
     def cppExceptionMessage(self, uc, eip, esp, export_dict, callAddr, em):
         entry = em.activeApiExport
-        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'ucrtbase.dll'):
+        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'ucrtbase.dll', 'ucrtbased.dll'):
             return None
-        copying = entry['apiName'] == '__std_exception_copy'
+        copying = entry['apiName'] in ('__std_exception_copy', '_o___std_exception_copy')
         args = makeArgVals(uc, em, esp, 2 if copying else 1)
         width = em.arch // 8
         dest = args[-1]
@@ -118,17 +1058,24 @@ class CustomCRTs:
     @add_alias('__processing_throw')
     @add_alias('__uncaught_exception')
     def cppProcessingThrow(self, uc, eip, esp, export_dict, callAddr, em):
+        from .hookAPIs import stackCleanup
+        pTypes = []
         entry = em.activeApiExport
-        if entry['dllName'].lower() not in ('ucrtbase.dll', 'vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll', 'msvcp140.dll', 'msvcp_win.dll'):
+        if entry['dllName'].lower() not in ('ucrtbase.dll', 'vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll', 'msvcp140.dll', 'msvcp_win.dll', 'msvcp80.dll', 'msvcp90.dll', 'msvcr80.dll'):
             return None
         slot = self.crtCore.threadValuePointer(uc, em, 'cppProcessingThrow')
         pointer = entry['apiName'] == '__processing_throw'
         value = slot if pointer else int(int.from_bytes(uc.mem_read(slot, 4), 'little', signed=True) > 0)
+        if entry['dllName'].lower() in ('msvcp80.dll', 'msvcr80.dll') and entry['apiName'] in ('__uncaught_exception', '?uncaught_exception@std@@YA_NXZ'):
+            values = self.crtCore.threadState(uc, em).values.get('legacyExceptions', {})
+            value = int(bool(value or values.get('msvcr80.dll', {}).get('processing', 0)))
         if entry['apiName'] in ('__uncaught_exceptions', '?uncaught_exceptions@std@@YAHXZ'):
             value = int.from_bytes(uc.mem_read(slot, 4), 'little')
         regWriteEax(uc, em, value)
         resultType = 'int *' if pointer else ('int' if entry['apiName'] in ('__uncaught_exceptions', '?uncaught_exceptions@std@@YAHXZ') else 'bool')
-        return (entry['apiName'], hex(callAddr), hex(value), resultType, [], [], [], False), 0
+        display = hookAPIs.getLookUpVal(value, {0:'FALSE', 1:'TRUE'}, withHex=True) if resultType == 'bool' and entry['dllName'].lower() in ('msvcp80.dll', 'msvcp90.dll', 'msvcr80.dll') else hex(value)
+        logged_calls = (entry['apiName'], hex(callAddr), display, resultType, [], pTypes, [], False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     @add_alias('?do_put@?$num_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@MEBA?AV?$ostreambuf_iterator@DU?$char_traits@D@std@@@2@V32@AEAVios_base@2@DK@Z')
     def cppFormatUnsigned(self, uc, eip, esp, export_dict, callAddr, em):
@@ -646,7 +1593,7 @@ class CustomCRTs:
             logged_calls = ('_initterm_e', hex(callAddr), hex(0), 'int', [], [], [], False)
             return (logged_calls, 0)
 
-    def dispatchCrtJumpFault(self, uc, em, eip, exportDict, error, access, fallbackAddress):
+    def dispatchCrtJumpFault(self, uc, em, eip, exportDict, error, access, fallbackAddress, withHex=False):
         active = getattr(em, 'activeApiExport', None)
         entry = eip
         if active is not None and exportDict.get(entry) is not active:
@@ -667,7 +1614,7 @@ class CustomCRTs:
         flags = 0 if status in (exceptions.STATUS_ACCESS_VIOLATION, exceptions.STATUS_GUARD_PAGE_VIOLATION) else 1
         exceptions.dispatchVEH(uc, em, status, except_flags=flags, except_address=entry, exception_information=information, resume_eip=entry)
         em.api_control_transferred = True
-        return hookAPIs.getLookUpVal(status, hookAPIs.ReverseLookUps.NTSTATUS)
+        return hookAPIs.getLookUpVal(status, hookAPIs.ReverseLookUps.NTSTATUS, withHex=withHex)
 
     @add_alias('__intrinsic_setjmp')
     def _setjmp(self, uc, eip, esp, export_dict, callAddr, em):
@@ -1016,7 +1963,9 @@ class CustomCRTs:
                 crtData['newMode'] = int.from_bytes(uc.mem_read(startInfo, 4), 'little')
             uc.mem_write(argcOut, crtData['argc'].to_bytes(4, 'little'))
             uc.mem_write(argvOut, crtData['argvVa'].to_bytes(width, 'little'))
-            uc.mem_write(envOut, crtData['initialEnvVa'].to_bytes(width, 'little'))
+            cell = startup.legacyCells.get('_environ_dll') if startup.legacy else None
+            environment = bytes(uc.mem_read(cell, width)) if cell else crtData['initialEnvVa'].to_bytes(width, 'little')
+            uc.mem_write(envOut, environment)
             retVal = 0
         except CrtParameterError as error:
             debugAPI('__GetMainArgs: {}'.format(error))
@@ -1030,8 +1979,8 @@ class CustomCRTs:
         pVals = [hex(value) for value in pVals]
         if not em.api_control_transferred:
             regWriteEax(uc, em, retVal & ((1 << em.arch) - 1))
-        loggedCalls = ('__GetMainArgs', hex(callAddr), hex(retVal & ((1 << em.arch) - 1)), 'void', pVals, pTypes, pNames, False)
-        return loggedCalls, 0
+        logged_calls = ('__GetMainArgs', hex(callAddr), hex(retVal & ((1 << em.arch) - 1)), 'void', pVals, pTypes, pNames, False)
+        return logged_calls, hookAPIs.stackCleanup(uc, em, esp, 0)
 
     @add_alias('_encode_pointer')
     def crtEncodePointer(self, uc, eip, esp, export_dict, callAddr, em):
@@ -5143,21 +6092,20 @@ class CustomCRTs:
     @add_alias('__o_memset')
     @add_alias('_o_memset')
     def memset(self, uc, eip, esp, export_dict, callAddr, em):
-        pTypes = ['void*', 'int', 'size_t']
+        from .hookAPIs import stackCleanup
+        pTypes = ['void *', 'int', 'size_t']
         pNames = ['dest', 'value', 'count']
-        pVals = makeArgVals(uc, em, esp, len(pTypes))
-        destination, value, count = pVals
-
-        if count:
-            uc.mem_write(destination, bytes([value & 0xFF]) * count)
-
-        regWriteEax(uc, em, destination)
-        pTypes, pVals = findStringsParms(uc, pTypes, pVals, skip=[])
-        logged_calls = (
-            'memset', hex(callAddr), hex(destination), 'void*',
-            pVals, pTypes, pNames, False
-        )
-        return logged_calls, 0
+        stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
+        destination, value, count = makeArgVals(uc, em, stack, len(pTypes))
+        try:
+            self.crtCore.fillGuestBytes(uc, em, destination, count, value)
+            regWriteEax(uc, em, destination)
+            display = hex(destination)
+        except (exceptions.WindowsException, UcError, HandleOperationError) as error:
+            display = self.dispatchCrtJumpFault(uc, em, eip, export_dict, error, 1, destination, withHex=True)
+        pVals = [hex(destination), hex(value & 0xffffffff), hex(count)]
+        logged_calls = ('memset', hex(callAddr), display, 'void *', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, 0)
 
     def wmemset(self, uc, eip, esp, export_dict, callAddr, em):
         # NOTE: __cdecl
@@ -17177,28 +18125,13 @@ class CustomCRTs:
 
     @add_alias('__p__commode')
     def _p__commode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
-        try:
-            pTypes = []
-            pNames = []
-            pVals = []
-            ptrSize = 8 if em.arch == 64 else 4
-            info = peInfo.peDict.get('main')
-            crtData = peInfo.getOrCreateCrtRuntimeData(info, uc, ptrSize)
-            commodeVa = int(crtData['commodeVa'])
-            try:
-                uc.mem_write(commodeVa, peInfo.packDword(int(crtData.get('commode', 0))))
-            except Exception:
-                pass
-            regWriteEax(uc, em, commodeVa)
-            logged_calls = ('__p__commode', hex(callAddr), hex(commodeVa), 'int *', pVals, pTypes, pNames, False)
-            return (logged_calls, 0)
-        except Exception as e:
-            print(e)
-            print(traceback.format_exc())
-            regWriteEax(uc, em, 0)
-            logged_calls = ('__p__commode', hex(callAddr), hex(0), 'int *', [], [], [], False)
-            return (logged_calls, 0)
-
+        from .hookAPIs import stackCleanup
+        pTypes, pVals, pNames = [], [], []
+        data, width = crt.getCrtStateForHook(uc, em)
+        pointer = crt.ensureCrtDwordVa(uc, data, 'commode')
+        regWriteEax(uc, em, pointer)
+        logged_calls = ('__p__commode', hex(callAddr), hex(pointer), 'int *', pVals, pTypes, pNames, False)
+        return logged_calls, stackCleanup(uc, em, esp, len(pTypes))
 
     @add_alias('__p__fmode')
     def _p__fmode(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):

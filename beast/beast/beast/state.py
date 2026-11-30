@@ -237,7 +237,7 @@ def prepareProcessMemory(processId, settings):
         if engine is None:
             from .sharemu import read_kuser_shared_data
             from .DLLs.emu_helpers.structures import KUSER_SHARED_DATA
-            engine = sectionMemory.SectionUc(UC_ARCH_X86, UC_MODE_32 if processEm.arch == 32 else UC_MODE_64, UC_CPU_X86_HASWELL)
+            engine = sectionMemory.SectionUc(UC_ARCH_X86, UC_MODE_32 if processEm.arch == 32 else UC_MODE_64, UC_CPU_X86_HASWELL, translationCacheSize=32 * 1024 * 1024)
             sharedData = KUSER_SHARED_DATA.create_page_buffer()
             sharedData.set_static_fields()
             engine.mmio_map(0x7FFE0000, 4096, read_kuser_shared_data, sharedData, None, None)
@@ -246,7 +246,7 @@ def prepareProcessMemory(processId, settings):
     except (MemoryError, UcError) as error:
         if isinstance(error, UcError) and error.errno != UC_ERR_NOMEM:
             raise
-        raise HandleOperationError(0xC0000017, 'cannot create target address space') from error
+        raise HandleOperationError(0xC0000017, 'cannot create target address space', 8) from error
     return registerProcessState(processInfo, processEm, processMaps, uc=engine)
 
 

@@ -24,10 +24,20 @@ class ComMethod:
     def __post_init__(self):
         object.__setattr__(self, "pTypes", tuple(self.pTypes))
         object.__setattr__(self, "pNames", tuple(self.pNames))
+        object.__setattr__(self, "dwordSlots", tuple(
+            i for i, kind in enumerate(self.pTypes, 1)
+            if kind in ("LONG", "ULONG", "INT", "UINT", "DWORD", "BOOL", "HRESULT", "LCID", "DISPID")))
         if not self.name or len(self.pTypes) != len(self.pNames) or not callable(self.handler):
             raise ValueError("COM method needs a name, matching parameter lists, and a handler")
         if self.returnType not in ("HRESULT", "ULONG", "UINT", "DWORD", "BOOL", "VOID", "PVOID", "SIZE_T", "INT"):
             raise ValueError("Not supported yet...")
+
+    def arguments(self, arch, values):
+        if arch == 64 and self.dwordSlots:
+            values = list(values)
+            for slot in self.dwordSlots:
+                values[slot] &= 0xFFFFFFFF
+        return values
 
 
 class ComMemoryError(RuntimeError):
@@ -58,6 +68,7 @@ class ComRuntime:
         self.thunkNext = self.thunkBase
         self.nextObjectId = 1
         self.interfaces, self.objects, self.views, self.thunks = {}, {}, {}, {}
+        self.externalLocks, self.serverLibraries = {}, {}
         self.detached = False
         self.registerInterface(IID_IUNKNOWN, "IUnknown", (
             ComMethod("QueryInterface", ("REFIID", "void **"), ("riid", "ppvObject"), ComRuntime.queryInterface),
@@ -245,6 +256,10 @@ class ComRuntime:
         method = record["method"]
         if len(pVals) != len(method.pTypes) + 1:
             raise ValueError(f"Wrong argument count for {record['label']}")
+        return self.invoke(record, method.arguments(self.arch, pVals))
+
+    def invoke(self, record, pVals):
+        method = record["method"]
         thisVa = int(pVals[0])
         objectState = self.getObject(thisVa)
         viewIid = self.views[thisVa][1]
@@ -258,7 +273,8 @@ class ComRuntime:
 
 
     def saveState(self) -> dict:
-        return {"identity": (self.arch, self.dataBase, self.thunkBase),
+        return {"objectContext": getattr(self,"comObjectContext",0), "externalLocks": dict(self.externalLocks), "serverLibraries": deepcopy(self.serverLibraries),
+                "identity": (self.arch, self.dataBase, self.thunkBase),
                 "comSecurity": getattr(self, "comSecurity", None), "objects": deepcopy(self.objects), "views": dict(self.views),
                 "interfaces": dict(self.interfaces), "thunks": dict(self.thunks),
                 "dataNext": self.dataNext, "thunkNext": self.thunkNext,
@@ -275,6 +291,9 @@ class ComRuntime:
         self.objects, self.views = deepcopy(state["objects"]), dict(state["views"])
         self.interfaces, self.thunks = dict(state["interfaces"]), dict(state["thunks"])
         self.dataNext, self.thunkNext = state["dataNext"], state["thunkNext"]
+        self.comObjectContext = state.get("objectContext",0)
+        self.externalLocks = dict(state.get("externalLocks", {}))
+        self.serverLibraries = deepcopy(state.get("serverLibraries", {}))
         self.nextObjectId = state["nextObjectId"]
         self.classFactories = dict(state.get("classFactories", {}))
         self.comSecurity = state.get("comSecurity")
@@ -295,6 +314,8 @@ class ComRuntime:
         self.serverReferences = 0
         self.serverSuspended = False
         self.comSecurity = None
+        self.externalLocks.clear()
+        self.serverLibraries.clear()
         self.detached = True
 
 

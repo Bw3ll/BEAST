@@ -125,7 +125,7 @@ class CRT:
     memory_regions: Annotated[list[CRT_MemoryRegion], "sorted by base_address"]
     # alloc_addr_to_region: WeakValueDictionary[int, CRT_MemoryRegion]
     alloc_addr_to_region: dict[int, CRT_MemoryRegion]
-    randstate: int
+    osMode = False
     errno: int
     def __init__(self, em: EMU):
         self.em = em
@@ -320,16 +320,38 @@ class CRT:
         self.alloc_addr_to_region[address] = targetRegion
         return address
 
-    def getStreamTable(self, uc):
+    legacyIoOwners = {'msvcp80.dll': 'msvcr80.dll', 'msvcr80.dll': 'msvcr80.dll',
+                      'msvcp90.dll': 'msvcr90.dll', 'msvcr90.dll': 'msvcr90.dll'}
+
+    def legacyIoOwner(self, runtime=None):
+        if runtime is None:
+            runtime = (getattr(self.em, 'activeApiExport', None) or {}).get('dllName', '')
+        return self.legacyIoOwners.get(runtime.lower())
+
+    def getStreamTable(self, uc, runtime=None):
         from .crtCore import CrtStreamTable
+        owner = self.legacyIoOwner(runtime)
+        if owner:
+            if not hasattr(self, 'legacyStreamTables'):
+                self.legacyStreamTables = {}
+            if owner not in self.legacyStreamTables:
+                self.legacyStreamTables[owner] = CrtStreamTable(uc, self.em, self.getDescriptorTable(uc, owner))
+            return self.legacyStreamTables[owner]
         table = getattr(self, 'streamTable', None)
         if table is None:
             table = CrtStreamTable(uc, self.em)
             self.streamTable = table
         return table
 
-    def getDescriptorTable(self, uc):
+    def getDescriptorTable(self, uc, runtime=None):
         from .crtCore import CrtDescriptorTable
+        owner = self.legacyIoOwner(runtime)
+        if owner:
+            if not hasattr(self, 'legacyDescriptorTables'):
+                self.legacyDescriptorTables = {}
+            if owner not in self.legacyDescriptorTables:
+                self.legacyDescriptorTables[owner] = CrtDescriptorTable(uc, self.em)
+            return self.legacyDescriptorTables[owner]
         table = getattr(self, 'descriptorTable', None)
         if table is None:
             table = CrtDescriptorTable(uc, self.em)
@@ -342,12 +364,16 @@ class CRT:
     #         raise ValueError(f'address was not allocated {address:#x}')
 
     #     mem_region.free(address)
-    def getStartupState(self, uc):
+    def getStartupState(self, uc, legacy=None):
         from .crtCore import CrtStartupState
-        state = getattr(self, 'startupState', None)
+        if legacy is None:
+            entry = getattr(self.em, 'activeApiExport', None) or {}
+            legacy = entry.get('dllName', '').lower() == 'crtdll.dll' and self.em.arch == 32
+        name = 'legacyStartupState' if legacy else 'startupState'
+        state = getattr(self, name, None)
         if state is None:
-            state = CrtStartupState(uc, self.em)
-            self.startupState = state
+            state = CrtStartupState(uc, self.em, legacy)
+            setattr(self, name, state)
         return state
 
     def free(self, address: int):
@@ -461,9 +487,19 @@ class CRT:
                 else:
                     state = CrtThreadState()
                 thread.crtState = state
+        if self.osMode:
+            state = state.osThreadState()
         if uc is not None:
             state.uc = uc
         return state
+
+    @property
+    def randstate(self):
+        return self.currentThreadState().values.get('randstate', 1)
+
+    @randstate.setter
+    def randstate(self, value):
+        self.currentThreadState().values['randstate'] = int(value) & 0xFFFFFFFF
 
     @property
     def errno(self):
@@ -629,6 +665,12 @@ class CrtThreadState:
         self.runtimeFrames = []
         self.signals = {}
 
+
+    def osThreadState(self):
+        state = getattr(self, 'osState', None)
+        if state is None:
+            self.osState = state = CrtThreadState()
+        return state
 
     def readError(self, field):
         address = self.values.get(field + 'Va', 0)

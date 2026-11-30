@@ -46,6 +46,7 @@ class Heap:
         self.freeByAddress = {}
         self.freeByEnd = {}
         self.freeBySize = {}
+        self.walkSnapshot = None
         self.freeSizes = []
         self.usedSize = 0
         self.occupiedSize = 0
@@ -58,13 +59,14 @@ class Heap:
         self.handle = int(handle)
         self.headerAddress = 0
         self.headerOwned = False
-        self.compatibility = 0 if self.maximumSize or self.options & 1 else 2
+        self.compatibility = 0
         if int(size) < 0 or int(maximumSize) < 0 or self.initialSize >= self.limit or self.maximumSize >= self.limit or self.maximumSize and self.initialSize > self.maximumSize:
             raise self.error(0xC000000D, 'invalid heap initial or maximum size', 87)
         if self.handle and self.handle in self.registry:
             raise self.error(0xC000000D, 'heap handle is already registered', 87)
         header = newHeap(em.arch)
         headerSize = len(bytes(header))
+        self.signatureOffset = type(header).Signature.offset
         if self.handle:
             try:
                 uc.mem_read(self.handle, headerSize)
@@ -110,11 +112,62 @@ class Heap:
         memoryMap = em.process.maps if getattr(em, 'process', None) is not None else None
         return cls(uc, 0, commit or 0x1000, em, memoryMap, flags, maximum)
 
+    @classmethod
+    def informationHeap(cls, uc, em, handle):
+        from beast.beast.modules import getHeapAddr
+        if not handle:
+            from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
+            raise HandleOperationError(0xC0000005, 'NULL heap', 998)
+        return cls.obtain(uc, em, handle, create=handle == getHeapAddr(uc, em.arch))
+
+    def setCompatibility(self, mode):
+        from beast.beast.DLLs.emu_helpers.structures import getHeap
+        header = type(getHeap(self.uc, self.headerAddress, self.em.arch))
+        self.uc.mem_write(self.headerAddress + header.FrontEndHeapType.offset, bytes([mode]))
+        self.uc.mem_write(self.headerAddress + header.RequestedFrontEndHeapType.offset, bytes([mode]))
+        self.compatibility = mode
+
+    @classmethod
+    def setInformation(cls, uc, em, handle, kind, buffer, length):
+        from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
+        from beast.beast.helper.emuHelpers import checkVirtualBuffer
+        if kind == 1:
+            if buffer or length:
+                raise HandleOperationError(0xC000000D, 'termination policy takes no buffer', 87)
+            em.process.waitReplayActive = True
+            em.process.terminateOnHeapCorruption = True
+            return
+        if kind != 0:
+            raise HandleOperationError(0xC00000BB, 'unsupported heap information class', 50)
+        if length < 4:
+            raise HandleOperationError(0xC0000023, 'heap compatibility input requires a DWORD', 122)
+        heap = cls.informationHeap(uc, em, handle)
+        checkVirtualBuffer(uc, em, buffer, 4, 1)
+        mode = int.from_bytes(uc.mem_read(buffer, 4), 'little')
+        if mode == 0 and heap.compatibility == 0:
+            return
+        if mode != 2:
+            raise HandleOperationError(0xC0000001, 'unsupported heap compatibility transition', 31)
+        if heap.maximumSize or heap.options & 1:
+            raise HandleOperationError(0xC000000D, 'heap does not support the low-fragmentation frontend', 87)
+        from weakref import WeakKeyDictionary
+        em.process.waitReplayActive = True
+        if not hasattr(em.process, 'heapInformationDefaults'):
+            em.process.heapInformationDefaults = WeakKeyDictionary()
+        em.process.heapInformationDefaults.setdefault(heap, heap.compatibility)
+        heap.setCompatibility(mode)
+
+    def corruptionDetected(self):
+        if getattr(self.em.process, 'terminateOnHeapCorruption', False):
+            from beast.beast import processExecution
+            processExecution.terminateCurrentProcess(self.uc, self.em, 0xC0000374)
+        return False
+
     def validate(self, uc, address=0):
         from beast.beast.DLLs.emu_helpers.structures import getHeap
         self.checkOwner(uc)
         if getHeap(uc, self.headerAddress, self.em.arch).Signature != 0xEEFFEEFF:
-            return False
+            return self.corruptionDetected()
         if address:
             allocation = self.allocations.get(address)
             if allocation is None:
@@ -128,7 +181,7 @@ class Heap:
         for pointer, allocation in sorted(self.allocations.items()):
             region = allocation.region
             if pointer != allocation.address or pointer < previousEnd or allocation.size < 0 or allocation.capacity < max(1, allocation.size) or self.regions.get(region['base']) is not region:
-                return False
+                return self.corruptionDetected()
             self.checkBacking(pointer, allocation.capacity, region)
             previousEnd = pointer + allocation.capacity
             live[region['base']] += 1
@@ -136,22 +189,24 @@ class Heap:
             used += allocation.size
             occupied += allocation.capacity
         if used != self.usedSize or occupied != self.occupiedSize or any(region['live'] != live[base] for base, region in self.regions.items()):
-            return False
+            return self.corruptionDetected()
         for pointer, (size, region) in self.freeByAddress.items():
             if size <= 0 or self.regions.get(region['base']) is not region or pointer < region['base'] + region['prefix'] or pointer + size > region['base'] + region['committed']:
-                return False
+                return self.corruptionDetected()
             if self.freeByEnd.get(pointer + size) != pointer or pointer not in self.freeBySize.get(size, {}):
-                return False
+                return self.corruptionDetected()
             ranges[region['base']].append((pointer, pointer + size))
         for base, region in self.regions.items():
             cursor = base + region['prefix']
             for start, end in sorted(ranges[base]):
                 if start != cursor or end <= start:
-                    return False
+                    return self.corruptionDetected()
                 cursor = end
             if cursor != base + region['committed']:
-                return False
-        return self.availableSize == sum(region['committed'] for region in self.regions.values()) and self.reservedSize == sum(region['size'] for region in self.regions.values())
+                return self.corruptionDetected()
+        if self.availableSize != sum(region['committed'] for region in self.regions.values()) or self.reservedSize != sum(region['size'] for region in self.regions.values()):
+            return self.corruptionDetected()
+        return True
 
     @classmethod
     def obtain(cls, uc, em, handle, memoryMap=None, create=True):
@@ -190,6 +245,11 @@ class Heap:
         if self.destroyed or uc is not self.uc:
             raise self.error(0xC0000008, 'heap is not active in this process', 6)
 
+        if getattr(self.em.process, 'terminateOnHeapCorruption', False):
+            if bytes(uc.mem_read(self.headerAddress + self.signatureOffset, 4)) != b'\xff\xee\xff\xee':
+                self.corruptionDetected()
+                raise self.error(0xC0000374, 'corrupt guest heap header', 31)
+
     def checkBacking(self, address, size, region):
         if self.maps.getByBase(region['base']) is None:
             raise self.error(0xC0000005, 'heap backing region has been released', 998)
@@ -204,6 +264,7 @@ class Heap:
         return (max(1, size) + self.alignment - 1) & ~(self.alignment - 1)
 
     def addRegion(self, committed, reserved, prefix=0, pinned=False, dedicated=False):
+        self.walkSnapshot = None
         base, reserved = self.maps.allocateVirtualMemory(self.uc, self.em, 0, reserved, 0x2000 if committed < reserved else 0x3000, self.protect, 'Heap')
         try:
             if committed < reserved:
@@ -287,6 +348,7 @@ class Heap:
             size -= amount
 
     def createAllocation(self, uc, size, flags=0):
+        self.walkSnapshot = None
         self.checkOwner(uc)
         capacity = self.alignedSize(size)
         selected = self.takeFree(capacity)
@@ -317,6 +379,7 @@ class Heap:
         return allocation
 
     def reAlloc(self, uc, addr, size, flags=0):
+        self.walkSnapshot = None
         self.checkOwner(uc)
         if not addr:
             return self.createAllocation(uc, size, flags)
@@ -369,6 +432,7 @@ class Heap:
         return replacement
 
     def releaseRegion(self, region):
+        self.walkSnapshot = None
         if region['live']:
             raise self.error(0xC000000D, 'heap region still contains live blocks', 87)
         self.maps.freeVirtualMemory(self.uc, self.em, region['base'], 0, 0x8000)
@@ -382,6 +446,7 @@ class Heap:
             self.spareRegion = None
 
     def free(self, uc, addr):
+        self.walkSnapshot = None
         self.checkOwner(uc)
         if not addr:
             return True
@@ -445,6 +510,56 @@ class Heap:
             del self.registry[self.handle]
         self.destroyed = True
         return True
+
+    @classmethod
+    def compact(cls, uc, em, handle, flags):
+        heap = cls.obtain(uc, em, handle, create=False)
+        if (flags & 0xFFFFFFFF) & ~1:
+            raise heap.error(0xC000000D, 'unsupported heap compaction flags', 87)
+        return heap.freeSizes[-1] if heap.freeSizes else 0
+
+    def walkEntries(self, width):
+        entries = []
+        for index, (base, region) in enumerate(sorted(self.regions.items())):
+            start = base + region['prefix']
+            end = base + region['committed']
+            uncommitted = region['size'] - region['committed']
+            detail = pack('<II', region['committed'], uncommitted) + start.to_bytes(width, 'little') + end.to_bytes(width, 'little')
+            entries.append((base, 1, region['size'], min(255, region['prefix']), index, detail))
+            if uncommitted:
+                entries.append((end, 2, uncommitted, 0, index, b''))
+        indexes = {base: i for i, base in enumerate(sorted(self.regions))}
+        for pointer, alloc in self.allocations.items():
+            entries.append((pointer, 4, alloc.size, alloc.capacity - alloc.size, indexes[alloc.region['base']], b''))
+        for pointer, (length, region) in self.freeByAddress.items():
+            entries.append((pointer, 0, length, 0, indexes[region['base']], b''))
+        entries.sort(key=lambda item: (item[0], item[1] != 1))
+        return entries, {item[:2]: pos for pos, item in enumerate(entries, 1)}
+
+    @classmethod
+    def walk(cls, uc, em, handle, output):
+        from beast.beast.processThreads import checkThreadBuffer
+        heap = cls.obtain(uc, em, handle, create=False)
+        width = em.arch // 8
+        size = 40 if width == 8 else 28
+        checkThreadBuffer(uc, em, output, size, 3)
+        raw = bytes(uc.mem_read(output, width + 8))
+        previous = int.from_bytes(raw[:width], 'little')
+        previousKind = int.from_bytes(raw[width + 6:width + 8], 'little')
+        if heap.walkSnapshot is None:
+            heap.walkSnapshot = heap.walkEntries(width)
+        entries, positions = heap.walkSnapshot
+        pos = 0
+        if previous:
+            pos = positions.get((previous, previousKind))
+            if pos is None:
+                raise heap.error(0xC000000D, 'unknown heap walk entry', 87)
+        if pos == len(entries):
+            raise heap.error(0x8000001A, 'end of heap enumeration', 259)
+        pointer, flags, length, overhead, index, detail = entries[pos]
+        header = pointer.to_bytes(width, 'little') + pack('<IBBH', length & 0xFFFFFFFF, min(255, overhead), index & 255, flags)
+        uc.mem_write(output, (header + detail).ljust(size, b'\0'))
+        return 1
 
     def printInfo(self):
         print('Heap Info')

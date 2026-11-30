@@ -94,7 +94,7 @@ def createBatchStateGuard():
     else:
         return None
     names = ('pendingSuspend', 'pendingWait', 'apcPending', 'apcFrames', 'specialApcQueue', 'pendingFileRead',
-             'serviceFrames', 'windowFrames', 'processExecutionPending', 'pendingProcessThreads')
+             'serviceFrames', 'windowFrames', 'processExecutionPending', 'processExecutionYielded')
     values = (False, True, None, *map(sys.intern, names))
     fields = (C.py_object * len(values))(*values)
     try:

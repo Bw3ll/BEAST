@@ -302,21 +302,57 @@ def removeTimerApcs(data):
 def pollWaitableTimer(data, em):
     due = data.get('due_time_ms')
     now = em.currentTimeMs()
-    if due is None or now < due:
+    if due is None:
         return
+    target = data.get('dueBoot100ns')
+    if target is None:
+        if now < due:
+            return
+        elapsed = (now - due) * 10000
+    else:
+        elapsed = em.currentTimeSinceBootNs() // 100 - target
+        if elapsed < 0:
+            if due <= now:
+                data['due_time_ms'] = now + (-elapsed + 9999) // 10000
+            return
     thread = data.get('apcThread')
     if thread is not None and thread.state not in ('running', 'ready', 'waiting', 'suspended'):
         removeTimerApcs(data)
         data['due_time_ms'] = None
         return
     data['signaled'] = True
-    period = data.get('period_ms', 0)
-    data['due_time_ms'] = due + ((now - due) // period + 1) * period if period else None
+    period = data.get('period100ns', data.get('period_ms', 0) * 10000)
     dueFileTime = data.get('dueFileTime', em.currentFileTime())
-    data['dueFileTime'] = dueFileTime + int((data['due_time_ms'] - due) * 10000) if period else dueFileTime
+    if period:
+        advance = (elapsed // period + 1) * period
+        data['absoluteDue'] = False
+        if target is not None:
+            data['dueBoot100ns'] = target + advance
+        data['dueFileTime'] = dueFileTime + advance
+        data['due_time_ms'] = now + (advance - elapsed + 9999) // 10000
+    else:
+        data['due_time_ms'] = None
     if thread is not None and not data.get('apcQueued'):
         enqueueThreadApc(thread, data['apcRoutine'], (data['apcArgument'], dueFileTime & 0xFFFFFFFF, (dueFileTime >> 32) & 0xFFFFFFFF), source=data)
         data['apcQueued'] = True
+
+def refreshAbsoluteTimers(em):
+    from .DLLs.emu_helpers.handles import HandlesDict, HandleType
+    primary = processExecution.getSchedulerProcess(em)
+    seen = set()
+    for handle in tuple(HandlesDict.values()):
+        data = handle.data
+        if handle.type != HandleType.Timer or id(data) in seen:
+            continue
+        seen.add(id(data))
+        if data.get('timerOwner') is not primary or not data.get('absoluteDue') or data.get('due_time_ms') is None:
+            continue
+        timerEm = data['timerEm']
+        delay = timerEm.timer.untilWallTime(data['dueFileTime'])
+        data['dueBoot100ns'] = timerEm.currentTimeSinceBootNs() // 100 + delay
+        data['due_time_ms'] = timerEm.currentTimeMs() + (delay + 9999) // 10000
+        pollWaitableTimer(data, timerEm)
+        primary.em.processExecutionPending = True
 
 def timerWaitDeadlines(primary):
     from .DLLs.emu_helpers.handles import HandlesDict, HandleType
@@ -336,7 +372,7 @@ def timerWaitDeadlines(primary):
             deadlines.append(max(0, data['due_time_ms'] - timerEm.currentTimeMs()))
     return deadlines
 
-def armWaitableTimer(uc, em, value, dueAddress, period, routine, argument):
+def armWaitableTimer(uc, em, value, dueAddress, period, routine, argument, period100ns=None):
     from .DLLs.emu_helpers.handles import getHandle, HandleType
     handle = getHandle(value)
     if handle.type != HandleType.Timer:
@@ -351,7 +387,10 @@ def armWaitableTimer(uc, em, value, dueAddress, period, routine, argument):
     thread = processExecution.ensureInitialThread(uc, em) if routine else None
     removeTimerApcs(handle.data)
     currentTime = em.currentFileTime()
-    delay = -due if due < 0 else max(0, due - currentTime)
-    handle.data.update(due_time_ms=em.currentTimeMs() + (delay + 9999) // 10000, period_ms=period, signaled=False, timerEm=em, timerOwner=processExecution.getSchedulerProcess(em), dueFileTime=currentTime + delay, apcThread=thread, apcRoutine=routine, apcArgument=argument, apcQueued=False)
+    delay = -due if due < 0 else em.timer.untilWallTime(due)
+    handle.data['absoluteDue'] = due >= 0
+    handle.data['period100ns'] = period * 10000 if period100ns is None else period100ns
+    handle.data['dueBoot100ns'] = em.currentTimeSinceBootNs() // 100 + delay
+    handle.data.update(due_time_ms=em.currentTimeMs() + (delay + 9999) // 10000, period_ms=period, signaled=False, timerEm=em, timerOwner=processExecution.getSchedulerProcess(em), dueFileTime=due if due >= 0 else currentTime + delay, apcThread=thread, apcRoutine=routine, apcArgument=argument, apcQueued=False)
     processExecution.getSchedulerProcess(em).em.processExecutionPending = True
     return 1

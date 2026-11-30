@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "windows_build": 19042,
+  "architectures": {
+    "x86": {
+      "export": true,
+      "cases": {
+        "normal": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "repeat": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "reversed": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "zero": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "equal": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "invalid": {
+          "ok": 0,
+          "same": 0,
+          "error": 6,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "input": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        }
+      },
+      "items": []
+    },
+    "x64": {
+      "export": true,
+      "cases": {
+        "normal": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "repeat": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "reversed": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "zero": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "equal": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "invalid": {
+          "ok": 0,
+          "same": 0,
+          "error": 6,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        },
+        "input": {
+          "ok": 0,
+          "same": 0,
+          "error": 16385,
+          "count": -1,
+          "append": 0,
+          "state": 4294967295
+        }
+      },
+      "items": []
+    }
+  }
+}

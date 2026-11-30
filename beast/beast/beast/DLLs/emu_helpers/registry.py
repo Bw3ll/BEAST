@@ -31,6 +31,11 @@ class RegKey:
     nextHandleValue = 0x80000010
     nextRemoteHandleValues = 0x90000010
     securityAccessRights = {983103: 'KEY_ALL_ACCESS', 32: 'KEY_CREATE_LINK', 4: 'KEY_CREATE_SUB_KEY', 8: 'KEY_ENUMERATE_SUB_KEYS', 131097: 'KEY_READ', 16: 'KEY_NOTIFY', 1: 'KEY_QUERY_VALUE', 2: 'KEY_SET_VALUE', 512: 'KEY_WOW64_32KEY', 256: 'KEY_WOW64_64KEY', 131078: 'KEY_WRITE'}
+    def __new__(cls, path=None, handle=0, remote=False, **kwargs):
+        if cls is RegKey and path and not handle and not remote and RegistryClassesKey.location(path) is not None:
+            return object.__new__(RegistryClassesKey)
+        return object.__new__(cls)
+
     def __init__(self, path: str, handle=0, remote: bool = False):
         pathSplit = path.rstrip('\\').split('\\')
         parentKeyPath = '\\'.join(pathSplit[:-1])
@@ -67,6 +72,16 @@ class RegKey:
         RegistryKeys.update({self.path: self})
         self.parentKey = parent
         if self.parentKey is not None:
+            if hasattr(self.parentKey, 'registryTransaction'):
+                self.registryTransaction = self.parentKey.registryTransaction
+                self.registryTransaction.nodes.append(self)
+            if getattr(self.parentKey, 'pendingHiveUnload', None):
+                self.pendingHiveUnload = self.parentKey.pendingHiveUnload
+            if hasattr(self.parentKey, 'appHive'):
+                self.appHive = self.parentKey.appHive
+                self.security = self.parentKey.security
+                self.appHive.nodes.append(self)
+                HandlesDict.pop(self.handle.value)
             self.parentKey.childKeys.update({self.name: self})
             registryChange(self.parentKey, 1)
 
@@ -220,9 +235,423 @@ class KeyValue():
 
 
 
+class RegistryTransactionReplay:
+    def __init__(self):
+        self.transactions = set()
+        self.version = None
+
+    @staticmethod
+    def keyState(key):
+        state = vars(key).copy()
+        state['values'], state['childKeys'] = dict(key.values), dict(key.childKeys)
+        if state.get('security') is not None:
+            state['security'] = copyRegistrySecurity(state['security'])
+        return state
+
+    @staticmethod
+    def restoreKey(key, state):
+        vars(key).clear()
+        vars(key).update(state)
+        key.values, key.childKeys = dict(state['values']), dict(state['childKeys'])
+        if state.get('security') is not None:
+            key.security = copyRegistrySecurity(state['security'])
+
+    @classmethod
+    def liveKeys(cls, paths):
+        result = {}
+        for path in paths:
+            key = RegistryKeys.get(path)
+            if key is None:
+                result[path] = None
+            else:
+                owners = tuple(key.handle.owners) if HandlesDict.get(key.handle.value) is key.handle else None
+                result[path] = key, cls.keyState(key), owners
+        return result
+
+    @classmethod
+    def applyLive(cls, keys):
+        for path, item in keys.items():
+            current = RegistryKeys.pop(path, None)
+            if current is not None and (item is None or current is not item[0]):
+                current.deleted = True
+                if HandlesDict.get(current.handle.value) is current.handle:
+                    HandlesDict.pop(current.handle.value)
+            if item is None:
+                continue
+            key, state, owners = item
+            cls.restoreKey(key, state)
+            RegistryKeys[path] = key
+            if owners is not None:
+                key.handle.owners[:] = owners
+                HandlesDict[key.handle.value] = key.handle
+
+    def committed(self, before):
+        depth = self.version[0] + 1 if self.version else 1
+        self.version = (depth, self.version, before, self.liveKeys(before))
+
+    def restoreCommits(self, target):
+        current, restore = self.version, []
+        while current is not target:
+            if current is not None and (target is None or current[0] >= target[0]):
+                self.applyLive(current[2])
+                current = current[1]
+            else:
+                restore.append(target)
+                target = target[1]
+        self.version = current
+        for version in reversed(restore):
+            self.applyLive(version[3])
+            self.version = version
+
+    def capture(self):
+        from copy import deepcopy
+        states = {}
+        for tx in self.transactions:
+            keys = tx.staging['registryKeys']
+            revision = (getattr(keys, 'revision', 0), len(keys.nodes), len(keys.original))
+            cache = getattr(keys, 'savedKeys', None)
+            if cache is None or cache[0] != revision:
+                nodes = {node: (self.keyState(node), RegistryKeys.get(node.path) is node) for node in keys.nodes}
+                keys.savedKeys = revision, nodes, dict(keys.original), set(keys.hives)
+            states[tx] = (tx.staging['state'], tx.handles, keys.savedKeys, list(keys.events), deepcopy(keys.report))
+        handles = {h: tuple(h.owners) for h in HandlesDict.values() if self.ownsHandle(h)}
+        return self.version, states, handles
+
+    def ownsHandle(self, h):
+        if h.type == HandleType.RegistryTransaction:
+            return h.data in self.transactions
+        if h.type == HandleType.HKEY:
+            tx = getattr(h.data, 'registryTransaction', None)
+            return tx is not None and tx.transaction.get('replay') is self
+        return False
+
+    def restore(self, saved):
+        from copy import deepcopy
+        version, states, handles = saved or (None, {}, {})
+        self.restoreCommits(version)
+        for h in tuple(HandlesDict.values()):
+            if h not in handles and self.ownsHandle(h):
+                HandlesDict.pop(h.value)
+                h.owners.clear()
+        for tx in self.transactions | states.keys():
+            keys = tx.staging['registryKeys']
+            for node in keys.nodes:
+                if RegistryKeys.get(node.path) is node:
+                    RegistryKeys.pop(node.path)
+                node.deleted = True
+            if tx.parent and tx.parent.children.get(tx.name) is tx:
+                tx.parent.children.pop(tx.name)
+        self.transactions = set(states)
+        for tx, (state, count, cached, events, report) in states.items():
+            tx.staging['state'], tx.handles = state, count
+            if tx.parent and count:
+                tx.parent.children[tx.name] = tx
+            keys = tx.staging['registryKeys']
+            revision, nodes, original, hives = cached
+            keys.revision, keys.savedKeys = revision[0], cached
+            keys.nodes, keys.original, keys.hives = list(nodes), dict(original), set(hives)
+            keys.events, keys.report = list(events), deepcopy(report)
+            for node, (fields, visible) in nodes.items():
+                self.restoreKey(node, fields)
+                if visible:
+                    RegistryKeys[node.path] = node
+        for h, owners in handles.items():
+            h.owners[:] = owners
+            HandlesDict[h.value] = h
+
+
+class RegistryTransaction:
+    @staticmethod
+    def followLink(em, key, access, transaction=None):
+        from .handles import HandleOperationError
+        visited = set()
+        while getattr(key, 'registryLink', False):
+            if key in visited or len(visited) == 32:
+                raise HandleOperationError(0xc0000280, 'cyclic registry link', 1921)
+            visited.add(key)
+            link = findRegistryValue(key, 'SymbolicLinkValue')
+            if link is None or int(link.type) != 6:
+                raise HandleOperationError(0xc0000034, 'registry link has no target', 2)
+            name = registryValueBytes(link).decode('utf-16-le').rstrip('\0')
+            root, name = nativeRegistryRoot(em, 0, name)
+            anchor, _ = registryKeyFromHandle(root)
+            if transaction is not None:
+                anchor = RegistryTransaction.key(transaction, anchor)
+            key = findRegistryKey(registryPathForOpen(anchor, name, access, em))
+            if key is None:
+                raise HandleOperationError(0xc0000034, 'registry link target is missing', 2)
+        return key
+
+    def __init__(self, transaction):
+        self.transaction = transaction
+        self.prefix = 'TxR_' + transaction['uow'].hex()
+        self.nodes = []
+        self.root = RegKey(self.prefix)
+        self.root.registryTransaction = self
+        self.nodes.append(self.root)
+        self.original = {}
+        self.hives = set()
+        self.events = []
+        if 'registryArtifactOwner' in transaction:
+            from uuid import UUID
+            owner = transaction['registryArtifactOwner']
+            identifier = str(UUID(bytes_le=transaction['uow']))
+        else:
+            owner = transaction['artifacts'].owner
+            identifier = transaction['artifacts'].record['id']
+        self.report = {'id': identifier, 'description': transaction['description'], 'outcome':'active', 'pending':[]}
+        owner.registry_transactions[self.report['id']] = self.report
+
+    @staticmethod
+    def state(key):
+        return (key.className, key.volatile, tuple(sorted((name, int(v.type), registryValueBytes(v)) for name, v in key.values.items())), getattr(key, 'registryLink', False), getattr(key, 'transactionWriteTime', None))
+
+    def enlist(self, key):
+        from .handles import HandleOperationError
+        if getattr(key, 'registryTransaction', None) is self:
+            return key
+        if getattr(key, 'registryTransaction', None) is not None or key.remote or hasattr(key, 'appHive'):
+            raise HandleOperationError(0xc0190001, 'incompatible registry transaction', 6800)
+        if isinstance(key, RegistryClassesKey):
+            self.enlist(physicalRegistryKey('HKEY_CURRENT_USER'))
+            self.enlist(physicalRegistryKey('HKEY_LOCAL_MACHINE'))
+            return findRegistryKey(self.prefix + chr(92) + key.path)
+        hive = key.path.split('\\', 1)[0]
+        if hive not in self.hives:
+            self.hives.add(hive)
+            root = findRegistryKey(hive)
+            stack = [root]
+            while stack:
+                live = stack.pop()
+                shadow = RegKey(self.prefix + '\\' + live.path)
+                shadow.className, shadow.volatile = live.className, live.volatile
+                shadow.registryLink = getattr(live, 'registryLink', False)
+                shadow.values = dict(live.values)
+                shadow.security = copyRegistrySecurity(registryKeySecurity(live))
+                shadow.lastWriteTime = live.lastWriteTime
+                self.original[live.path] = self.state(live)
+                stack.extend(live.childKeys.values())
+        return findRegistryKey(self.prefix + '\\' + key.path)
+
+    def changes(self):
+        from .handles import HandleOperationError
+        prefix = self.prefix + '\\'
+        current = {p[len(prefix):]: k for p,k in RegistryKeys.items() if p.startswith(prefix)}
+        delta = []
+        for path in sorted(self.original.keys() | current.keys()):
+            old, shadow = self.original.get(path), current.get(path)
+            if (self.state(shadow) if shadow else None) == old:
+                continue
+            live = findRegistryKey(path)
+            if (self.state(live) if live else None) != old:
+                raise HandleOperationError(0xc0190001, 'registry key changed during transaction', 6800)
+            parent = path.rpartition('\\')[0]
+            if parent in self.original and findRegistryKey(parent) is None:
+                raise HandleOperationError(0xc0190001, 'registry parent changed during transaction', 6800)
+            if live and not shadow and any(child.path in current or child.path not in self.original for child in live.childKeys.values()):
+                raise HandleOperationError(0xc0190001, 'registry key has a concurrent child', 6800)
+            delta.append((path, live, shadow))
+        return delta
+
+    def finish(self, commit, delta, reason):
+        if commit:
+            for path, live, shadow in sorted(delta, key=lambda item: -item[0].count('\\')):
+                if not shadow:
+                    live.deleteKey()
+            for path, live, shadow in sorted(delta, key=lambda item: item[0].count('\\')):
+                if shadow:
+                    if live is None:
+                        live = RegKey(path)
+                        live.security = copyRegistrySecurity(registryKeySecurity(shadow))
+                    live.className, live.volatile = shadow.className, shadow.volatile
+                    live.registryLink = getattr(shadow, 'registryLink', False)
+                    live.values = dict(shadow.values)
+                    registryChange(live, 4)
+                    if getattr(shadow, 'transactionWriteTime', None) is not None:
+                        live.lastWriteTime = shadow.lastWriteTime
+        final = {p.casefold(): shadow for p, _, shadow in delta}
+        original = {p.casefold(): state for p, state in self.original.items()}
+        lastWrite = {}
+        for i, (_, args, _) in enumerate(self.events):
+            op, path, name = args[:3]
+            if op in ('setValue', 'deleteValue'):
+                lastWrite[(path.casefold(), name.casefold())] = i
+        for i, (owner, args, fields) in enumerate(self.events):
+            op, path, name = args[:3]
+            key = path.casefold()
+            outcome = 'committed' if commit else 'rolledBack'
+            if commit and op in ('createKey','deleteKey','setValue','deleteValue'):
+                shadow = final.get(key)
+                old = original.get(key)
+                if op == 'createKey':
+                    survives = old is None and shadow is not None
+                elif op == 'deleteKey':
+                    survives = old is not None and key in final and shadow is None
+                else:
+                    before = next(((kind, data) for label, kind, data in old[2] if label.casefold() == name.casefold()), None) if old else None
+                    value = findRegistryValue(shadow, name) if shadow else None
+                    changed = before != ((int(value.type), registryValueBytes(value)) if value else None)
+                    survives = key in final and changed and lastWrite[key, name.casefold()] == i and ((op == 'setValue') == bool(value))
+                if not survives:
+                    outcome = 'superseded'
+            owner.recordRegistry(*args, **fields, transaction=self.report['id'], outcome=outcome)
+        for key in self.nodes:
+            if RegistryKeys.get(key.path) is key:
+                RegistryKeys.pop(key.path)
+            key.deleted = True
+            if HandlesDict.get(key.handle.value) is key.handle:
+                HandlesDict.pop(key.handle.value)
+        self.nodes.clear()
+        self.report.update(outcome='committed' if commit else 'rolledBack', reason=reason, operationCount=len(self.events))
+        self.report.pop('pending')
+        if 'registryArtifactOwner' in self.transaction:
+            published = self.transaction['registryArtifactOwner'].registry_transactions[self.report['id']]
+            if published is not self.report:
+                result = {k: self.report[k] for k in ('outcome', 'reason', 'operationCount')}
+                alternatives = published.setdefault('coverageOutcomes', [])
+                if result not in alternatives:
+                    alternatives.append(result)
+        self.events.clear()
+        self.savedKeys = None
+
+    @classmethod
+    def key(cls, transaction, key):
+        if 'registryKeys' not in transaction:
+            transaction['registryKeys'] = cls(transaction)
+        return transaction['registryKeys'].enlist(key)
+
+
+class RegistryClassesKey(RegKey):
+    machineRoot = r'HKEY_LOCAL_MACHINE\SOFTWARE\Classes'
+    userRoot = r'HKEY_CURRENT_USER\Software\Classes'
+    mergedParents = frozenset(('*', r'*\shellex', r'*\shellex\contextmenuhandlers', r'*\shellex\propertysheethandlers', 'appid', 'clsid', 'component categories', 'drive', r'drive\shellex', r'drive\shellex\contextmenuhandlers', r'drive\shellex\propertysheethandlers', 'filetype', 'folder', r'folder\shellex', r'folder\shellex\columnhandler', r'folder\shellex\contextmenuhandlers', r'folder\shellex\extshellfolderviews', r'folder\shellex\propertysheethandlers', r'installer\components', r'installer\features', r'installer\products', 'interface', 'mime', r'mime\database', r'mime\database\charset', r'mime\database\codepage', r'mime\database\content type', 'typelib'))
+
+    @staticmethod
+    def location(path):
+        root, _, suffix = path.rstrip('\\').partition('\\')
+        prefix = ''
+        if root.startswith('TxR_'):
+            prefix = root + '\\'
+            root, _, suffix = suffix.partition('\\')
+        return (prefix, suffix) if root.upper() == 'HKEY_CLASSES_ROOT' else None
+
+    def __init__(self, path, handle=0, remote=False, create=True):
+        self.prefix, self.suffix = self.location(path)
+        self.path = self.prefix + 'HKEY_CLASSES_ROOT' + ('\\' + self.suffix if self.suffix else '')
+        user, machine = self.layers()
+        if create and user is None and machine is None:
+            target = self.physicalPath(self.machineRoot)
+            machine = physicalRegistryKey(target) or RegKey(target)
+        self.anchor = user or machine
+
+    def physicalPath(self, root):
+        return self.prefix + root + ('\\' + self.suffix if self.suffix else '')
+
+    def layers(self):
+        user = physicalRegistryKey(self.physicalPath(self.userRoot))
+        machine = physicalRegistryKey(self.physicalPath(self.machineRoot))
+        if machine is not None and '\\' in self.suffix:
+            parent = ''
+            for part in self.suffix.casefold().split('\\'):
+                child = parent + '\\' + part if parent else part
+                if parent in self.mergedParents and child not in self.mergedParents and physicalRegistryKey(self.prefix + self.userRoot + '\\' + child) is not None:
+                    machine = None
+                    break
+                parent = child
+        if user is None and machine is None:
+            anchor = self.__dict__.get('anchor')
+            if anchor is not None and not anchor.deleted:
+                machine = anchor
+        return user, machine
+
+    def backing(self):
+        user, machine = self.layers()
+        return user or machine or self.anchor
+
+    @property
+    def name(self):
+        return self.backing().name if self.suffix else 'HKEY_CLASSES_ROOT'
+
+    @property
+    def handle(self):
+        if not self.prefix and not self.suffix:
+            return RegistryKeys['HKEY_CLASSES_ROOT'].handle
+        return self.backing().handle
+
+    @property
+    def deleted(self):
+        return self.anchor is None or self.anchor.deleted
+
+    @property
+    def values(self):
+        user, machine = self.layers()
+        if user is None or machine is None:
+            return (user or machine or self.anchor).values
+        result = {name.casefold(): value for name, value in machine.values.items()}
+        result.update((name.casefold(), value) for name, value in user.values.items())
+        return {value.name: value for value in result.values()}
+
+    @property
+    def childKeys(self):
+        user, machine = self.layers()
+        names = {}
+        for source in (machine, user):
+            if source is not None:
+                names.update((name.casefold(), name) for name in source.childKeys)
+        return {name: RegistryClassesKey(self.path + '\\' + name, create=False) for name in names.values()}
+
+    def __getattr__(self, name):
+        if name.startswith('__') or 'anchor' not in self.__dict__:
+            raise AttributeError(name)
+        if name == 'processOverrides' and not self.prefix and not self.suffix:
+            return getattr(RegistryKeys['HKEY_CLASSES_ROOT'], name)
+        return getattr(self.backing(), name)
+
+    def __setattr__(self, name, value):
+        if name in ('prefix', 'suffix', 'path', 'anchor'):
+            object.__setattr__(self, name, value)
+        elif name == 'processOverrides' and not self.prefix and not self.suffix:
+            setattr(RegistryKeys['HKEY_CLASSES_ROOT'], name, value)
+        else:
+            setattr(self.backing(), name, value)
+
+    def deleteKey(self):
+        return self.backing().deleteKey()
+
+    def setValue(self, valueType, data, valueName='(Default)'):
+        self.backing().setValue(valueType, data, valueName)
+        return self
+
+    def deleteValue(self, valueName='(Default)'):
+        for key in self.layers():
+            if key is not None and findRegistryValue(key, valueName) is not None:
+                return key.deleteValue(valueName)
+
+
+def physicalRegistryKey(path):
+    path = path.rstrip('\\')
+    key = RegistryKeys.get(path)
+    if key is not None:
+        return None if key.deleted else key
+    parts = path.split('\\')
+    key = RegistryKeys.get(parts[0]) or RegistryKeys.get(parts[0].upper())
+    if key is None:
+        return next((key for name, key in RegistryKeys.items() if name.casefold() == path.casefold() and not key.deleted), None)
+    for part in parts[1:]:
+        key = key.childKeys.get(part) or next((child for name, child in key.childKeys.items() if name.casefold() == part.casefold()), None)
+        if key is None or key.deleted:
+            return None
+    return key
+
+
 def findRegistryKey(path):
-    normalized = path.rstrip('\\').casefold()
-    return next((key for name, key in RegistryKeys.items() if name.casefold() == normalized and not getattr(key, 'deleted', False)), None)
+    direct = RegistryKeys.get(path)
+    if direct is not None and direct.path != 'HKEY_CLASSES_ROOT':
+        return None if direct.deleted else direct
+    if RegistryClassesKey.location(path) is None:
+        return physicalRegistryKey(path)
+    view = RegistryClassesKey(path, create=False)
+    return view if view.anchor is not None else None
 
 def registryTimestamp():
     import sys
@@ -238,12 +667,18 @@ def registryKeyFromHandle(value, access=0, em=None):
         key = findRegistryKey(RegKey.PreDefinedKeys[low])
         if key is None:
             raise HandleOperationError(0xC0000008, 'predefined registry key is unavailable', 6)
+        if getattr(key, 'processOverrides', None):
+            from .sim_values import emuSimVals
+            key = key.processOverrides.get(emuSimVals.currentProcess, key)
         return key, key.handle
     handle = getHandle(value)
     if handle.type != HandleType.HKEY:
         raise HandleOperationError(0xC0000024, 'handle is not a registry key', 6)
     key = handle.data if isinstance(handle.data, RegKey) else findRegistryKey(handle.name)
-    if key is None or getattr(key, 'deleted', False):
+    if getattr(key, 'registryTransaction', None) is not None:
+        from .sharem_filesystem import checkFileTransaction
+        checkFileTransaction(key.registryTransaction.transaction)
+    if key is None or getattr(key, 'deleted', False) or getattr(key, 'profileOffline', False):
         raise HandleOperationError(0xC000017C, 'registry key has been deleted', 1018)
     if getattr(handle, 'grantedAccess', 0xF003F) & access != access:
         raise HandleOperationError(0xC0000022, 'registry handle lacks required access', 5)
@@ -253,11 +688,52 @@ def registryKeySecurity(key):
     from beast.beast import processTokens
     if not hasattr(key, 'security'):
         key.security = processTokens.defaultObjectSecurity('S-1-5-18', [('S-1-5-18', 0xF003F), ('S-1-5-32-544', 0xF003F), ('S-1-5-11', 0xF003F if key.path.upper().startswith(('HKEY_CURRENT_USER', 'HKEY_USERS')) else 0x20019)])
+        parent = getattr(key, 'parentKey', None)
+        if parent is not None and hasattr(parent, 'security'):
+            from .emuSubsystems import SecurityDescriptors
+            inherited = SecurityDescriptors.inheritAcl(dict(key.security, dacl=None), parent.security, True, 12)
+            if inherited['dacl'] is None:
+                inherited['dacl'] = key.security['dacl']
+            key.security = inherited
     return key.security
+
+def registryCreationSecurity(parent, path):
+    if isinstance(parent, RegistryClassesKey):
+        prefix, suffix = RegistryClassesKey.location(path)
+        target = (prefix + RegistryClassesKey.machineRoot + '\\' + suffix).rpartition('\\')[0]
+        parent = physicalRegistryKey(target)
+        while parent is None and chr(92) in target:
+            target = target.rpartition('\\')[0]
+            parent = physicalRegistryKey(target)
+        if parent is None:
+            from .handles import HandleOperationError
+            raise HandleOperationError(0xC000003A, 'Classes backing hive is unavailable', 3)
+    return registryKeySecurity(parent)
+
+def newRegistrySecurity(uc, em, key, supplied=None):
+    from .emuSubsystems import SecurityDescriptors
+    if getattr(key, 'appHive', None) is not None:
+        return key.appHive.root.security
+    descriptors = SecurityDescriptors(uc, em)
+    parent = registryKeySecurity(key.parentKey) if key.parentKey is not None else None
+    created = descriptors.defaultSecurity()
+    if supplied is not None:
+        created.update(supplied)
+    if not created.get('owner') or not created.get('group'):
+        defaults = descriptors.defaultSecurity()
+        for field in ('owner', 'group'):
+            created[field] = created.get(field) or defaults[field]
+    if parent is not None:
+        created = descriptors.inheritAcl(created, parent, True, 12)
+    if supplied is None and created['dacl'] is None:
+        created['dacl'] = registryKeySecurity(key)['dacl']
+    return created
 
 def newRegistryHandle(uc, em, key, access, inherit=False):
     from beast.beast import processTokens
     from .handles import HandleOperationError
+    if getattr(key, 'pendingHiveUnload', None):
+        raise HandleOperationError(0xc000017c, 'hive unload is pending', 1018)
     if access & 0x300 == 0x300:
         raise HandleOperationError(0xC000000D, 'conflicting registry view flags', 87)
     mapping = {0x80000000: 0x20019, 0x40000000: 0x20006, 0x20000000: 0x20019, 0x10000000: 0xF003F}
@@ -269,19 +745,42 @@ def newRegistryHandle(uc, em, key, access, inherit=False):
     return handle
 
 def closeRegistryHandleObject(handle):
+    pending = getattr(handle.data, 'pendingHiveUnload', None)
+    if pending:
+        model, root, target, event = pending
+        if not model.hiveReferences(target, excluding=handle):
+            model.finishUnload(root, target, event)
     for request in tuple(getattr(RegKey, 'notifications', [])):
         if request['handle'] is handle:
             completeRegistryNotification(request, 0x10B)
+    hive = getattr(handle.data, 'appHive', None)
+    if hive is not None and handle is not handle.data.handle:
+        hive.close(handle)
 
 def registryChange(key, mask, deleted=False):
+    transaction = getattr(key, 'registryTransaction', None)
+    if transaction is not None and 'replay' in transaction.transaction:
+        transaction.revision = getattr(transaction, 'revision', 0) + 1
+    hive = getattr(key, 'appHive', None)
+    if hive is not None:
+        from .sim_values import emuSimVals
+        pid = emuSimVals.currentProcess
+        hive.writers[pid] = hive.writers.get(pid, 0) + 1
+        hive.dirty = True
     key.lastWriteTime = registryTimestamp()
     for request in tuple(getattr(RegKey, 'notifications', [])):
-        watched = request['key']
-        relative = key.path.casefold().startswith(watched.path.casefold() + '\\')
-        if deleted and watched is key:
-            completeRegistryNotification(request, 0x10B)
-        elif request['filter'] & mask and (watched is key or request['subtree'] and relative):
-            completeRegistryNotification(request, 0)
+        for watched in (request['key'], request.get('subordinate')):
+            if watched is None:
+                continue
+            matches = watched.layers() if isinstance(watched, RegistryClassesKey) else (watched,)
+            exact = any(key is item for item in matches) or (deleted and isinstance(watched, RegistryClassesKey) and watched.anchor is key)
+            relative = request['subtree'] and any(item is not None and key.path.casefold().startswith(item.path.casefold() + chr(92)) for item in matches)
+            if deleted and exact:
+                completeRegistryNotification(request, 0x10B)
+                break
+            if request['filter'] & mask and (exact or relative):
+                completeRegistryNotification(request, 0)
+                break
 
 def completeRegistryNotification(request, status):
     from beast.beast import processApc
@@ -336,6 +835,15 @@ def releaseRegistryThread(thread):
 
 def findRegistryValue(key, name):
     name = name or '(Default)'
+    if isinstance(key, RegistryClassesKey):
+        for layer in key.layers():
+            if layer is not None:
+                value = findRegistryValue(layer, name)
+                if value is not None:
+                    return value
+        return None
+    if name in key.values:
+        return key.values[name]
     return next((value for actual, value in key.values.items() if actual.casefold() == name.casefold()), None)
 
 def registryValueBytes(value, wide=True):
@@ -371,6 +879,10 @@ def setRegistryRawValue(key, name, kind, data, wide=True):
         raw, value = bytes(data), int.from_bytes(data, 'big' if kind == 5 else 'little')
     else:
         raw = value = bytes(data)
+    if getattr(key, 'appHive', None) is not None and (len(raw) > 16344 or kind not in (0, 1, 2, 3, 4, 5, 7, 11)):
+        raise HandleOperationError(0xc00000bb, 'unsupported application hive value type or size', 50)
+    if isinstance(key, RegistryClassesKey):
+        key = key.backing()
     existing = findRegistryValue(key, name)
     actual = existing.name if existing is not None else name or '(Default)'
     key.values[actual] = KeyValue(valueType, value, actual)
@@ -379,6 +891,8 @@ def setRegistryRawValue(key, name, kind, data, wide=True):
     return key.values[actual]
 
 def deleteRegistryTree(key, deleteRoot=False):
+    if isinstance(key, RegistryClassesKey):
+        key = key.backing()
     for child in tuple(key.childKeys.values()):
         deleteRegistryTree(child, True)
     if key.values:
@@ -392,6 +906,9 @@ def registryPathForOpen(key, subkey, access, em):
     if access & 0x300 == 0x300:
         raise HandleOperationError(0xC000000D, 'conflicting registry view flags', 87)
     path = key.path + ('\\' + subkey.strip('\\') if subkey else '')
+    tx = getattr(key, 'registryTransaction', None)
+    if tx is not None:
+        path = path.removeprefix(tx.prefix + '\\')
     software = 'HKEY_LOCAL_MACHINE\\SOFTWARE'
     use32 = bool(access & 0x200) or not access & 0x100 and em.arch == 32
     if use32 and path.casefold().startswith(software.casefold() + '\\') and not path.casefold().startswith((software + '\\Wow6432Node').casefold()):
@@ -399,7 +916,7 @@ def registryPathForOpen(key, subkey, access, em):
         suffix = path[len(software) + 1:]
         if not any(suffix.casefold() == item.casefold() or suffix.casefold().startswith(item.casefold() + '\\') for item in shared):
             path = software + '\\Wow6432Node\\' + suffix
-    return path
+    return tx.prefix + '\\' + path if tx is not None else path
 
 def copyRegistrySecurity(security):
     return {name: bytes(value) if isinstance(value, (bytes, bytearray)) else value for name, value in security.items()}
@@ -409,9 +926,18 @@ def copyRegistrySecurity(security):
 RegKey.createPreDefinedKeys()
 
 import uuid
+RegKey(RegistryClassesKey.userRoot)
+RegKey(RegistryClassesKey.machineRoot + r'\Drive').setValue(RegValueTypes.REG_SZ, 'Drive').setValue(RegValueTypes.REG_BINARY, bytearray.fromhex('d2 01 00 00'), 'EditFlags')
 RegKey("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography").setValue(RegValueTypes.REG_SZ, str(uuid.uuid4()), "MachineGuid")
 RegKey("HKEY_CURRENT_USER\\Control Panel\\Mouse").setValue(RegValueTypes.REG_SZ, "0", "SwapMouseButtons")
 
+
+def registryDisplayPath(path):
+    if isinstance(path, str) and path.startswith('TxR_'):
+        prefix, separator, rest = path.partition(chr(92))
+        if separator and len(prefix) == 36 and all(c in '0123456789abcdef' for c in prefix[4:]):
+            return rest
+    return path
 
 def registryKeyInformation(key, informationClass, em=None):
     import struct
@@ -431,7 +957,7 @@ def registryKeyInformation(key, informationClass, em=None):
     if informationClass == 3:
         from beast.beast import processTokens
         user = processTokens.sidText(processTokens.processToken(em.process)['userSid']) if em is not None else '.Default'
-        path = key.path.replace('HKEY_LOCAL_MACHINE', '\\REGISTRY\\MACHINE', 1).replace('HKEY_USERS', '\\REGISTRY\\USER', 1).replace('HKEY_CURRENT_USER', '\\REGISTRY\\USER\\' + user, 1).replace('HKEY_CLASSES_ROOT', '\\REGISTRY\\MACHINE\\SOFTWARE\\Classes', 1).replace('HKEY_CURRENT_CONFIG', '\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current', 1).encode('utf-16-le')
+        path = registryDisplayPath(key.path).replace('HKEY_LOCAL_MACHINE', '\\REGISTRY\\MACHINE', 1).replace('HKEY_USERS', '\\REGISTRY\\USER', 1).replace('HKEY_CURRENT_USER', '\\REGISTRY\\USER\\' + user, 1).replace('HKEY_CLASSES_ROOT', '\\REGISTRY\\MACHINE\\SOFTWARE\\Classes', 1).replace('HKEY_CURRENT_CONFIG', '\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current', 1).encode('utf-16-le')
         return struct.pack('<I', len(path)) + path, 4
     if informationClass == 4:
         return struct.pack('<QIIIIIII', timestamp, 0, len(children), maxima[0], len(values), maxima[2], maxima[3], len(name)) + bytes(4), 40
@@ -481,6 +1007,10 @@ def renameRegistryKey(uc, em, value, subkey, name, native=False):
         raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
     if not name or len(name) > 255 or '\\' in name:
         raise HandleOperationError(0xC0000033, 'invalid new registry key name', 123)
+    if isinstance(key, RegistryClassesKey):
+        if not key.suffix:
+            raise HandleOperationError(0xC0000022, 'predefined registry root cannot be renamed', 5)
+        key = key.backing()
     parent = key.parentKey
     if parent is None:
         raise HandleOperationError(0xC0000022, 'predefined registry root cannot be renamed', 5)

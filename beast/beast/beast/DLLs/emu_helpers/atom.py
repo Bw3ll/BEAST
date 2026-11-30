@@ -15,6 +15,7 @@ class Atom:
     ID: int
     name: str
     refCount: int = 1
+    flags: int = 0
 
     def incRefCount(self):
         if self.refCount >= 0xFFFF:
@@ -31,7 +32,97 @@ class AtomTable:
     IdCounter = MINSTRINGATOM
     Atoms: 'set[Atom]' = set()
 
-    def add(name, table=None):
+    savedState = None
+
+    @classmethod
+    def capture(cls):
+        if not cls.Atoms:
+            return cls.IdCounter, ()
+        if cls.savedState is None:
+            cls.savedState = (cls.IdCounter, tuple((a.ID,a.name,a.refCount,a.flags) for a in cls.Atoms))
+        return cls.savedState
+
+    @classmethod
+    def restore(cls, state):
+        if cls.savedState is state and cls.IdCounter == state[0] and len(cls.Atoms) == len(state[1]):
+            return
+        cls.IdCounter, entries = state
+        cls.Atoms.clear()
+        cls.Atoms.update(Atom(*entry) for entry in entries)
+        cls.savedState = state
+
+    @staticmethod
+    def addExtended(uc, em, args, logged):
+        from ... import processThreads
+        name, size, output, flags = args
+        if flags not in (0, 2):
+            return 0xc000000d
+        if name > 0xffff and name & 1:
+            return 0x80000002
+        if output:
+            processThreads.checkThreadBuffer(uc, em, output, 2)
+        text = readAtomString(uc, em, name, True, size)
+        atom = AtomTable.add(text, flags=flags)
+        logged[0] = repr(text)
+        if output:
+            uc.mem_write(output, atom.to_bytes(2, 'little'))
+            logged[2] += ' -> ' + hex(atom)
+        return 0
+
+    @staticmethod
+    def queryNative(uc, em, args, logged):
+        import struct
+        from ... import processThreads
+        atom, kind, output, length, returned = args
+        atom &= 0xffff
+        if kind not in (0, 1):
+            if returned and em.arch == 64:
+                processThreads.checkThreadBuffer(uc, em, returned, 4)
+                uc.mem_write(returned, bytes(4))
+            return 0xc0000003
+        fixed = 4 if kind else 6
+        if length < fixed:
+            return 0xc0000004
+        if output & 3 or returned & 3:
+            return 0x80000002
+        processThreads.checkThreadBuffer(uc, em, output, length)
+        if returned:
+            processThreads.checkThreadBuffer(uc, em, returned, 4)
+        used, status = fixed, 0
+        if kind:
+            ids = sorted(entry.ID for entry in AtomTable.Atoms)
+            copied = ids[:(length-4)//2]
+            data = struct.pack('<I', len(ids)) + b''.join(i.to_bytes(2, 'little') for i in copied)
+            uc.mem_write(output, data)
+            if len(copied) == len(ids):
+                used = len(data)
+            else:
+                status = 0xc0000004
+            logged[1] = 'AtomTableInformation'
+            logged[2] += ' -> ' + str(len(ids)) + ' atoms'
+        else:
+            entry = next((entry for entry in AtomTable.Atoms if entry.ID == atom), None)
+            if MIN_INT_ATOM <= atom <= MAXINTATOM:
+                name, refs, flags = '#' + str(atom), 1, 1
+            elif entry is not None:
+                name, refs, flags = entry.name, entry.refCount, entry.flags
+            else:
+                name, status = '', 0xc0000008
+            if not status and length < 10:
+                status = 0xc0000023
+            if not status:
+                encoded = name.encode('utf-16-le', errors='surrogatepass')[:(length-8)&~1]
+                data = struct.pack('<HHH', refs, flags, len(encoded)) + encoded + bytes(2)
+                uc.mem_write(output, data)
+                used = len(data)
+                logged[2] += f' -> {name!r}, references={refs}, flags={flags:#x}'
+            logged[1] = 'AtomBasicInformation'
+        if returned:
+            uc.mem_write(returned, used.to_bytes(4, 'little'))
+            logged[4] += ' -> ' + hex(used)
+        return status
+
+    def add(name, table=None, flags=0):
         table = table if table is not None else AtomTable
         integer = integerAtom(name)
         if integer is not None:
@@ -39,9 +130,11 @@ class AtomTable:
         for atom in table.Atoms:
             if name.lower() == atom.name.lower():
                 atom.incRefCount()
+                table.savedState = None
                 return atom.ID
-        atom = Atom(AtomTable.getNewId(table), name)
+        atom = Atom(AtomTable.getNewId(table), name, flags=flags)
         table.Atoms.add(atom)
+        table.savedState = None
         return atom.ID
 
     def delete(id, table=None):
@@ -52,6 +145,7 @@ class AtomTable:
         for atom in table.Atoms:
             if id == atom.ID:
                 atom.decRefCount()
+                table.savedState = None
                 if atom.refCount < 1:
                     table.Atoms.remove(atom)
                 return id

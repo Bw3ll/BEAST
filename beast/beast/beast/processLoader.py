@@ -385,6 +385,10 @@ class ProcessLoader:
             self.process.maps._indexhookPages(name, base, size)
         if not system:
             self.imports.extend((info, dll, symbol, offset) for dll, symbol, offset in requests)
+        monitor = getattr(self.process, 'guestDebugger', None)
+        if monitor is not None and not main:
+            from .processExecution import ensureInitialThread
+            monitor.post(6, ensureInitialThread(self.process.uc,self.process.em), image=info)
         return info
     def indexExports(self, info, preserveExisting=False):
         table = self.exports.setdefault(info.modName, {})
@@ -426,13 +430,32 @@ class ProcessLoader:
                 existing = self.process.liveExportDict.get(record['va'])
                 if (symbol.name or offset not in namedRvas) and (existing is None or existing.get('dllName', '').lower() != info.modName.lower() or existing.get('apiName') not in nativeNames[offset]):
                     self.process.liveExportDict[record['va']] = record.copy()
+                if not symbol.name and len(nativeNames.get(offset, ())) > 1:
+                    active = self.process.liveExportDict.get(record['va'])
+                    if active and active['dllName'] == info.modName and active['apiName'].startswith('ord_'):
+                        active['sharedOrdinal'] = True
             table[name] = record
             table[ordinal] = record
             for key in (name, 'ord_' + str(ordinal)):
                 public[key] = record.copy()
             reverse = self.process.reverseExports.setdefault(info.modName, {})
             reverse[name.lower()] = offset
-        if info.systemWin and self.process.em.arch == 32 and info.modName.lower() == 'mfc42.dll':
+        if info.systemWin:
+            from .DLLs.emu_helpers.emuSubsystems import ExportBehaviors
+            ExportBehaviors.markSharedSources(self.process, info, nativeNames)
+            if info.modName.lower() in ('msvcp140.dll', 'msvcp60.dll'):
+                from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
+                CrtImportedData.indexCppMembers(self, info, table)
+        if info.systemWin and info.modName.lower() in ('msvcp80.dll', 'msvcr80.dll', 'msvcrt.dll'):
+            from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
+            CrtImportedData.indexVc8Members(self, info, table)
+        if info.systemWin and info.modName.lower() in ('msvcp80.dll', 'msvcp90.dll'):
+            from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
+            CrtImportedData.indexLegacyStreams(self, info, table)
+        if info.systemWin and info.modName.lower() == 'crtdll.dll' and not hasattr(info, 'legacyCrtCells'):
+            from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
+            CrtImportedData.bindLegacyCells(self.process, info, table)
+        if info.systemWin and self.process.em.arch == 32 and info.modName.lower() in ('mfc42.dll', 'mfc42u.dll'):
             from .DLLs.emu_helpers.emuSubsystems import MfcModuleState
             MfcModuleState.link(self, info, table, preserveExisting)
         if info.systemWin and self.process.em.arch == 64 and info.modName.lower() == 'msvcp_win.dll':
@@ -446,6 +469,11 @@ class ProcessLoader:
                     self.initializeCppOutput()
 
     def initializeCppOutput(self):
+        pendingLegacy = getattr(self, 'pendingLegacyStreams', None)
+        if pendingLegacy:
+            for info, exports in tuple(pendingLegacy.values()):
+                self.process.em.crt.getStreamTable(self.process.uc, info.modName).legacyStandards(info, exports)
+                del pendingLegacy[info.modName]
         pending = getattr(self, 'pendingCppOutput', None)
         if pending is not None:
             info, exports = pending
@@ -468,7 +496,9 @@ class ProcessLoader:
         self.loadModule(dll, importer)
         record = self.exports.get(dll, {}).get(symbol)
         if record is None:
-            raise HandleOperationError(0xC0000139, 'target export is unavailable: ' + dll + '!' + str(symbol))
+            error = HandleOperationError(0xC0000139, 'target export is unavailable: ' + dll + '!' + str(symbol))
+            error.missingExport = (dll, symbol)
+            raise error
 
         if 'forwarder' in record:
             self.recordDependency(self.process.peDict[dll], record['forwarder'][0])
@@ -520,7 +550,7 @@ class ProcessLoader:
                         token = ((1 << (width * 8 - 1)) | int(entry.ordinal)) if entry.import_by_ordinal else int(entry.hint_name_table_rva)
                         unresolved = current == 0 or current == token
                         record = self.exports.get(imported.modName, {}).get(symbol) if imported is not None else None
-                        if dll == 'mfc42.dll' and record is not None and not unresolved and current != record['va']:
+                        if getattr(imported, 'mfcModuleStateQualified', False) and record is not None and not unresolved and current != record['va']:
                             active = self.process.liveExportDict.get(record['va'], {})
                             if active.get('nativeRuntimeCode') and active.get('dllName') == imported.modName:
                                 bound = getattr(info, 'mfcBoundImports', {}).get(offset)
@@ -531,6 +561,18 @@ class ProcessLoader:
                                     unresolved = old.get('apiMappingBase') is None and old.get('dllName') == imported.modName and old.get('rva') == record['rva']
                         if record is not None and 'forwarder' in record:
                             unresolved = unresolved or current == imported.emBase + record['rva']
+                            if not unresolved:
+                                previous = self.process.liveExportDict.get(current, {})
+                                if previous.get('dllName') == '__forwarded.dll' and previous.get('apiName', '').casefold() == record['apiName'].casefold():
+                                    try:
+                                        target = self.resolveExport(dll, symbol, importer=info)
+                                    except HandleOperationError as error:
+                                        if error.status not in (0xc0000135, 0xc0000139):
+                                            raise
+                                        unresolved = directory == 'DIRECTORY_ENTRY_IMPORT'
+                                    else:
+                                        if target != current:
+                                            self.process.uc.mem_write(address, target.to_bytes(width, 'little'))
                         if directory == 'DIRECTORY_ENTRY_DELAY_IMPORT' and not unresolved:
                             raw = pe.get_data(offset, width)
                             if len(raw) == width:
@@ -608,6 +650,30 @@ class ProcessLoader:
     def writePointer(self, address, value):
         self.process.uc.mem_write(address, int(value).to_bytes(self.process.em.arch // 8, 'little'))
 
+    def initializeWow64Transition(self, addresses):
+        if self.process.em.nativeSystemBits != 64:
+            addresses.fast_addr = 0
+            return
+        if self.process.em.arch != 32:
+            return
+        uc = self.process.uc
+        gate = addresses.fast_addr
+        if not any(begin <= gate <= end for begin, end, perms in uc.mem_regions()):
+            uc.mem_map(gate, 0x1000, 5)
+            self.mappedRanges.append(('process:wow64', gate, 0x1000))
+            self.process.maps.add('process:wow64', gate, 0x1000)
+            self.process.maps.perms.addRegion('process:wow64', gate, 0x1000, 0x20, source='ProcessLoader')
+        uc.mem_write(gate, b'\xc3')
+        self.writePointer(addresses.tib_addr + 0xc0, gate)
+        record = self.exports.get('ntdll.dll', {}).get('Wow64Transition')
+        module = self.process.peDict.get('ntdll.dll')
+        if not record or record.get('forwarder') or module is None or not module.systemWin:
+            return
+        rva = record['rva']
+        section = module.pe.get_section_by_rva(rva)
+        if section is not None and not section.Characteristics & 0x20000000 and section.contains_rva(rva + 3):
+            self.writePointer(module.emBase + rva, gate)
+
     def initializeStructures(self):
         from .processCreation import processEnvironmentManager
 
@@ -632,7 +698,10 @@ class ProcessLoader:
         wa.procheap_addr = self.pebAddress + (0x18 if arch == 32 else 0x30)
         wa.tib_addr = self.tebAddress
         wa.ldr_addr = ldr
-        wa.fast_addr = 0
+        if arch == 32:
+            self.initializeWow64Transition(wa)
+        else:
+            wa.fast_addr = 0
         self.writePointer(self.tebAddress, (1 << arch) - 1)
         self.writePointer(self.tebAddress + width, self.stackBase)
         self.writePointer(self.tebAddress + width * 2, self.stackLimit)
@@ -731,7 +800,7 @@ class ProcessLoader:
             self.initializers.extend((info.modName, info.emBase + callback, 'tls') for callback in tls['callbacks'])
             tlsIndex += 1
 
-    def prepare(self, imageData=None):
+    def prepare(self, imageData=None, *, discardOnFailure=False):
         if self.status == 'prepared':
             return self.process
         if self.status == 'preparing':
@@ -782,6 +851,10 @@ class ProcessLoader:
             self.process.maps.apiWriteTracking = True
             return self.process
         except Exception as error:
+            if discardOnFailure:
+                self.status = 'failed'
+                self.error = str(error)
+                raise
             for name, base, size in reversed(self.mappedRanges[previousRanges:]):
                 self.process.uc.mem_unmap(base, size)
                 self.process.maps.removeByName(name)
@@ -842,6 +915,23 @@ class ProcessLoader:
         self.initializationOrder = ordered
         return ordered            
 
+
+    def enumerateLoadedModules(self, callback, context):
+        from . import windowMessages
+        uc, em = self.process.uc, self.process.em
+        if not self.ldrRecords:
+            self.initializeModuleLists()
+        stop = windowMessages.windowScratch(uc, em, bytes(1))
+        try:
+            for base, record in tuple(self.ldrRecords.items()):
+                if self.ldrRecords.get(base) != record:
+                    continue
+                yield windowMessages.windowCallback(callback, (record, context, stop), 'LdrEnumerateLoadedModules callback')
+                if uc.mem_read(stop, 1)[0]:
+                    break
+        finally:
+            windowMessages.releaseWindowScratch(uc, em, stop)
+        return 0
 
     def initializeModuleLists(self):
         arch = self.process.em.arch
@@ -1009,35 +1099,76 @@ class ProcessLoader:
             elif index == 9 and size < (24 if self.process.em.arch == 32 else 40):
                 self.loaderWarning('TLS directory size is shorter than the fixed structure; using mapped structure bytes')
 
+    def relocationBlocks(self, pe, imageSize, name):
+        parsed = getattr(pe, 'DIRECTORY_ENTRY_BASERELOC', None)
+        if parsed is not None:
+            for block in parsed:
+                yield int(block.struct.VirtualAddress), (int(entry.struct.Data) for entry in block.entries)
+            return
+        if len(pe.OPTIONAL_HEADER.DATA_DIRECTORY) <= 5:
+            return
+        directory = pe.OPTIONAL_HEADER.DATA_DIRECTORY[5]
+        position = int(directory.VirtualAddress)
+        if not 0 < position < imageSize:
+            return
+        end = min(position + int(directory.Size), imageSize)
+        try:
+            while position + 8 <= end:
+                header = pe.get_data(position, 8)
+                if len(header) != 8:
+                    break
+                page, length = struct.unpack('<II', header)
+                if not length:
+                    break
+                if page >= imageSize or length < 8 or length % 2 or length > end - position:
+                    self.loaderWarning(name + ': invalid relocation block at ' + hex(position))
+                    break
+                yield page, self.relocationWords(pe, position + 8, length - 8, name)
+                position += length
+        except pefile.PEFormatError as error:
+            self.loaderWarning(name + ': unreadable relocation directory: ' + str(error))
+
+    def relocationWords(self, pe, start, length, name):
+        for offset in range(0, length, 4096):
+            count = min(4096, length - offset)
+            try:
+                chunk = pe.get_data(start + offset, count)
+            except pefile.PEFormatError as error:
+                self.loaderWarning(name + ': unreadable relocation words: ' + str(error))
+                return
+            if len(chunk) != count:
+                self.loaderWarning(name + ': truncated relocation block at ' + hex(start + offset))
+                return
+            for word, in struct.iter_unpack('<H', chunk):
+                yield word
+
     def relocateMappedImage(self, pe, base, imageSize, name):
         originalBase = int(pe.OPTIONAL_HEADER.ImageBase)
         if base == originalBase:
             return
-        self.parseDirectories(pe, imageSize, (5,))
-        blocks = getattr(pe, 'DIRECTORY_ENTRY_BASERELOC', ())
-        if not blocks:
-            self.loaderWarning(name + ': preferred address is occupied and no relocation records are available; attempting execution at ' + hex(base))
-            return
-        if pe.FILE_HEADER.Characteristics & 1:
-            self.loaderWarning(name + ': relocation-stripped flag conflicts with readable relocation records; using the records')
         delta = base - originalBase
         applied = 0
-        for block in blocks:
-            index = 0
-            while index < len(block.entries):
-                entry = block.entries[index]
-                index += 1
-                kind, offset = int(entry.type), int(entry.rva)
+        found = False
+        for page, words in self.relocationBlocks(pe, imageSize, name):
+            if not found and pe.FILE_HEADER.Characteristics & 1:
+                self.loaderWarning(name + ': relocation-stripped flag conflicts with readable relocation records; using the records')
+            found = True
+            seen = set()
+            for word in words:
+                if word in seen:
+                    self.loaderWarning(name + ': overlapping relocations on page ' + hex(page))
+                    break
+                seen.add(word)
+                kind, offset = word >> 12, page + (word & 0xFFF)
                 if kind == 0:
                     continue
                 adjustment = None
                 if kind == 4:
-                    if index == len(block.entries):
+                    adjustment = next(words, None)
+                    if adjustment is None:
                         self.loaderWarning(name + ': ignored incomplete HIGHADJ relocation')
                         break
-                    adjustment = int(block.entries[index].struct.Data) & 0xFFFF
                     adjustment = adjustment - 0x10000 if adjustment & 0x8000 else adjustment
-                    index += 1
                 width = {1: 2, 2: 2, 3: 4, 4: 2, 10: 8}.get(kind)
                 if width is None or offset < 0 or offset + width > imageSize:
                     self.loaderWarning(name + ': ignored unusable relocation type ' + str(kind) + ' at ' + hex(offset))
@@ -1052,7 +1183,9 @@ class ProcessLoader:
                     value += delta
                 self.process.uc.mem_write(address, (value & ((1 << (width * 8)) - 1)).to_bytes(width, 'little'))
                 applied += 1
-        if not applied:
+        if not found:
+            self.loaderWarning(name + ': preferred address is occupied and no relocation records are available; attempting execution at ' + hex(base))
+        elif not applied:
             self.loaderWarning(name + ': relocation directory supplied no usable fixups; execution may fault at the new base')
 
     def readTlsDirectory(self, info, callbacksOnly=False):
@@ -1175,6 +1308,7 @@ class ProcessLoader:
                 self.exports[name] = self.exports[info.modName]
                 process.reverseExportsByName[name] = process.reverseExportsByName[info.modName]
         process.modsAlias.update({processModuleName(name): processModuleName(target) for name, target in tuple(process.modsAlias.items())})
+        self.initializeWow64Transition(process.winStructs)
         previousCount = len(self.modules)
         self.linkPrimaryImports()
         self.protectImages(self.modules[previousCount:])
@@ -1249,7 +1383,15 @@ def registeredProcessModules(em):
 def loadedModulePath(em, info):
     process = getattr(em, 'process', None)
     if process is not None and info is process.peDict.get('main'):
-        return str(getattr(info, 'path', '') or process.processInfo.getPath() or getattr(info, 'peName', ''))
+        path = str(getattr(info, 'path', '') or process.processInfo.getPath() or '')
+        name = ntpath.basename(str(getattr(info, 'peName', '') or ''))
+        if not name or ntpath.basename(path).casefold() == name.casefold():
+            return path or name
+        loader = getattr(process, 'loader', None)
+        for candidate in (getattr(loader, 'processPath', ''), getattr(info, 'absPath', '')):
+            if candidate and ntpath.basename(str(candidate)).casefold() == name.casefold():
+                return str(candidate)
+        return os.path.join(path, name) if path.startswith('/') else ntpath.join(path, name)
     name = ntpath.basename(str(getattr(info, 'peName', '') or info.modName))
     path = str(getattr(info, 'absPath', '') or getattr(info, 'path', '') or '')
     if not path:
@@ -1459,6 +1601,17 @@ def finishProcessModuleUnload(operation):
     process = operation['process']
     oldRecords = dict(loader.ldrRecords)
     for info in operation['modules']:
+        if getattr(process, 'legacyDomainUninitializers', None):
+            from .DLLs.emu_helpers.crtCore import LegacyCrtExceptions
+            LegacyCrtExceptions.reportDomainUnload(process, info.emBase)
+        contexts = getattr(process, 'activationContexts', None)
+        if contexts is not None:
+            context = contexts.images.pop(info, 0)
+            if context:
+                contexts.release(context)
+        for desktop, key, registered in getattr(info, 'richEditClasses', ()):
+            if desktop.windowClasses.get(key) is registered:
+                del desktop.windowClasses[key]
         removeProcessModuleTls(loader, info)
         base = info.emBase
         end = base + info.sizeOfImage
@@ -1492,6 +1645,10 @@ def finishProcessModuleUnload(operation):
         loader.totalImageSize = max(0, loader.totalImageSize - info.sizeOfImage)
         info.loaderState = 'unloaded'
         info.imageUnmapped = True
+        monitor = getattr(process, 'guestDebugger', None)
+        if monitor is not None:
+            from .processExecution import ensureInitialThread
+            monitor.post(7, ensureInitialThread(process.uc,process.em), base=base)
         if base in oldRecords:
             if not hasattr(loader, 'freeLdrRecords'):
                 loader.freeLdrRecords = []

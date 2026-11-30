@@ -25,6 +25,121 @@ serviceConfigNames = {1: 'SERVICE_CONFIG_DESCRIPTION', 2: 'SERVICE_CONFIG_FAILUR
 serviceNotifyNames = {1: 'SERVICE_NOTIFY_STOPPED', 2: 'SERVICE_NOTIFY_START_PENDING', 4: 'SERVICE_NOTIFY_STOP_PENDING', 8: 'SERVICE_NOTIFY_RUNNING', 16: 'SERVICE_NOTIFY_CONTINUE_PENDING', 32: 'SERVICE_NOTIFY_PAUSE_PENDING', 64: 'SERVICE_NOTIFY_PAUSED', 128: 'SERVICE_NOTIFY_CREATED', 256: 'SERVICE_NOTIFY_DELETED', 512: 'SERVICE_NOTIFY_DELETE_PENDING'}
 serviceErrorNames = ReverseLookUps.ErrorCodes
 
+class ServiceActivity:
+    @staticmethod
+    def record(em, service, operation, source, **fields):
+        from .helper.variable import Variables
+        if em is None:
+            em = Variables().emu
+        rows = getattr(em, 'serviceActivityRows', None)
+        if rows is None:
+            rows = em.serviceActivityRows = []
+            if em is Variables().emu:
+                Variables().art.service_activity = rows
+        clock = em.timer.clockState
+        sequence = getattr(clock, 'serviceActivitySequence', 0) + 1
+        clock.serviceActivitySequence = sequence
+        process = getattr(em, 'process', None)
+        pid = process.processInfo.getProcessID() if process is not None else emuSimVals.currentProcess
+        row = dict(sequence=sequence, processId=pid, service=service if isinstance(service, str) else service.name, operation=operation, source=source, **fields)
+        rows.append(row)
+        return row
+
+    @staticmethod
+    def snapshot(service, fields):
+        return {name: copy.deepcopy(getattr(service, name)) for name in fields}
+
+    @classmethod
+    def configured(cls, em, service, source, previous):
+        changes = {}
+        for name, before in previous.items():
+            after = getattr(service, name)
+            if after != before:
+                changes[name] = {'changed': True} if name == 'password' else {'before': before, 'after': copy.deepcopy(after)}
+        if changes:
+            cls.record(em, service, 'configure', source, changes=changes)
+
+    @classmethod
+    def created(cls, em, service, source):
+        fields = ('display', 'binaryPath', 'account', 'type', 'startType', 'errorControl', 'group', 'tagId', 'serviceDependencies', 'groupDependencies')
+        cls.record(em, service, 'create', source, configuration=cls.snapshot(service, fields), state=serviceStateNames[service.state])
+
+    @classmethod
+    def request(cls, em, service, operation, source, work, **fields):
+        row = cls.record(em, service, operation, source, stateAtRequest=serviceStateNames[service.state], outcome='pending', **fields)
+        try:
+            result = yield from work
+        except (HandleOperationError, UcError, UnicodeError) as error:
+            cls.fail(row, getattr(error, 'winError', 998))
+            raise
+        row['outcome'] = 'succeeded'
+        return result
+
+    @staticmethod
+    def fail(row, code):
+        row.update(outcome='failed', errorCode=code, error=serviceErrorNames.get(code, hex(code)))
+
+    @classmethod
+    def failedHandleRequest(cls, em, handle, operation, source, code, **fields):
+        try:
+            service = serviceHandle(handle).data['service']
+        except HandleOperationError:
+            return
+        row = cls.record(em, service, operation, source, stateAtRequest=serviceStateNames[service.state], **fields)
+        cls.fail(row, code)
+
+    @staticmethod
+    def fieldText(name, value):
+        import json
+        from .DLLs.emu_helpers.sim_values import ServiceStartType
+        if name == 'startType' and value is not None:
+            return ServiceStartType(value).name
+        if name == 'type' and value in serviceTypeNames:
+            return serviceTypeNames[value]
+        if isinstance(value, (tuple, list, dict, bool)) or value is None:
+            return json.dumps(value, ensure_ascii=False)
+        return str(value)
+
+    @classmethod
+    def text(cls, row):
+        op = row['operation']
+        line = f"#{row['sequence']} {row['service']} | {op} | {row['source']} (PID {row['processId']})"
+        if op == 'create':
+            data = row['configuration']
+            fields = ('binaryPath', 'account', 'startType', 'type', 'display', 'errorControl')
+            fields += tuple(k for k in ('group', 'tagId', 'serviceDependencies', 'groupDependencies') if data[k])
+            return line + ' | ' + ', '.join(k + '=' + cls.fieldText(k, data[k]) for k in fields) + ' | ' + row['state']
+        if op == 'configure':
+            changes = []
+            for name, values in row['changes'].items():
+                if name == 'password':
+                    changes.append('password changed')
+                else:
+                    changes.append(name + '=' + cls.fieldText(name, values['before']) + ' -> ' + cls.fieldText(name, values['after']))
+            return line + ' | ' + ', '.join(changes)
+        if op == 'stateChange':
+            line += ' | ' + row['previousState'] + ' -> ' + row['state']
+            if 'servicePid' in row:
+                line += f" | service PID {row['servicePid']}"
+            if 'win32ExitCode' in row:
+                line += f" | exit={row['win32ExitCode']} serviceExit={row['serviceSpecificExitCode']}"
+            return line
+        if op in ('loadDriver', 'unloadDriver'):
+            return ' | '.join((line, row['registryPath'], row.get('imagePath', ''), row['outcome'], row.get('status', '')))
+        if op in ('startRequest', 'controlRequest'):
+            if 'control' in row:
+                line += ' | ' + row['control']
+            if row.get('arguments'):
+                line += ' | arguments=' + cls.fieldText('arguments', row['arguments'])
+            if 'dependencyOf' in row:
+                line += ' | dependency of ' + row['dependencyOf']
+            line += ' | ' + row['stateAtRequest'] + ' | ' + row['outcome']
+            if 'error' in row:
+                line += f" ({row['error']}, {row['errorCode']})"
+            return line
+        return line + ' | ' + row['state']
+
+
 def serviceError(code, message):
     raise HandleOperationError({2: 0xC0000034, 5: 0xC0000022, 6: 0xC0000008, 50: 0xC00000BB, 998: 0xC0000005}.get(code, 0xC000000D), message, code)
 
@@ -256,10 +371,10 @@ def closeServiceObjectHandle(handle):
         handle.data['notification'] = None
     service = handle.data.get('service')
     if service is not None:
-        finalizeServiceDeletion(service, handle.value)
+        finalizeServiceDeletion(service, handle.value, source='lastHandleClosed')
 
 
-def finalizeServiceDeletion(service, closing=0):
+def finalizeServiceDeletion(service, closing=0, em=None, source='SCM'):
     if not service.markedForDelete or service.state != 1 or service.deleted:
         return False
     if any(handle.value != closing and isinstance(handle.data, dict) and handle.data.get('kind') == 'service' and handle.data.get('service') is service for handle in HandlesDict.values()):
@@ -273,6 +388,7 @@ def finalizeServiceDeletion(service, closing=0):
             emuSimVals.services.pop(handle)
             if HandlesDict.get(handle.value) is handle:
                 HandlesDict.pop(handle.value)
+    ServiceActivity.record(em, service, 'removed', source, state=serviceStateNames[service.state])
     notifyServiceChange(service, 256)
     return True
 
@@ -453,13 +569,25 @@ def launchServiceProcess(uc, em, service):
     for handle in bundle['handles']:
         handle.forceHandleRelease()
 
-def serviceSetState(service, newState, em, error=0, specific=0, checkpoint=0, waitHint=0, accepted=None, crashed=False):
+def serviceSetState(service, newState, em, error=0, specific=0, checkpoint=0, waitHint=0, accepted=None, crashed=False, source='SCM'):
     old = service.state
     service.state, service.win32ExitCode, service.specificExitCode = newState, error, specific
     service.checkpoint, service.waitHint = checkpoint, waitHint
     if accepted is not None:
         service.controlsAccepted = accepted
     if old != newState:
+        fields = {'previousState': serviceStateNames[old], 'state': serviceStateNames[newState]}
+        host = service.host
+        if host is not None and host.get('process') is not None:
+            fields['servicePid'] = host['process'].processInfo.getProcessID()
+        elif service.simulated and service.type not in (1, 2) and service.process.getProcessID() is not None:
+            fields['servicePid'] = service.process.getProcessID()
+        if newState == 1:
+            notices = getattr(host.get('process'), 'deviceNotifications', None) if host else None
+            if notices is not None:
+                notices.releaseTarget(service)
+            fields.update(win32ExitCode=error, serviceSpecificExitCode=specific)
+        ServiceActivity.record(em, service, 'stateChange', source, **fields)
         service.stateRevision += 1
         notifyServiceChange(service, 1 << (newState - 1))
     if newState not in (2, 3, 5, 6):
@@ -471,11 +599,19 @@ def serviceSetState(service, newState, em, error=0, specific=0, checkpoint=0, wa
         service.startDeadline, service.pendingDeadline = None, None
         if old != 1 and (crashed or error and service.failureNonCrash):
             scheduleServiceRecovery(service, em)
-        finalizeServiceDeletion(service)
+        finalizeServiceDeletion(service, em=em, source=source)
     primary = processExecution.getSchedulerProcess(em)
     primary.em.processExecutionPending = True
 
-def startServiceOperation(uc, em, service, arguments, chain=()):
+def startServiceOperation(uc, em, service, arguments, chain=(), source='SCM'):
+    fields = {'arguments': list(arguments)}
+    if chain:
+        fields['dependencyOf'] = chain[-1]
+        source = 'dependency'
+    work = runServiceStart(uc, em, service, arguments, chain)
+    return ServiceActivity.request(em, service, 'startRequest', source, work, **fields)
+
+def runServiceStart(uc, em, service, arguments, chain):
     if service.markedForDelete:
         serviceError(1072, 'service is marked for deletion')
     if service.name.casefold() in chain:
@@ -614,11 +750,16 @@ def serviceDispatcherOperation(uc, em, tableAddress, wide):
                 continue
             host['activeControl'] = request
             emuSimVals.serviceActiveControl = request
-            arguments = (request['control'], request['eventType'], request['eventData'], service.handlerContext) if service.handlerExtended else (request['control'],)
-            result = yield {'target': service.handler, 'arguments': arguments, 'name': 'HandlerEx' if service.handlerExtended else 'Handler'}
-            request['result'], request['done'] = int(result & 0xFFFFFFFF) if service.handlerExtended else 0, True
-            host['activeControl'] = None
-            emuSimVals.serviceActiveControl = None
+            try:
+                if 'deviceNotice' in request:
+                    result = yield from em.process.deviceNotifications.serviceEvent(uc, em, service, request)
+                else:
+                    arguments = (request['control'], request['eventType'], request['eventData'], service.handlerContext) if service.handlerExtended else (request['control'],)
+                    result = yield {'target': service.handler, 'arguments': arguments, 'name': 'HandlerEx' if service.handlerExtended else 'Handler'}
+                request['result'], request['done'] = int(result & 0xFFFFFFFF) if service.handlerExtended else 0, True
+            finally:
+                host['activeControl'] = None
+                emuSimVals.serviceActiveControl = None
         if not any(service.state != 1 for service in host['services']):
             break
         yield {'wait': {'kind': 'dispatcher', 'host': host}}
@@ -627,7 +768,17 @@ def serviceDispatcherOperation(uc, em, tableAddress, wide):
 
 def controlServiceOperation(uc, em, value, control, output, extended=False, level=1, wide=True):
     required = 32 if control == 1 else 64 if control in (2, 3, 6, 7, 8, 9, 10) else 128 if control == 4 else 256 if 128 <= control <= 255 else 0
-    service = serviceHandle(value, access=required).data['service']
+    source = ('ControlServiceExW' if wide else 'ControlServiceExA') if extended else 'ControlService'
+    name = serviceControlNames.get(control, hex(control))
+    try:
+        service = serviceHandle(value, access=required).data['service']
+    except HandleOperationError as error:
+        ServiceActivity.failedHandleRequest(em, value, 'controlRequest', source, error.winError, control=name, controlCode=control)
+        raise
+    work = runServiceControl(uc, em, service, required, control, output, extended, level, wide)
+    return (yield from ServiceActivity.request(em, service, 'controlRequest', source, work, control=name, controlCode=control))
+
+def runServiceControl(uc, em, service, required, control, output, extended, level, wide):
     statusAddress = output
     if extended:
         if level != 1:
@@ -757,14 +908,14 @@ def serviceThreadExited(thread):
             thread.process.em.crt.free(address)
             thread.serviceArgumentAllocation = 0
         if service.state != 1 and service.mainThread is thread:
-            serviceSetState(service, 1, thread.process.em, error=1067, crashed=True)
+            serviceSetState(service, 1, thread.process.em, error=1067, crashed=True, source='threadExit')
     host = getattr(thread.process, 'serviceHost', None)
     if host is not None and host['dispatcher'] is thread:
         if getattr(emuSimVals, 'serviceActiveControl', None) is host['activeControl']:
             emuSimVals.serviceActiveControl = None
         for service in tuple(host['services']):
             if service.state != 1:
-                serviceSetState(service, 1, thread.process.em, error=1067, crashed=True)
+                serviceSetState(service, 1, thread.process.em, error=1067, crashed=True, source='threadExit')
     for handle in tuple(HandlesDict.values()):
         if handle.type == HandleType.SC_HANDLE and isinstance(handle.data, dict):
             request = handle.data.get('notification')
@@ -781,12 +932,12 @@ def pollServiceState(primary):
             main = getattr(process, 'initialThread', None)
             failed = getattr(process, 'exited', False) or main is not None and main.state in ('faulted', 'error', 'limited', 'stopped') or service.mainThread is not None and service.mainThread.state in ('faulted', 'error', 'limited', 'stopped')
             if failed:
-                serviceSetState(service, 1, primary.em, error=1067, crashed=True)
+                serviceSetState(service, 1, primary.em, error=1067, crashed=True, source='hostExit')
         if service.state in (2, 3, 5, 6):
             deadline = service.startDeadline if service.startDeadline is not None else service.pendingDeadline
             if deadline is not None:
                 if now >= deadline:
-                    serviceSetState(service, 1, primary.em, error=1053, crashed=True)
+                    serviceSetState(service, 1, primary.em, error=1053, crashed=True, source='timeout')
                 else:
                     deadlines.append(deadline - now)
         if service.restartDeadline is not None:
@@ -797,7 +948,7 @@ def pollServiceState(primary):
                 caller = service.recoveryCaller
                 try:
                     if service.recoveryAction == 1:
-                        operation = startServiceOperation(caller.uc, caller.em, service, [])
+                        operation = startServiceOperation(caller.uc, caller.em, service, [], source='serviceRecovery')
                         try:
                             service.recoveryWait = next(operation)['wait']
                         except StopIteration:
@@ -861,7 +1012,8 @@ def completeServiceApi(uc, em, record, arguments, completion, result, error=None
     try:
         callback, callbackArguments = completion
         completed = callback(uc, *callbackArguments, em)
-        record[:] = completed[0] if isinstance(completed, tuple) and len(completed) == 2 else completed
+        fields = completed[0] if isinstance(completed, tuple) and len(completed) == 2 else completed
+        record[:8] = fields[:8]
     finally:
         em.serviceApiCompletion = previous
         uc.context_restore(context)

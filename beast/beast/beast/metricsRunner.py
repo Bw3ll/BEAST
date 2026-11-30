@@ -29,6 +29,7 @@ EMU_SETTINGS = (
     "displayNonTraversedCC", "includeCallInCC", "includeJmpInCC", "excludeJmpCallCoverage",
     "showCCDebugInfo", "verboseCoverageLogging", "winVersion", "winSP", "hybridExecution", "executionDiagnostics",
     "saveBinaryArtifacts", "captureMemoryArtifacts", "verboseChildLogs", "verbose_exceptions",
+    "genericWindowHandles",
     "threadTimeSlice", "enableClassificationEvents", "classificationEventsEnabled",
     "safeseh_enforce", "sehop_enforce", "runSigsBefore", "runSigsAfter",
     "clock_speed", "dxgiProfile", "apiTraceSettings",
@@ -243,6 +244,7 @@ def _initialize(ui, data, hybrid, coverage):
     # Worker-only override: never change the parent UI or the configuration file.
     # Set this before startEmuPE so its profiler and measured hooks are not installed.
     ui.em.executionDiagnostics = False
+    ui.em.promptForDialogResponses = False
 
 
 def _execute(ui, run_dir, data, hybrid, coverage):
@@ -275,11 +277,7 @@ def _execute(ui, run_dir, data, hybrid, coverage):
     report_error = None
     paths = {}
     try:
-        ui.emulation_txt_out(ui.hookAPIs.loggedList, ui.hookAPIs.logged_syscalls)
-        if ui.bPrintEmulation:
-            ui.printLoggedUrls()
-            ui.printDnsLog()
-        paths = {k: str(v) for k, v in ui.collectFinalResults(results).save().items()}
+        paths = {k: str(v) for k, v in ui.saveEmulationResults(results).items()}
     except Exception as exc:
         report_error = _exception_details(exc)
     return {

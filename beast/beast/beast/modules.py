@@ -326,6 +326,25 @@ def getHeapAddr(uc, arch: int) -> int:
     raw         = bytes(uc.mem_read(ptr_address, ptr_size))
     return int.from_bytes(raw, 'little')
 
+def initializePrimaryHeap(mu, addresses, arch):
+    heap = 0x00500000
+    process = getattr(mu, 'beastProcess', None)
+    if process is not None:
+        size = 0x10000
+        maps = process.maps
+        backing = getattr(mu, 'beastPrimaryBacking', None)
+        occupied = maps.firstConflict(heap, size) is not None or any(
+            maps.perms.getInfo(page) is not None for page in range(heap, heap + size, 0x1000))
+        backed = backing and backing[0] <= heap and heap + size <= backing[1]
+        if not occupied and not backed:
+            occupied = any(begin < heap + size and last >= heap for begin, last, permissions in mu.mem_regions())
+        base = 0 if occupied else heap
+        flags = 0x1000 if base and backed else 0x3000
+        heap, _ = maps.allocateVirtualMemory(mu, process.em, base, size, flags, 0x04, 'PrimaryProcessHeap')
+    writeHeap(mu, heap, arch)
+    mu.mem_write(addresses.procheap_addr, heap.to_bytes(arch // 8, 'little'))
+
+
 def setWinDebugState(mu: Uc, arch:int, debugged: bool):
     #Update if the same offset regardless of arch
     addresses = getattr(getattr(mu, 'beastProcess', None), 'winStructs', None) or wa
@@ -350,9 +369,12 @@ def allocateWinStructs32(mu: Uc, mods):
     mu.mem_write(wa.tib_addr+0x30, pack("<I", wa.peb_addr))
     mu.mem_write(wa.tib_addr+0x18, pack("<I", wa.tib_addr))
     # Fastcall at FS:c0
+    if em.nativeSystemBits != 64:
+        wa.fast_addr = 0
     mu.mem_write(wa.tib_addr+0xC0, pack("<I", wa.fast_addr))
     mu.mem_write((wa.peb_addr-10), b'\x4a\x41\x43\x4f\x42\x41\x41\x41\x41\x42')
-    mu.mem_write(wa.fast_addr, b'\xC3')
+    if wa.fast_addr:
+        mu.mem_write(wa.fast_addr, b'\xC3')
 
     mu.mem_write(wa.tib_addr + 0x04, pack("<I", STACK_ADDR))   # StackBase
     mu.mem_write(wa.tib_addr + 0x08, pack("<I", STACK_ADDR-STACK_SIZE))   # StackLimit
@@ -422,12 +444,7 @@ def allocateWinStructs32(mu: Uc, mods):
     mu.mem_write(wa.peb_addr+0x68, pack("<I", 0x00000000))
 
     #Add heap flags
-    heapAddr = 0x00500000
-    process = getattr(mu, 'beastProcess', None)
-    if process is not None and process.maps.firstConflict(heapAddr, 0x10000) is not None:
-        heapAddr, _ = process.maps.allocateVirtualMemory(mu, process.em, 0, 0x10000, 0x3000, 0x04, 'PrimaryProcessHeap')
-    writeHeap(mu, heapAddr, 32)
-    mu.mem_write(wa.procheap_addr, pack("<I", heapAddr))
+    initializePrimaryHeap(mu, wa, 32)
 
     dlls_obj = []
 
@@ -544,9 +561,7 @@ def allocateWinStructs64(mu: Uc, mods):
     mu.mem_write(wa.peb_addr+0xBC, pack("<I", int(1)))
 
     #Add heapflags
-    heapAddr = 0x00500000
-    writeHeap(mu, heapAddr, 64)
-    mu.mem_write(wa.procheap_addr, pack("<Q", heapAddr))
+    initializePrimaryHeap(mu, wa, 64)
     dlls_obj = []
 
     dlls_obj.append(LDR_Module64(mu, wa, wa.ldr_prog_addr, wa.process_base, wa.process_base, 0x00000000, "C:\\shellcode.exe", "shellcode.exe"))
@@ -2404,7 +2419,7 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
     mod_high_val = 0
     try:
         ourImports = []
-        for importedName in peDict['main'].IAT:
+        for importedName in getattr(peDict.get('main'), 'IAT', ()):
             dllName = importedName.decode('utf-8') if isinstance(importedName, bytes) else importedName
             dllName = dllName.lower()
             if isApiContract(dllName):
