@@ -11,6 +11,7 @@ from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from unicorn.x86_const import *
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from beast.beast.helper.emu import EMU
+from beast.beast.helper.systemevents import WINDOWS_EPOCH_OFFSET_NS
 from beast.beast.helper.structHelpers import *
 # from beast.beast.peInfo import maps
 from unicorn import Uc
@@ -1073,6 +1074,10 @@ def restoreContext(uc, ctx, arch: int):
         uc.reg_write(UC_X86_REG_R15,    ctx.R15)
         uc.reg_write(UC_X86_REG_RIP,    ctx.Rip)
         uc.reg_write(UC_X86_REG_EFLAGS, ctx.EFlags)
+        if ctx.ContextFlags & 8:
+            from ...processThreadState import restoreFloatingContext
+            restoreFloatingContext(uc, bytes(ctx.FltSave), 64)
+            uc.reg_write(UC_X86_REG_MXCSR, ctx.MxCsr & 0xffff)
 
 
 def writeContext(uc, address: int, arch: int, ctx=None) -> int:
@@ -1585,7 +1590,7 @@ def systemTimeFromNs(timeNs: int) -> SYSTEMTIME:
     unix_sec = unix_ns / 1_000_000_000
     ms       = (unix_ns % 1_000_000_000) // 1_000_000
 
-    t = _time.localtime(unix_sec)
+    t = _time.gmtime(unix_ns // 1_000_000_000)
 
     st = SYSTEMTIME()
     st.wYear         = t.tm_year
@@ -2821,16 +2826,32 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
     lookUps = {}
 
     @classmethod
-    def create_page_buffer(cls):
+    def create_page_buffer(cls, enabledXState=3):
         base_buffer = bytearray(4096)
         shared_data = cls.from_buffer(base_buffer)
         shared_data._buffer = base_buffer
+        if enabledXState not in (3, 7):
+            raise ValueError('unsupported Haswell XSTATE mask')
+        areaSize = 832 if enabledXState & 4 else 576
+        struct.pack_into('<QQII', base_buffer, 0x3d8, enabledXState, enabledXState, areaSize, 1)
+        struct.pack_into('<IIII', base_buffer, 0x3f0, 0, 160, 160, 256)
+        struct.pack_into('<IIII', base_buffer, 0x600, areaSize, 160, 256, 256 if enabledXState & 4 else 0)
+        if enabledXState & 4:
+            struct.pack_into('<II', base_buffer, 0x400, 576, 256)
 
         return shared_data
 
-    def set_static_fields(self):
+    def set_guest_timezone(self, em):
+        from datetime import timezone
+        from ...helper.systemevents import GuestTimeZone
+        zone = em.timer.guestZone
+        moment = em.timer.guestMoment(True)
+        self._namedGuestZone = not isinstance(zone, timezone)
+        self.TimeZoneBias.from_time(-int(moment.utcoffset().total_seconds()) * 10_000_000)
+        self.TimeZoneId = 2 if moment.dst() else int(bool(GuestTimeZone.rules(zone, moment.year)[4][1]))
+
+    def set_static_fields(self, em=None):
         from ...modules import giveOsMajorMinorVersions
-        from ...parseconf import Configuration
 
         self.NtMajorVersion, self.NtMinorVersion, buildNumHex = giveOsMajorMinorVersions()
 
@@ -2863,16 +2884,7 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
         self.ConsoleSessionForegroundProcessId = emuSimVals.getCurrentProcessId()
         self.EnclaveFeatureMask[0] = 0x100
 
-        tz = Configuration().simulatedValues_timezone
-        tz_hour, tz_min = tz[1:].split(":")
-        tz_hour, tz_min = int(tz_hour), int(tz_min)
-
-        tz_bias = int((tz_hour * 60 + tz_min) * 6e+8)
-
-        if tz[0] == "+":
-            tz_bias *= -1 # The sign is intentionally inversed because the bias is subtracted from SystemTime
-
-        self.TimeZoneBias.from_time(tz_bias)
+        self.set_guest_timezone(em if em is not None else EMU())
 
         # EnclaveFeatureMask ; low priority
 
@@ -2881,7 +2893,8 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
         #
 
         self.ImageNumberLow = self.ImageNumberHigh = 0x8664
-        self.NtSystemRoot = "C:\\WINDOWS\0"
+        systemRoot = "C:\\WINDOWS\0".encode('utf-16-le')
+        C.memmove(C.addressof(self) + type(self).NtSystemRoot.offset, systemRoot, len(systemRoot))
         self.MaxStackTraceDepth = 0
         self.CryptoExponent = 0
         self.LargePageMinimum = 0x200000
@@ -2996,7 +3009,7 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
     #      an accurate result.
     #
 
-    NtSystemRoot : WCHAR * 260
+    NtSystemRoot : (WCHAR if sizeof(WCHAR) == 2 else C.c_uint16) * 260
 
     #
     # Maximum stack trace depth if tracing enabled.
@@ -4779,17 +4792,22 @@ class SYSTEMTIME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
-    def setTime(self, utc: bool, customTime= 0):
-        if utc:
-            if customTime == 0:
-                timeVal = gmtime()
-            else:
-                timeVal = gmtime(customTime)
-        else:
-            if customTime == 0:
-                timeVal = localtime()
-            else:
-                timeVal = localtime(customTime)
+    def setGuestTime(self, moment):
+        self.wYear, self.wMonth, self.wDay = moment.year, moment.month, moment.day
+        self.wDayOfWeek = (moment.weekday() + 1) % 7
+        self.wHour, self.wMinute, self.wSecond = moment.hour, moment.minute, moment.second
+        self.wMilliseconds = moment.microsecond // 1000
+
+    def setTime(self, utc: bool, customTime=None, *, unixNs=None):
+        if unixNs is None:
+            unixNs = time_ns() if customTime is None else round(customTime * 1_000_000_000)
+        seconds, fraction = divmod(unixNs, 1_000_000_000)
+        try:
+            timeVal = gmtime(seconds) if utc else localtime(seconds)
+        except (OSError, OverflowError, ValueError):
+            epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+            calendar = epoch + timedelta(seconds=seconds)
+            timeVal = (calendar if utc else calendar.astimezone()).timetuple()
 
         self.wYear = timeVal.tm_year
         self.wMonth = timeVal.tm_mon
@@ -4800,7 +4818,7 @@ class SYSTEMTIME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         self.wHour = timeVal.tm_hour
         self.wMinute = timeVal.tm_min
         self.wSecond = timeVal.tm_sec
-        self.wMilliseconds = 0
+        self.wMilliseconds = fraction // 1_000_000
     
 
 # Struct SYSTEM_INFO
@@ -6149,7 +6167,6 @@ class EmuEnvManager:
         try:
             if self.envBlockBaseW:
                 return self.envBlockBaseW, maps
-            print (1)
             raw = self._buildEnvBlockW()
             size = ENV_BLOCK_SIZE
             base = ENV_BLOCK_BASE_W
@@ -6221,7 +6238,7 @@ LPMSG_64BIT = POINTER_64BIT
 class MSG:
 
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT', 'DWORD']
+        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT']
         lookUps = {}
 
         # Struct Members
@@ -6231,13 +6248,12 @@ class MSG:
         lParam: LPARAM_32BIT
         time: DWORD
         pt: POINT
-        lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT', 'DWORD']
+        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT']
         lookUps = {}
 
         # Struct Members
@@ -6247,7 +6263,6 @@ class MSG:
         lParam: LPARAM_64BIT
         time: DWORD
         pt: POINT
-        lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
@@ -6261,88 +6276,15 @@ class MSG:
 # Alias Pointer Names:  *PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, *LPSYSTEM_LOGICAL_PROCESSOR_INFORMATION;
 
 def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(em: EMU):
-    payload = bytearray()
-
-    if em.arch == 32:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
-    else:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
-
-    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
-        entry = structClass()
-        entry.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
-        payload.extend(bytes(entry))
-
-    # Now we can define the topology
-    # First, start with the cores
-    addEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
-    addEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
-    addEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
-    addEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
-
-    # Secondly, the processor caches
-    for mask in [0x03, 0x0C, 0x30, 0xC0]:
-        addEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
-        addEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
-    addEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
-
-    # Finally, some containers
-    addEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
-    addEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
-
-    return len(payload)
+    from .emuSubsystems import SystemProfile
+    raw = SystemProfile(None, em).topology(legacy=True)
+    return len(raw)
 
 def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
-    currentAddress = address
-    totalLength = 0
-
-    # JUST FOR DEBUGGING
-    payload = bytearray()
-    # END DEBUGGING
-
-    if em.arch == 32:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
-    else:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
-
-    def writeEntry(mask, relationship, cacheLevel=0, cacheSize=0):
-        # Make a processor instance, write it to memory, then update the address tracker and the total bytes counter
-        nonlocal currentAddress, totalLength
-        info = structClass()
-        entrySize = info.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
-
-        uc.mem_write(currentAddress, bytes(info))
-
-        # JUST FOR DEBUGGING
-        payload.extend(bytes(info))
-        # END DEBUGGING
-
-
-        currentAddress += entrySize
-        totalLength += entrySize
-
-    # Now we can define the topology
-    # First, start with the cores
-    writeEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
-    writeEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
-    writeEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
-    writeEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
-
-    # Secondly, the processor caches
-    for mask in [0x03, 0x0C, 0x30, 0xC0]:
-        writeEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
-        writeEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
-    writeEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
-
-    # Finally, some containers
-    writeEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
-    writeEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
-
-    # JUST FOR DEBUGGING
-    bytes(payload)
-    # END DEBUGGING
-
-    return totalLength
+    from .emuSubsystems import SystemProfile
+    raw = SystemProfile(uc, em).topology(legacy=True)
+    uc.mem_write(address, raw)
+    return len(raw)
 
 # Struct Aliases:
 # get__SYSTEM_LOGICAL_PROCESSOR_INFORMATION = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION
@@ -7036,110 +6978,23 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
             return self.Size
 
 def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc: Uc, address: int, em: EMU, relationshipFilter):
-
-    currentAddress = address
-    totalLength = 0
-
-    # JUST FOR DEBUGGING
-    payload = bytearray()
-    # END DEBUGGING
-
-    RelationALL = 0xFFFF
-
-    if em.arch == 32:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
-    else:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
-
-    def writeEntryEx(mask, relationship, cacheLevel=0, cacheSize=0):
-        nonlocal currentAddress, totalLength
-        if relationshipFilter == RelationALL or relationshipFilter == relationship:
-            info = structClass()
-            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
-
-            serializedData = bytes(info)[:entrySize]
-
-            uc.mem_write(currentAddress, serializedData)
-
-            # JUST FOR DEBUGGING
-            payload.extend(serializedData)
-            # END DEBUGGING
-
-            currentAddress += entrySize
-            totalLength += entrySize
-
-    # Now, we define the topology
-    # First, we define core blocks
-    writeEntryEx(relationship=0, mask=0x03)
-    writeEntryEx(relationship=0, mask=0x0C)
-    writeEntryEx(relationship=0, mask=0x30)
-    writeEntryEx(relationship=0, mask=0xC0)
-
-    # Secondly, we define the cache blocks now
-    for m in [0x03, 0x0C, 0x30, 0xC0]:
-        writeEntryEx(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
-        writeEntryEx(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
-    writeEntryEx(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
-
-    # Finally, let's define the NUMA, Package, and Processor Group blocks
-    writeEntryEx(relationship=1, mask=0xFF)
-    writeEntryEx(relationship=3, mask=0xFF)
-    writeEntryEx(relationship=4, mask=0xFF)
-
-    # JUST FOR DEBUGGING
-    bytes(payload)
-    # END DEBUGGING
-
-    return totalLength
+    from .emuSubsystems import SystemProfile
+    raw = SystemProfile(uc, em).topology(relationshipFilter)
+    uc.mem_write(address, raw)
+    return len(raw)
 
 def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(em: EMU, relationshipFilter):
-    payload = bytearray()
-
-    RelationALL = 0xFFFF
-
-    if em.arch == 32:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
-    else:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
-
-    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
-        if relationshipFilter == RelationALL or relationshipFilter == relationship:
-            info = structClass()
-            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
-
-            serializedData = bytes(info)[:entrySize]
-
-            # JUST FOR DEBUGGING
-            payload.extend(serializedData)
-            # END DEBUGGING
-
-    # Now, we define the topology
-    # First, we define core blocks
-    addEntry(relationship=0, mask=0x03)
-    addEntry(relationship=0, mask=0x0C)
-    addEntry(relationship=0, mask=0x30)
-    addEntry(relationship=0, mask=0xC0)
-
-    # Secondly, we define the cache blocks now
-    for m in [0x03, 0x0C, 0x30, 0xC0]:
-        addEntry(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
-        addEntry(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
-    addEntry(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
-
-    # Finally, let's define the NUMA, Package, and Processor Group blocks
-    addEntry(relationship=1, mask=0xFF)
-    addEntry(relationship=3, mask=0xFF)
-    addEntry(relationship=4, mask=0xFF)
-
-    return len(payload)
+    from .emuSubsystems import SystemProfile
+    raw = SystemProfile(None, em).topology(relationshipFilter)
+    return len(raw)
 
 class IpAdapterDnsSuffix(LittleEndianStructure):
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         Next: POINTER_32BIT
-        String: WCHAR * 256
+        String: WORD * 256
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         Next: POINTER_64BIT
-        String: WCHAR * 256
+        String: WORD * 256
 
 class NetLuidLh(LittleEndianUnion):
     class ARCH32(LittleEndianUnion):
@@ -7525,7 +7380,7 @@ class IpAdapterAddressesLh(LittleEndianStructure):
         _anonymous_ = ("AlignmentUnion",)
 
 
-def createAdapters(uc: Uc, address: int, em: EMU, conr):
+def createAdapters(uc: Uc, address: int, em: EMU, conr, family=0, flags=0, configs=None):
     if em.arch == 32:
         structCls = IpAdapterAddressesLh.ARCH32
         unicastCls = IpAdapterUnicastAddressLh.ARCH32
@@ -7537,31 +7392,8 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
         dnsServerCls = IpAdapterDnsServerAddressLh.ARCH64
         multicastCls = IpAdapterMulticastAddressLh.ARCH64
 
-    # Default realistic adapter configurations
-    configs = getattr(conr, 'simulatedValues_adapters', [
-        {
-            'name': '{F83E3456-1234-5678-ABCD-EF123456789A}',
-            'friendly': 'Ethernet 1',
-            'desc': 'Intel(R) Ethernet Connection',
-            'mac': [0x00, 0x1b, 0x21, 0xaa, 0xbb, 0xcc],
-            'type': 6,  # IF_TYPE_ETHERNET_CSMACD
-            'unicastIps': ['192.168.1.105'],
-            'multicastIps': ['224.0.0.1', 'ff02::1'],
-            'dnsServers': ['192.168.1.1'],
-            'dnsSuffixes': ['corp.internal']
-        },
-        {
-            'name': '{84B12345-6789-ABCD-EF12-3456789ABCDE}',  # Corrected 38-char GUID format
-            'friendly': 'Loopback Pseudo-Interface 1',
-            'desc': 'Software Loopback Interface 1',
-            'mac': [0] * 6,
-            'type': 24,  # IF_TYPE_SOFTWARE_LOOPBACK
-            'unicastIps': ['127.0.0.1', '::1'],
-            'multicastIps': ['224.0.0.1', 'ff02::1'],
-            'dnsServers': [],
-            'dnsSuffixes': []
-        }
-    ])
+    from .emuSubsystems import NetworkResources
+    configs = NetworkResources(em).adapterProfiles(family, flags) if configs is None else configs
 
     numAdapters = len(configs)
     structSize = ctypes.sizeof(structCls)
@@ -7575,7 +7407,7 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
 
         # 1. Size & Interface Indexing
         adapter.Length = structSize
-        adapter.IfIndex = i + 1
+        adapter.IfIndex = config['index']
 
         # Link to next adapter structure or 0 (NULL)
         adapter.Next = adapterAddresses[i + 1] if (i + 1) < numAdapters else 0
@@ -7583,7 +7415,7 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
         # 2. String Heap Allocations (Ensuring non-empty ANSI GUID string pointer)
         adapterName = config.get('name', f'{{00000000-0000-0000-0000-00000000000{i+1}}}')
         adapter.AdapterName = heap.write_ansi(adapterName) if adapterName else 0
-        adapter.FriendlyName = heap.write_unicode(config.get('friendly', ''))
+        adapter.FriendlyName = 0 if flags & 32 else heap.write_unicode(config.get('friendly', ''))
         adapter.Description = heap.write_unicode(config.get('desc', ''))
 
         # Set DnsSuffix LPWSTR string pointer if suffixes exist
@@ -7608,7 +7440,7 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
 
         # 4. Flags Field (IP_ADAPTER_DHCP_ENABLED=0x04, IPV4_ENABLED=0x80, IPV6_ENABLED=0x100)
         flagsVal = 0x80 | 0x100
-        if adapter.PhysicalAddressLength > 0:
+        if config.get('dhcpEnabled', adapter.PhysicalAddressLength > 0):
             flagsVal |= 0x04
 
         if hasattr(adapter.Flags, 'Flags'):
@@ -7617,29 +7449,29 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
             adapter.Flags = flagsVal
 
         # 5. Operational Status & Metrics
-        adapter.Mtu = 1500
-        adapter.OperStatus = 1  # IfOperStatusUp
+        adapter.Mtu = config.get('mtu',1500)
+        adapter.OperStatus = config.get('operStatus',1)
         adapter.IfType = ifType
-        adapter.Ipv6IfIndex = i + 1
+        adapter.Ipv6IfIndex = config['index']
 
         # Construct realistic NET_LUID
-        luidVal = ((ifType & 0xFFFF) << 48) | ((i + 1) & 0xFFFFFFFF)
+        luidVal = config['luid']
         if hasattr(adapter.Luid, 'Value'):
             adapter.Luid.Value = luidVal
         else:
             adapter.Luid = luidVal
 
-        adapter.TransmitLinkSpeed = 1000000000
-        adapter.ReceiveLinkSpeed = 1000000000
-        adapter.Ipv4Metric = 25
-        adapter.Ipv6Metric = 25
+        adapter.TransmitLinkSpeed = config.get('transmitSpeed',1000000000)
+        adapter.ReceiveLinkSpeed = config.get('receiveSpeed',1000000000)
+        adapter.Ipv4Metric = config.get('ipv4Metric',25)
+        adapter.Ipv6Metric = config.get('ipv6Metric',25)
         adapter.CompartmentId = 1
         adapter.ConnectionType = 1
         adapter.TunnelType = 0
 
         # 6. Child Linked Lists
         unicastIps = config.get('unicastIps', [])
-        adapter.FirstUnicastAddress = createUnicastAddressList(uc, em, unicastIps, heap, unicastCls)
+        adapter.FirstUnicastAddress = createUnicastAddressList(uc, em, unicastIps, heap, unicastCls, config)
 
         multicastIps = config.get('multicastIps', ['224.0.0.1', 'ff02::1'])
         adapter.FirstMulticastAddress = createMulticastAddressList(uc, em, multicastIps, heap, multicastCls)
@@ -7650,7 +7482,7 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr):
         adapter.FirstAnycastAddress = 0
         adapter.FirstPrefix = 0
         adapter.FirstWinsServerAddress = 0
-        adapter.FirstGatewayAddress = 0
+        adapter.FirstGatewayAddress = createDnsServerList(uc,em,config.get('gateways',[]),heap,dnsServerCls) if flags & 128 else 0
 
         # Write struct bytes into emulated adapter array memory
         adapterBytes = ctypes.string_at(ctypes.addressof(adapter), structSize)
@@ -7676,23 +7508,24 @@ def createMulticastAddressList(uc, em, ipList, heap, multicastCls):
     return nodeAddresses[0]
 
 
-def createUnicastAddressList(uc, em, ips, heap, unicastCls):
+def createUnicastAddressList(uc, em, ips, heap, unicastCls, config=None):
     nextPointer = 0
     for host in reversed(ips):
         node = unicastCls()
         node.Length = C.sizeof(unicastCls)
         node.Flags = 1
         node.Next = nextPointer
-        address = makeSockaddr(host)
+        address = makeSockaddr(host,scope=config['index']) if config and ipaddress.ip_address(host).version == 6 and ipaddress.ip_address(host).is_link_local else makeSockaddr(host)
         node.Address.lpSockAddr = heap.write_bytes(bytes(address))
         node.Address.iSockAddrLength = C.sizeof(address)
-        node.PrefixOrigin = 3
-        node.SuffixOrigin = 3
+        node.PrefixOrigin = node.SuffixOrigin = 2 if config and config.get('type') == 24 else 3
         node.DadState = 4
         node.ValidLifetime = 0xFFFFFFFF
         node.PreferredLifetime = 0xFFFFFFFF
         node.LeaseLifetime = 0xFFFFFFFF
         node.OnLinkPrefixLength = 24 if isinstance(address, SOCKADDR_IN) else 64
+        if config:
+            node.OnLinkPrefixLength = config['prefixLengths'][host]
         nextPointer = heap.write_struct(node)
     return nextPointer
 
@@ -7801,15 +7634,15 @@ def createDnsServerList(uc: Uc, em: EMU, ips, heap, dnsServerCls):
         structObj.Next = nextPointer
 
         if ':' in ip_str:  # IPv6
-            sockaddrBytes = struct.pack('<HHII16sI', 23, 0, 0, socket.inet_pton(socket.AF_INET6, ip_str), 0)
+            sockaddrBytes = bytes(makeSockaddr(ip_str))
             sockaddrLen = 28
         else:  # IPv4
-            sockaddrBytes = struct.pack('<HH4s8s', 2, 0, socket.inet_aton(ip_str), b'\x00' * 8)
+            sockaddrBytes = bytes(makeSockaddr(ip_str))
             sockaddrLen = 16
 
         sockaddrPtr = heap.write_bytes(sockaddrBytes)
-        structObj.Address.lpSockaddr = sockaddrPtr
-        structObj.Address.iSockaddrLength = sockaddrLen
+        structObj.Address.lpSockAddr = sockaddrPtr
+        structObj.Address.iSockAddrLength = sockaddrLen
 
         nextPointer = heap.write_struct(structObj)
     return nextPointer
@@ -7825,7 +7658,10 @@ def createDnsSuffixList(uc: Uc, em: EMU, suffixes, heap):
         structObj = suffixCls()
         structObj.Next = nextPointer
         # Write unicode string to heap and store the memory address pointer
-        structObj.String = suffix
+        encoded = suffix.encode('utf-16-le')[:510]
+        if encoded and 0xD800 <= int.from_bytes(encoded[-2:], 'little') <= 0xDBFF:
+            encoded = encoded[:-2]
+        structObj.String = (WORD * 256).from_buffer_copy(encoded.ljust(512, b'\0'))
 
         nextPointer = heap.write_struct(structObj)
     return nextPointer
@@ -8128,8 +7964,10 @@ def get_QUERYSYSTEMINFORMATION(systemClass, systemInfoLength, em):
         info.currentTime = current_filetime
 
 
-        info.timeZoneBias = 300 * 60 * 10_000_000
-        info.timeZoneId = 2
+        info.timeZoneBias = em.timer.currentZoneBias() * 10_000_000
+        from ...helper.systemevents import GuestTimeZone
+        moment = em.timer.guestMoment(True)
+        info.timeZoneId = 2 if moment.dst() else int(bool(GuestTimeZone.rules(em.timer.guestZone, moment.year)[4][1]))
 
         info.reserved = 0
         info.bootTimeBias = 0
@@ -8250,9 +8088,10 @@ def get_QUERYSYSTEMINFORMATIONOld(systemClass, systemInfoLength, em):
         info.bootTime = boot_filetime  # Absolute boot timestamp
         info.currentTime = current_filetime  # Absolute current timestamp
 
-        # TimeZoneBias: 300 minutes for CDT (UTC-5)
-        info.timeZoneBias = 300 * 60 * 10_000_000
-        info.timeZoneId = 2  # Daylight savings active
+        info.timeZoneBias = em.timer.currentZoneBias() * 10_000_000
+        from ...helper.systemevents import GuestTimeZone
+        moment = em.timer.guestMoment(True)
+        info.timeZoneId = 2 if moment.dst() else int(bool(GuestTimeZone.rules(em.timer.guestZone, moment.year)[4][1]))
 
         info.reserved = 0
         info.bootTimeBias = 0
@@ -9698,7 +9537,7 @@ class OSVERSIONINFOW(UcStructure, metaclass=StructFieldsFromTypeHints):
     dwMinorVersion: DWORD
     dwBuildNumber: DWORD
     dwPlatformId: DWORD
-    szCSDVersion: WCHAR * 128
+    szCSDVersion: (WCHAR if sizeof(WCHAR) == 2 else WORD) * 128
 
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
@@ -9768,7 +9607,7 @@ class OSVERSIONINFOEXW(UcStructure, metaclass=StructFieldsFromTypeHints):
     dwMinorVersion: DWORD
     dwBuildNumber: DWORD
     dwPlatformId: DWORD
-    szCSDVersion: WCHAR * 128
+    szCSDVersion: (WCHAR if sizeof(WCHAR) == 2 else WORD) * 128
     wServicePackMajor: WORD
     wServicePackMinor: WORD
     wSuiteMask: WORD
@@ -10852,7 +10691,7 @@ LPMSG_64BIT = POINTER_64BIT
 class tagMSG:
 
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT', 'DWORD']
+        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT']
         lookUps = {}
 
         # Struct Members
@@ -10862,13 +10701,12 @@ class tagMSG:
         lParam: LPARAM_32BIT
         time: DWORD
         pt: POINT
-        lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT', 'DWORD']
+        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT']
         lookUps = {}
 
         # Struct Members
@@ -10878,7 +10716,6 @@ class tagMSG:
         lParam: LPARAM_64BIT
         time: DWORD
         pt: POINT
-        lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
@@ -11224,3 +11061,218 @@ class WindowCopyData64(ctypes.LittleEndianStructure):
     types = ['ULONG_PTR', 'DWORD', 'LPVOID']
     lookUps = {}
         
+class COMMPROP(C.LittleEndianStructure):
+    _fields_ = [('wPacketLength', C.c_uint16), ('wPacketVersion', C.c_uint16), ('dwServiceMask', C.c_uint32), ('dwReserved1', C.c_uint32), ('dwMaxTxQueue', C.c_uint32), ('dwMaxRxQueue', C.c_uint32), ('dwMaxBaud', C.c_uint32), ('dwProvSubType', C.c_uint32), ('dwProvCapabilities', C.c_uint32), ('dwSettableParams', C.c_uint32), ('dwSettableBaud', C.c_uint32), ('wSettableData', C.c_uint16), ('wSettableStopParity', C.c_uint16), ('dwCurrentTxQueue', C.c_uint32), ('dwCurrentRxQueue', C.c_uint32), ('dwProvSpec1', C.c_uint32), ('dwProvSpec2', C.c_uint32), ('wcProvChar', C.c_uint16)]
+    types = ['WORD', 'WORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'WORD', 'WORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'WCHAR']
+    lookUps = {2: {1: 'SP_SERIALCOMM'}, 6: {0x10000000: 'BAUD_USER'}, 7: {1: 'PST_RS232'}, 8: {0xC0: 'PCF_TOTALTIMEOUTS | PCF_INTTIMEOUTS'}}
+
+
+class TIME_FIELDS(C.LittleEndianStructure):
+    _fields_ = [('Year', C.c_int16), ('Month', C.c_int16), ('Day', C.c_int16), ('Hour', C.c_int16), ('Minute', C.c_int16), ('Second', C.c_int16), ('Milliseconds', C.c_int16), ('Weekday', C.c_int16)]
+    types = ['CSHORT', 'CSHORT', 'CSHORT', 'CSHORT', 'CSHORT', 'CSHORT', 'CSHORT', 'CSHORT']
+    lookUps = {7: {0: 'Sunday', 1: 'Monday', 2: 'Tuesday', 3: 'Wednesday', 4: 'Thursday', 5: 'Friday', 6: 'Saturday'}}
+
+
+class HW_PROFILE_INFOA(C.LittleEndianStructure):
+    _fields_ = [('dwDockInfo', C.c_uint32), ('szHwProfileGuid', C.c_char * 39), ('szHwProfileName', C.c_char * 80)]
+    types = ['DWORD', 'CHAR[39]', 'CHAR[80]']
+    lookUps = {0: {1: 'DOCKINFO_UNDOCKED', 2: 'DOCKINFO_DOCKED', 4: 'DOCKINFO_USER_SUPPLIED'}}
+
+
+class HW_PROFILE_INFOW(C.LittleEndianStructure):
+    _fields_ = [('dwDockInfo', C.c_uint32), ('szHwProfileGuid', C.c_uint16 * 39), ('szHwProfileName', C.c_uint16 * 80)]
+    types = ['DWORD', 'WCHAR[39]', 'WCHAR[80]']
+    lookUps = {0: {1: 'DOCKINFO_UNDOCKED', 2: 'DOCKINFO_DOCKED', 4: 'DOCKINFO_USER_SUPPLIED'}}
+
+
+class MEMORYSTATUS32(C.LittleEndianStructure):
+    _fields_ = [('dwLength', C.c_uint32), ('dwMemoryLoad', C.c_uint32), ('dwTotalPhys', C.c_uint32), ('dwAvailPhys', C.c_uint32), ('dwTotalPageFile', C.c_uint32), ('dwAvailPageFile', C.c_uint32), ('dwTotalVirtual', C.c_uint32), ('dwAvailVirtual', C.c_uint32)]
+    types = ['DWORD', 'DWORD', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T']
+    lookUps = {}
+
+
+class MEMORYSTATUS64(C.LittleEndianStructure):
+    _fields_ = [('dwLength', C.c_uint32), ('dwMemoryLoad', C.c_uint32), ('dwTotalPhys', C.c_uint64), ('dwAvailPhys', C.c_uint64), ('dwTotalPageFile', C.c_uint64), ('dwAvailPageFile', C.c_uint64), ('dwTotalVirtual', C.c_uint64), ('dwAvailVirtual', C.c_uint64)]
+    types = ['DWORD', 'DWORD', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T', 'SIZE_T']
+    lookUps = {}
+
+
+class JOB_ACCOUNTING_INFORMATION(C.LittleEndianStructure):
+    _fields_ = [('TotalUserTime', C.c_int64), ('TotalKernelTime', C.c_int64), ('ThisPeriodTotalUserTime', C.c_int64), ('ThisPeriodTotalKernelTime', C.c_int64), ('TotalPageFaultCount', C.c_uint32), ('TotalProcesses', C.c_uint32), ('ActiveProcesses', C.c_uint32), ('TotalTerminatedProcesses', C.c_uint32)]
+    types = ['LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {}
+
+
+class JOB_IO_COUNTERS(C.LittleEndianStructure):
+    _fields_ = [('ReadOperationCount', C.c_uint64), ('WriteOperationCount', C.c_uint64), ('OtherOperationCount', C.c_uint64), ('ReadTransferCount', C.c_uint64), ('WriteTransferCount', C.c_uint64), ('OtherTransferCount', C.c_uint64)]
+    types = ['ULONGLONG', 'ULONGLONG', 'ULONGLONG', 'ULONGLONG', 'ULONGLONG', 'ULONGLONG']
+    lookUps = {}
+
+
+class JOB_IO_ACCOUNTING_INFORMATION(C.LittleEndianStructure):
+    _fields_ = [('BasicInfo', JOB_ACCOUNTING_INFORMATION), ('IoInfo', JOB_IO_COUNTERS)]
+    types = ['struct', 'struct']
+    lookUps = {}
+
+
+class JOB_PROCESS_ID_HEADER(C.LittleEndianStructure):
+    _fields_ = [('NumberOfAssignedProcesses', C.c_uint32), ('NumberOfProcessIdsInList', C.c_uint32)]
+    types = ['DWORD', 'DWORD']
+    lookUps = {}
+
+
+class WTS_SESSION_INFO32(C.LittleEndianStructure):
+    _fields_ = [('SessionId', C.c_uint32), ('pWinStationName', C.c_uint32), ('State', C.c_uint32)]
+    types = ['DWORD', 'LPSTR', 'DWORD']
+    lookUps = {2: ReverseLookUps.terminalStates}
+
+
+class WTS_SESSION_INFO64(C.LittleEndianStructure):
+    _fields_ = [('SessionId', C.c_uint32), ('pWinStationName', C.c_uint64), ('State', C.c_uint32)]
+    types = ['DWORD', 'LPSTR', 'DWORD']
+    lookUps = {2: ReverseLookUps.terminalStates}
+
+
+class RTL_QUERY_REGISTRY_TABLE32(C.LittleEndianStructure):
+    _fields_ = [('QueryRoutine', C.c_uint32), ('Flags', C.c_uint32), ('Name', C.c_uint32), ('EntryContext', C.c_uint32), ('DefaultType', C.c_uint32), ('DefaultData', C.c_uint32), ('DefaultLength', C.c_uint32)]
+    types = ['PRTL_QUERY_REGISTRY_ROUTINE', 'RTL_QUERY_REGISTRY_FLAGS', 'PWSTR', 'PVOID', 'ULONG', 'PVOID', 'ULONG']
+    lookUps = {}
+
+class RTL_QUERY_REGISTRY_TABLE64(C.LittleEndianStructure):
+    _fields_ = [('QueryRoutine', C.c_uint64), ('Flags', C.c_uint32), ('Name', C.c_uint64), ('EntryContext', C.c_uint64), ('DefaultType', C.c_uint32), ('DefaultData', C.c_uint64), ('DefaultLength', C.c_uint32)]
+    types = ['PRTL_QUERY_REGISTRY_ROUTINE', 'RTL_QUERY_REGISTRY_FLAGS', 'PWSTR', 'PVOID', 'ULONG', 'PVOID', 'ULONG']
+    lookUps = {}
+
+class USER_INFO_1_32(C.LittleEndianStructure):
+    _fields_ = [('usri1_name', C.c_uint32), ('usri1_password', C.c_uint32), ('usri1_password_age', C.c_uint32), ('usri1_priv', C.c_uint32), ('usri1_home_dir', C.c_uint32), ('usri1_comment', C.c_uint32), ('usri1_flags', C.c_uint32), ('usri1_script_path', C.c_uint32)]
+    types = ['PWSTR', 'PVOID', 'DWORD', 'DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'PWSTR']
+    lookUps = {}
+
+class USER_INFO_1_64(C.LittleEndianStructure):
+    _fields_ = [('usri1_name', C.c_uint64), ('usri1_password', C.c_uint64), ('usri1_password_age', C.c_uint32), ('usri1_priv', C.c_uint32), ('usri1_home_dir', C.c_uint64), ('usri1_comment', C.c_uint64), ('usri1_flags', C.c_uint32), ('usri1_script_path', C.c_uint64)]
+    types = ['PWSTR', 'PVOID', 'DWORD', 'DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'PWSTR']
+    lookUps = {}
+
+
+class IP_ADDR_STRING32(C.LittleEndianStructure):
+    _fields_ = [('Next', C.c_uint32), ('IpAddress', C.c_char * 16), ('IpMask', C.c_char * 16), ('Context', C.c_uint32)]
+
+    types = ['PVOID', 'CHAR[16]', 'CHAR[16]', 'DWORD']
+    lookUps = {}
+
+class IP_ADAPTER_INFO32(C.LittleEndianStructure):
+    _fields_ = [('Next', C.c_uint32), ('ComboIndex', C.c_uint32), ('AdapterName', C.c_char * 260), ('Description', C.c_char * 132), ('AddressLength', C.c_uint32), ('Address', C.c_ubyte * 8), ('Index', C.c_uint32), ('Type', C.c_uint32), ('DhcpEnabled', C.c_uint32), ('CurrentIpAddress', C.c_uint32), ('IpAddressList', IP_ADDR_STRING32), ('GatewayList', IP_ADDR_STRING32), ('DhcpServer', IP_ADDR_STRING32), ('HaveWins', C.c_int32), ('PrimaryWinsServer', IP_ADDR_STRING32), ('SecondaryWinsServer', IP_ADDR_STRING32), ('LeaseObtained', C.c_int32), ('LeaseExpires', C.c_int32)]
+
+    types = ['PVOID', 'DWORD', 'CHAR[260]', 'CHAR[132]', 'DWORD', 'BYTE[8]', 'DWORD', 'DWORD', 'DWORD', 'PVOID', 'IP_ADDR_STRING', 'IP_ADDR_STRING', 'IP_ADDR_STRING', 'BOOL', 'IP_ADDR_STRING', 'IP_ADDR_STRING', '__time32_t', '__time32_t']
+    lookUps = {7: {6: 'IF_TYPE_ETHERNET_CSMACD', 24: 'IF_TYPE_SOFTWARE_LOOPBACK', 71: 'IF_TYPE_IEEE80211', 131: 'IF_TYPE_TUNNEL'}}
+
+class WKSTA_INFO_100_32(C.LittleEndianStructure):
+    _fields_ = [('wki100_platform_id', C.c_uint32), ('wki100_computername', C.c_uint32), ('wki100_langroup', C.c_uint32), ('wki100_ver_major', C.c_uint32), ('wki100_ver_minor', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class WKSTA_INFO_101_32(C.LittleEndianStructure):
+    _fields_ = [('wki101_platform_id', C.c_uint32), ('wki101_computername', C.c_uint32), ('wki101_langroup', C.c_uint32), ('wki101_ver_major', C.c_uint32), ('wki101_ver_minor', C.c_uint32), ('wki101_lanroot', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD', 'PWSTR']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class WKSTA_INFO_102_32(C.LittleEndianStructure):
+    _fields_ = [('wki102_platform_id', C.c_uint32), ('wki102_computername', C.c_uint32), ('wki102_langroup', C.c_uint32), ('wki102_ver_major', C.c_uint32), ('wki102_ver_minor', C.c_uint32), ('wki102_lanroot', C.c_uint32), ('wki102_logged_on_users', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD', 'PWSTR', 'DWORD']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class IP_ADDR_STRING64(C.LittleEndianStructure):
+    _fields_ = [('Next', C.c_uint64), ('IpAddress', C.c_char * 16), ('IpMask', C.c_char * 16), ('Context', C.c_uint32)]
+
+    types = ['PVOID', 'CHAR[16]', 'CHAR[16]', 'DWORD']
+    lookUps = {}
+
+class IP_ADAPTER_INFO64(C.LittleEndianStructure):
+    _fields_ = [('Next', C.c_uint64), ('ComboIndex', C.c_uint32), ('AdapterName', C.c_char * 260), ('Description', C.c_char * 132), ('AddressLength', C.c_uint32), ('Address', C.c_ubyte * 8), ('Index', C.c_uint32), ('Type', C.c_uint32), ('DhcpEnabled', C.c_uint32), ('CurrentIpAddress', C.c_uint64), ('IpAddressList', IP_ADDR_STRING64), ('GatewayList', IP_ADDR_STRING64), ('DhcpServer', IP_ADDR_STRING64), ('HaveWins', C.c_int32), ('PrimaryWinsServer', IP_ADDR_STRING64), ('SecondaryWinsServer', IP_ADDR_STRING64), ('LeaseObtained', C.c_int64), ('LeaseExpires', C.c_int64)]
+
+    types = ['PVOID', 'DWORD', 'CHAR[260]', 'CHAR[132]', 'DWORD', 'BYTE[8]', 'DWORD', 'DWORD', 'DWORD', 'PVOID', 'IP_ADDR_STRING', 'IP_ADDR_STRING', 'IP_ADDR_STRING', 'BOOL', 'IP_ADDR_STRING', 'IP_ADDR_STRING', '__time64_t', '__time64_t']
+    lookUps = {7: {6: 'IF_TYPE_ETHERNET_CSMACD', 24: 'IF_TYPE_SOFTWARE_LOOPBACK', 71: 'IF_TYPE_IEEE80211', 131: 'IF_TYPE_TUNNEL'}}
+
+class WKSTA_INFO_100_64(C.LittleEndianStructure):
+    _fields_ = [('wki100_platform_id', C.c_uint32), ('wki100_computername', C.c_uint64), ('wki100_langroup', C.c_uint64), ('wki100_ver_major', C.c_uint32), ('wki100_ver_minor', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class WKSTA_INFO_101_64(C.LittleEndianStructure):
+    _fields_ = [('wki101_platform_id', C.c_uint32), ('wki101_computername', C.c_uint64), ('wki101_langroup', C.c_uint64), ('wki101_ver_major', C.c_uint32), ('wki101_ver_minor', C.c_uint32), ('wki101_lanroot', C.c_uint64)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD', 'PWSTR']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class WKSTA_INFO_102_64(C.LittleEndianStructure):
+    _fields_ = [('wki102_platform_id', C.c_uint32), ('wki102_computername', C.c_uint64), ('wki102_langroup', C.c_uint64), ('wki102_ver_major', C.c_uint32), ('wki102_ver_minor', C.c_uint32), ('wki102_lanroot', C.c_uint64), ('wki102_logged_on_users', C.c_uint32)]
+
+    types = ['DWORD', 'PWSTR', 'PWSTR', 'DWORD', 'DWORD', 'PWSTR', 'DWORD']
+    lookUps = {0: {500: 'PLATFORM_ID_NT'}}
+
+class STAT_WORKSTATION_0(C.LittleEndianStructure):
+    _fields_ = [('StatisticsStartTime', C.c_int64), ('BytesReceived', C.c_int64), ('SmbsReceived', C.c_int64), ('PagingReadBytesRequested', C.c_int64), ('NonPagingReadBytesRequested', C.c_int64), ('CacheReadBytesRequested', C.c_int64), ('NetworkReadBytesRequested', C.c_int64), ('BytesTransmitted', C.c_int64), ('SmbsTransmitted', C.c_int64), ('PagingWriteBytesRequested', C.c_int64), ('NonPagingWriteBytesRequested', C.c_int64), ('CacheWriteBytesRequested', C.c_int64), ('NetworkWriteBytesRequested', C.c_int64), ('InitiallyFailedOperations', C.c_uint32), ('FailedCompletionOperations', C.c_uint32), ('ReadOperations', C.c_uint32), ('RandomReadOperations', C.c_uint32), ('ReadSmbs', C.c_uint32), ('LargeReadSmbs', C.c_uint32), ('SmallReadSmbs', C.c_uint32), ('WriteOperations', C.c_uint32), ('RandomWriteOperations', C.c_uint32), ('WriteSmbs', C.c_uint32), ('LargeWriteSmbs', C.c_uint32), ('SmallWriteSmbs', C.c_uint32), ('RawReadsDenied', C.c_uint32), ('RawWritesDenied', C.c_uint32), ('NetworkErrors', C.c_uint32), ('Sessions', C.c_uint32), ('FailedSessions', C.c_uint32), ('Reconnects', C.c_uint32), ('CoreConnects', C.c_uint32), ('Lanman20Connects', C.c_uint32), ('Lanman21Connects', C.c_uint32), ('LanmanNtConnects', C.c_uint32), ('ServerDisconnects', C.c_uint32), ('HungSessions', C.c_uint32), ('UseCount', C.c_uint32), ('FailedUseCount', C.c_uint32), ('CurrentCommands', C.c_uint32)]
+    types = ['LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'LARGE_INTEGER', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {}
+
+class STAT_SERVER_0(C.LittleEndianStructure):
+    _fields_ = [('sts0_start', C.c_uint32), ('sts0_fopens', C.c_uint32), ('sts0_devopens', C.c_uint32), ('sts0_jobsqueued', C.c_uint32), ('sts0_sopens', C.c_uint32), ('sts0_stimedout', C.c_uint32), ('sts0_serrorout', C.c_uint32), ('sts0_pwerrors', C.c_uint32), ('sts0_permerrors', C.c_uint32), ('sts0_syserrors', C.c_uint32), ('sts0_bytessent_low', C.c_uint32), ('sts0_bytessent_high', C.c_uint32), ('sts0_bytesrcvd_low', C.c_uint32), ('sts0_bytesrcvd_high', C.c_uint32), ('sts0_avresponse', C.c_uint32), ('sts0_reqbufneed', C.c_uint32), ('sts0_bigbufneed', C.c_uint32)]
+    types = ['DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD', 'DWORD']
+    lookUps = {}
+
+
+class MD5_CTX(C.LittleEndianStructure):
+    _fields_ = [('i', C.c_uint32 * 2), ('buf', C.c_uint32 * 4), ('input', C.c_ubyte * 64), ('digest', C.c_ubyte * 16)]
+    types = ['ULONG[2]', 'ULONG[4]', 'BYTE[64]', 'BYTE[16]']
+    lookUps = {}
+
+class BCRYPT_RSAKEY_BLOB(C.LittleEndianStructure):
+    _fields_ = [('Magic', C.c_uint32), ('BitLength', C.c_uint32), ('cbPublicExp', C.c_uint32), ('cbModulus', C.c_uint32), ('cbPrime1', C.c_uint32), ('cbPrime2', C.c_uint32)]
+    types = ['BCRYPT_RSA_MAGIC', 'ULONG', 'ULONG', 'ULONG', 'ULONG', 'ULONG']
+    lookUps = {0: {0x31415352: 'BCRYPT_RSAPUBLIC_MAGIC', 0x32415352: 'BCRYPT_RSAPRIVATE_MAGIC', 0x33415352: 'BCRYPT_RSAFULLPRIVATE_MAGIC'}}
+
+
+class COORD(C.LittleEndianStructure):
+    _fields_ = [('X', C.c_int16), ('Y', C.c_int16)]
+    types = ['SHORT', 'SHORT']
+    lookUps = {}
+
+class SMALL_RECT(C.LittleEndianStructure):
+    _fields_ = [('Left', C.c_int16), ('Top', C.c_int16), ('Right', C.c_int16), ('Bottom', C.c_int16)]
+    types = ['SHORT', 'SHORT', 'SHORT', 'SHORT']
+    lookUps = {}
+
+class CONSOLE_SCREEN_BUFFER_INFO(C.LittleEndianStructure):
+    _fields_ = [('dwSize', COORD), ('dwCursorPosition', COORD), ('wAttributes', C.c_uint16), ('srWindow', SMALL_RECT), ('dwMaximumWindowSize', COORD)]
+    types = ['COORD', 'COORD', 'WORD', 'SMALL_RECT', 'COORD']
+    lookUps = {2: {1: 'FOREGROUND_BLUE', 2: 'FOREGROUND_GREEN', 4: 'FOREGROUND_RED', 8: 'FOREGROUND_INTENSITY', 16: 'BACKGROUND_BLUE', 32: 'BACKGROUND_GREEN', 64: 'BACKGROUND_RED', 128: 'BACKGROUND_INTENSITY'}}
+
+class CONSOLE_SCREEN_BUFFER_INFOEX(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('dwSize', COORD), ('dwCursorPosition', COORD), ('wAttributes', C.c_uint16), ('srWindow', SMALL_RECT), ('dwMaximumWindowSize', COORD), ('wPopupAttributes', C.c_uint16), ('bFullscreenSupported', C.c_int32), ('ColorTable', C.c_uint32 * 16)]
+    types = ['ULONG', 'COORD', 'COORD', 'WORD', 'SMALL_RECT', 'COORD', 'WORD', 'BOOL', 'COLORREF[16]']
+    lookUps = {3: CONSOLE_SCREEN_BUFFER_INFO.lookUps[2], 6: CONSOLE_SCREEN_BUFFER_INFO.lookUps[2]}
+
+class CONSOLE_HISTORY_INFO(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('HistoryBufferSize', C.c_uint32), ('NumberOfHistoryBuffers', C.c_uint32), ('dwFlags', C.c_uint32)]
+    types = ['UINT', 'UINT', 'UINT', 'DWORD']
+    lookUps = {3: {1: 'HISTORY_NO_DUP_FLAG'}}
+
+class ALTTABINFO(C.LittleEndianStructure):
+    _fields_ = [('cbSize', C.c_uint32), ('cItems', C.c_int32), ('cColumns', C.c_int32), ('cRows', C.c_int32), ('iColFocus', C.c_int32), ('iRowFocus', C.c_int32), ('cxItem', C.c_int32), ('cyItem', C.c_int32), ('ptStart', POINT)]
+    types = ['DWORD', 'int', 'int', 'int', 'int', 'int', 'int', 'int', 'POINT']
+    lookUps = {}
+
+class MENUINFO:
+    class ARCH32(C.LittleEndianStructure):
+        _fields_ = [('cbSize', C.c_uint32), ('fMask', C.c_uint32), ('dwStyle', C.c_uint32), ('cyMax', C.c_uint32), ('hbrBack', C.c_uint32), ('dwContextHelpID', C.c_uint32), ('dwMenuData', C.c_uint32)]
+        types = ['DWORD', 'DWORD', 'DWORD', 'UINT', 'HBRUSH', 'DWORD', 'ULONG_PTR']
+        lookUps = {1: {1: 'MIM_MAXHEIGHT', 2: 'MIM_BACKGROUND', 4: 'MIM_HELPID', 8: 'MIM_MENUDATA', 16: 'MIM_STYLE', 0x80000000: 'MIM_APPLYTOSUBMENUS'}, 2: {0x40000000: 'MNS_NOCHECK', 0x8000000: 'MNS_MODELESS', 0x10000000: 'MNS_DRAGDROP', 0x20000000: 'MNS_AUTODISMISS', 0x4000000: 'MNS_NOTIFYBYPOS', 0x2000000: 'MNS_CHECKORBMP'}}
+    class ARCH64(C.LittleEndianStructure):
+        _fields_ = [('cbSize', C.c_uint32), ('fMask', C.c_uint32), ('dwStyle', C.c_uint32), ('cyMax', C.c_uint32), ('hbrBack', C.c_uint64), ('dwContextHelpID', C.c_uint32), ('dwMenuData', C.c_uint64)]
+        types = ['DWORD', 'DWORD', 'DWORD', 'UINT', 'HBRUSH', 'DWORD', 'ULONG_PTR']
+        lookUps = {1: {1: 'MIM_MAXHEIGHT', 2: 'MIM_BACKGROUND', 4: 'MIM_HELPID', 8: 'MIM_MENUDATA', 16: 'MIM_STYLE', 0x80000000: 'MIM_APPLYTOSUBMENUS'}, 2: {0x40000000: 'MNS_NOCHECK', 0x8000000: 'MNS_MODELESS', 0x10000000: 'MNS_DRAGDROP', 0x20000000: 'MNS_AUTODISMISS', 0x4000000: 'MNS_NOTIFYBYPOS', 0x2000000: 'MNS_CHECKORBMP'}}
+

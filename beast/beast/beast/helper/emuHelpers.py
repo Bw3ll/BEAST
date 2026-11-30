@@ -4,9 +4,12 @@ import json
 import functools
 
 from unicorn.x86_const import *
+from collections import deque
+from .apiMatcher import ApiSequenceMatcher
 from struct import pack, unpack
 from unicorn import *
 from unicorn.unicorn_py3.unicorn import uclib as _uclib
+from unicorn.unicorn_py3.arch.intel import UcIntel
 from ..DLLs.dict_signatures import *
 from ..DLLs.dict3_w32 import *
 from ..DLLs.dict2_signatures import *
@@ -30,7 +33,7 @@ import re
 import binascii
 from pathlib import Path
 import sys
-from .structHelpers import getLookUpVal, read_string
+from .structHelpers import getLookUpVal, read_string, read_unicode
 
 
 _re_M_I = re.M|re.I
@@ -114,10 +117,10 @@ def regWriteIP(uc, em,val):
     else:
         uc.reg_write(UC_X86_REG_EIP, val)
 
-def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
+def getStackVal(uc: Uc, em: EMU, esp: int, loc: int, syscall=False):
     # x64 Windows parameter order: rcx, rdx, r8, r9, stack
     if loc == 1 and em.arch == 64:
-        arg = uc.reg_read(UC_X86_REG_RCX)
+        arg = uc.reg_read(UC_X86_REG_R10 if syscall else UC_X86_REG_RCX)
     elif loc == 2 and em.arch == 64:
         arg = uc.reg_read(UC_X86_REG_RDX)
     elif loc == 3 and em.arch == 64:
@@ -134,13 +137,59 @@ def getStackVal(uc: Uc, em: EMU, esp: int, loc: int):
 
     return arg
 
-def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int):
-    # print ("numParams", numParams)
-    if type(numParams) != int:
-        numParams=0
-    args = [0] * numParams
-    for i in range(len(args)):
-        args[i] = getStackVal(uc, em, esp, i + 1)
+def memoryRangeTouchesDevice(uc, start, end):
+    regions = getattr(uc, '_mmio_callbacks', None)
+    if not isinstance(regions, dict):
+        return True
+    for region in regions:
+        if not isinstance(region, tuple) or len(region) != 2:
+            return True
+        lo, hi = region
+        if not isinstance(lo, int) or not isinstance(hi, int) or lo < 0 or hi <= lo:
+            return True
+        if start < hi and lo < end:
+            return True
+    return False
+
+
+def argumentStackRange(uc, start, end):
+    for lo, hi in uc.beastHostRanges:
+        if start < hi and lo < end:
+            return False
+    return not memoryRangeTouchesDevice(uc, start, end)
+
+
+def makeArgVals(uc: Uc, em: EMU, esp: int, numParams: int, syscall=False):
+    if type(numParams) != int or numParams <= 0:
+        return []
+    if numParams == 1:
+        return [getStackVal(uc, em, esp, 1, syscall)]
+    width = em.arch // 8
+    registerCount = min(numParams, 4) if width == 8 else 0
+    args = []
+    if registerCount:
+        if getattr(uc.reg_read, '__func__', None) is UcIntel.reg_read and callable(getattr(uc, '_do_reg_read_batch', None)):
+            readers = getattr(uc, 'beastApiArgumentReaders', None)
+            if readers is None:
+                readers = uc.beastApiArgumentReaders = {}
+            key = -registerCount if syscall else registerCount
+            reader = readers.get(key)
+            if reader is None:
+                reader = readers[key] = RegisterReadBuffer((UC_X86_REG_R10 if syscall else UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9)[:registerCount], 64)
+            try:
+                args.extend(reader.read(uc))
+            except UcError:
+                args = [getStackVal(uc, em, esp, index, syscall) for index in range(1, registerCount + 1)]
+        else:
+            args = [getStackVal(uc, em, esp, index, syscall) for index in range(1, registerCount + 1)]
+    remaining = numParams - registerCount
+    if remaining:
+        start = esp + width * (registerCount + 1)
+        end = start + width * remaining
+        if 1 < remaining <= 64 and start >= 0 and end <= 1 << em.arch and start >> 12 == (end - 1) >> 12 and getattr(uc, 'beastStandardMemory', False) and getattr(uc.mem_read, '__func__', None) is UcIntel.mem_read and argumentStackRange(uc, start, end):
+            args.extend(unpack('<' + str(remaining) + ('Q' if width == 8 else 'I'), uc.mem_read(start, width * remaining)))
+        else:
+            args.extend(getStackVal(uc, em, esp, index, syscall) for index in range(registerCount + 1, numParams + 1))
     return args
 
 
@@ -206,7 +255,11 @@ def findStringsParms(uc: Uc, pTypes: 'list[str]', pVals: 'list', skip: 'list[int
                 handleKey = getLookUpVal(pVals[i],HandlesDict)
                 if isinstance(handleKey, Handle):
                     if handleKey.name != '':
-                        pVals[i] = f'{handleKey.name}'
+                        name = handleKey.name
+                        if isinstance(name, str) and name.startswith('TxR_'):
+                            from ..DLLs.emu_helpers.registry import registryDisplayPath
+                            name = registryDisplayPath(name)
+                        pVals[i] = f'{name}'
                     else:
                         pVals[i] = hex(pVals[i])
                 else:
@@ -253,6 +306,7 @@ def getStackPointer(uc, em):
     return uc.reg_read(UC_X86_REG_ESP)
 
 apiHookAliases = {
+    "RestoreClusterDatabase / SetClusterServiceAccountPassword": "clusterSharedCompatibility",
     "__initterm": "_initterm",
     "initterm": "_initterm",
     "__initterm_e": "_initterm_e",
@@ -579,15 +633,6 @@ class timelessD:
 
 tdsList=[]
 
-
-def read_unicode(uc: Uc, address: int, raw = False):
-    data = bytearray()
-    while True:
-        value = bytes(uc.mem_read(address + len(data), 2))
-        if value == b"\x00\x00":
-            break
-        data.extend(value)
-    return data.decode("utf-16le", errors="replace") if data else ("" if raw else "[NULL]")
 
 def read_unicodeOld(uc, address):
     ret = ""
@@ -1112,7 +1157,32 @@ from unicorn import x86_const
 
 controlFlowRegisterIds = {name: getattr(x86_const, "UC_X86_REG_" + name.upper()) for name in ("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "rip", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eip")}
 
-def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
+@functools.lru_cache(maxsize=4096)
+def indirectPointerParts(arch, op_str, instructionBytes):
+    kind, expression = op_str.lower().split(' ptr [', 1)
+    width = {'byte': 1, 'word': 2, 'dword': 4, 'qword': 8}[kind]
+    addressBits = arch
+    if instructionBytes and 0x67 in instructionBytes.partition(b'\xff')[0]:
+        addressBits = 32 if arch == 64 else 16
+    displacement = 0
+    registers = []
+    for term in expression[:-1].replace(' ', '').replace('-', '+-').split('+'):
+        if not term:
+            continue
+        if not term[0].isalpha():
+            displacement += int(term, 0)
+            continue
+        name, _, scale = term.partition('*')
+        if not instructionBytes:
+            if name in ('bx', 'bp', 'si', 'di'):
+                addressBits = 16
+            elif name.startswith('e') or name.endswith('d'):
+                addressBits = 32
+        if name not in ('riz', 'eiz'):
+            registers.append((getattr(x86_const, 'UC_X86_REG_' + name.upper()), int(scale or '1', 0)))
+    return width, (1 << addressBits) - 1, displacement, tuple(registers)
+
+def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0, instructionBytes=b''):
     flowMnemonic = mnemonic
 
     # flowMnemonic = getControlFlowMnemonic(mnemonic)
@@ -1127,34 +1197,16 @@ def controlFlow(uc, em, mnemonic, op_str, insnAddr=0, insnSize=0):
         ptr = _ptr_pattern.match(op_str)
 
         if ptr:
-            ptrType = ptr.group(1)
-
-            expr = op_str
-            expr = re.sub(r"^(byte|word|dword|qword) ptr \[", "", expr, flags=re.I)
-            expr = expr.replace("]", "")
-
-            if em.arch == 64 and re.search(r"\brip\b", expr, re.I):
-                nextRip = insnAddr + insnSize
-                expr = re.sub(r"\brip\b", str(nextRip), expr, flags=re.I)
-            else:
-                regs = re.findall(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", expr, re.I)
-
-                for i in range(len(regs)):
-                    regs[i] = constConvert(uc, regs[i])
-
-                callback.v = iter(regs)
-                expr = re.sub(r"\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|rip|r8|r9|r10|r11|r12|r13|r14|r15|eax|ebx|ecx|edx|esi|edi|ebp|esp|eip)\b", callback, expr, flags=re.I)
-
-            address = eval(expr)
-
-            if ptrType == "qword":
-                address = unpack("<Q", uc.mem_read(address, 8))[0]
-            elif ptrType == "dword":
-                address = unpack("<I", uc.mem_read(address, 4))[0]
-            elif ptrType == "word":
-                address = unpack("<H", uc.mem_read(address, 2))[0]
-            elif ptrType == "byte":
-                address = unpack("<B", uc.mem_read(address, 1))[0]
+            width, mask, address, registers = indirectPointerParts(em.arch, op_str, instructionBytes)
+            for register, scale in registers:
+                value = insnAddr + insnSize if register in (UC_X86_REG_RIP, UC_X86_REG_EIP) else uc.reg_read(register)
+                address += value * scale
+            try:
+                address = int.from_bytes(uc.mem_read(address & mask, width), 'little')
+            except UcError as error:
+                if error.errno in (UC_ERR_READ_UNMAPPED, UC_ERR_READ_PROT):
+                    return -1
+                raise
 
             which = 1
             
@@ -1611,10 +1663,11 @@ def tryDictLocate(dictName, dll):
     return {}
 
 class ApiTraceCall:
-    __slots__ = ('owner', 'address', 'name', 'dll', 'visible', 'result', 'completed', 'cycle', 'generation', 'diagnostics')
+    __slots__ = ('owner', 'address', 'name', 'dll', 'visible', 'result', 'completed', 'cycle', 'generation', 'diagnostics', 'syscallId')
 
-    def __init__(self, owner, address, name, dll):
+    def __init__(self, owner, address, name, dll, syscallId=None):
         self.owner = owner
+        self.syscallId = syscallId
         self.address = address
         self.name = name
         self.dll = dll
@@ -1632,6 +1685,7 @@ class ApiTrace:
         self.fileEnabled = settings.get('file', False)
         self.suppress = settings.get('suppress', True)
         self.maximum = settings.get('maximum', 5)
+        self.matcher = ApiSequenceMatcher(self.maximum) if self.suppress else None
         self.limit = settings.get('limit', 10)
         self.interval = settings.get('interval', 200)
         self.colors = colors
@@ -1640,10 +1694,22 @@ class ApiTrace:
         self.thread = None
         self.pending = []
         self.generation = 0
+        self.limit100Calls = settings.get('limit100Calls', True)
+        self.sleepLimit = settings.get('noisyLimit', 100)
+        self.sleepCalls = 0
         self._reset()
 
+    @staticmethod
+    def repeatLength(keys, maximum):
+        for length in range(1, min(maximum, len(keys) // 2) + 1):
+            if keys[-1] == keys[-length - 1] and keys[-length:] == keys[-2 * length:-length]:
+                return length
+        return 0
+
     def _reset(self):
-        self.history = []
+        self.history = deque(maxlen=2 * self.maximum)
+        if self.matcher is not None and self.matcher.count:
+            self.matcher.reset()
         self.pattern = ()
         self.cycles = 0
         self.partial = []
@@ -1666,10 +1732,14 @@ class ApiTrace:
 
     def _entry(self, call, destinations):
         whi, gre, yel, cya, res = self.colors
+        label = 'Syscall: ' if call.syscallId is not None else 'WinAPI: '
+        service = f'  EAX: {call.syscallId:#x}' if call.syscallId is not None else ''
         if destinations & 1:
-            self._write('WinAPI: ' + whi + ' ' + hex(call.address) + ' ' + gre + ' ' + call.name + ' ' + yel + ' ' + call.dll + ' ' + res, 1)
+            module = ' ' + yel + ' ' + call.dll if call.dll else ''
+            self._write(label + whi + ' ' + hex(call.address) + ' ' + gre + ' ' + call.name + module + service + ' ' + res, 1)
         if destinations & 2:
-            self._write('WinAPI:  ' + hex(call.address) + '  ' + call.name + '  ' + call.dll, 2)
+            module = '  ' + call.dll if call.dll else ''
+            self._write(label + ' ' + hex(call.address) + '  ' + call.name + module + service, 2)
         call.visible |= destinations
 
     def _return(self, call, destinations):
@@ -1719,58 +1789,74 @@ class ApiTrace:
             from .finalResults import BeastResults
             self._write(BeastResults.cleanText(text), 2)
 
-    def finish(self):
+    def _closeRepeat(self):
         if self.hidden:
             self._summary(True)
             self._replay(self.last, '[Last suppressed repetition]')
             self._replay(self.partial, '[Final partial repetition]')
+        self.hidden = 0
+        self.partial, self.last = [], []
+        self.generation += 1
+
+    def finish(self):
+        self._closeRepeat()
         self._reset()
 
-    def begin(self, address, name, dll, output=None, thread=None):
+    def begin(self, address, name, dll, output=None, thread=None, noisy=False, fileOnly=False, syscallId=None):
         if not self.console and not self.fileEnabled:
             return None
+        if self.fileEnabled:
+            output = getattr(output, 'apiOutput', output)
         if self.output is not output or self.thread != thread:
             self.finish()
             self.output = output
             self.thread = thread
         if not self._destinations():
             return None
+        if self.limit100Calls and noisy and fileOnly and name == 'Sleep':
+            if not self.fileEnabled or self.sleepCalls >= self.sleepLimit:
+                return None
+            self.sleepCalls += 1
         nested = bool(self.pending)
         if nested:
             self.finish()
             for pending in self.pending:
                 self._replay([pending], '[Pending API before nested call]')
-        key = (dll, name)
-        if self.pattern and key != self.pattern[len(self.partial)]:
-            history = self.history
+        key = (dll.lower(), name)
+        if noisy and self.history:
             self.finish()
-            self.history = history
-        call = ApiTraceCall(self, address, name, dll)
         show = True
-        if self.suppress and not nested:
-            self.history.append((key, call))
-            if len(self.history) > self.maximum * 2:
-                del self.history[0]
+        matching = self.suppress and not noisy and not nested
+        if matching:
+            matcher = self.matcher
+            previousStart = matcher.start
+            previousPattern = matcher.pattern
+            show = matcher.observe(key, self.limit)
+            changed = previousStart != matcher.start or previousPattern is not matcher.pattern
+            if changed and self.pattern:
+                self._closeRepeat()
+        call = ApiTraceCall(self, address, name, dll, syscallId)
+        if matching:
+            self.history.append(call)
+            self.pattern = matcher.pattern
             if self.pattern:
-                show = self.cycles < self.limit
-                self.partial.append(call)
+                self.cycles = matcher.cycles
+                if changed:
+                    recent = list(self.history)
+                    complete = len(recent) - matcher.position
+                    self.last = recent[max(0, complete - len(self.pattern)):complete]
+                    self.partial = recent[complete:]
+                else:
+                    self.partial.append(call)
+                    if not matcher.position:
+                        self.last, self.partial = self.partial, []
                 if not show:
                     self.hidden += 1
-                if len(self.partial) == len(self.pattern):
-                    self.cycles += 1
+                if not matcher.position:
                     call.cycle = self.cycles
-                    self.last = self.partial
-                    self.partial = []
-            else:
-                for length in range(1, min(self.maximum, len(self.history) // 2) + 1):
-                    if all(self.history[-length + index][0] == self.history[-2 * length + index][0] for index in range(length)):
-                        self.pattern = tuple(item[0] for item in self.history[-length:])
-                        self.last = [item[1] for item in self.history[-length:]]
-                        self.cycles = 2
-                        break
         self.pending.append(call)
         if show:
-            self._entry(call, self._destinations())
+            self._entry(call, self._destinations() & (2 if fileOnly else 3))
         return call
 
     def end(self, call, result):
@@ -1788,14 +1874,18 @@ class ApiTrace:
             self._summary()
 
 
-def beginApiTrace(em, address, name, dll, output=None, colors=('', '', '', '', ''), thread=None):
+def beginApiTrace(em, address, name, dll, output=None, colors=('', '', '', '', ''), thread=None, noisy=False, fileOnly=False, syscallId=None):
     if getattr(output, 'discardChildLog', False) or getattr(getattr(getattr(em, 'process', None), 'outFile', None), 'discardChildLog', False):
         return None
     trace = getattr(em, 'apiTrace', None)
     if trace is None:
-        trace = ApiTrace(getattr(em, 'apiTraceSettings', None), colors, getattr(em, 'pid', None))
+        settings = getattr(em, 'apiTraceSettings', None)
+        execution = getattr(getattr(em, 'process', None), 'execution', None)
+        if execution is not None and not getattr(execution, 'primary', True):
+            settings = dict(settings or {}, console=False)
+        trace = ApiTrace(settings, colors, getattr(em, 'pid', None))
         em.apiTrace = trace
-    return trace.begin(address, name, dll, output, thread)
+    return trace.begin(address, name, dll, output, thread, noisy, fileOnly, syscallId=syscallId)
 
 
 def endApiTrace(call, result=None):
@@ -1804,10 +1894,21 @@ def endApiTrace(call, result=None):
 
 
 def finishApiTrace(em):
+    matcher = getattr(em, 'apiReportPattern', None)
+    if matcher is not None:
+        matcher.boundary()
     trace = getattr(em, 'apiTrace', None)
     if trace is not None:
         trace.finish()
         trace.pending.clear()
+
+def debugAPI(message):
+    from .variable import Variables
+    settings = Variables()
+    if settings.emu.debugWinAPI:
+        _, _, _, blu, _, _, _, res, _ = settings.colors()
+        print(f"{blu}Debug:{res} {message}")
+
 
 def apiTraceDiagnostic(em, *values):
     if getattr(getattr(getattr(em, 'process', None), 'outFile', None), 'discardChildLog', False):

@@ -85,14 +85,18 @@ def nextTokenId():
     return value
 
 
+def localUserSid(user, domain):
+    rid = 500 if user.casefold() == 'administrator' else 1000 + int.from_bytes(hashlib.sha256((domain.casefold() + '\\' + user.casefold()).encode()).digest()[:4], 'little') % 0x100000
+    return sidBytes('S-1-5-18' if user.casefold() == 'system' else 'S-1-5-21-111111111-222222222-333333333-' + str(rid))
+
+
 def normalizeToken(data, processId=0):
     if data.get('tokenModelVersion') == 1:
         return data
     user = data.get('user', emuSimVals.user_name)
     domain = data.get('domain', emuSimVals.netBiosName)
     elevated = bool(data.get('elevated', user.casefold() in ('administrator', 'system')))
-    rid = 500 if user.casefold() == 'administrator' else 1000 + int.from_bytes(hashlib.sha256((domain.casefold() + '\\' + user.casefold()).encode()).digest()[:4], 'little') % 0x100000
-    userSid = sidBytes(data.get('userSid', 'S-1-5-18' if user.casefold() == 'system' else 'S-1-5-21-111111111-222222222-333333333-' + str(rid)))
+    userSid = sidBytes(data['userSid']) if data.get('userSid') else localUserSid(user, domain)
     groups = [(sidBytes('S-1-1-0'), 7), (sidBytes('S-1-5-11'), 7), (sidBytes('S-1-5-4'), 7), (sidBytes('S-1-5-32-545'), 7), (sidBytes('S-1-5-32-544'), 15 if elevated else 16)]
     privileges = {key: 3 if key in (23, 29, 30) else 0 for key in (5, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 22, 23, 24, 25, 28, 29, 30, 33, 34, 35)} if elevated else {19: 0, 23: 3, 33: 0, 34: 0}
     authenticationId = data.get('authenticationId', 0x3E7 if user.casefold() == 'system' else 0x1000)
@@ -108,6 +112,9 @@ def normalizeToken(data, processId=0):
     for key in ('owner', 'primaryGroup', 'integritySid'):
         defaults[key] = sidBytes(defaults[key])
     defaults['restrictedSids'] = [(sidBytes(sid), int(attributes)) for sid, attributes in defaults['restrictedSids']]
+    for key in ('deviceGroups', 'restrictedDeviceGroups'):
+        if key in defaults:
+            defaults[key] = [(sidBytes(sid), int(flags)) for sid, flags in defaults[key]]
     defaults['capabilities'] = [(sidBytes(sid), int(attributes)) for sid, attributes in defaults['capabilities']]
     defaults['appContainerSid'] = sidBytes(defaults['appContainerSid']) if defaults['appContainerSid'] is not None else None
     defaults['sourceName'] = defaults['sourceName'].encode('ascii') if isinstance(defaults['sourceName'], str) else bytes(defaults['sourceName'])
@@ -178,7 +185,8 @@ def newTokenHandle(data, access, inherit=False):
 
 
 def cloneToken(data, tokenType=None, level=None, effectiveOnly=False):
-    data = copy.deepcopy(normalizeToken(data))
+    normalizeToken(data)
+    data = copy.deepcopy(data.snapshotForDuplicate() if hasattr(data, 'snapshotForDuplicate') else data)
     tokenType = data['tokenType'] if tokenType is None else tokenType
     level = data['impersonationLevel'] if level is None else level
     if tokenType not in (1, 2) or level not in (0, 1, 2, 3):
@@ -296,6 +304,13 @@ def readTokenGroups(uc, em, address, count=None):
 
 
 def tokenInformation(data, informationClass, width, address=0):
+    if informationClass in (33, 34, 35, 36):
+        from .DLLs.emu_helpers.emuSubsystems import TokenAttributeBuffer
+        key = ('userClaims', 'deviceClaims', 'restrictedUserClaims', 'restrictedDeviceClaims')[informationClass-33]
+        return TokenAttributeBuffer(width, address, claims=True).pack(data.get(key, {}).items())
+    if informationClass in (37, 38):
+        key = 'deviceGroups' if informationClass == 37 else 'restrictedDeviceGroups'
+        return packTokenGroups(data.get(key, []), width, address)
     if informationClass in (1, 25):
         return packTokenGroups([(data['userSid'], data['userAttributes'])] if informationClass == 1 else [(data['integritySid'], 0x60)], width, address, False)
     if informationClass in (2, 11, 28, 30):
@@ -319,6 +334,9 @@ def tokenInformation(data, informationClass, width, address=0):
         return struct.pack('<QQqIIIIIIQ', data['tokenId'], data['authenticationId'], 0x7FFFFFFFFFFFFFFF, data['tokenType'], data['impersonationLevel'], len(data['defaultDacl'] or b''), 0, len(data['groups']), len(data['privileges']), data['modifiedId'])
     if informationClass == 17:
         return struct.pack('<Q', data['originId'])
+    if informationClass == 39:
+        from .DLLs.emu_helpers.emuSubsystems import TokenAttributeBuffer
+        return TokenAttributeBuffer(width, address).pack(list(data.get('securityAttributes', {}).items()))
     if informationClass == 13:
         groups = [(data['userSid'], data['userAttributes'])] + data['groups']
         result = bytearray(56 if width == 8 else 44)
@@ -488,17 +506,26 @@ def adjustTokenGroups(uc, em, value, resetToDefault, newState, bufferLength, pre
     return 0x106 if native and missing else 1
 
 
-def checkTokenMembership(uc, em, value, sidAddress, output):
+def membershipToken(uc, em, value):
     data = tokenHandle(value, 8).data if value else effectiveToken(uc, em)
     if value and data['tokenType'] != 2:
         raise HandleOperationError(0xC000005C, 'CheckTokenMembership requires an impersonation token', 1309)
     if data['tokenType'] == 2 and data['impersonationLevel'] < 1:
         raise HandleOperationError(0xC00000A5, 'anonymous token cannot be checked for membership', 1346)
-    sid = readTokenSid(uc, em, sidAddress)
+    return data
+
+
+def tokenIsMember(data, sid):
     member = sid == data['userSid'] and not data['userAttributes'] & 16 or any(item == sid and flags & 4 and not flags & 16 for item, flags in data['groups'])
     if data['restrictedSids']:
         member = member and any(item == sid for item, flags in data['restrictedSids'])
-    tokenWrite(uc, em, output, int(bool(member)).to_bytes(4, 'little'))
+    return bool(member)
+
+
+def checkTokenMembership(uc, em, value, sidAddress, output):
+    data = membershipToken(uc, em, value)
+    member = tokenIsMember(data, readTokenSid(uc, em, sidAddress))
+    tokenWrite(uc, em, output, int(member).to_bytes(4, 'little'))
     return 1
 
 
@@ -520,7 +547,7 @@ def privilegeCheck(uc, em, value, required, output, native=False):
     return 1
 
 
-def restrictToken(uc, em, value, flags, disabledCount, disabled, deleteCount, deleted, restrictedCount, restricted, output):
+def restrictToken(uc, em, value, flags, disabledCount, disabled, deleteCount, deleted, restrictedCount, restricted, output, extended=None):
     handle = tokenHandle(value, 2)
     if flags & ~15:
         raise HandleOperationError(0xC000000D, 'invalid restricted token flags', 87)
@@ -548,12 +575,14 @@ def restrictToken(uc, em, value, flags, disabledCount, disabled, deleteCount, de
         data.update(elevated=False, uiAccess=False, owner=data['userSid'])
         if int.from_bytes(data['integritySid'][8:], 'little') > 8192:
             data['integritySid'] = sidBytes('S-1-16-8192')
+    if extended:
+        data.update(extended)
     return publishToken(uc, em, data, handle.grantedAccess, output)
 
 
-def nativeFilterToken(uc, em, value, flags, disabled, deleted, restricted, output):
+def nativeFilterToken(uc, em, value, flags, disabled, deleted, restricted, output, extended=None):
     width = em.arch // 8
-    return restrictToken(uc, em, value, flags, tokenNumber(uc, em, disabled) if disabled else 0, disabled + width if disabled else 0, tokenNumber(uc, em, deleted) if deleted else 0, deleted + 4 if deleted else 0, tokenNumber(uc, em, restricted) if restricted else 0, restricted + width if restricted else 0, output)
+    return restrictToken(uc, em, value, flags, tokenNumber(uc, em, disabled) if disabled else 0, disabled + width if disabled else 0, tokenNumber(uc, em, deleted) if deleted else 0, deleted + 4 if deleted else 0, tokenNumber(uc, em, restricted) if restricted else 0, restricted + width if restricted else 0, output, extended)
 
 
 def setThreadToken(uc, em, threadPointer, value):
@@ -762,14 +791,29 @@ def isWellKnownSid(uc, em, address, kind):
     return int(data == wellKnownSid(uc, em, kind))
 
 
-def tokenAccounts(em):
+def localAccountTokens():
+    for (domain,user), account in getattr(state,'processLogonAccounts',{}).items():
+        profile=dict(account.get('token',{}))
+        profile.setdefault('user',account.get('netUser',{}).get('name') or user)
+        profile.setdefault('domain',domain)
+        yield normalizeToken(profile)
+
+
+def tokenAccounts(em, localUsers=None):
     accounts = [('Everyone', '', sidBytes('S-1-1-0'), 5), ('SYSTEM', 'NT AUTHORITY', sidBytes('S-1-5-18'), 5), ('LOCAL SERVICE', 'NT AUTHORITY', sidBytes('S-1-5-19'), 5), ('NETWORK SERVICE', 'NT AUTHORITY', sidBytes('S-1-5-20'), 5), ('Authenticated Users', 'NT AUTHORITY', sidBytes('S-1-5-11'), 5), ('INTERACTIVE', 'NT AUTHORITY', sidBytes('S-1-5-4'), 5), ('Administrators', 'BUILTIN', sidBytes('S-1-5-32-544'), 4), ('Users', 'BUILTIN', sidBytes('S-1-5-32-545'), 4), ('Guests', 'BUILTIN', sidBytes('S-1-5-32-546'), 4)]
     data = processToken(em.process)
     accounts.append((data['user'], data['domain'], data['userSid'], 1))
-    for (domain, user), account in getattr(state, 'processLogonAccounts', {}).items():
-        profile = dict(account.get('token', {}), user=user, domain=domain)
-        normalizeToken(profile)
-        accounts.append((user, domain, profile['userSid'], 1))
+    if localUsers is None:
+        localUsers = localAccountTokens()
+    for profile in localUsers:
+        if profile['userSid'] != data['userSid']:
+            accounts.append((profile['user'],profile['domain'],profile['userSid'],1))
+    known={entry[2] for entry in accounts}
+    for group in getattr(state,'networkManagementProfile',{}).get('localGroups',()):
+        sid=sidBytes(group['sid'])
+        if sid not in known:
+            accounts.append((group['name'],group.get('domain',emuSimVals.computer_name),sid,4))
+            known.add(sid)
     return accounts
 
 
@@ -835,10 +879,12 @@ def logonToken(uc, em, userPointer, domainPointer, passwordPointer, logonType, p
         account = getattr(state, 'processLogonAccounts', {}).get((domain.casefold(), user.casefold()))
         if not isinstance(account, dict) or account.get('password') != password:
             raise HandleOperationError(0xC000006D, 'no matching simulated logon account', 1326)
+        if account.get('disabled'):
+            raise HandleOperationError(0xC0000072, 'simulated account is disabled', 1331)
         if logonType not in account.get('logonTypes', (2, 3, 4, 5, 7, 8)):
             raise HandleOperationError(0xC000015B, 'configured account does not permit this logon type', 1385)
         data = copy.deepcopy(account.get('token', {}))
-        data.update(user=user, domain=domain, logonMode='configuredSimulation', explicitLogon=True, authenticationId=nextTokenId(), tokenType=2 if logonType == 3 else 1, impersonationLevel=2)
+        data.update(user=user, domain=domain, logonMode='configuredSimulation', explicitLogon=True, logonType=logonType, authenticationId=nextTokenId(), tokenType=2 if logonType == 3 else 1, impersonationLevel=2)
         normalizeToken(data)
     return publishToken(uc, em, data, 0xF01FF, output)
 
@@ -908,7 +954,9 @@ def tokenInformationLog(uc, em, address, informationClass):
     if informationClass in (1, 25):
         pointer, flags = tokenNumber(uc, em, address, width), tokenNumber(uc, em, address + width)
         return tokenStructLog(address, [('SID', 'Sid', sidLog(readTokenSid(uc, em, pointer), pointer)[:3]), ('DWORD', 'Attributes', tokenFlagText(flags, tokenGroupFlags))])
-    if informationClass in (2, 11, 28, 30):
+    if informationClass in (33, 34, 35, 36):
+        return tokenStructLog(address, [('ULONG', 'AttributeCount', tokenNumber(uc, em, address + 4))])
+    if informationClass in (2, 11, 28, 30, 37, 38):
         return tokenGroupsLog(uc, em, address)
     if informationClass == 3:
         return tokenPrivilegesLog(uc, em, address)
@@ -1112,7 +1160,7 @@ def defaultObjectSecurity(owner, entries):
 
 def readObjectSecurity(uc, em, address):
     header = tokenBytes(uc, em, address, 4)
-    if header[0] != 1 or header[1]:
+    if header[0] != 1 or header[1] and not int.from_bytes(header[2:4], 'little') & 0x4000:
         raise HandleOperationError(0xC0000079, 'invalid security descriptor header', 1338)
     control = int.from_bytes(header[2:4], 'little')
     width = 4 if control & 0x8000 else em.arch // 8
@@ -1122,7 +1170,7 @@ def readObjectSecurity(uc, em, address):
         if any(value and value < 20 for value in pointers):
             raise HandleOperationError(0xC0000079, 'invalid relative security descriptor offset', 1338)
         pointers = [address + value if value else 0 for value in pointers]
-    result = {'control': control | 0x8000, 'owner': None, 'group': None, 'sacl': None, 'dacl': None}
+    result = {'rmControl': header[1], 'control': control | 0x8000, 'owner': None, 'group': None, 'sacl': None, 'dacl': None}
     for name, pointer in zip(('owner', 'group', 'sacl', 'dacl'), pointers):
         if pointer and (name not in ('sacl', 'dacl') or control & (16 if name == 'sacl' else 4)):
             result[name] = readTokenSid(uc, em, pointer) if name in ('owner', 'group') else readTokenAcl(uc, em, pointer)
@@ -1135,7 +1183,7 @@ def packObjectSecurity(security, information=15):
         control &= ~4
     if not information & 8:
         control &= ~16
-    struct.pack_into('<BBH', result, 0, 1, 0, control)
+    struct.pack_into('<BBH', result, 0, 1, security.get('rmControl', 0) if control & 0x4000 else 0, control)
     for index, (name, flag) in enumerate((('owner', 1), ('group', 2), ('sacl', 8), ('dacl', 4))):
         value = security.get(name) if information & flag else None
         if value is not None:
@@ -1153,12 +1201,139 @@ def mapObjectAccess(access, mapping, valid):
         raise HandleOperationError(0xC0000022, 'unsupported object access rights', 5)
     return access
 
-def evaluateObjectAcl(data, acl, requested, mapping, valid, restricted=False):
+def expandGenericAccess(access, mapping):
+    explicit = access & 0x0fffffff
+    for bit, specific in mapping.items():
+        if access & bit:
+            explicit |= specific & 0x0fffffff
+    return explicit
+
+
+def readAccessMapping(uc, em, pointer):
+    values = struct.unpack('<4I', tokenBytes(uc,em,pointer,16))
+    return dict(zip((0x80000000,0x40000000,0x20000000,0x10000000),values))
+
+
+def mapGuestMask(uc, em, pointer, mapping):
+    mask = tokenNumber(uc,em,pointer)
+    tokenWrite(uc,em,pointer,struct.pack('<I',expandGenericAccess(mask,readAccessMapping(uc,em,mapping))))
+    return 0
+
+
+def tokenDaclAccess(data, security, desired, mapping, valid):
+    acl = security.get('dacl') if security.get('control',4)&4 else None
+    owner = security.get('owner')
+    isOwner = owner == data['userSid'] or any(sid==owner and flags&12==12 and not flags&16 for sid,flags in data['groups'])
+    ownerAce = False
+    if isOwner and acl:
+        position=8
+        ownerSid=sidBytes('OW')
+        for _ in range(int.from_bytes(acl[4:6],'little')):
+            kind,flags,size=struct.unpack_from('<BBH',acl,position)
+            if kind in (0,1) and not flags&8 and acl[position+8:position+size]==ownerSid:
+                ownerAce=True
+                break
+            position+=size
+    granted = evaluateObjectAcl(data,acl,desired,mapping,valid,owner=isOwner)
+    if data['restrictedSids']:
+        checked = desired & ((mapping.get(0x40000000,0)&~0x20000)|0xd0000) if data.get('writeRestricted') else desired
+        limited = evaluateObjectAcl(data,acl,checked,mapping,valid,restricted=True)
+        granted &= ~checked | limited
+    if isOwner and not ownerAce:
+        granted |= desired & 0x60000
+    if data.get('appContainerSid'):
+        packageGroups = [(data['appContainerSid'], 7), (sidBytes('AC'), 7)] + data['capabilities']
+        granted &= evaluateObjectAcl(data, acl, desired, mapping, valid, groups=packageGroups)
+    return granted
+
+
+def guestAccessCheck(uc, em, descriptor, token, desired, mappingPointer, privileges, lengthPointer, grantedPointer, statusPointer, native=False, projections=None):
+    desired &= 0xffffffff
+    if desired & 0xf0000000:
+        raise HandleOperationError(0xc00000e6,'map generic access rights before AccessCheck',1360)
+    data=tokenHandle(token,8).data
+    if data['tokenType']!=2:
+        raise HandleOperationError(0xc000005c,'AccessCheck requires an impersonation token',1309)
+    if data['impersonationLevel']<1:
+        raise HandleOperationError(0xc00000a5,'anonymous token cannot perform AccessCheck',1346)
+    sd=readObjectSecurity(uc,em,descriptor)
+    if not sd['owner'] or not sd['group']:
+        raise HandleOperationError(0xc0000079,'AccessCheck requires descriptor owner and group',1338)
+    mapping=readAccessMapping(uc,em,mappingPointer)
+    capacity=tokenNumber(uc,em,lengthPointer)
+    for address in (lengthPointer,grantedPointer,statusPointer):
+        processThreads.checkThreadBuffer(uc,em,address,4)
+    maximum=bool(desired & 0x02000000)
+    explicit=desired & ~0x02000000
+    securityRight=explicit & 0x01000000
+    valid=0x00ffffff
+    wanted=explicit & valid
+    if maximum:
+        wanted |= valid if sd.get('dacl') is not None else mapping[0x10000000]&valid
+        wanted |= 0x60000 if sd['owner']==data['userSid'] or any(s==sd['owner'] and f&28==12 for s,f in data['groups']) else 0
+    if sd.get('dacl') and projections is None:
+        pos=8
+        for _ in range(int.from_bytes(sd['dacl'][4:6],'little')):
+            kind,flags,size=struct.unpack_from('<BBH',sd['dacl'],pos)
+            if kind not in (0,1) and not flags&8:
+                raise HandleOperationError(0xc00000bb,'unsupported discretionary ACE in AccessCheck',50)
+            pos+=size
+    if sd.get('sacl'):
+        pos=8
+        for _ in range(int.from_bytes(sd['sacl'][4:6],'little')):
+            kind,flags,size=struct.unpack_from('<BBH',sd['sacl'],pos)
+            if kind not in (2,3) and not flags&8:
+                raise HandleOperationError(0xc00000bb,'unsupported system access policy in AccessCheck',50)
+            pos+=size
+    if projections is None:
+        granted = tokenDaclAccess(data, sd, wanted, mapping, valid)
+    else:
+        granted = wanted
+        for acl in projections(sd['dacl']):
+            granted &= tokenDaclAccess(data, dict(sd, dacl=acl), wanted, mapping, valid)
+    used=[]
+    denied=0
+    if securityRight:
+        if tokenPrivilegeEnabled(data,8):
+            used.append(8)
+            granted|=securityRight
+        else:
+            denied=1314
+    if explicit & 0x80000 and tokenPrivilegeEnabled(data,9):
+        granted |= 0x80000
+        used.append(9)
+    privData=struct.pack('<II',len(used),0)+b''.join(struct.pack('<QI',luid,0x80000000) for luid in used)
+    required=max(20,len(privData))
+    if capacity<required:
+        tokenWrite(uc,em,lengthPointer,struct.pack('<I',required))
+        raise HandleOperationError(0xc0000023,'privilege set buffer too small',122)
+    processThreads.checkThreadBuffer(uc,em,privileges,required)
+    if not denied and (explicit & ~granted or maximum and not granted):
+        denied=5
+    tokenWrite(uc,em,privileges,privData)
+    tokenWrite(uc,em,lengthPointer,struct.pack('<I',required))
+    tokenWrite(uc,em,grantedPointer,struct.pack('<I',0 if denied else granted))
+    if native:
+        decision = {0: 0, 5: 0xC0000022, 1314: 0xC0000061}[denied]
+        tokenWrite(uc, em, statusPointer, struct.pack('<I', decision))
+        return 0
+    tokenWrite(uc,em,statusPointer,struct.pack('<I',int(not denied)))
+    if denied:
+        from . import processThreadState
+        processThreadState.setManagedLastError(uc,em,denied)
+    return 1
+
+
+def evaluateObjectAcl(data, acl, requested, mapping, valid, restricted=False, owner=False, groups=None):
     if acl is None:
         return requested
-    groups = data['restrictedSids'] if restricted else [(data['userSid'], 7)] + data['groups']
+    if groups is None:
+        groups = data['restrictedSids'] if restricted else [(data['userSid'], 16 if data['userAttributes']&16 else 7)] + data['groups']
     allowedSids = {sid for sid, flags in groups if flags & 4 and not flags & 16}
     deniedSids = {sid for sid, flags in groups if flags & 20}
+    if owner:
+        allowedSids.add(sidBytes('OW'))
+        deniedSids.add(sidBytes('OW'))
     granted, denied, position = 0, 0, 8
     for index in range(int.from_bytes(acl[4:6], 'little')):
         kind, flags, length = struct.unpack_from('<BBH', acl, position)
@@ -1183,13 +1358,7 @@ def checkObjectAccess(uc, em, security, requested, mapping, valid):
     maximum = bool(requested & 0x02000000)
     explicit = requested & ~0x02000000
     desired = valid if maximum else explicit & valid
-    granted = evaluateObjectAcl(data, security.get('dacl') if security.get('control', 4) & 4 else None, desired, mapping, valid)
-    if data['restrictedSids']:
-        restrictedAccess = desired & ((mapping.get(0x40000000, 0) & ~0x20000) | 0xD0000) if data.get('writeRestricted') else desired
-        restrictedGranted = evaluateObjectAcl(data, security.get('dacl') if security.get('control', 4) & 4 else None, restrictedAccess, mapping, valid, True)
-        granted &= ~restrictedAccess | restrictedGranted
-    if data['userSid'] == security.get('owner'):
-        granted |= desired & 0x60000
+    granted = tokenDaclAccess(data,security,desired,mapping,valid)
     if tokenPrivilegeEnabled(data, 9):
         granted |= desired & 0x80000
     if explicit & 0x01000000:

@@ -125,7 +125,7 @@ class CRT:
     memory_regions: Annotated[list[CRT_MemoryRegion], "sorted by base_address"]
     # alloc_addr_to_region: WeakValueDictionary[int, CRT_MemoryRegion]
     alloc_addr_to_region: dict[int, CRT_MemoryRegion]
-    randstate: int
+    osMode = False
     errno: int
     def __init__(self, em: EMU):
         self.em = em
@@ -320,16 +320,38 @@ class CRT:
         self.alloc_addr_to_region[address] = targetRegion
         return address
 
-    def getStreamTable(self, uc):
+    legacyIoOwners = {'msvcp80.dll': 'msvcr80.dll', 'msvcr80.dll': 'msvcr80.dll',
+                      'msvcp90.dll': 'msvcr90.dll', 'msvcr90.dll': 'msvcr90.dll'}
+
+    def legacyIoOwner(self, runtime=None):
+        if runtime is None:
+            runtime = (getattr(self.em, 'activeApiExport', None) or {}).get('dllName', '')
+        return self.legacyIoOwners.get(runtime.lower())
+
+    def getStreamTable(self, uc, runtime=None):
         from .crtCore import CrtStreamTable
+        owner = self.legacyIoOwner(runtime)
+        if owner:
+            if not hasattr(self, 'legacyStreamTables'):
+                self.legacyStreamTables = {}
+            if owner not in self.legacyStreamTables:
+                self.legacyStreamTables[owner] = CrtStreamTable(uc, self.em, self.getDescriptorTable(uc, owner))
+            return self.legacyStreamTables[owner]
         table = getattr(self, 'streamTable', None)
         if table is None:
             table = CrtStreamTable(uc, self.em)
             self.streamTable = table
         return table
 
-    def getDescriptorTable(self, uc):
+    def getDescriptorTable(self, uc, runtime=None):
         from .crtCore import CrtDescriptorTable
+        owner = self.legacyIoOwner(runtime)
+        if owner:
+            if not hasattr(self, 'legacyDescriptorTables'):
+                self.legacyDescriptorTables = {}
+            if owner not in self.legacyDescriptorTables:
+                self.legacyDescriptorTables[owner] = CrtDescriptorTable(uc, self.em)
+            return self.legacyDescriptorTables[owner]
         table = getattr(self, 'descriptorTable', None)
         if table is None:
             table = CrtDescriptorTable(uc, self.em)
@@ -342,12 +364,16 @@ class CRT:
     #         raise ValueError(f'address was not allocated {address:#x}')
 
     #     mem_region.free(address)
-    def getStartupState(self, uc):
+    def getStartupState(self, uc, legacy=None):
         from .crtCore import CrtStartupState
-        state = getattr(self, 'startupState', None)
+        if legacy is None:
+            entry = getattr(self.em, 'activeApiExport', None) or {}
+            legacy = entry.get('dllName', '').lower() == 'crtdll.dll' and self.em.arch == 32
+        name = 'legacyStartupState' if legacy else 'startupState'
+        state = getattr(self, name, None)
         if state is None:
-            state = CrtStartupState(uc, self.em)
-            self.startupState = state
+            state = CrtStartupState(uc, self.em, legacy)
+            setattr(self, name, state)
         return state
 
     def free(self, address: int):
@@ -461,9 +487,19 @@ class CRT:
                 else:
                     state = CrtThreadState()
                 thread.crtState = state
+        if self.osMode:
+            state = state.osThreadState()
         if uc is not None:
             state.uc = uc
         return state
+
+    @property
+    def randstate(self):
+        return self.currentThreadState().values.get('randstate', 1)
+
+    @randstate.setter
+    def randstate(self, value):
+        self.currentThreadState().values['randstate'] = int(value) & 0xFFFFFFFF
 
     @property
     def errno(self):
@@ -630,6 +666,12 @@ class CrtThreadState:
         self.signals = {}
 
 
+    def osThreadState(self):
+        state = getattr(self, 'osState', None)
+        if state is None:
+            self.osState = state = CrtThreadState()
+        return state
+
     def readError(self, field):
         address = self.values.get(field + 'Va', 0)
         if address and self.uc is not None:
@@ -783,3 +825,147 @@ def readCrtDwordState(uc, crtData, field, defaultVal=0):
 def getNarrowWinmainCommandLineVa(uc, em):
     return em.crt.getStartupState(uc).winmainAddress(False)
         
+
+class CrtMutex:
+    def __init__(self, sync, address, legacy):
+        from ... import processSync
+        self.sync, self.address = sync, address
+        width = sync.width
+        self.size = (80 if width == 8 else 48) - (width if legacy else 0)
+        sync.check(address, self.size, 3)
+        self.ownerAddress = address + self.size - 8
+        self.lock = processSync.ConditionLock(sync.uc, sync.em, address + (width if legacy else width * 2), 'srwLock', mutex=self)
+
+    def count(self):
+        return int.from_bytes(self.sync.uc.mem_read(self.ownerAddress + 4, 4), 'little')
+
+    def setOwner(self, thread, count):
+        owner = thread.threadId if thread else 0xFFFFFFFF
+        self.sync.uc.mem_write(self.ownerAddress, owner.to_bytes(4, 'little') + count.to_bytes(4, 'little'))
+
+    def enter(self, thread, tryOnly):
+        from ... import processSync
+        if self.lock.current().writer is thread:
+            flags = int.from_bytes(self.sync.uc.mem_read(self.address, 4), 'little')
+            if flags == 1 or flags & 0x100:
+                self.setOwner(thread, self.count() + 1)
+                return 0
+            return 3
+        if self.lock.acquire(thread):
+            return 0
+        if tryOnly:
+            return 3
+        wait = processSync.GuestWait(self.sync.uc, self.sync.em, 'int', self.lock)
+        wait.park(None, None)
+        wait.select(0)
+        return 0x103
+
+    def leave(self, thread):
+        if self.lock.current().writer is not thread:
+            return 4
+        if self.count() > 1:
+            self.setOwner(thread, self.count() - 1)
+        else:
+            self.lock.release(thread)
+        return 0
+
+class CrtSynchronization:
+    def __init__(self, uc, em):
+        self.uc, self.em, self.width = uc, em, em.arch // 8
+
+    def check(self, address, size, access):
+        from ... import processThreads
+        processThreads.checkThreadBuffer(self.uc, self.em, address, size, access)
+
+    def pointer(self, address):
+        self.check(address, self.width, 1)
+        return int.from_bytes(self.uc.mem_read(address, self.width), 'little')
+
+    def operate(self, name, args, legacy):
+        from ... import processExecution, processSync
+        from .sim_values import emuSimVals
+        mutex = name.startswith('_Mtx_')
+        operation = name[5:]
+        address = args[0]
+        size = (80 if self.width == 8 else 48) if mutex else (72 if self.width == 8 else 40)
+        if legacy:
+            size -= self.width
+        if operation in ('init', 'init_in_situ'):
+            output = address if operation == 'init' else None
+            if output is not None:
+                self.check(output, self.width, 2)
+                self.uc.mem_write(output, bytes(self.width))
+                address = self.em.crt.malloc(self.uc, size, self.em.process.maps, emuSimVals, name)
+                if not address:
+                    return 1
+            try:
+                self.check(address, size, 3)
+                self.uc.mem_write(address, bytes(size))
+                if mutex:
+                    self.uc.mem_write(address, (args[1] & 0xFFFFFFFF).to_bytes(4, 'little'))
+                    CrtMutex(self, address, legacy).setOwner(None, 0)
+                if output is not None:
+                    self.uc.mem_write(output, address.to_bytes(self.width, 'little'))
+            except Exception:
+                if output is not None:
+                    self.em.crt.free(address)
+                raise
+            return 0
+        if legacy and operation != 'destroy_in_situ' and address:
+            address = self.pointer(address)
+        if operation in ('destroy', 'destroy_in_situ'):
+            if address and operation == 'destroy':
+                self.em.crt.free(address)
+            return 0
+        thread = processExecution.ensureInitialThread(self.uc, self.em)
+        if mutex:
+            obj = CrtMutex(self, address, legacy)
+            if operation == 'unlock':
+                return obj.leave(thread)
+            return obj.enter(thread, operation == 'trylock')
+        self.check(address, self.width, 1)
+        condition = address if legacy else address + self.width
+        self.check(condition, self.width, 3)
+        if operation in ('signal', 'broadcast'):
+            processSync.GuestWait.wake(self.em, ('condition', condition), operation == 'broadcast')
+            return 0
+        lock = CrtMutex(self, self.pointer(args[1]) if legacy else args[1], legacy).lock
+        timeout = None
+        if operation == 'timedwait':
+            self.check(args[2], 12, 1)
+            seconds = int.from_bytes(self.uc.mem_read(args[2], 8), 'little', signed=True)
+            nanos = int.from_bytes(self.uc.mem_read(args[2]+8, 4), 'little', signed=True)
+            remaining = seconds * 1000000000 + nanos - (self.em.currentFileTime() - 116444736000000000) * 100
+            timeout = max(0, (remaining + 999999) // 1000000)
+        return processSync.GuestWait.condition(self.uc, self.em, condition, lock, timeout, 'int')
+
+    def threadOperation(self, name, args):
+        from ... import processExecution, processThreads
+        from .handles import closeHandle
+        handle = self.pointer(args[0]) if self.width == 8 else args[0]
+        if name == '_Thrd_detach':
+            processThreads.getProcessThread(self.uc, self.em, handle, 0)
+            closeHandle(handle)
+            return 0
+        output = args[-1]
+        if output:
+            self.check(output, 4, 2)
+        result = processThreads.waitForProcessThread(self.uc, self.em, handle, 0xFFFFFFFF)
+        if result == 0x103:
+            thread = processExecution.ensureInitialThread(self.uc, self.em)
+            thread.waitRequest['crtJoin'] = (self, handle, output)
+            return result
+        return self.finishJoin(handle, output) if result == 0 else 4
+
+    def finishJoin(self, handle, output):
+        from ... import processThreads
+        from .handles import closeHandle, HandleOperationError
+        processID = self.em.process.processInfo.getProcessID()
+        try:
+            if output:
+                processThreads.getProcessThreadExitCode(self.uc, self.em, handle, output, processID)
+            closeHandle(handle, processID=processID)
+            return 0
+        except (HandleOperationError, UcError):
+            return 4
+

@@ -391,6 +391,30 @@ def imageResourceBytes(uc, em, context, kind, name):
     address, size = resourceData(uc, context, entry)
     return address, imageMappedBytes(uc, address, size)
 
+def selectGroupImage(data, icon, width, height, depth):
+    if len(data) < 6:
+        return 0
+    reserved, kind, count = struct.unpack_from('<HHH', data)
+    if reserved or kind != (1 if icon else 2) or not count or len(data) < 6 + 14 * count:
+        return 0
+    best = None
+    result = 0
+    for index in range(count):
+        offset = 6 + 14 * index
+        cx, cy, colors = data[offset:offset + 3]
+        cx, cy = cx or 256, cy or 256
+        width, height = width or cx, height or cy
+        bits = struct.unpack_from('<H', data, offset + 6)[0] or 8
+        if icon and colors:
+            bits = 4 if colors >= 16 else 3 if colors >= 8 else 2 if colors >= 4 else 1
+        dx, dy = cx - width, cy - height
+        score = (max(dx, -2 * dx) + max(dy, -2 * dy) + 2 * abs(bits - depth), -bits)
+        if best is None or score < best:
+            result = struct.unpack_from('<H', data, offset + 12)[0]
+            best = score
+    return result
+
+
 def imageGroupEntry(data, kind, width, height, file=False):
     if len(data) < 6:
         return None
@@ -475,6 +499,9 @@ def imageHandle(uc, em, data, name, shared=False, key=None, dib=False):
     return handle.value
 
 def releaseImageStorage(handle):
+    owner = getattr(handle, 'indirectImageOwner', None)
+    if owner is not None:
+        owner.indirectImageGeneration += 1
     memory = getattr(handle, 'imageMemory', None)
     if memory is not None:
         uc, em, address = memory
@@ -617,11 +644,13 @@ def imageInfoBitmaps(uc, em, source):
     mask.update(kind=0, bitCount=1, pixels=data['mask'], sourceWidth=data['sourceWidth'], sourceHeight=data['sourceHeight'], bitsAddress=0, bitsSize=0, rawData=b'', palette=b'\0\0\0\0\xff\xff\xff\0')
     color = dict(data)
     color['kind'] = 0
-    if data['bitCount'] == 1:
-        mask.update(pixels=data['mask'] + data['pixels'], height=data['height'] * 2, sourceHeight=data['sourceHeight'] * 2)
+    monochrome = data.get('monochrome', data['bitCount'] == 1)
+    if monochrome:
+        combined = data['mask'] + data['pixels'] if data.get('topDown') else data['pixels'] + data['mask']
+        mask.update(pixels=combined, height=data['height'] * 2, sourceHeight=data['sourceHeight'] * 2)
     maskValue = imageHandle(uc, em, mask, source.name + ':mask')
     try:
-        colorValue = 0 if data['bitCount'] == 1 else imageHandle(uc, em, color, source.name + ':color')
+        colorValue = 0 if monochrome else imageHandle(uc, em, color, source.name + ':color')
     except Exception:
         destroyImageHandle(maskValue, 0)
         raise
@@ -641,7 +670,14 @@ class ResourceLanguages:
 
     @staticmethod
     def userUILanguage(em):
+        if hasattr(em, 'userPreferredUILanguages') or hasattr(em, 'installedLocales') or hasattr(em, 'systemPreferredUILanguages'):
+            from .DLLs.emu_helpers.emuSubsystems import LocaleInformation
+            return LocaleInformation.uiList(em, False, 0)[0][0]
         return int(getattr(em, 'userDefaultUILanguage', 0x409)) & 0xFFFF
+
+    @staticmethod
+    def installUILanguage(em):
+        return int(getattr(em, 'installUILanguage', 0x409)) & 0xffff
 
     @classmethod
     def threadLocale(cls, em):
@@ -649,7 +685,13 @@ class ResourceLanguages:
 
     @classmethod
     def threadUILanguage(cls, em):
-        return int(getattr(em, 'threadUILanguage', 0) or cls.userUILanguage(em)) & 0xFFFF
+        override = getattr(em, 'threadUILanguage', 0)
+        if override:
+            return int(override) & 0xffff
+        if getattr(getattr(em, 'process', None), 'preferredUILanguages', ()):
+            from .DLLs.emu_helpers.emuSubsystems import LocaleInformation
+            return LocaleInformation.uiList(em, True, 0x30)[0][0]
+        return cls.userUILanguage(em)
 
     @classmethod
     def setThreadLocale(cls, em, locale):
@@ -659,7 +701,8 @@ class ResourceLanguages:
 
     @classmethod
     def setThreadUILanguage(cls, em, language):
-        em.threadUILanguage = language & 0xFFFF
+        if language & 0xffff:
+            em.threadUILanguage = language & 0xffff
         return cls.threadUILanguage(em)
 
     @classmethod
@@ -1747,10 +1790,9 @@ class ImageExtraction:
             pe.close()
 
     def extract(self, path, index, large, small, count):
-        from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
         from .helper.emuHelpers import checkVirtualBuffer
         try:
-            full, raw = fileSystemFor(self.em).readFileBytes(path)
+            full, raw = self.fileBytes(path)
         except FileNotFoundError as error:
             raise resourceError(2, 'icon file is absent from the simulated filesystem') from error
         except ValueError as error:
@@ -1801,3 +1843,62 @@ class ImageExtraction:
                 HandlesDict[value].forceHandleRelease()
             raise
         return len(chosen)
+
+
+    def single(self, path, index):
+        if not path:
+            raise resourceError(87, 'icon filename is empty')
+        try:
+            full, raw = self.fileBytes(path)
+        except ValueError as error:
+            raise resourceError(87, str(error)) from error
+        try:
+            groups = self.fileGroups(raw)
+        except HandleOperationError as error:
+            if error.winError == 193:
+                return 1
+            raise
+        index &= 0xFFFFFFFF
+        index = index - 0x100000000 if index & 0x80000000 else index
+        if index == -1:
+            return len(groups)
+        chosen = next((item for item in groups if item[0] == -index), None) if index < 0 else groups[index] if index < len(groups) else None
+        if chosen is None:
+            return 0
+        identifier, directory, components = chosen
+        offset = imageGroupEntry(directory, 1, 32, 32, components is None)
+        if offset is None:
+            raise resourceError(13, 'invalid group icon directory')
+        if components is None:
+            size, position = struct.unpack_from('<II', directory, offset + 8)
+            if position < 6 or position + size > len(directory):
+                raise resourceError(13, 'icon image is outside its file')
+            data = directory[position:position + size]
+        else:
+            component = struct.unpack_from('<H', directory, offset + 12)[0]
+            data = components.get(component)
+            if data is None:
+                raise resourceError(1814, 'group icon component is missing')
+        return imageHandle(self.uc, self.em, self.decode(data, 1, 32, 32), full + ':' + str(identifier))
+
+
+    def fileBytes(self, path):
+        from .DLLs.emu_helpers.sharem_filesystem import fileSystemFor
+        fs = fileSystemFor(self.em)
+        if fs.rootDir is not None:
+            try:
+                return fs.readFileBytes(path)
+            except FileNotFoundError:
+                pass
+        full = fs.resolveMountPath(path)
+        module = VersionResources.moduleFor(self.em, full)
+        if module is None and path.startswith('/') and not path.startswith('//'):
+            module = VersionResources.moduleFor(self.em, path)
+        data = getattr(getattr(module, 'pe', None), '__data__', None)
+        if data is None:
+            data = getattr(module, 'data', None)
+        if data is None:
+            raise FileNotFoundError(full)
+        return full, bytes(data)
+
+

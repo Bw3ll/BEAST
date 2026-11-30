@@ -1,5 +1,6 @@
 from beast.beast import peDiagnostics
 import json
+import hashlib
 import ntpath
 import os
 import traceback
@@ -12,10 +13,30 @@ guestFiles = None
 captureMemory = False
 
 
+class GuestFileCaptures(dict):
+    def __init__(self):
+        super().__init__()
+        self.dumpRecords = {}
+
+    def rememberDump(self, handle, row, transaction):
+        if isWindowsPath(handle.path):
+            return
+        key = ntpath.normcase(ntpath.normpath(handle.path))
+        digest = hashlib.sha256(handle.data.files[handle.name]).digest()
+        self.dumpRecords.setdefault(key, []).append((digest, row, transaction))
+
+    def matchingDumps(self, entry):
+        candidates = self.dumpRecords.get(ntpath.normcase(ntpath.normpath(entry.get('sourcePath') or '')))
+        if not candidates:
+            return ()
+        digest = hashlib.sha256(entry['data']).digest()
+        return [row for expected, row, transaction in candidates if digest == expected and (transaction is None or transaction['outcome'] == 'committed')]
+
+
 def runWithArtifactCapture(run, data, vb, fullPath, PE_path, n, sBy, em):
     global guestFiles, captureMemory
     Handle.binaryArtifacts.clear()
-    guestFiles = {} if getattr(em, 'saveBinaryArtifacts', False) else None
+    guestFiles = GuestFileCaptures() if getattr(em, 'saveBinaryArtifacts', False) else None
     captureMemory = guestFiles is not None and getattr(em, 'captureMemoryArtifacts', False)
     try:
         return run(data, vb, fullPath, PE_path, n, sBy, em)
@@ -117,6 +138,7 @@ def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, b
                 archive.setpassword(b"infected")
                 archive.setencryption(pyzipper.WZ_AES, nbits=256)
                 manifest = []
+                dumpLinks = []
                 usedMembers = set()
                 resourceFiles = {ntpath.normcase(ntpath.normpath(entry['sourcePath'])): entry['data'] for entry in Handle.binaryArtifacts.values() if entry.get('reason') == 'EndUpdateResource' and entry.get('sourcePath')}
                 files = ((None, entry) for path, entry in guestFiles.items() if entry['data'] != resourceFiles.get(path))
@@ -125,7 +147,9 @@ def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, b
                     safeName = "".join(char if char.isalnum() or char in "._-" else "_" for char in original)[:120] or "artifact.bin"
                     safeName = safeName.strip('. ') or 'artifact.bin'
                     kind = entry.get('artifactType')
-                    if kind == 'guestFile' or entry.get('reason') == 'EndUpdateResource':
+                    if kind == 'printSpool':
+                        folder = 'print/'
+                    elif kind == 'guestFile' or entry.get('reason') == 'EndUpdateResource':
                         folder = 'files/'
                     elif kind == 'executionProvenance':
                         folder = 'other/'
@@ -142,11 +166,15 @@ def exportBinaryArtifacts(outputPath, archiveExecutable=None, binaryPath=None, b
                     with archive.open(member, "w", force_zip64=True) as captured:
                         for offset in range(0, len(data), 1024 * 1024):
                             captured.write(data[offset:offset + 1024 * 1024])
+                    if isinstance(guestFiles, GuestFileCaptures) and (kind == 'guestFile' or entry.get('reason') == 'EndUpdateResource'):
+                        dumpLinks.extend((row, member) for row in guestFiles.matchingDumps(entry))
                     manifest.append({"captureId": captureId, "member": member, "size": len(data), **{key: value for key, value in entry.items() if key != "data"}})
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=True, indent=2).encode("utf-8"))
         except BaseException:
             os.remove(outputPath)
             raise
+        for row, member in dumpLinks:
+            row['capture'] = {'archive': os.path.basename(outputPath), 'member': member}
         fileCount = sum(item['member'].startswith('files/') for item in manifest)
         memoryCount = sum(item['member'].startswith('memory/') for item in manifest)
         if peDiagnostics.current() is not None:

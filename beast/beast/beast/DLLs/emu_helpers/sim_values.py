@@ -200,9 +200,9 @@ class emulationSimulationValues:
         self.user_name = "administrator"
         self.netBiosName = "CORP"
         self.domainDnsName = "corp.local"
-        self.computer_name = "Desktop-SHAREM"
-        self.temp_file_prefix = "SHAREM"
-        self.default_registry_value = "(SHAREM Default Value)"
+        self.computer_name = "Desktop-beast"
+        self.temp_file_prefix = "beast"
+        self.default_registry_value = "(BEAST Default Value)"
         self.computer_ip_address = "192.168.1.111"
         self.timezone = "UTC"
         self.system_time_since_epoch = 0
@@ -215,6 +215,13 @@ class emulationSimulationValues:
         # self.RAM = 8 * (1024)**3 #8 GB  #### this is bad -- SOME MALWARE WILL REJECT AS SUPER OBVIOUS FAKERY
         self.RAM = (8 * (1024)**3) - (128 * (1024)**2)
         self.logicalProcessorCount = 24
+        self.firmwareType = 2
+        self.firmwareVariables = {}
+        self.batteryPresent = True
+        self.acOnline = True
+        self.batteryMaxCapacity = 48000
+        self.batteryRemainingCapacity = 48000
+        self.batteryRate = 12000
         self.debuggers = []
         self.numDebuggers = 0
         self.kernelDebuggerPresent = False
@@ -533,6 +540,18 @@ class WindowSimulation:
         else:
             return False
 
+    def excludesWindow(self, window):
+        name = (window.get('className') or '').casefold()
+        title = (window.get('windowTitle') or '').casefold()
+        for ruleName, ruleTitle in self.avoidWindows.values():
+            if ruleName is None and ruleTitle is None:
+                continue
+            if ruleName is not None and ruleName.casefold() != name:
+                continue
+            if ruleTitle is None or ruleTitle.casefold() == title:
+                return True
+        return False
+
     def searchOpenWindows(self, hWnd=None, className=None, windowTitle=None):
         # Make the inputs lowercase for case-insensitive searching
         for hwndVal, winData in self.openWindows.items():
@@ -585,6 +604,9 @@ class WindowSimulation:
             return
         for child in list(window.get('children', [])):
             self.removeOpenWindow(child['hWnd'])
+        region = window.pop('windowRegion', None)
+        if region:
+            region.forceHandleRelease()
         self.openWindows.pop(value, None)
         for parent in self.allWindowData():
             parent['children'] = [child for child in parent.get('children', []) if child is not window]
@@ -681,6 +703,22 @@ class WindowSimulation:
                                 className="NotepadChild", windowTitle="Child - Notepad",
                                 hasCaret=True, caretHideCount=1)
         self.avoidWindows = {"OllyDbg": ("OLLYDBG", None), "x64dbg": (None, "x64dbg"), "x32dbg": (None, "x32dbg")}
+        for tool, rule in {
+            "WinDbg Classic": ("WinDbgFrameClass", None),
+            "IDA": ("IDATopLevelWindow", None),
+            "IDA legacy": ("TIdaWindow", None),
+            "Process Monitor": ("PROCMON_WINDOW_CLASS", None),
+            "Process Explorer": ("PROCEXPL", None),
+            "DebugView": ("DbgViewClass", None),
+            "TCPView": ("TCPViewClass", None),
+            "Process Hacker": ("ProcessHacker", None),
+            "System Informer": ("SystemInformer", None),
+            "Autoruns": ("Autoruns", None),
+            "Regshot": ("#32770", "Regshot"),
+            "Wireshark": (None, "The Wireshark Network Analyzer"),
+            "Ghidra": (None, "Ghidra: NO ACTIVE PROJECT"),
+        }.items():
+            self.avoidWindows.setdefault(tool, rule)
         self._initialized = True
 
 

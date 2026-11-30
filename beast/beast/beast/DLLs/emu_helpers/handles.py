@@ -19,7 +19,7 @@ _CMDLINE_TEXT   = None
 HandlesDict: 'dict[int,Handle]' = {}  # Dictionary of All Handles
 
 
-handleErrorCodes = {0xC0000001: 31, 0xC0000005: 998, 0xC0000008: 6, 0xC000000D: 87, 0xC0000017: 8, 0xC0000022: 5, 0xC0000024: 6, 0xC00000BB: 50, 0xC0000235: 5}
+handleErrorCodes = {0xC0000001: 31, 0xC0000005: 998, 0xC0000008: 6, 0xC000000D: 87, 0xC0000017: 8, 0xC0000022: 5, 0xC0000024: 6, 0xC00000BB: 50, 0xC0000135: 126, 0xC0000235: 5}
 handleAccessNames = {0x10000: "DELETE", 0x20000: "READ_CONTROL", 0x40000: "WRITE_DAC", 0x80000: "WRITE_OWNER", 0x100000: "SYNCHRONIZE", 0x1000000: "ACCESS_SYSTEM_SECURITY", 0x2000000: "MAXIMUM_ALLOWED", 0x10000000: "GENERIC_ALL", 0x20000000: "GENERIC_EXECUTE", 0x40000000: "GENERIC_WRITE", 0x80000000: "GENERIC_READ"}
 fileHandleAccessNames = {**handleAccessNames, 1: "FILE_READ_DATA", 2: "FILE_WRITE_DATA", 4: "FILE_APPEND_DATA", 8: "FILE_READ_EA", 16: "FILE_WRITE_EA", 32: "FILE_EXECUTE", 64: "FILE_DELETE_CHILD", 128: "FILE_READ_ATTRIBUTES", 256: "FILE_WRITE_ATTRIBUTES"}
 processHandleAccessNames = {**handleAccessNames, 1: "PROCESS_TERMINATE", 2: "PROCESS_CREATE_THREAD", 8: "PROCESS_VM_OPERATION", 16: "PROCESS_VM_READ", 32: "PROCESS_VM_WRITE", 64: "PROCESS_DUP_HANDLE", 128: "PROCESS_CREATE_PROCESS", 256: "PROCESS_SET_QUOTA", 512: "PROCESS_SET_INFORMATION", 1024: "PROCESS_QUERY_INFORMATION", 2048: "PROCESS_SUSPEND_RESUME", 4096: "PROCESS_QUERY_LIMITED_INFORMATION", 8192: "PROCESS_SET_LIMITED_INFORMATION"}
@@ -155,6 +155,91 @@ class HandleType(Enum):
     RegisteredWait = auto()
     TimerQueue = auto()
     TimerQueueTimer = auto()
+    JobObject = auto()
+
+
+    GraphicsAdapter = auto()
+
+    GdiplusToken = auto()
+
+    GdiplusImage = auto()
+
+    DrawDib = auto()
+
+    VideoCodec = auto()
+
+    FeatureChangeRegistration = auto()
+
+
+    DebugObject = auto()
+    LsaPolicy = auto()
+    IcmpEndpoint = auto()
+    DdeInstance = auto()
+    DdeConversation = auto()
+    DdeString = auto()
+    DdeData = auto()
+    Cluster = auto()
+    ClusterNode = auto()
+    ClusterNetwork = auto()
+    ClusterGroup = auto()
+    ClusterResource = auto()
+    ClusterEnum = auto()
+    ClusterGroupEnum = auto()
+    ClusterKey = auto()
+    GdiplusGraphics = auto()
+    HENHMETAFILE = auto()
+    HMETAFILE = auto()
+    HCOLORSPACE = auto()
+    Theme = auto()
+    DdeList = auto()
+
+    UrlCacheStream = auto()
+    LzStream = auto()
+    MultimediaFile = auto()
+    WaveInputDevice = auto()
+    WaveOutputDevice = auto()
+    AcmDriverId = auto()
+    AcmDriver = auto()
+    AcmStream = auto()
+    InstallableDriver = auto()
+    GdiplusBrush = auto()
+    GdiplusFont = auto()
+    GdiplusStringFormat = auto()
+    SetupInf = auto()
+    SetupQueue = auto()
+    SmartCardContext = auto()
+    XfsApplication = auto()
+
+    FileLinkEnumeration = auto()
+
+    MountPointEnumeration = auto()
+
+    ResolverQuery = auto()
+
+    CatalogAdmin = auto()
+
+    CatalogInfo = auto()
+
+    EventReader = auto()
+
+    WtsServer = auto()
+    Directory = auto()
+    SymbolicLink = auto()
+    KeyedEvent = auto()
+    RegistryTransaction = auto()
+    AlpcPort = auto()
+    TpWorkerFactory = auto()
+    SetupDiskSpaceList = auto()
+    ThreadpoolWait = auto()
+    MultimediaTimer = auto()
+    MemoryResourceNotification = auto()
+
+
+
+
+
+
+
 # Process-wide standard handle table (created on first use)
 _StdHandles: dict[Literal['stdin', 'stdout', 'stderr'], Handle] = {}  # keys: 'stdin'|'stdout'|'stderr'  values: Handle
 
@@ -363,7 +448,7 @@ def duplicateHandleCore(hSourceHandle: int, dwDesiredAccess: int, bInheritHandle
     duplicate = None
     try:
         source = getHandle(hSourceHandle)
-        if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
+        if source.type in (HandleType.HINTERNET, HandleType.UrlCacheStream, HandleType.LzStream, HandleType.MultimediaFile, HandleType.ThreadpoolWait, HandleType.MultimediaTimer, HandleType.WaveInputDevice, HandleType.WaveOutputDevice, HandleType.AcmDriverId, HandleType.AcmDriver, HandleType.AcmStream, HandleType.InstallableDriver, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
             raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
         try:
             if dwOptions & ~3:
@@ -476,7 +561,7 @@ def mapHandleAccess(handle, access):
 
 
 def copyHandle(source, desiredAccess, inherit, options, targetProcessID, attributes=0):
-    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
+    if source.type in (HandleType.HINTERNET, HandleType.UrlCacheStream, HandleType.LzStream, HandleType.MultimediaFile, HandleType.ThreadpoolWait, HandleType.MultimediaTimer, HandleType.WaveInputDevice, HandleType.WaveOutputDevice, HandleType.AcmDriverId, HandleType.AcmDriver, HandleType.AcmStream, HandleType.InstallableDriver, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
         raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
     oldAccess = getattr(source, "grantedAccess", getattr(source, "fileAccess", getattr(source, "processAccess", 0x1FFFFF)))
     access = oldAccess if options & 2 else mapHandleAccess(source, desiredAccess)
@@ -526,7 +611,7 @@ def duplicateHandle(uc, em, args, display, native=False):
         sourceValue = temporary.value
     source = getHandle(sourceValue, sourceProcessID)
     source = getHandle(sourceValue, sourceProcessID)
-    if source.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
+    if source.type in (HandleType.HINTERNET, HandleType.UrlCacheStream, HandleType.LzStream, HandleType.MultimediaFile, HandleType.ThreadpoolWait, HandleType.MultimediaTimer, HandleType.WaveInputDevice, HandleType.WaveOutputDevice, HandleType.AcmDriverId, HandleType.AcmDriver, HandleType.AcmStream, HandleType.InstallableDriver, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE):
         raise HandleOperationError(0xC0000008, "this handle type requires its own duplication API")
     try:
         try:
@@ -556,13 +641,15 @@ def duplicateHandle(uc, em, args, display, native=False):
             duplicate.forceHandleRelease()
         raise
 
-def closeHandle(value, native=False):
-    handle = getHandle(value)
-    if handle.type in (HandleType.HINTERNET, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE, HandleType.HDESK, HandleType.HWINSTA) or handle.type == HandleType.HKEY and not native:
+def closeHandle(value, native=False, processID=None):
+    handle = getHandle(value, processID)
+    if getattr(handle, "clusterService", None) is not None:
+        raise HandleOperationError(0xC0000008, "cluster handle requires its matching close API")
+    if handle.type in (HandleType.SmartCardContext, HandleType.XfsApplication, HandleType.LsaPolicy, HandleType.HINTERNET, HandleType.UrlCacheStream, HandleType.LzStream, HandleType.MultimediaFile, HandleType.ThreadpoolWait, HandleType.MultimediaTimer, HandleType.WaveInputDevice, HandleType.WaveOutputDevice, HandleType.AcmDriverId, HandleType.AcmDriver, HandleType.AcmStream, HandleType.InstallableDriver, HandleType.Socket, HandleType.FindFile, HandleType.SC_HANDLE, HandleType.HDESK, HandleType.HWINSTA) or handle.type == HandleType.HKEY and not native:
         raise HandleOperationError(0xC0000008, "handle requires its own close API")
     if getattr(handle, "protectFromClose", False):
         raise HandleOperationError(0xC0000235, "handle is protected from closing")
-    if not handle.relinquishHandle():
+    if not handle.relinquishHandle(processID):
         raise HandleOperationError(0xC0000008, "handle could not be closed")
     return 0 if native else 1
 
@@ -593,6 +680,7 @@ def resetHandleState():
         raise RuntimeError("clear HandlesDict before resetHandleState; export binary artifacts first")
     Handle.sectionObjects.clear()
     Handle.sectionNames.clear()
+    Handle.nativeDirectoryRoot = None
     Handle.syncNames.clear()
     Handle.binaryArtifacts.clear()
     Handle.nextSectionId, Handle.nextBinaryArtifactId = 1, 1
@@ -850,6 +938,9 @@ def createWaitableTimerCore(name: str, manual_reset: bool) -> 'Handle':
     }, name=name or "")
 
 def isHandleSignaled(h, em):
+    if h.type == HandleType.MemoryResourceNotification:
+        from .emuSubsystems import SystemProfile
+        return SystemProfile.resourceState(em.process.uc, h.data['resource'])
     if h.type == HandleType.Timer:
         from ...processApc import pollWaitableTimer
         pollWaitableTimer(h.data, em)
@@ -878,20 +969,23 @@ def setWaitableTimerCore(hValue: int, due_time_100ns: int, period_ms: int, em) -
 
 
 def cancelWaitableTimerCore(hValue):
-    from ...processApc import removeTimerApcs
+    from ...processApc import pollWaitableTimer, removeTimerApcs
     h = getHandle(hValue)
     if h.type != HandleType.Timer:
         raise HandleOperationError(0xC0000024, 'handle is not a waitable timer')
     if 2 & ~getattr(h, 'grantedAccess', 0x1F0003):
         raise HandleOperationError(0xC0000022, 'timer handle lacks TIMER_MODIFY_STATE')
+    if h.data.get('timerEm') is not None:
+        pollWaitableTimer(h.data, h.data['timerEm'])
     removeTimerApcs(h.data)
+    h.data.update(apcThread=None, apcRoutine=0, apcArgument=0, period_ms=0)
     h.data['due_time_ms'] = None
     return True
 
 
 
 
-def rtlWaitOnAddress(uc: Uc, em: EMU, address: int, compareAddress: int, addressSize: Literal[1,2,4,8], timeout: Union[int, None]):
+def rtlWaitOnAddress(uc: Uc, em: EMU, address: int, compareAddress: int, addressSize: Literal[1,2,4,8], timeout: Union[int, None], resultType='NTSTATUS'):
     """Waits for the value at the specified address to change.
     
     Arguments:
@@ -907,44 +1001,19 @@ def rtlWaitOnAddress(uc: Uc, em: EMU, address: int, compareAddress: int, address
             - A positive value specifies an absolute time, measured in 100-nanosecond intervals since January 1, 1601 (UTC).
     """
 
-    STATUS_SUCCESS = 0x0
-    STATUS_TIMEOUT = 0x102
-    STATUS_UNSUCCESSFUL = 0xC0000001
-    STATUS_INVALID_PARAMETER = 0xC000000D
-    
-    if addressSize in [1, 2, 4, 8]:
-        Data = uc.mem_read(address, addressSize)
-        CompareData = uc.mem_read(compareAddress, addressSize)
-
-        if Data == CompareData:
-            if timeout is None: # Infinite
-                em.emuSleep(1000) # 1000 ns
-                return STATUS_SUCCESS
-            elif timeout < 0: # Relative interval
-                em.emuSleep(-timeout * 100)
-                return STATUS_TIMEOUT
-            else: # Absolute time
-                currentTime = em.currentFileTime() # simulated time in 100ns intervals
-                if currentTime >= timeout:
-                    # If the current time is greater than the target time, just return success
-                    return STATUS_SUCCESS
-                else:
-                    wait_time = timeout - currentTime
-                    em.emuSleep(wait_time * 100)
-                    return STATUS_TIMEOUT
-        else:
-            return STATUS_SUCCESS
-    else:
-        return STATUS_INVALID_PARAMETER
-    
-    # Should never reach this point
-    return STATUS_UNSUCCESSFUL
+    from ...processSync import GuestWait
+    milliseconds = None
+    if timeout is not None:
+        remaining = -timeout if timeout < 0 else max(0, timeout - em.currentFileTime())
+        milliseconds = (remaining + 9999) // 10000
+    return GuestWait.address(uc, em, address, compareAddress, addressSize, milliseconds, resultType)
 
 
 
 class Handle:
     nextValue = 0x24
     sectionObjects = {}
+    nativeDirectoryRoot = None
     sectionNames = {}
     syncNames = {}
     binaryArtifacts = {}
@@ -982,6 +1051,11 @@ class Handle:
     def filePos(self, position):
         self.filePositionState["position"] = position
 
+    def notifyConsoleReaders(self):
+        console = getattr(self, 'simConsole', None)
+        if console is not None:
+            console.notifyReaders()
+
     def relinquishHandle(self, processID=None):
         """Remove a process from owners; default to the current process. Return True or False."""
         import beast.beast.DLLs.emu_helpers.sim_values as sv
@@ -1000,19 +1074,26 @@ class Handle:
         if len(self.owners) == 1 and self.onClose is not None:
             self.onClose(self)
         self.owners.remove(processID)
+        self.notifyConsoleReaders()
         if not self.owners:
             del HandlesDict[self.value]
+            if self.type == HandleType.Process:
+                self.releaseJobQuotaReference()
         return True
 
     def forceHandleRelease(self):
         """Release every owner, including a protected handle, during explicit cleanup."""
         if HandlesDict.get(self.value) is not self:
             self.owners.clear()
+            self.notifyConsoleReaders()
             return False
         if self.onClose is not None:
             self.onClose(self)
         self.owners.clear()
+        self.notifyConsoleReaders()
         del HandlesDict[self.value]
+        if self.type == HandleType.Process:
+            self.releaseJobQuotaReference()
         return True
 
     def setOwner(self, processID: int, exclusive: bool):
@@ -1024,6 +1105,8 @@ class Handle:
         if processID not in self.owners:
             self.owners.append(processID)
         self.exclusive = exclusive
+        if exclusive:
+            self.notifyConsoleReaders()
         return 0
 
     def setTargetProcess(self, processID: int):
@@ -1032,6 +1115,14 @@ class Handle:
             return -1
         self.target = processID
         return 0
+
+    def releaseJobQuotaReference(self):
+        from ... import state
+        pid = self.target.getProcessID() if hasattr(self.target, 'getProcessID') else self.target
+        process = state.processes.get(pid)
+        if getattr(process, 'pendingJobQuota', None) is not None:
+            from .emuSubsystems import JobObjects
+            JobObjects.releaseQuotaIfUnreferenced(process)
 
 
 class BrushStyle(ReverseLookUpEnum):

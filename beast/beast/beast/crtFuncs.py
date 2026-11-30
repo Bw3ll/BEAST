@@ -9,6 +9,8 @@ crtStats = {'conflicts': 0, 'cppCdecl': 16154, 'cppDecorated': 30645, 'cppUnknow
 def adjustStackCleanBytes(funcName, cleanBytes, dllName=None):
     funcName = str(funcName or '')
     cleanBytes = int(cleanBytes or 0)
+    if funcName == 'NdrClientCall' and str(dllName or '').lower() in ('rpcrt4', 'rpcrt4.dll'):
+        return 0
     if funcName in ('_freefls', '__freefls'):
         return cleanBytes
     if funcName and not funcName.startswith('?') and '@' in funcName:

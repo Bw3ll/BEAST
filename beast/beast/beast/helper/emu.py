@@ -13,13 +13,19 @@ class EmulationState:
         self.process = None
         self.maxCounter = 500000
         self.arch = 32
+        self.nativeSystemBits = 64
+        self.stackGuaranteeBytes = 0
+        self.guard_page_addr = None
         self.debug = False
+        self.debugWinAPI = False
         self.enableCheckDivideByZero = False
         self.enableProcessProvenance = False
         self.breakOutOfLoops = True
         self.maxLoop = 500000
         self.useBreakLoop2 = False
         self.loopStates = {}
+        self.promptForDialogResponses = False
+        self.genericWindowHandles = True
         self.loopBreakHotkey = False
         self.loopBreakInput = {}
         self.resetLoopBreakHotkey()
@@ -51,6 +57,7 @@ class EmulationState:
         self.includeJmpInCC = False
         self.excludeJmpCallCoverage = False
         self.showCCDebugInfo = False
+        self.verboseCoverageLogging = False
 
         self.timer = SystemTimer(clockState=clockState)
         self.msgQueue = MessageQueue()
@@ -263,6 +270,9 @@ class EmulationState:
 
     def emuSleep(self, sleepNs: int):
         self.timer.emuSleep(sleepNs)
+        initial = getattr(getattr(self, 'process', None), 'initialThread', None)
+        if sleepNs and getattr(initial, 'schedulerSliceLimit', 0):
+            self.processExecutionPending = True
 
     def continueDialog(self, uc):
         from .systemevents import continueDialog
@@ -320,12 +330,15 @@ class ProcessEMU(EmulationState):
     
         if settings is not None:
             for name in (
-                'arch', 'maxCounter', 'debug', 'breakOutOfLoops', 'maxLoop', 'enableCheckDivideByZero', 'enableProcessProvenance',                      
+                'arch', 'nativeSystemBits', 'maxCounter', 'debug', 'debugWinAPI', 'breakOutOfLoops', 'maxLoop', 'enableCheckDivideByZero', 'enableProcessProvenance',                      
                 'useBreakLoop2', 'stagnantLoopLimit', 'useBreakOutLifetimeLimit',
-                'loopBreakHotkey',
+                'loopBreakHotkey', 'promptForDialogResponses',
+                'genericWindowHandles',
                 'breakLoopLifetimeLimit', 'maxMultiplier', 'verbose',
                 'timelessDebugging', 'timeless_debugging_stack', 'winVersion',
-                'winSP', 'clock_speed', 'dxgiProfile', 'apiTraceSettings'
+                'winSP', 'clock_speed', 'dxgiProfile', 'apiTraceSettings',
+                'userDefaultLocale', 'systemDefaultLocale', 'userDefaultUILanguage', 'installUILanguage',
+                'userPreferredUILanguages', 'systemPreferredUILanguages'
 
             ):
                 if hasattr(settings, name):

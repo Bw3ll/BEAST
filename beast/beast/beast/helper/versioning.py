@@ -1,6 +1,144 @@
 from .emu import EMU
+import csv
+import json
+from functools import lru_cache
+from pathlib import Path
 
 _em = EMU()
+
+class SyscallProfile:
+    directory = Path(__file__).resolve().parent.parent
+    guiNames = ("NtUserMessageCall", "NtGdiDdDDIEnumAdapters", "NtGdiDdDDIEnumAdapters2",
+                "NtGdiDdDDIQueryAdapterInfo", "NtGdiDdDDICloseAdapter")
+
+    wow64WindowServices = {
+        ('Windows 10', '21H1'): {
+            0x101c: 'NtUserBuildHwndList',
+            0x106c: 'NtUserFindWindowEx',
+            0x31044: 'NtUserGetAsyncKeyState',
+            0x1079: 'NtUserGetClassName',
+            0x1103c: 'NtUserGetForegroundWindow',
+            0x31003: 'NtUserGetKeyState',
+            0x41076: 'NtUserGetKeyboardState',
+            0xc1062: 'NtUserInternalGetWindowText',
+            0x71010: 'NtUserQueryWindow',
+        },
+        ('Windows 11', '22H2'): {
+            0x101a: 'NtUserBuildHwndList',
+            0x1067: 'NtUserFindWindowEx',
+            0x3103f: 'NtUserGetAsyncKeyState',
+            0x1074: 'NtUserGetClassName',
+            0x141e: 'NtUserGetCursorPos',
+            0x11037: 'NtUserGetForegroundWindow',
+            0x31002: 'NtUserGetKeyState',
+            0x41071: 'NtUserGetKeyboardState',
+            0xc105d: 'NtUserInternalGetWindowText',
+            0x7100e: 'NtUserQueryWindow',
+        },
+    }
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def wow64Tables():
+        with (SyscallProfile.directory / "WinSysCalls.json").open(encoding="utf-8-sig") as source:
+            return json.load(source)
+
+    @staticmethod
+    @lru_cache(maxsize=128)
+    def nativeTable(version, release, filename):
+        column = version + " (" + release + ")"
+        with (SyscallProfile.directory / filename).open(newline="", encoding="utf-8-sig") as source:
+            rows = csv.DictReader(source)
+            if column not in rows.fieldnames:
+                return None
+            return {int(row[column], 16): row["System call"] for row in rows if row[column]}
+
+    @classmethod
+    def lookup(cls, uc, em, number):
+        gui = bool(number & 0x1000)
+        table, complete = cls.services(em.winVersion, em.winSP, em.arch, gui, em.nativeSystemBits)
+        process = getattr(uc, 'beastProcess', None)
+        moduleName = 'win32u.dll' if gui else 'ntdll.dll'
+        module = getattr(process, 'peDict', {}).get(moduleName)
+        key = (em.winVersion, em.winSP, em.arch, em.nativeSystemBits, moduleName)
+        cached = getattr(uc, 'beastServiceReferences', None)
+        if cached is None:
+            cached = uc.beastServiceReferences = {}
+        if key not in cached or cached[key][0] is not module:
+            numbers, reference = cls.reference(em, module, gui)
+            cached[key] = module, numbers
+            abi = 'native x64' if em.arch == 64 else 'WoW64 x86' if em.nativeSystemBits == 64 else 'native x86'
+            if not getattr(em, 'syscallProfileInfo', None):
+                em.syscallProfileInfo = {'version': em.winVersion, 'release': em.winSP, 'abi': abi, 'references': {}}
+            em.syscallProfileInfo['references'][moduleName] = reference
+            if reference.get('match') == 'different build' and getattr(em, 'apiTraceSettings', {}).get('console', True):
+                print('[Syscall] ' + moduleName + ' ' + reference['fileVersion'] + ' differs from ' +
+                      em.winVersion + ' ' + em.winSP + '. Using the selected profile.')
+        return cached[key][1].get(number) or table.get(number), complete
+
+    @staticmethod
+    def reference(em, module, gui):
+        pe = getattr(module, 'pe', None)
+        if pe is None or not getattr(module, 'systemWin', False):
+            return {}, {'match': 'reference unavailable'}
+        try:
+            if not getattr(pe, 'VS_FIXEDFILEINFO', None):
+                pe.parse_data_directories(directories=[2])
+            versions = getattr(pe, 'VS_FIXEDFILEINFO', None)
+            if not versions:
+                return {}, {'match': 'version unavailable'}
+            version = versions[0]
+            parts = (version.FileVersionMS >> 16, version.FileVersionMS & 0xffff,
+                     version.FileVersionLS >> 16, version.FileVersionLS & 0xffff)
+            expected = int(giveOsMajorMinorVersions(em)[2], 16)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            return {}, {'match': 'version unavailable'}
+        reference = {'fileVersion': '.'.join(str(part) for part in parts), 'match': 'exact build'}
+        if gui and getattr(getattr(pe, 'FILE_HEADER', None), 'Machine', None) != (0x14c if em.arch == 32 else 0x8664):
+            reference['match'] = 'different architecture'
+            return {}, reference
+        if parts[2] != expected:
+            shared = ((parts[2] == 19041 and expected in (19042, 19043, 19044, 19045)) or
+                      (parts[2] == 22621 and expected == 22631))
+            reference['match'] = 'shared servicing base' if shared else 'different build' if expected else 'unverified profile'
+            return {}, reference
+        numbers = {}
+        if em.arch == 32 and em.nativeSystemBits == 64:
+            for symbol in getattr(getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', ()):
+                if not symbol.name or not symbol.name.startswith(b'Nt') or symbol.forwarder:
+                    continue
+                section = pe.get_section_by_rva(symbol.address)
+                if section is None or not section.Characteristics & 0x20000000:
+                    continue
+                stub = pe.get_data(symbol.address, 12)
+                if len(stub) < 7 or stub[0] != 0xb8 or stub[5] not in (0x33, 0x64, 0x8b, 0xb9, 0xba, 0xe8):
+                    continue
+                number = int.from_bytes(stub[1:5], 'little')
+                if bool(number & 0x1000) == gui:
+                    numbers[number] = symbol.name.decode('ascii', 'replace')
+        return numbers, reference
+
+    @classmethod
+    @lru_cache(maxsize=128)
+    def services(cls, version, release, arch, gui, nativeBits=64):
+        if arch == 32 and nativeBits == 32:
+            table = cls.nativeTable(version, release, "win32k.csv" if gui else "nt.csv")
+            return (table, True) if table is not None else ({}, False)
+        if arch == 64:
+            table = cls.nativeTable(version, release, "win32k64.csv" if gui else "nt64.csv")
+            return (table, True) if table is not None else ({}, False)
+        if gui:
+            if arch == 32 and (version, release) == ("Windows 10", "21H1"):
+                return {**dict(zip((0x135a, 0x1090, 0x1091, 0x10d7, 0x106f), cls.guiNames)), **cls.wow64WindowServices[(version, release)]}, False
+            if arch == 32 and (version, release) in cls.wow64WindowServices:
+                return cls.wow64WindowServices[(version, release)], False
+            if arch == 32 and version != "Windows 11":
+                legacyGui = cls.nativeTable(version, release, "win32k.csv") or {}
+                return {key: name for key, name in legacyGui.items() if name in cls.guiNames}, False
+            return {}, False
+        legacy = cls.wow64Tables().get(version, {}).get(release, {})
+        return {int(number): name for number, name in legacy.items()}, False
+
 
 class winReleases():        
     def __init__(self):

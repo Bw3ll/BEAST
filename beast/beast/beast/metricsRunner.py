@@ -21,14 +21,15 @@ MODES = (("instruction", "Instruction / coverage off", False, False),
          ("block_cc", "Block execution / coverage on", True, True))
 # Configuration only: never transfer an engine, process, loop history, or handles.
 EMU_SETTINGS = (
-    "maxCounter", "arch", "debug", "enableCheckDivideByZero", "enableProcessProvenance",
+    "maxCounter", "maxCoverageInstr", "arch", "debug", "enableCheckDivideByZero", "enableProcessProvenance",
     "breakOutOfLoops", "maxLoop", "useBreakLoop2", "loopBreakHotkey", "stagnantLoopLimit",
     "useBreakOutLifetimeLimit", "breakLoopLifetimeLimit", "maxMultiplier", "entryOffset",
     "codeCoverage", "timelessDebugging", "verbose", "timeless_debugging_stack",
     "codeCoverageStackAmt", "writeToTempFile", "StopExecutingAfterTraversed",
     "displayNonTraversedCC", "includeCallInCC", "includeJmpInCC", "excludeJmpCallCoverage",
-    "showCCDebugInfo", "winVersion", "winSP", "hybridExecution", "executionDiagnostics",
+    "showCCDebugInfo", "verboseCoverageLogging", "winVersion", "winSP", "hybridExecution", "executionDiagnostics",
     "saveBinaryArtifacts", "captureMemoryArtifacts", "verboseChildLogs", "verbose_exceptions",
+    "genericWindowHandles",
     "threadTimeSlice", "enableClassificationEvents", "classificationEventsEnabled",
     "safeseh_enforce", "sehop_enforce", "runSigsBefore", "runSigsAfter",
     "clock_speed", "dxgiProfile", "apiTraceSettings",
@@ -214,10 +215,10 @@ def _initialize(ui, data, hybrid, coverage):
     proc = ui.emuSimVals.getProcessByPid(ui.emuSimVals.currentProcess)
     proc.setName(ui.appName if data["archive_bytes"] is not None else ui.peName)
     proc.setPath(ui.fullPath)
-    ui.init2(ui.filename)
+    parsedPE = ui.init2(ui.filename)
     ui.patt = ui.patterns()
     ui.newModule(ui.peName, ui.rawData2, ui.gName)
-    ui.Extraction()
+    ui.Extraction(parsedPE)
     ui.shHash = ui.shellHash()
     ui.sh = ui.shellcode(ui.rawData2)
     ui.IATs = ui.FoundIATs()
@@ -243,6 +244,7 @@ def _initialize(ui, data, hybrid, coverage):
     # Worker-only override: never change the parent UI or the configuration file.
     # Set this before startEmuPE so its profiler and measured hooks are not installed.
     ui.em.executionDiagnostics = False
+    ui.em.promptForDialogResponses = False
 
 
 def _execute(ui, run_dir, data, hybrid, coverage):
@@ -275,11 +277,7 @@ def _execute(ui, run_dir, data, hybrid, coverage):
     report_error = None
     paths = {}
     try:
-        ui.emulation_txt_out(ui.hookAPIs.loggedList, ui.hookAPIs.logged_syscalls)
-        if ui.bPrintEmulation:
-            ui.printLoggedUrls()
-            ui.printDnsLog()
-        paths = {k: str(v) for k, v in ui.collectFinalResults(results).save().items()}
+        paths = {k: str(v) for k, v in ui.saveEmulationResults(results).items()}
     except Exception as exc:
         report_error = _exception_details(exc)
     return {

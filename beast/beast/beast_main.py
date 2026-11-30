@@ -39,7 +39,7 @@ import beast.beast.state as st
 from beast.beast import classificationEvents, processProvenance, sharemu
 from beast.beast.DLLs import hookAPIs
 from beast.beast.DLLs.emu_helpers.handles import Handle
-from beast.beast.helper.finalResults import BeastResults
+from beast.beast.helper.finalResults import BeastResults, CallJournal
 
 
 platformType = platform.uname()[0]
@@ -496,16 +496,16 @@ def CliParser(args: Namespace):
     global known_arch
     global fullPath,appName
     global unzippedPeBytes
-#     parser = argparse.ArgumentParser(prog='Sharem',
+#     parser = argparse.ArgumentParser(prog='BEAST',
 #       formatter_class=argparse.RawDescriptionHelpFormatter,
 #       epilog='''
 #          \rExamples:
-#   python sharem.py -r32 shellcode.bin
-#   python sharem.py -r64 shellcode.txt
-#   python sharem.py -r shellcode.txt
-#   python sharem.py -pe revshell.exe
-#   python sharem.py -d c:\\shellcodedirectory
-#   python sharem.py -c c:\\configpath\\config.cfg -r32 shellcode.bin
+#   python beast.py -r32 shellcode.bin
+#   python beast.py -r64 shellcode.txt
+#   python beast.py -r shellcode.txt
+#   python beast.py -pe revshell.exe
+#   python beast.py -d c:\\shellcodedirectory
+#   python beast.py -c c:\\configpath\\config.cfg -r32 shellcode.bin
 
 
 # Additional information:
@@ -2383,7 +2383,7 @@ def Extraction2old():
         print (e)
         print(traceback.format_exc())
 
-def Extraction():
+def Extraction(parsedPE=None):
 
     global entryPoint
     global VirtualAdd
@@ -2407,15 +2407,18 @@ def Extraction():
         print(e)
         pass
     
-    PEtemp = PE_path + "/" + peName
-    with disable_file_system_redirection(): 
-        if unzippedPeBytes is not None:
-            pe = pefile.PE(data=unzippedPeBytes)
-        else:
-            if skipPath == False:
-                pe = pefile.PE(peName)
-            if skipPath == True:
-                pe = pefile.PE(PEtemp)
+    if parsedPE is not None and (unzippedPeBytes is not None or skipPath == False):
+        pe = parsedPE
+    else:
+        PEtemp = PE_path + "/" + peName
+        with disable_file_system_redirection(): 
+            if unzippedPeBytes is not None:
+                pe = pefile.PE(data=unzippedPeBytes)
+            else:
+                if skipPath == False:
+                    pe = pefile.PE(peName)
+                if skipPath == True:
+                    pe = pefile.PE(PEtemp)
     # print("peName : ", peName, m)
     old=o
     m[o].magic = int(pe.OPTIONAL_HEADER.Magic)
@@ -3150,6 +3153,8 @@ def ObtainAndExtractSections():
     # o = 0
     t=0
     # modName = peName
+    return pe
+
 def extractDLLNew(dllName):
     # print ("extractDLLNew", dllName)
     global o
@@ -6649,8 +6654,8 @@ def identifySyscall(callNum): # returns two lists containing lists of the format
     callNum = format(callNum, '#06x')
     # with open(os.path.join(os.path.dirname(__file__), '\\beast\\nt64.csv'), 'r') as file:
     with open(os.path.join(os.path.dirname(__file__), 'beast','nt64.csv'), 'r') as file:
-        # C:\sharem\github\sharem\sharem\sharem\sharem
-        # c:\sharem\github\sharem\sharem_cli>   current
+        # C:\beast\github\beast\beast\beast\beast
+        # c:\beast\github\beast\beast_cli>   current
 
 
         nt64Csv = csv.reader(file)
@@ -6745,21 +6750,10 @@ def getSyscall(callNum, bit = 64, version = "default"):
         apiList = apiList[0]
 
     # print("inAPI")
-    if(version == "default"):
-
-        if(bit == 64):
-            with open(os.path.join(os.path.dirname(__file__), '\\beast\\nt64.csv'), 'r') as file:
-                nt64Csv = csv.reader(file)
-                # print(format(callNum, '#06x'))
-                nt64Header = next(nt64Csv)
-                version = nt64Header[-1]
-
-        else:
-            with open(os.path.join(os.path.dirname(__file__), '\\beast\\nt32.csv'), 'r') as file:
-                nt32Csv = csv.reader(file)
-                # print(format(callNum, '#06x'))
-                nt32Header = next(nt32Csv)
-                version = nt64Header[-1]
+    if version == "default":
+        filename = 'nt64.csv' if bit == 64 else 'nt.csv'
+        with open(os.path.join(os.path.dirname(__file__), 'beast', filename), newline='') as source:
+            version = next(csv.reader(source))[-1]
 
     #some user friendliness -- handle upper/lower and differences in spaces
     version = version.lower()
@@ -6804,7 +6798,7 @@ def getSyscallRecent(callNum, bit = 64, print2File=None, jsonFormat=None):
 
     else:
         # with open(os.path.join(os.path.dirname(__file__), '\\beast\\nt32.csv'), 'r') as file:
-        with open(os.path.join(os.path.dirname(__file__), 'beast','nt32.csv'), 'r') as file:
+        with open(os.path.join(os.path.dirname(__file__), 'beast','nt.csv'), 'r') as file:
 
                 nt32Csv = csv.reader(file)
                 # print(format(callNum, '#06x'))
@@ -10247,7 +10241,7 @@ def findAndPrintSuspicious():  ################## AUSTIN #######################
     
 
 def findStrings(binary,Num):#,t):
-    dprint2 ("findingStrings sharem")
+    dprint2 ("findingStrings beast")
     global t
     global o
     global stringsTemp
@@ -15698,7 +15692,7 @@ def preSyscalDiscovery(startingAddress, targetAddress, linesGoBack, caller=None)
 
     start = time.time()
     if mBool[o].bDoFindStrings and not mBool[o].bPreSysDisDone:
-        # import sharem
+        # import beast
         dprint4 ("\nfinding strings")
         findStrings(shellBytes,3)
         findStringsWide(shellBytes,3)
@@ -15875,7 +15869,7 @@ def takeBytes(shellBytes,startingAddress, silent=None, decoder=False):
         if not tooBig:
             start = time.time()
             if mBool[o].bDoFindStrings:
-                # import sharem
+                # import beast
                 dprint4 ("\nfinding strings")
                 findStrings(shellBytes,3)
                 findStringsWide(shellBytes,3)
@@ -17940,7 +17934,7 @@ def init2(filename):
     global gName
     global rawData2
     if(not rawHex):
-        ObtainAndExtractSections()
+        return ObtainAndExtractSections()
     if (rawHex):#(rawBin == False) and not isPe: 
         # print("in rawhex part")
         # print(filename)
@@ -20489,16 +20483,20 @@ def modConf():
     configOptions['timeless_debugging_stack'] = em.timeless_debugging_stack
     configOptions['enable_check_divide_by_zero'] = em.enableCheckDivideByZero
     configOptions['enable_process_provenance'] = em.enableProcessProvenance
+    configOptions['debugWinAPI'] = em.debugWinAPI
     configOptions['execution_diagnostics'] = getattr(em, 'executionDiagnostics', False)
     configOptions['save_binary_artifacts'] = getattr(em, 'saveBinaryArtifacts', False)
     configOptions['capture_memory_artifacts'] = getattr(em, 'captureMemoryArtifacts', False)
     configOptions['verbose_child_logs'] = getattr(em, 'verboseChildLogs', False)
+    configOptions['prompt_for_dialog_responses'] = getattr(em, 'promptForDialogResponses', False)
+    configOptions['generic_window_handles'] = em.genericWindowHandles
     configOptions['ccc_stack_amount_to_save_for_each_ccc_object'] =  em.codeCoverageStackAmt
     configOptions['ccc_write_to_temp_file_slower'] = str(em.writeToTempFile) 
     configOptions['stop_executing_after_revisiting_previously_traversed_instructions_if_emu_restarted_by_ccc'] = em.StopExecutingAfterTraversed
     configOptions['display_non_traversed_code_and_data_as_cyan_in_disassembly_if_ccc_used'] = em.displayNonTraversedCC 
     configOptions['include_call_instruction_in_code_coverage'] =  str(em.includeCallInCC)
     configOptions['display_ccc_debug_info_on_screen'] =  em.showCCDebugInfo 
+    configOptions['verbose_Coverage_Logging'] = em.verboseCoverageLogging
     configOptions['include_jmp_instruction_in_code_coverage'] = em.includeJmpInCC
     configOptions['exclude_jmp_call_addresses_in_json'] = em.excludeJmpCallCoverage
     # print (configOptions)
@@ -20545,15 +20543,19 @@ def emulationConf(conr):
     emuObj.breakLoop = conr.getboolean('beast EMULATION', 'break_infinite_loops')
     em.breakOutOfLoops = conr.getboolean('beast EMULATION', 'break_infinite_loops')
     emuObj.verbose = conr.getboolean('beast EMULATION', 'timeless_debugging')
+    em.verbose = emuObj.verbose
     em.timeless_debugging_stack = conr.getboolean('beast EMULATION','timeless_debugging_stack')
 
     em.codeCoverage = conr.getboolean('beast EMULATION',"complete_code_coverage")
     em.enableCheckDivideByZero = conr.getboolean('beast EMULATION', 'enable_check_divide_by_zero', fallback=False)
     em.enableProcessProvenance = conr.getboolean('beast EMULATION', 'enable_process_provenance', fallback=False)
     em.executionDiagnostics = conr.getboolean('beast EMULATION', 'execution_diagnostics', fallback=False)
+    em.debugWinAPI = conr.getboolean('beast EMULATION', 'debugWinAPI', fallback=False)
     em.saveBinaryArtifacts = conr.getboolean('beast EMULATION', 'save_binary_artifacts', fallback=False)
     em.captureMemoryArtifacts = conr.getboolean('beast EMULATION', 'capture_memory_artifacts', fallback=False)
     em.verboseChildLogs = conr.getboolean('beast EMULATION', 'verbose_child_logs', fallback=False)
+    em.promptForDialogResponses = conr.getboolean('beast EMULATION', 'prompt_for_dialog_responses', fallback=False)
+    em.genericWindowHandles = conr.getboolean('beast EMULATION', 'generic_window_handles', fallback=True)
 
     em.winVersion = conr['beast EMULATION']['windows_version']
     em.winSP = conr['beast EMULATION']['windows_release_osbuild']
@@ -20565,6 +20567,8 @@ def emulationConf(conr):
     openai_model_4o = conr.getboolean('AI USAGE',"openai_model_4o")
     openai_model_3_5_turbo = conr.getboolean('AI USAGE',"openai_model_3_5_turbo")
     validKeys = emuSyscallSelection.keys()
+    emuSyscallCode = next((key for key, row in emuSyscallSelection.items()
+                           if row[1:] == [em.winVersion, em.winSP]), emuSyscallCode)
     foundKey = False
     for key in validKeys:
         if(emuSyscallCode == key):
@@ -20588,6 +20592,7 @@ def codeCoverageConf(conr):
     em.displayNonTraversedCC = conr.getboolean('COMPLETE CODE COVERAGE CCC', 'display_non_traversed_code_and_data_as_cyan_in_disassembly_if_CCC_used')
     em.includeCallInCC = conr.getboolean('COMPLETE CODE COVERAGE CCC', 'include_call_instruction_in_code_coverage')
     em.showCCDebugInfo = conr.getboolean('COMPLETE CODE COVERAGE CCC', 'display_ccc_debug_info_on_screen')
+    em.verboseCoverageLogging = conr.getboolean('COMPLETE CODE COVERAGE CCC', 'verbose_Coverage_Logging', fallback=False)
     em.codeCoverageStackAmt = int(conr['COMPLETE CODE COVERAGE CCC']['ccc_stack_amount_to_save_for_each_ccc_object'])
     em.includeJmpInCC=conr.getboolean('COMPLETE CODE COVERAGE CCC', 'include_jmp_instruction_in_code_coverage')
     em.excludeJmpCallCoverage=conr.getboolean('COMPLETE CODE COVERAGE CCC', 'exclude_jmp_call_addresses_in_json')
@@ -20598,6 +20603,8 @@ def emulationSimValueConf(conr):
 
     conr.simulatedValues_current_user = conr['beast EMULATION SIMULATED VALUES']['current_user']
     conr.simulatedValues_computer_name = conr['beast EMULATION SIMULATED VALUES']['computer_name']
+    from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
+    emuSimVals.computer_name = conr.simulatedValues_computer_name
     conr.simulatedValues_temp_file_prefix = conr['beast EMULATION SIMULATED VALUES']['temp_file_prefix']
     conr.simulatedValues_default_registry_value = conr['beast EMULATION SIMULATED VALUES']['default_registry_value']
     conr.simulatedValues_computer_ip_address = conr['beast EMULATION SIMULATED VALUES']['computer_ip_address']
@@ -21100,19 +21107,19 @@ def emuCCCSubmenu():
         elif choice == "w":
             em.writeToTempFile = not em.writeToTempFile
             if em.writeToTempFile:
-                print ("\tSHAREM will write temporary file to disk for code coverage.")
+                print ("\tBEAST will write temporary file to disk for code coverage.")
             else:
-                print ("\tSHAREM will not use temporary files for code coverage.")
+                print ("\tBEAST will not use temporary files for code coverage.")
         elif choice == "d":
             em.showCCDebugInfo = not em.showCCDebugInfo
             if em.showCCDebugInfo:
-                print ("\tSHAREM will display verbose debugging information pertaining to code coverage.")
+                print ("\tBEAST will display verbose debugging information pertaining to code coverage.")
             else:
-                print ("\tSHAREM has disabled verbose debugging information pertaining to code coverage.")
+                print ("\tBEAST has disabled verbose debugging information pertaining to code coverage.")
         elif choice == "o":
             em.displayNonTraversedCC = not em.displayNonTraversedCC
             if em.displayNonTraversedCC:
-                print ("\tSHAREM will color the offsets for non-traversed code or data in cyan, if complete code coverage\n\tis enabled.")
+                print ("\tBEAST will color the offsets for non-traversed code or data in cyan, if complete code coverage\n\tis enabled.")
             else:
                 print ("\tAll offsets will remain green.")
         elif choice == "j":
@@ -21185,9 +21192,8 @@ def emulationSubmenu():
                 runMetricsTests(sys.modules[__name__])
             continue
         if choice == "z":
-            special()
+            special(checkDeobfuscation=True)
             # startEmu(m[o].rawData2, em.verbose)
-            emuCheckDeobfSuccess()
         elif choice == "x":
             return
         if choice == "p":
@@ -21709,8 +21715,38 @@ def collectFinalResults(results, apiList=None, syscallList=None):
     return results
 
 
-def special():
+def printReportSection(text):
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or 'ascii'
+        print(text.encode(encoding, errors='backslashreplace').decode(encoding))
+
+def printHookDefaults(results):
+    defaults = results.data.get('hookDefaults', sharemu.logged_defaults)
+    printReportSection(mag + BeastResults.hookDefaultText(defaults) + res)
+
+
+def saveEmulationResults(results, *, deferDefaults=False):
+    findArtifacts()
+    collectFinalResults(results)
+    if bPrintEmulation:
+        emulation_txt_out(hookAPIs.loggedList, hookAPIs.logged_syscalls, returnText=False, results=results)
+        printLoggedUrls()
+        printDnsLog()
+        for section, _ in results.screenDetails():
+            if section.strip():
+                printReportSection(section)
+    try:
+        return results.save()
+    finally:
+        if not deferDefaults:
+            printHookDefaults(results)
+
+def special(checkDeobfuscation=False):
+    from beast.beast.processExecution import PrimaryImageImportError
     global fullPath, PE_path
+    em.peRunMetadata = None
     logged_URLs.clear()
     logged_DNS.clear()
     em.finalResultsCoverage = {}
@@ -21723,13 +21759,18 @@ def special():
     initDisassemblyByteArrays(peDict[n].data, 0)
     # print (len(sBy.bytesType))
     try:
-        startEmuPE(peDict[n].data, True, fullPath, PE_path, n, sBy, em)
+        try:
+            startEmuPE(peDict[n].data, True, fullPath, PE_path, n, sBy, em, deferSummary=True)
+        except PrimaryImageImportError:
+            return
+        finally:
+            saveEmulationResults(results, deferDefaults=True)
+        if checkDeobfuscation:
+            emuCheckDeobfSuccess()
     finally:
-        emulation_txt_out(hookAPIs.loggedList, hookAPIs.logged_syscalls)
-        if bPrintEmulation:
-            printLoggedUrls()
-            printDnsLog()
-        collectFinalResults(results).save()
+        if em.peRunMetadata is not None:
+            print(BeastResults.executionSummary(em.peRunMetadata))
+        printHookDefaults(results)
 
 def specialOld():
     global fullPath, PE_path
@@ -21761,10 +21802,7 @@ def discoverEmulation(maxLen=None):
         print(cya + " Starting emulation of shellcode..."+res, flush=True)
         
 
-        emuArch = shellBit    
-        # em.arch=shellBit
-        # print ("shellBit", shellBit)                                    # temporary way of invoking emulator - may change later
-        startEmu(m[o].rawData2, em.verbose)
+        startEmu(m[o].rawData2, em.verbose, shellBit)
         emuCheckDeobfSuccess()
         mBool[o].bEmulationFound=True                                    # if we run it, it is done - if we have not objective way of quantifying how successful it issues
                                                                         # depending on shellcode, could miss some, a lot, or be perfect. We just run it.
@@ -23761,7 +23799,7 @@ def clearImports():
 # 
 
 def getRetVal(retVal, retType=""):
-    print ("retVal in sharem: ", retVal)
+    print ("retVal in beast: ", retVal)
     global rsReverseLookUp
     retBundle=""
     if retVal != "None":
@@ -23806,7 +23844,7 @@ def build_emu_results(apiList):
 
     return api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, sysCallID
 
-def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
+def emulation_txt_out(apiList, logged_syscalls,printToSc=True, returnText=True, results=None):
     
     global logged_defaults
     #test printing the set of commandline values found inthe hook apis
@@ -23818,8 +23856,17 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 
     # artifacts, net_artifacts, file_artifacts, exec_artifacts = findArtifacts()
     #path_artifacts, file_artifacts, commandLine_artifacts, web_artifacts, registry_artifacts, exe_dll_artifacts = findArtifacts()
-    findArtifacts()
-    api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID = build_emu_results(apiList)
+    if results is None:
+        findArtifacts()
+    showScreen = bPrintEmulation and printToSc
+    if not (showScreen or returnText):
+        return
+    if results is None:
+        calls = CallJournal.ordered(em, apiList, logged_syscalls)
+        profile = BeastResults.profileLine(em) if logged_syscalls else ''
+    else:
+        calls = results.textSources['calls']
+        profile = results.syscallProfileLine()
 
     api_par_bundle = []
     # txt_output = printOut.textOut()
@@ -23846,9 +23893,12 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 
     txt_output += mag + "\n************* APIs *************\n\n" + res
     # no_colors_out += "\n************* APIs *************\n\n"
-    txt_output =  printOut.apisOut(emulation_verbose,api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID)
-    api_output_length = len(txt_output)
-    console_api_output = printOut.apisConsoleOut(emulation_verbose, api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID, em=em) if bPrintEmulation and printToSc else ""
+    txt_output = printOut.callsOut(emulation_verbose, calls, em) if returnText else ''
+    if returnText:
+        summary = hookAPIs.noisyApiSummary(em)
+        if summary:
+            txt_output += '\n' + summary + '\n'
+
     # verbose_mode = emulation_verbose
     # t = 0
     # for eachApi in api_names:
@@ -23936,11 +23986,6 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
 
     #         # no_colors_out += "\t{} {}\n\n".format( "Return:", retVal)
 
-    if len(logged_syscalls) > 0:
-        syscall_names, syscall_params_values, syscall_params_types, syscall_params_names, syscall_address, ret_values, ret_type, syscall_bruteforce, syscallID = build_emu_results(logged_syscalls)
-
-
-        txt_output += printOut.syscallsOut(emulation_verbose,syscall_names, syscall_params_values, syscall_params_types, syscall_params_names, syscall_address, ret_values, ret_type, syscall_bruteforce, syscallID,em)
         # txt_output += mag + "\n************* Syscalls *************\n\n" + res
         # verbose_mode = emulation_verbose
         # t = 0
@@ -23981,39 +24026,39 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True):
         #             txt_output += "\n"
 
 
-    txt_output += printOut.artifactsOut(logged_dlls)
+    consoleResults = printOut.callsOut(emulation_verbose, calls, em, console=True) if showScreen else ''
+    artifacts = printOut.artifactsOut(logged_dlls, omitEmpty=showScreen, includeProcessActivity=not showScreen)
+    console = Variables().emu.conout.decode(errors="ignore")
+    footer = BeastResults.hookDefaultText(sharemu.logged_defaults) if results is None or returnText else ''
+    if showScreen:
+        if profile:
+            printReportSection(profile)
+        consoleResults += artifacts
+        if console:
+            consoleResults += mag + "\n*** CONSOLE OUTPUT ***\n" + res + console
+        if results is None:
+            consoleResults += "\n" + mag + footer + res
+        if consoleResults.strip():
+            printReportSection(consoleResults)
+    if not returnText:
+        return
+    if profile:
+        txt_output = profile + '\n\n' + txt_output
+    txt_output += artifacts if not showScreen else printOut.artifactsOut(logged_dlls)
+    txt_output += mag + "*** CONSOLE OUTPUT ***\n" + res + console
+    for pid, process in st.processes.items():
+        execution = getattr(process, 'execution', None)
+        if getattr(process, 'em', None) is em or getattr(execution, 'primary', False) or not isinstance(getattr(execution, 'values', None), dict):
+            continue
+        defaults = BeastResults.childValue(execution, 'logged_defaults', {})
+        if defaults:
+            txt_output += f"\n{process.processInfo.getName()} (PID {pid})\n"
+            txt_output += "\n".join(f"{name}: {count}" for name, count in defaults.items())
 
-    txt_output += mag + "*** CONSOLE OUTPUT ***\n" + res
-
-    txt_output += Variables().emu.conout.decode(errors="ignore")
-
-    txt_output += mag + "\n*** HOOK DEFAULTS ***\n" + res
-
-    txt_output += "\n".join(f"{name}: {count}" for name,count in logged_defaults.items())
-
-    no_colors_out = Variables.cleanColors(self = Variables, out = txt_output)
-    # print(txt_output)
-    # sys.exit()
-    # global traversedAdds
-    # for each in traversedAdds:
-    #     print (hex(each))
-
-    if bPrintEmulation and printToSc:
-        if len(apiList)>0 or len(logged_syscalls)>0:
-            try:
-                # print(txt_output)
-                print(console_api_output + txt_output[api_output_length:])
-
-
-                # new= (textwrap3.fill(txt_output, width=85))
-                # print (new)
-            except:
-                print(txt_output)
-        else:
-            print (gre+"\n\t[*] No APIs discovered through emulation."+res2)
-        return no_colors_out
-    else:
-        return no_colors_out
+    index = CallJournal.syscallIndex([calls])
+    if index:
+        txt_output += '\n' + index + '\n'
+    return Variables.cleanColors(self=Variables, out=txt_output + '\n' + footer + '\n')
 
     # for api, data in eachApi.items():
             
@@ -24194,6 +24239,9 @@ def emulation_txt_outOld(apiList, logged_syscalls,printToSc=True):
     txt_output += mag + "\n************* APIs *************\n\n" + res
     # no_colors_out += "\n************* APIs *************\n\n"
     txt_output =  printOut.apisOut(emulation_verbose,api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID)
+    summary = hookAPIs.noisyApiSummary(em)
+    if summary:
+        txt_output += '\n' + summary + '\n'
     api_output_length = len(txt_output)
     console_api_output = printOut.apisConsoleOut(emulation_verbose, api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID, em=em) if bPrintEmulation and printToSc else ""
     # verbose_mode = emulation_verbose
@@ -24354,7 +24402,7 @@ def emulation_txt_outOld(apiList, logged_syscalls,printToSc=True):
                 # new= (textwrap3.fill(txt_output, width=85))
                 # print (new)
             except:
-                print(txt_output)
+                print(Variables.cleanColors(self=Variables, out=console_api_output + txt_output[api_output_length:]))
         else:
             print (gre+"\n\t[*] No APIs discovered through emulation."+res2)
         return no_colors_out
@@ -26189,7 +26237,7 @@ def returnSyscalls(callNum, bit = 64):
                 versions = next(nt64Csv)
                 versions = versions[1:]
     else:
-        with open(os.path.join(os.path.dirname(__file__), 'nt32.csv'), 'r') as file:
+        with open(os.path.join(os.path.dirname(__file__), 'beast', 'nt.csv'), 'r') as file:
                 nt32Csv = csv.reader(file)
                 versions = next(nt32Csv)
                 versions = versions[1:]
@@ -26395,7 +26443,7 @@ def SharemMainResetGlobals():
     global commandLine_arg
     global registry_values
     global registry_keys
-    # Sharemu values
+    # BEAST emulator values
     global artifacts
     global net_artifacts
     global file_artifacts
@@ -26633,7 +26681,7 @@ def SharemMainResetGlobals():
     registry_values = set()
     registry_keys = set()
 
-    # Sharemu values
+    # BEAST emulator values
     artifacts = []
     net_artifacts = []
     file_artifacts = []
@@ -26657,9 +26705,11 @@ def SharemMainResetGlobals():
     cleanBytes = 0
     bad_instruct_count = 0
 
-    #####SAME AS FROM SHAREM
+    #####SAME AS FROM BEAST
     filename=""
     #endregion Resetting Global End
+
+BeastMainResetGlobals = SharemMainResetGlobals
 
 def BeastMain(parserNamespace: Namespace):
     global shHash
@@ -26671,14 +26721,14 @@ def BeastMain(parserNamespace: Namespace):
 
     CliParser(parserNamespace)
     
-    init2(filename)
+    parsedPE = init2(filename)
     patt = patterns()
     if rawHex:
         newModule(o,rawData2, gName)
     else:
         newModule(peName,rawData2, gName)
         
-        Extraction()
+        Extraction(parsedPE)
 
     try:
         shHash=shellHash()
@@ -26803,7 +26853,7 @@ def BeastMain(parserNamespace: Namespace):
             print (len(m[o].rawData2))
             # input()
             if mBool[o].bDoFindStrings:
-        # import sharem
+        # import beast
                 print ("finding strings")
                 findStrings(m[o].rawData2,3)
                 findStringsWide(m[o].rawData2,3)

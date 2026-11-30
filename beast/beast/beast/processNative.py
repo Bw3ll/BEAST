@@ -13,7 +13,7 @@ from .DLLs.emu_helpers.sharem_filesystem import Dir_nodes
 from .DLLs.emu_helpers.sim_values import emuSimVals
 
 def creationArguments(types, values):
-    masks = {'BOOLEAN': 0xFF, 'BOOL': 0xFFFFFFFF, 'ULONG': 0xFFFFFFFF, 'DWORD': 0xFFFFFFFF,
+    masks = {'BOOLEAN': 0xFF, 'USHORT': 0xffff, 'BOOL': 0xFFFFFFFF, 'ULONG': 0xFFFFFFFF, 'DWORD': 0xFFFFFFFF,
              'ACCESS_MASK': 0xFFFFFFFF, 'SECURITY_IMPERSONATION_LEVEL': 0xFFFFFFFF, 'TOKEN_TYPE': 0xFFFFFFFF}
     return [value & masks[kind] if kind in masks else value for kind, value in zip(types, values)]
 
@@ -147,7 +147,7 @@ def readNativeProcessParameters(uc, em, address, imagePath=None):
     if not address:
         if not imagePath:
             raise HandleOperationError(0xC000000D, 'native process creation requires image parameters')
-        return {'imagePath': nativeImagePath(imagePath), 'commandLine': '"' + nativeImagePath(imagePath) + '"',
+        return {'imagePath': nativeImagePath(imagePath), 'commandLineSource': 'imageDefault', 'commandLine': '"' + nativeImagePath(imagePath) + '"',
                 'currentDirectory': hookAPIs.SimFileSystem.currentDirPath,
                 'environment': processCreation.readProcessEnvironment(uc, em, 0, True, False)}
     parameterType = structures.RTL_USER_PROCESS_PARAMETERS.ARCH32 if em.arch == 32 else structures.RTL_USER_PROCESS_PARAMETERS.ARCH64
@@ -168,7 +168,8 @@ def readNativeProcessParameters(uc, em, address, imagePath=None):
                 item.Buffer += address
     path = readNativeText(uc, em, parameters.ImagePathName.Buffer, parameters.ImagePathName.Length, parameters.ImagePathName.MaximumLength)
     path = nativeImagePath(imagePath or path)
-    startup = {'imagePath': path, 'commandLine': readNativeText(uc, em, parameters.CommandLine.Buffer, parameters.CommandLine.Length, parameters.CommandLine.MaximumLength) or '"' + path + '"',
+    commandLine = readNativeText(uc, em, parameters.CommandLine.Buffer, parameters.CommandLine.Length, parameters.CommandLine.MaximumLength)
+    startup = {'imagePath': path, 'commandLineSource': 'supplied' if commandLine else 'imageDefault', 'commandLine': commandLine or '"' + path + '"',
                'currentDirectory': readNativeText(uc, em, parameters.CurrentDirectory.DosPath.Buffer, parameters.CurrentDirectory.DosPath.Length, parameters.CurrentDirectory.DosPath.MaximumLength) or hookAPIs.SimFileSystem.currentDirPath,
                'environment': processCreation.readProcessEnvironment(uc, em, parameters.Environment, True, False),
                'flags': int(parameters.WindowFlags), 'showWindow': int(parameters.ShowWindowFlags),
@@ -232,7 +233,7 @@ def createNativeProcess(uc, em, arguments, extended=False):
         raise HandleOperationError(0xC000007B, 'native process creation requires an executable SEC_IMAGE section', 193)
     token = getCreationToken(tokenValue, 1, True) if tokenValue else None
     path = section.get('filePath') or 'native_image.exe'
-    startup = {'imagePath': path, 'commandLine': '"' + path + '"', 'currentDirectory': hookAPIs.SimFileSystem.currentDirPath,
+    startup = {'imagePath': path, 'commandLineSource': 'imageDefault', 'commandLine': '"' + path + '"', 'currentDirectory': hookAPIs.SimFileSystem.currentDirPath,
                'environment': processCreation.readProcessEnvironment(uc, em, 0, True, False)}
     bundle = processCreation.createProcessObjects(uc, em, path, path, section['fileBytes'], startup, 0,
                                                  bool(flags & 4), inherit, False, access, parentProcess=parent, token=token, createThread=False)
@@ -899,7 +900,7 @@ def processInformationNames():
     return {0: 'ProcessBasicInformation', 1: 'ProcessQuotaLimits', 2: 'ProcessIoCounters', 3: 'ProcessVmCounters', 4: 'ProcessTimes', 5: 'ProcessBasePriority', 7: 'ProcessDebugPort', 12: 'ProcessDefaultHardErrorMode', 18: 'ProcessPriorityClass', 20: 'ProcessHandleCount', 21: 'ProcessAffinityMask', 22: 'ProcessPriorityBoost', 24: 'ProcessSessionInformation', 26: 'ProcessWow64Information', 27: 'ProcessImageFileName', 29: 'ProcessBreakOnTermination', 30: 'ProcessDebugObjectHandle', 31: 'ProcessDebugFlags', 33: 'ProcessIoPriority', 34: 'ProcessExecuteFlags', 36: 'ProcessCookie', 37: 'ProcessImageInformation', 38: 'ProcessCycleTime', 39: 'ProcessPagePriority', 40: 'ProcessInstrumentationCallback', 43: 'ProcessImageFileNameWin32', 60: 'ProcessCommandLineInformation'}
 
 def systemInformationNames():
-    return {0: 'SystemBasicInformation', 1: 'SystemProcessorInformation', 2: 'SystemPerformanceInformation', 3: 'SystemTimeOfDayInformation', 5: 'SystemProcessInformation', 8: 'SystemProcessorPerformanceInformation', 11: 'SystemModuleInformation', 16: 'SystemHandleInformation', 35: 'SystemKernelDebuggerInformation', 57: 'SystemExtendedProcessInformation', 64: 'SystemExtendedHandleInformation', 103: 'SystemCodeIntegrityInformation'}
+    return {0: 'SystemBasicInformation', 1: 'SystemProcessorInformation', 2: 'SystemPerformanceInformation', 3: 'SystemTimeOfDayInformation', 5: 'SystemProcessInformation', 8: 'SystemProcessorPerformanceInformation', 11: 'SystemModuleInformation', 16: 'SystemHandleInformation', 28: 'SystemTimeAdjustmentInformation', 35: 'SystemKernelDebuggerInformation', 57: 'SystemExtendedProcessInformation', 64: 'SystemExtendedHandleInformation', 76: 'SystemFirmwareTableInformation', 103: 'SystemCodeIntegrityInformation'}
 
 def processSystemMask(em):
     return (1 << min(em.arch, max(1, int(emuSimVals.logicalProcessorCount)))) - 1
@@ -955,7 +956,7 @@ def processNativePath(path):
 
 def processHandleInventory(processId=None):
     result = []
-    kernelTypes = {HandleType.Thread, HandleType.Process, HandleType.CreateToolhelp32Snapshot, HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2, HandleType.CreateFileMappingA, HandleType.CreateFileMappingW, HandleType.CreateFileMappingNumaA, HandleType.CreateFileMappingNumaW, HandleType.Section, HandleType.WaitCompletionPacket, HandleType.Mutex, HandleType.ReadPipe, HandleType.WritePipe, HandleType.ReadWritePipe, HandleType.charName, HandleType.DuplicateToken, HandleType.HKEY, HandleType.Transaction, HandleType.Socket, HandleType.Event, HandleType.StdInput, HandleType.StdOutput, HandleType.StdError, HandleType.Semaphore, HandleType.MemoryReserve, HandleType.Timer}
+    kernelTypes = {HandleType.Thread, HandleType.Process, HandleType.CreateToolhelp32Snapshot, HandleType.CreateFileA, HandleType.CreateFileW, HandleType.CreateFile2, HandleType.CreateFileMappingA, HandleType.CreateFileMappingW, HandleType.CreateFileMappingNumaA, HandleType.CreateFileMappingNumaW, HandleType.Section, HandleType.DebugObject, HandleType.WaitCompletionPacket, HandleType.IoCompletion, HandleType.Mutex, HandleType.ReadPipe, HandleType.WritePipe, HandleType.ReadWritePipe, HandleType.charName, HandleType.DuplicateToken, HandleType.HKEY, HandleType.Transaction, HandleType.Socket, HandleType.Event, HandleType.StdInput, HandleType.StdOutput, HandleType.StdError, HandleType.Semaphore, HandleType.MemoryReserve, HandleType.Timer}
     for handle in HandlesDict.values():
         if handle.type not in kernelTypes or handle.type == HandleType.Timer and not isinstance(handle.data, dict):
             continue
@@ -977,9 +978,10 @@ def processMemoryCounters(em, process, metadata):
         end = max(end, last)
     private = sum(min(last + 1, entry['end']) - max(first, entry['base']) for entry in process.maps.all() if entry.get('kind') == 'private' for first, last, permissions in regions if first < entry['end'] and last >= entry['base']) if process is not None and process.maps is not None else 0
     values['peakVirtualSize'] = max(values['peakVirtualSize'], virtual)
-    values['peakWorkingSetSize'] = max(values['peakWorkingSetSize'], committed)
+    resident = committed - (4096 * len(getattr(process.maps, 'trimmedPages', ())) if process is not None and process.maps is not None else 0)
+    values['peakWorkingSetSize'] = max(values['peakWorkingSetSize'], resident)
     values['peakPagefileUsage'] = max(private, int(values.get('peakPagefileUsage', 0)))
-    return {'peakVirtualSize': values['peakVirtualSize'], 'virtualSize': virtual, 'pageFaultCount': 0, 'peakWorkingSetSize': values['peakWorkingSetSize'], 'workingSetSize': committed, 'pagedPoolPeak': 0, 'pagedPool': 0, 'nonPagedPoolPeak': 0, 'nonPagedPool': 0, 'pagefileUsage': private, 'peakPagefileUsage': max(private, int(values.get('peakPagefileUsage', 0))), 'privateUsage': private}
+    return {'peakVirtualSize': values['peakVirtualSize'], 'virtualSize': virtual, 'pageFaultCount': 0, 'peakWorkingSetSize': values['peakWorkingSetSize'], 'workingSetSize': resident, 'pagedPoolPeak': 0, 'pagedPool': 0, 'nonPagedPoolPeak': 0, 'nonPagedPool': 0, 'pagefileUsage': private, 'peakPagefileUsage': max(private, int(values.get('peakPagefileUsage', 0))), 'privateUsage': private}
 
 def processInformationPayload(uc, em, handle, kind, output, outputSize):
     process, metadata = processInformationTarget(em, handle, 0x1000 if kind in (0, 4, 18, 20, 22, 24, 26, 27, 29, 43, 60) else 0x400)
@@ -1069,12 +1071,22 @@ def queryNativeProcessInformation(uc, em, arguments, logged=None):
     if size < len(data):
         return 0xC0000004
     processThreads.checkThreadBuffer(uc, em, output, len(data))
+    if kind == 30 and status == 0:
+        process, metadata = processInformationTarget(em, handle, 0x400)
+        port = getattr(process, 'guestDebugger', None)
+        if port is not None:
+            obj = Handle(DebugObject.type, target=port.object, name='DebugObject', path='')
+            obj.validAccess = obj.grantedAccess = DebugObject.validAccess
+            obj.genericAccess = DebugObject.genericAccess
+            port.object.bindHandle(obj)
+            data = obj.value.to_bytes(em.arch // 8, 'little')
+            fields = [('HANDLE', 'ProcessDebugObjectHandle', hex(obj.value))]
     uc.mem_write(output, data)
     if logged is not None:
         logged[2] = creationNamedLog(output, fields)
     return status
 
-def setProcessValue(uc, em, handle, kind, value):
+def setProcessValue(uc, em, handle, kind, value, observation=None):
     process, metadata = processInformationTarget(em, handle, 0x200)
     values = processInformationState(em, metadata)
     if kind == 5:
@@ -1096,6 +1108,8 @@ def setProcessValue(uc, em, handle, kind, value):
         for thread in getattr(process, 'threads', {}).values():
             thread.affinityMask = int(getattr(thread, 'affinityMask', value)) & value or value
     elif kind in (22, 29, 31):
+        if observation is not None:
+            observation['previousValue'] = values[{29: 'breakOnTermination', 31: 'debugFlags'}[kind]]
         if value not in (0, 1):
             raise HandleOperationError(0xC000000D, 'process boolean information must be zero or one', 87)
         if kind == 29:
@@ -1121,12 +1135,33 @@ def setProcessValue(uc, em, handle, kind, value):
         raise HandleOperationError(0xC0000003, 'unsupported process information setter ' + str(kind), 87)
     return 0
 
-def setNativeProcessInformation(uc, em, arguments, logged=None):
+def setNativeProcessInformation(uc, em, arguments, logged=None, observation=None):
     handle, kind, address, size = arguments
     kind &= 0xFFFFFFFF
     size &= 0xFFFFFFFF
     width = em.arch // 8
     needed = 2 if kind == 18 else width if kind == 21 else 4
+    if kind == 40 and em.winVersion in ('Windows 10', 'Windows 11') and getattr(em, 'nativeSystemBits', 64) == 64:
+        if size != 8 + width:
+            return 0xC0000004
+        processThreads.checkThreadBuffer(uc, em, address, size, 1)
+        raw = bytes(uc.mem_read(address, size))
+        version, reserved = struct.unpack_from('<II', raw)
+        callback = int.from_bytes(raw[8:], 'little')
+        if observation is not None:
+            observation.update(action='setCallback' if callback else 'clearCallback', requestedValue=hex(callback))
+        if logged is not None:
+            logged[2] = creationNamedLog(address, [('ULONG', 'Version', hex(version)), ('ULONG', 'Reserved', hex(reserved)), ('PVOID', 'Callback', hex(callback))])
+        process, metadata = processInformationTarget(em, handle, 0x200)
+        if reserved or version not in ((0, 1) if width == 4 else (0,)):
+            return 0xC000000D
+        if callback:
+            return 0xC00000BB
+        values = processInformationState(em, metadata)
+        if observation is not None:
+            observation['previousValue'] = hex(values.get('instrumentationCallback', 0))
+        values['instrumentationCallback'] = 0
+        return 0
     if kind == 1:
         needed = 32 if width == 4 else 48
         if size not in (needed, 56 if width == 4 else 88):
@@ -1154,7 +1189,9 @@ def setNativeProcessInformation(uc, em, arguments, logged=None):
     value = raw[1] if kind == 18 else int.from_bytes(raw, 'little', signed=kind == 5)
     if logged is not None:
         logged[2] = creationNamedLog(address, [('BOOLEAN', 'Foreground', 'TRUE' if raw[0] else 'FALSE'), ('UCHAR', 'PriorityClass', {1: 'IDLE', 2: 'NORMAL', 3: 'HIGH', 4: 'REALTIME', 5: 'BELOW_NORMAL', 6: 'ABOVE_NORMAL'}.get(value, str(value)))]) if kind == 18 else creationNamedLog(address, [('KAFFINITY' if kind == 21 else 'ULONG', processInformationNames()[kind], hex(value))])
-    status = setProcessValue(uc, em, handle, kind, value)
+    if observation is not None:
+        observation.update(action='setValue', requestedValue=value)
+    status = setProcessValue(uc, em, handle, kind, value, observation)
     if kind == 18:
         process, metadata = processInformationTarget(em, handle, 0x200)
         processInformationState(em, metadata)['priorityForeground'] = bool(raw[0])
@@ -1166,7 +1203,8 @@ def setProcessWorkingSet(uc, em, handle, minimum, maximum, flags=0):
     if flags & ~15 or flags & 3 == 3 or flags & 12 == 12:
         raise HandleOperationError(0xC000000D, 'conflicting working-set limit flags', 87)
     if minimum == maximum == (1 << em.arch) - 1:
-        raise HandleOperationError(0xC00000BB, 'working-set trimming requires a resident-page model', 50)
+        targetUc, targetEm, targetMaps = hookAPIs.getVirtualProcess(uc, em, handle, 0x100)
+        return targetMaps.trimWorkingSet(targetUc)
     minimum = (minimum + 4095) & ~4095
     maximum = (maximum + 4095) & ~4095
     if minimum < 0x10000 or maximum < minimum or maximum > (1 << em.arch) - 1:
@@ -1298,8 +1336,20 @@ def systemHandleInformation(em, output, extended):
     return header + b''.join(rows), fields
 
 def querySystemInformationData(uc, em, kind, output):
+    if kind == 28:
+        rate, increment, disabled = em.timer.timeAdjustment()
+        return struct.pack('<IIB3x', rate, increment, disabled), [
+            ('ULONG', 'TimeAdjustment', hex(rate)), ('ULONG', 'TimeIncrement', hex(increment)),
+            ('BOOLEAN', 'AdjustmentDisabled', str(bool(disabled)))]
     if kind in (5, 57):
         return processListInformation(uc, em, output, kind == 57)
+    if kind == 8:
+        from .DLLs.emu_helpers.emuSubsystems import SystemProfile
+        profile = SystemProfile(uc, em)
+        count = profile.processorCount()
+        idle, kernel, user = profile.systemTimes()
+        rows = [tuple(value // count + (index < value % count) for value in (idle, kernel, user)) for index in range(count)]
+        return b''.join(struct.pack('<qqqqqI4x', *row, 0, 0, 0) for row in rows), [('SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION', str(index), creationNamedLog(output + index * 48, [('LARGE_INTEGER', name, str(value)) for name, value in zip(('IdleTime', 'KernelTime', 'UserTime'), row)])[:3]) for index, row in enumerate(rows)]
     if kind in (16, 64):
         return systemHandleInformation(em, output, kind == 64)
     if kind == 1:
@@ -1346,6 +1396,50 @@ def win32VirtualMemoryLock(uc, em, address, size, unlock=False):
         raise HandleOperationError(status, 'one or more pages were not locked', 158)
     return 1
 
+def workingSetFlags(maps, page, permissions, entry):
+    protect = maps.perms.getProtect(page, maps.perms._ucToProtect(permissions))
+    shared = bool(entry and entry.get('kind') in ('image', 'mapped') and page not in entry.get('imagePrivatePages', ()))
+    return protect, shared
+
+
+def emptyWorkingSet(uc, em, handle):
+    engine, target, maps = hookAPIs.getVirtualProcess(uc, em, handle, 0x1100)
+    return maps.trimWorkingSet(engine)
+
+
+def queryWholeWorkingSet(uc, em, handle, output, size, logged):
+    engine, target, maps = hookAPIs.getVirtualProcess(uc, em, handle, 0x410)
+    width = em.arch // 8
+    limit = 1 << em.arch
+    regions = [(lo, min(hi+1, limit), flags) for lo, hi, flags in sorted(engine.mem_regions()) if lo < limit]
+    cold = getattr(maps, 'trimmedPages', {})
+    count = sum((end-lo)//4096 for lo,end,flags in regions) - sum(page < limit for page in cold)
+    needed = (count + 1) * width
+    if size < width:
+        raise HandleOperationError(0xC0000004, 'working set header is too short', 24)
+    processThreads.checkThreadBuffer(uc, em, output, width if size < needed else needed)
+    header = count.to_bytes(width, 'little')
+    logged[1] = hex(output) + ' -> NumberOfEntries=' + str(count)
+    if size < needed:
+        uc.mem_write(output, header)
+        raise HandleOperationError(0xC0000004, 'working set buffer is too short', 24)
+    rows = bytearray(header)
+    owners = iter(sorted(maps.all(), key=lambda item: item['base']))
+    owner = next(owners, None)
+    codes = {1: 0, 2: 1, 4: 4, 8: 5, 16: 2, 32: 3, 64: 6, 128: 7}
+    for lo, end, flags in regions:
+        for page in range(lo, end, 4096):
+            if page in cold:
+                continue
+            while owner and owner['end'] <= page:
+                owner = next(owners, None)
+            protect, shared = workingSetFlags(maps, page, flags, owner if owner and owner['base'] <= page else None)
+            value = page | codes.get(protect & 255, 0) | (16 if protect & 0x100 else 0) | (8 if protect & 0x200 else 0) | (0x120 if shared else 0)
+            rows.extend(value.to_bytes(width, 'little'))
+    uc.mem_write(output, bytes(rows))
+    return 1
+
+
 def queryWorkingSetPages(uc, em, handle, output, size, logged=None):
     targetUc, targetEm, targetMaps = hookAPIs.getVirtualProcess(uc, em, handle, 0x400)
     width = em.arch // 8
@@ -1359,10 +1453,10 @@ def queryWorkingSetPages(uc, em, handle, output, size, logged=None):
         address = int.from_bytes(raw[offset:offset + width], 'little')
         page = address & ~0xFFF
         region = next((row for row in regions if row[0] <= address <= row[1]), None)
-        protect = targetMaps.perms.getProtect(page, targetMaps.perms._ucToProtect(region[2])) if region else 0
+        if page in getattr(targetMaps, 'trimmedPages', ()):
+            region = None
+        protect, shared = workingSetFlags(targetMaps, page, region[2], targetMaps.containsAddr(page)) if region else (0, False)
         locked = bool(getattr(targetMaps.perms, 'lockedPages', {}).get(page, 0))
-        entry = targetMaps.containsAddr(address)
-        shared = bool(entry and entry.get('kind') == 'mapped' and page not in entry.get('imagePrivatePages', ()))
         value = 1 | ((protect & 0x7FF) << 4) | (int(locked) << 22) | (int(shared) << 15) | (2 if shared else 0) if region else 0
         raw[offset + width:offset + width * 2] = value.to_bytes(width, 'little')
         fields.append(('PSAPI_WORKING_SET_EX_INFORMATION', str(offset // (width * 2)), creationNamedLog(output + offset, [('PVOID', 'VirtualAddress', hex(address)), ('ULONG_PTR', 'VirtualAttributes', hex(value)), ('BOOLEAN', 'Valid', str(bool(region))), ('ULONG', 'Win32Protection', creationFlagLog(protect, {1: 'PAGE_NOACCESS', 2: 'PAGE_READONLY', 4: 'PAGE_READWRITE', 8: 'PAGE_WRITECOPY', 16: 'PAGE_EXECUTE', 32: 'PAGE_EXECUTE_READ', 64: 'PAGE_EXECUTE_READWRITE', 128: 'PAGE_EXECUTE_WRITECOPY', 256: 'PAGE_GUARD'})), ('BOOLEAN', 'Locked', str(locked))])[:3]))
@@ -1428,4 +1522,88 @@ def queryProcessMemoryCounters(uc, em, handle, output, size, logged=None):
     if logged is not None:
         logged[1] = creationNamedLog(output, [('DWORD', 'cb', str(used)), ('DWORD', 'PageFaultCount', str(counters['pageFaultCount']))] + [('SIZE_T', key, hex(counters[key])) for key in names])
     return 1
+
+
+
+class DebugObject:
+    type = HandleType.DebugObject
+    validAccess = 0x1F000F
+    genericAccess = {0x80000000: 0x20001, 0x40000000: 0x20002, 0x20000000: 0x120000, 0x10000000: validAccess}
+
+    def __init__(self, flags):
+        self.killOnClose = bool(flags & 1)
+        self.attachments = {}
+        self.handles = set()
+        self.nativeOwned = False
+        self.inactive = False
+
+    @classmethod
+    def fromHandle(cls, value, access):
+        handle = getHandle(value)
+        if handle.type != cls.type:
+            raise HandleOperationError(0xc0000024, 'expected a debug object')
+        if handle.grantedAccess & access != access:
+            raise HandleOperationError(0xc0000022, 'debug object access denied')
+        return handle.target
+
+    def bindHandle(self, handle):
+        handle.onDuplicate = self.bindHandle
+        handle.onClose = self.releaseHandle
+        self.handles.add(handle.value)
+
+    def releaseHandle(self, handle):
+        self.handles.discard(handle.value)
+        if not self.handles and self.nativeOwned:
+            self.inactive = True
+            for session in list(self.attachments.values()):
+                session.ownerExited()
+
+    @classmethod
+    def create(cls, uc, em, arguments):
+        from .DLLs.emu_helpers.handles import mapHandleAccess
+        output, access, attributes, flags = arguments
+        width = em.arch // 8
+        validateCreationOutputs(uc, em, [(output, width)])
+        if flags & ~1:
+            raise HandleOperationError(0xC000000D, 'invalid debug object creation flags')
+        if access & 0x02000000:
+            access = (access & ~0x02000000) | cls.validAccess
+        access = mapHandleAccess(cls, access)
+        inherit = processThreads.threadHandleInherit(uc, em, attributes, True)
+        handle = Handle(cls.type, target=cls(flags), name='DebugObject', path='')
+        try:
+            handle.target.nativeOwned = True
+            handle.target.bindHandle(handle)
+            handle.validAccess, handle.genericAccess = cls.validAccess, cls.genericAccess
+            handle.grantedAccess, handle.inherit = access, inherit
+            uc.mem_write(output, handle.value.to_bytes(width, 'little'))
+        except Exception:
+            handle.forceHandleRelease()
+            raise
+        return 0
+
+    @classmethod
+    def setInformation(cls, uc, em, arguments):
+        value, infoClass, information, size, length = arguments
+        if infoClass != 1:
+            raise HandleOperationError(0xC000000D, 'invalid debug object information class')
+        if length:
+            processThreads.checkThreadBuffer(uc, em, length, 4)
+        if size != 4:
+            if length:
+                uc.mem_write(length, (4).to_bytes(4, 'little'))
+            raise HandleOperationError(0xC0000004, 'debug object information requires a ULONG')
+        processThreads.checkThreadBuffer(uc, em, information, 4, 1)
+        flags = int.from_bytes(uc.mem_read(information, 4), 'little')
+        if flags & ~1:
+            raise HandleOperationError(0xC000000D, 'invalid debug object information flags')
+        handle = getHandle(value)
+        if handle.type != cls.type:
+            raise HandleOperationError(0xC0000024, 'expected a debug object')
+        if not handle.grantedAccess & 4:
+            raise HandleOperationError(0xC0000022, 'debug handle lacks DEBUG_SET_INFORMATION')
+        if length:
+            uc.mem_write(length, bytes(4))
+        handle.target.killOnClose = bool(flags)
+        return 0
 

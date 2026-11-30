@@ -1,4 +1,6 @@
 import datetime
+import bisect
+import itertools
 import enum
 import hashlib
 import json
@@ -8,9 +10,61 @@ import os
 import pathlib
 import re
 import tempfile
+import shutil
 import copy
+from contextlib import contextmanager
 from beast.beast.DLLs.emu_helpers.sharem_artifacts import Artifacts_regex, Artifacts_emulation
 from beast.beast.reportPaths import ReportPaths
+
+
+class CallJournal:
+    nextOrder = staticmethod(itertools.count().__next__)
+
+    @classmethod
+    def record(cls, em, order, kind, call):
+        journal = getattr(em, 'callJournal', None)
+        if journal is None:
+            journal = em.callJournal = []
+        if order is None:
+            order = cls.nextOrder()
+        entry = (order, kind, call)
+        if journal and journal[-1][0] > order:
+            bisect.insort(journal, entry)
+        else:
+            journal.append(entry)
+
+    @staticmethod
+    def ordered(em, apis, syscalls):
+        retained = {id(call) for call in apis if not getattr(call, 'isDefaultResult', False)}
+        retained.update(id(call) for call in syscalls)
+        return [entry for entry in getattr(em, 'callJournal', ()) if id(entry[2]) in retained]
+
+    @staticmethod
+    def discard(em, call):
+        journal = getattr(em, 'callJournal', ())
+        for index in range(len(journal) - 1, -1, -1):
+            if journal[index][2] is call:
+                del journal[index]
+                break
+
+    @classmethod
+    def prune(cls, em, apis, syscalls):
+        journal = getattr(em, 'callJournal', None)
+        if journal:
+            journal[:] = cls.ordered(em, apis, syscalls)
+
+    @staticmethod
+    def syscallIndex(groups):
+        first = {}
+        for calls in groups:
+            for order, kind, call in calls:
+                if kind == 'Syscall':
+                    name = call[0]
+                    if name not in first or order < first[name]:
+                        first[name] = order
+        if not first:
+            return ''
+        return '*** Syscalls ***\n\n' + '\n'.join(sorted(first, key=first.get))
 
 
 class DefaultResultCall(tuple):
@@ -18,6 +72,7 @@ class DefaultResultCall(tuple):
     isDefaultResult = True
 
 class BeastResults:
+    writeDefaultReports = os.environ.get('BEAST_WRITE_DEFAULT_REPORTS') != '0'
     ansiPattern = re.compile(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]')
     controlPattern = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
     addressFields = frozenset(('address', 'base', 'mappingBase', 'baseAddress', 'startAddress', 'endAddress', 'instructionAddress', 'sourceAddress', 'targetAddress', 'sectionOffset', 'offset', 'entryPoint', 'syscallId'))
@@ -54,10 +109,15 @@ class BeastResults:
 
     @classmethod
     def cleanText(cls, value):
-        return cls.ansiPattern.sub('', str(value)).replace('\x1b', '').encode('utf-8', errors='backslashreplace').decode('utf-8')
+        text = str(value)
+        if text.isascii() and '\x1b' not in text:
+            return text
+        return cls.ansiPattern.sub('', text).replace('\x1b', '').encode('utf-8', errors='backslashreplace').decode('utf-8')
 
     @classmethod
     def jsonValue(cls, value, field=''):
+        if type(value) is str:
+            return cls.cleanText(value)
         if isinstance(value, enum.Enum):
             return cls.jsonValue(value.value, field)
         if value is None or isinstance(value, bool):
@@ -140,27 +200,65 @@ class BeastResults:
 
 
     @classmethod
-    def callRecords(cls, calls, excludedNames=(), syscall=False):
+    def callRecords(cls, calls, *, normalize=False):
         result = []
-        for call in cls.resultCalls(calls):
-            record = {'name': call[0], 'address': call[1], 'returnType': call[3], 'returnValue': cls.callValue(call[2]), 'parameters': cls.callParameters(call[4], call[5], call[6]), 'bruteForced': bool(call[7])}
-            if syscall:
+        for _, kind, call in calls:
+            record = {'callType': kind, 'name': call[0], 'address': call[1], 'returnType': call[3], 'returnValue': cls.callValue(call[2]), 'parameters': cls.callParameters(call[4], call[5], call[6]), 'bruteForced': bool(call[7])}
+            if getattr(call, 'winsockError', None) is not None:
+                record['winsockError'] = call.winsockError
+            if kind == 'Syscall':
                 record['syscallId'] = call[8] if len(call) > 8 else None
-            result.append(record)
+            result.append(cls.jsonValue(record) if normalize else record)
         return result
 
     def artifactRecords(self, artifacts):
         if artifacts is None:
             return {}
-        paths = {'observed': 'path_artifacts', 'copied': 'path_copy', 'moved': 'path_move'}
+        paths = {'observed': 'path_artifacts', 'copied': 'path_copy', 'moved': 'path_move', 'directoriesCreated': 'directories_created', 'directoriesRemoved': 'directories_removed'}
         files = {'observed': 'file_artifacts', 'created': 'files_create', 'written': 'files_write', 'deleted': 'files_delete', 'read': 'files_access', 'copied': 'files_copy', 'moved': 'files_move', 'hashes': 'files_hashes'}
         registry = {'observed': 'registry_artifacts', 'added': 'registry_add_keys', 'edited': 'registry_edit_keys', 'deleted': 'registry_delete_keys', 'miscellaneous': 'registry_misc', 'persistence': 'registry_persistence', 'credentials': 'registry_credentials', 'discovery': 'registry_discovery', 'hkeyClassesRoot': 'reg_HKCR', 'hkeyCurrentUser': 'reg_HKCU', 'hkeyLocalMachine': 'reg_HKLM', 'hkeyUsers': 'reg_HKU', 'hkeyCurrentConfig': 'reg_HKCC'}
         result = {}
+        web = artifacts.webRecords()
+        if web:
+            result['web'] = self.uniqueValues(web)
+        result.update(copy.deepcopy(artifacts.identity_activity.groups))
+        result.update(copy.deepcopy(artifacts.desktop_activity.groups))
+        if artifacts.network_activity.events:
+            result['networkActivity'] = copy.deepcopy(artifacts.network_activity.events)
+        services = getattr(artifacts, 'service_activity', ())
+        if services:
+            result['serviceActivity'] = copy.deepcopy(services)
+        activity = artifacts.processRecords()
+        if activity:
+            result['processActivity'] = copy.deepcopy(activity)
         for name, fields in (('paths', paths), ('files', files), ('registry', registry)):
             entries = {key: self.uniqueValues(getattr(artifacts, field, ())) for key, field in fields.items() if getattr(artifacts, field, ())}
             if entries:
                 result[name] = entries
-        result.update({key: self.uniqueValues(getattr(artifacts, field)) for key, field in {'correlations': 'correlation', 'web': 'web_artifacts'}.items() if getattr(artifacts, field, ())})
+        for key, field in (('activity','registry_activity'), ('findings','registry_findings')):
+            rows = getattr(artifacts, field, {})
+            if rows:
+                result.setdefault('registry', {})[key] = [row.copy() for row in rows.values()]
+        for key, field in (('io', 'file_io'), ('mappedWrites', 'mapped_writes')):
+            records = getattr(artifacts, field, {})
+            if records:
+                result.setdefault('files', {})[key] = [records[k].copy() for k in sorted(records)]
+        resizes = getattr(artifacts, 'file_resizes', ())
+        if resizes:
+            result.setdefault('files', {})['resizes'] = list(resizes)
+        registryTx = getattr(artifacts, 'registry_transactions', {})
+        if registryTx:
+            result.setdefault('registry', {})['transactions'] = copy.deepcopy(list(registryTx.values()))
+        transactions = artifacts.reportFileTransactions()
+        if transactions:
+            result['fileTransactions'] = copy.deepcopy(transactions)
+        links = getattr(artifacts, 'files_links', ())
+        if links:
+            result.setdefault('files', {})['hardLinks'] = self.uniqueValues({'source': source, 'link': link} for source, link in links)
+        changes = getattr(artifacts, 'metadata_changes', ())
+        if changes:
+            result['metadataChanges'] = self.uniqueValues(dict(zip(('path', 'kind', 'field', 'before', 'after'), entry)) for entry in changes)
+        result.update({key: self.uniqueValues(getattr(artifacts, field)) for key, field in {'correlations': 'correlation', 'observedExecutables': 'exe_dll_artifacts'}.items() if getattr(artifacts, field, ())})
         commandLines = self.uniqueValues(list(getattr(artifacts, 'commandLine_artifacts', ())) + list(getattr(artifacts, 'commandLine_HookApis', ())))
         if commandLines:
             result['commandLines'] = commandLines
@@ -182,7 +280,7 @@ class BeastResults:
     @staticmethod
     def childValue(execution, name, default):
         moduleName = 'beast.beast.sharemu' if name in ('art', 'logged_defaults') else 'beast.beast.DLLs.hookAPIs'
-        return getattr(execution, 'moduleValues', {}).get((moduleName, name), execution.values.get(name, default))
+        return getattr(execution, 'moduleValues', {}).get((moduleName, name), getattr(execution, 'values', {}).get(name, default))
 
 
     @staticmethod
@@ -192,16 +290,7 @@ class BeastResults:
         expressions.initializeRegex()
         for name in ('path_artifacts', 'file_artifacts', 'commandLine_artifacts', 'web_artifacts', 'registry_artifacts', 'exe_dll_artifacts'):
             setattr(result, name, list(getattr(result, name)))
-        for parameter in parameters:
-            value = str(parameter)
-            for candidate in expressions.pathTexts(parameter):
-                result.path_artifacts += re.findall(expressions.total_findPaths, candidate, re.IGNORECASE)
-            result.file_artifacts += re.findall(expressions.find_totalFiles, value)
-            result.file_artifacts += re.findall(expressions.find_totalFilesBeginning, value, re.IGNORECASE)
-            result.commandLine_artifacts += re.findall(expressions.total_commandLineArguments, value, re.IGNORECASE)
-            result.web_artifacts += re.findall(expressions.total_webTraffic, value, re.IGNORECASE)
-            result.registry_artifacts += re.findall(expressions.total_Registry, value, re.IGNORECASE)
-            result.exe_dll_artifacts += re.findall(expressions.find_exe_dll, value, re.IGNORECASE)
+        expressions.collectParameters(result, parameters)
         result.combineRegexEmuCMDline()
         result.exePathToCategory()
         result.regexIntoMisc()
@@ -212,26 +301,43 @@ class BeastResults:
         return result
 
 
-    def childRecords(self, processes, primaryEm):
+    def childRecords(self, processes, primaryEm, *, normalize=False):
         result = {}
         self.childTextSources = []
         for processId, process in processes.items():
             execution = getattr(process, 'execution', None)
-            if getattr(process, 'em', None) is primaryEm or getattr(execution, 'primary', False) or not isinstance(getattr(execution, 'values', None), dict):
+            if getattr(process, 'em', None) is primaryEm or getattr(execution, 'primary', False):
+                continue
+            created = hasattr(process, 'creationFlags') and hasattr(process, 'startup')
+            if not created and not isinstance(getattr(execution, 'values', None), dict):
                 continue
             apiCalls = self.resultCalls(self.childValue(execution, 'loggedList', ()))
             syscalls = self.resultCalls(self.childValue(execution, 'logged_syscalls', ()))
+            calls = CallJournal.ordered(getattr(process, 'em', None), apiCalls, syscalls)
             urls = self.childValue(execution, 'logged_URLs', ())
             dns = self.childValue(execution, 'logged_DNS', ())
             artifacts = self.collectArtifacts(self.childValue(execution, 'art', None), self.childValue(execution, 'paramValues', ()))
+            artifacts.service_activity = getattr(getattr(process, 'em', None), 'serviceActivityRows', ())
             artifactData = self.artifactRecords(artifacts)
             console = self.consoleText(getattr(process, 'em', None))
             defaults = dict(self.childValue(execution, 'logged_defaults', {}) or {})
-            if not (apiCalls or syscalls or artifactData or urls or dns or console or defaults):
+            if not (created or apiCalls or syscalls or artifactData or urls or dns or console or defaults or getattr(process.em, "syscallDiagnostics", None) or getattr(process.em, "apiCallCounts", None)):
                 continue
             label = str(process.processInfo.getName()) + ' (PID ' + str(processId) + ')'
-            result[label] = {'apis': self.callRecords(apiCalls), 'syscalls': self.callRecords(syscalls, syscall=True), 'artifacts': artifactData, 'network': self.networkRecords(urls, dns), 'consoleOutput': console, 'hookDefaults': defaults}
-            self.childTextSources.append({'label': label, 'apis': apiCalls, 'syscalls': syscalls, 'artifacts': artifacts, 'urls': urls, 'dns': dns, 'em': getattr(process, 'em', None) or primaryEm, 'console': console, 'hookDefaults': defaults})
+            row = {'calls': [], 'artifacts': artifactData, 'network': self.networkRecords(urls, dns), 'consoleOutput': console, 'hookDefaults': defaults}
+            if getattr(process, 'creationRecord', None):
+                row['creation'] = dict(process.creationRecord)
+            from ..DLLs.emu_helpers.emuSubsystems import NoisyApis
+            row['api_repeat_summary'] = self.jsonValue(NoisyApis.repeatSummary(process.em))
+            if getattr(process.em, 'syscallProfileInfo', None):
+                row['syscallProfile'] = self.jsonValue(process.em.syscallProfileInfo)
+            if getattr(process.em, 'syscallDiagnostics', None):
+                row['syscallDiagnostics'] = self.jsonValue(list(process.em.syscallDiagnostics.values()))
+            if normalize:
+                row = self.jsonValue(row)
+            row['calls'] = self.callRecords(calls, normalize=normalize)
+            result[self.cleanText(label) if normalize else label] = row
+            self.childTextSources.append({'label': label, 'dlls': self.childValue(execution, 'logged_dlls', ()), 'calls': calls, 'artifacts': artifacts, 'urls': urls, 'dns': dns, 'em': getattr(process, 'em', None) or primaryEm, 'console': console, 'hookDefaults': defaults})
         return result
 
 
@@ -299,9 +405,33 @@ class BeastResults:
         self.deduplicateDns = deduplicateDns
         apiCalls = self.resultCalls(apiCalls)
         syscalls = self.resultCalls(syscalls)
+        calls = CallJournal.ordered(em, apiCalls, syscalls)
         artifacts = copy.deepcopy(artifacts)
-        self.textSources = {'em': em, 'apis': apiCalls, 'syscalls': syscalls, 'artifacts': artifacts, 'urls': urls, 'dns': dns}
-        self.data = self.jsonValue({'sample': self.sample, 'apis': self.callRecords(apiCalls), 'syscalls': self.callRecords(syscalls, syscall=True), 'artifacts': self.artifactRecords(artifacts), 'network': self.networkRecords(urls, dns), 'consoleOutput': self.consoleText(em), 'coverage': {}, 'childProcesses': self.childRecords(processes, em), 'binaryArtifacts': self.binaryRecords(captures), 'classifications': self.classificationRecords(events, classifier)})
+        self.textSources = {'em': em, 'calls': calls, 'artifacts': artifacts, 'urls': urls, 'dns': dns}
+        from ..DLLs.emu_helpers.emuSubsystems import NoisyApis
+        self.data = {
+            'sample': self.jsonValue(self.sample),
+            'api_repeat_summary': self.jsonValue(NoisyApis.repeatSummary(em)),
+            'calls': self.callRecords(calls, normalize=True),
+            'artifacts': self.jsonValue(self.artifactRecords(artifacts)),
+            'network': self.jsonValue(self.networkRecords(urls, dns)),
+            'consoleOutput': self.cleanText(self.consoleText(em)),
+            'coverage': {},
+            'hookDefaults': self.jsonValue(dict(excludedNames)) if hasattr(excludedNames, 'items') else {},
+            'childProcesses': self.childRecords(processes, em, normalize=True),
+            'binaryArtifacts': self.jsonValue(self.binaryRecords(captures)),
+            'classifications': self.jsonValue(self.classificationRecords(events, classifier))
+        }
+        if getattr(em, 'syscallProfileInfo', None):
+            self.data['syscallProfile'] = self.jsonValue(em.syscallProfileInfo)
+        metadata = getattr(em, 'peRunMetadata', None)
+        if metadata is not None:
+            self.data['metadata'] = dict(metadata)
+        if getattr(em, 'syscallDiagnostics', None):
+            self.data['syscallDiagnostics'] = self.jsonValue(list(em.syscallDiagnostics.values()))
+        monitor = getattr(getattr(getattr(em, 'timer', None), 'clockState', None), 'guestEventMonitor', None)
+        if monitor is not None:
+            self.data.update(self.jsonValue(monitor.results(em)))
         return self.data
 
 
@@ -328,18 +458,20 @@ class BeastResults:
     def callColumns(calls):
         return tuple([call[index] if len(call) > index else 0 for call in calls] for index in (0, 4, 5, 6, 1, 2, 3, 7, 8))
 
-    def summaryTextParts(self, apiCalls, syscalls, artifacts, urls, dns, em, excludedNames=(), console=None, apiConsole=False):
-        if apiConsole:
-            yield self.printer.apisConsoleOut(self.verbose, *self.callColumns(self.resultCalls(apiCalls)), em=em), True
-        else:
-            yield self.printer.apisOut(self.verbose, *self.callColumns(self.resultCalls(apiCalls))), True
-        if syscalls:
-            yield self.printer.syscallsOut(self.verbose, *self.callColumns(self.resultCalls(syscalls)), em), True
+    def summaryTextParts(self, calls, artifacts, urls, dns, em, excludedNames=(), console=None, apiConsole=False, loadedDlls=()):
+        yield self.printer.callsOut(self.verbose, calls, em, console=apiConsole), True
+        if not apiConsole:
+            yield from self.diagnosticSections(em)
         if artifacts is not None:
-            yield self.artifactText(artifacts), True
-        yield '*** CONSOLE OUTPUT ***\n' + (self.consoleText(em) if console is None else console), False
-        yield self.printer.urlsOut(urls), False
-        yield self.printer.dnsOut(self.deduplicateDns(dns), recordLimit=None, textLimit=None), False
+            yield self.artifactText(artifacts, omitEmpty=apiConsole, loadedDlls=loadedDlls, includeProcessActivity=not apiConsole), True
+        console = self.consoleText(em) if console is None else console
+        if console or not apiConsole:
+            yield '*** CONSOLE OUTPUT ***\n' + console, False
+        if urls or not apiConsole:
+            yield self.printer.urlsOut(urls), False
+        if dns or not apiConsole:
+            entries = self.deduplicateDns(dns)
+            yield (self.printer.dnsOut(entries, showSource=True) if apiConsole else self.printer.dnsOut(entries, recordLimit=None, textLimit=None)), False
 
     @classmethod
     def valueLines(cls, value, indent=''):
@@ -390,31 +522,129 @@ class BeastResults:
             else:
                 yield '  Return (' + cls.displayValue(call['returnType']) + '): ' + cls.displayValue(call['returnValue']) + '\n'
 
-    def artifactText(self, artifacts):
-        text = self.cleanText(self.printer.artifactsOut((), includeDlls=False, artifacts=artifacts))
+    def artifactText(self, artifacts, omitEmpty=False, loadedDlls=(), includeProcessActivity=True):
+        text = self.cleanText(self.printer.artifactsOut(loadedDlls, includeDlls=bool(loadedDlls), artifacts=artifacts, omitEmpty=omitEmpty, includeProcessActivity=includeProcessActivity))
         return re.sub(r'\n+(?=\*{2,} [^\n]+ \*{2,}[ \t]*(?:\n|$))', '\n\n', text)
 
 
+    @staticmethod
+    def executionSummary(metadata):
+        line = f"* Total PE time: {metadata['elapsedSeconds']:.3f} s"
+        count = metadata['instructionCount']
+        if count is not None:
+            line += f" | Instructions executed: {count:,}"
+        if 'executionMode' in metadata:
+            coverage = 'on' if metadata['coverageEnabled'] else 'off'
+            line += f" | Mode: {metadata['executionMode']} | Coverage: {coverage}"
+        if 'setupError' in metadata:
+            line += f" | PE setup error: {metadata['setupError']}"
+        if 'batchedInstructionCount' in metadata:
+            line += f" | Batched instructions: {metadata['batchedInstructionCount']:,}"
+        for label, stop in (('Primary stop', metadata), ('Coverage replay stop', metadata.get('coverageReplayStop', {}))):
+            if 'stopReason' in stop:
+                line += f"\n* {label}: {stop['stopReason']}"
+                for register in ('EIP', 'RIP'):
+                    if 'final' + register in stop:
+                        line += f" | Final {register}: {stop['final' + register]}"
+                if 'stopInstructionCount' in stop:
+                    line += f" | Count: {stop['stopInstructionCount']:,}"
+                if 'instructionLimit' in stop:
+                    line += f" | Limit: {stop['instructionLimit']:,}"
+        return line
+
+    @staticmethod
+    def diagnosticSections(em):
+        if getattr(em, 'syscallDiagnostics', None):
+            lines = [f"{row['service']} {row['id']}  {row['reason']}  {row['status']}  count={row['count']}" for row in em.syscallDiagnostics.values()]
+            yield '*** SYSCALL DIAGNOSTICS ***\n' + '\n'.join(lines), True
+
+    def eventSections(self):
+        for key, title in (('classicEventLogs','Classic Event Logs'), ('classicEtwEvents','Classic ETW'), ('etwProviderEvents','ETW Provider Events'), ('guestShutdown','Guest Shutdown')):
+            if self.data.get(key):
+                yield '*** ' + title + ' ***\n' + ''.join(self.valueLines(self.data[key])), True
+
+    @staticmethod
+    def hookDefaultText(counts):
+        rows = '\n'.join(f'{name}: {count}' for name, count in counts.items())
+        return '*** HOOK DEFAULTS ***\n' + (rows or 'None')
+
+    def screenDetails(self):
+        yield from self.eventSections()
+        yield from self.childAndCaptureSections(apiConsole=True)
+
+    @staticmethod
+    def profileLine(em):
+        from .versioning import giveOsMajorMinorVersions
+        try:
+            number = int(giveOsMajorMinorVersions(em)[2], 16)
+        except (KeyError, TypeError, ValueError):
+            number = 0
+        build = f' (build {number})' if number else ''
+        return f'OS build: {em.winVersion} {em.winSP}{build}'
+
+    def syscallProfileLine(self):
+        for source in (self.textSources, *self.childTextSources):
+            if any(kind == 'Syscall' for _, kind, _ in source['calls']):
+                return self.profileLine(source['em'])
+        return ''
+
     def resultTextSections(self, apiConsole=False):
+        profile = self.syscallProfileLine()
+        if profile:
+            yield profile, False
         source = self.textSources
-        yield from self.summaryTextParts(source['apis'], source['syscalls'], source['artifacts'], source['urls'], source['dns'], source['em'], apiConsole=apiConsole)
+        from ..DLLs.emu_helpers.emuSubsystems import NoisyApis
+        yield from self.summaryTextParts(source['calls'], source['artifacts'], source['urls'], source['dns'], source['em'], apiConsole=apiConsole)
+        yield from self.eventSections()
+        if not apiConsole:
+            summary = NoisyApis.text(source['em'])
+            if summary:
+                yield summary, True
+        if not apiConsole and self.data.get('api_repeat_summary'):
+            yield NoisyApis.patternText(self.data['api_repeat_summary']), True
         yield '*** Sample ***\n\n' + ''.join(self.valueLines({key: value for key, value in self.data['sample'].items() if key != 'sections'})), True
-        yield '*** Section Hashes ***\n\n' + ''.join(self.valueLines(self.data['sample']['sections'])), True
-        if self.childTextSources:
+        if self.data['sample']['sections'] or not apiConsole:
+            yield '*** Section Hashes ***\n\n' + ''.join(self.valueLines(self.data['sample']['sections'])), True
+        yield from self.childAndCaptureSections(apiConsole)
+        if not apiConsole:
+            index = CallJournal.syscallIndex([source['calls'], *(child['calls'] for child in self.childTextSources)])
+            if index:
+                yield index, True
+        if 'metadata' in self.data:
+            yield '*** Run Metadata ***\n\n' + self.executionSummary(self.data['metadata']), True
+        yield self.hookDefaultText(self.data['hookDefaults']), True
+
+    def childAndCaptureSections(self, apiConsole):
+        from ..DLLs.emu_helpers.emuSubsystems import NoisyApis
+        if apiConsole:
+            labels = [child['label'] for child in self.childTextSources if child['calls']]
+            if labels:
+                yield '*** Other PIDs ***\n' + '\n'.join(labels), True
+        elif self.childTextSources:
             yield '*** Child Processes ***', True
             for child in self.childTextSources:
                 yield child['label'], False
-                yield from self.summaryTextParts(child['apis'], child['syscalls'], child['artifacts'], child['urls'], child['dns'], child['em'], console=child['console'], apiConsole=apiConsole)
-        else:
+                yield from self.summaryTextParts(child['calls'], child['artifacts'], child['urls'], child['dns'], child['em'], console=child['console'], apiConsole=apiConsole, loadedDlls=child['dlls'] if apiConsole else ())
+                summary = NoisyApis.text(child['em'])
+                if summary:
+                    yield summary, True
+                repeats = self.data['childProcesses'][child['label']].get('api_repeat_summary')
+                if not apiConsole and repeats:
+                    yield NoisyApis.patternText(repeats), True
+                if child['hookDefaults'] or not apiConsole:
+                    yield '*** HOOK DEFAULTS ***\n' + ('\n'.join(f'{name}: {count}' for name, count in child['hookDefaults'].items()) or 'None'), False
+        elif not apiConsole:
             yield '*** Child Processes ***\n\nNone', True
-        yield '*** Binary Artifacts ***\n\n' + ''.join(self.valueLines(self.data['binaryArtifacts'])), True
+        if self.data['binaryArtifacts'] or not apiConsole:
+            yield '*** Binary Artifacts ***\n\n' + ''.join(self.valueLines(self.data['binaryArtifacts'])), True
         classifications = self.data['classifications']
-        yield '*** Execution Classifications ***\n\n' + (''.join(self.valueLines(classifications)) if classifications['findings'] else 'None'), True
+        if classifications['findings'] or not apiConsole:
+            yield '*** Execution Classifications ***\n\n' + (''.join(self.valueLines(classifications)) if classifications['findings'] else 'None'), True
 
 
     def textParts(self, apiConsole=False):
         first = True
-        headings = {'************* APIs *************': '*** APIs ***', '************* Syscalls *************': '*** Syscalls ***', '************* Artifacts *************': '*** Artifacts ***'}
+        headings = {'************* Calls *************': '*** Calls ***', '************* Artifacts *************': '*** Artifacts ***'}
         for section, major in self.resultTextSections(apiConsole=apiConsole):
             text = self.cleanText(section).replace('\r\n', '\n').strip('\r\n')
             if not text:
@@ -436,45 +666,72 @@ class BeastResults:
         return ''.join(self.textParts())
 
 
-    def save(self):
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-        stem = self.appName + '_' + stamp
+    @contextmanager
+    def timestampedReportPaths(self):
         appDirectory = self.reportRoot / self.appName
-        jsonPath = appDirectory / '.json' / (stem + '.json')
-        textPath = appDirectory / (stem + '.txt')
-        self.atomicWrite(jsonPath, self.jsonParts())
-        self.atomicWrite(textPath, self.textParts())
-        self.atomicWrite(self.reportRoot / 'default' / 'default.txt', self.fileChunks(textPath))
-        self.atomicWrite(self.reportRoot / 'default' / 'default.json', self.fileChunks(jsonPath))
+        jsonDirectory = appDirectory / '.json'
+        jsonDirectory.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now(datetime.timezone.utc)
+        while True:
+            stem = self.appName + '_' + stamp.strftime('%Y%m%dT%H%M%S%fZ')
+            jsonPath = jsonDirectory / (stem + '.json')
+            textPath = appDirectory / (stem + '.txt')
+            reservation = jsonDirectory / (stem + '.reserve')
+            try:
+                reservation.touch(exist_ok=False)
+            except FileExistsError:
+                pass
+            else:
+                try:
+                    if not jsonPath.exists() and not textPath.exists():
+                        yield textPath, jsonPath
+                        return
+                finally:
+                    reservation.unlink()
+            stamp += datetime.timedelta(microseconds=1)
+
+    def save(self):
+        with self.timestampedReportPaths() as (textPath, jsonPath):
+            self.atomicWrite(jsonPath, self.jsonParts())
+            self.atomicWrite(textPath, self.textParts())
+        if self.writeDefaultReports:
+            self.atomicWrite(self.reportRoot / 'default' / 'default.txt', textPath)
+            self.atomicWrite(self.reportRoot / 'default' / 'default.json', jsonPath)
         return {'json': jsonPath, 'text': textPath}
 
     def printText(self):
+        from beast.beast_main import mag, res
+        footer = self.hookDefaultText(self.data['hookDefaults'])
         for part in self.textParts(apiConsole=True):
-            print(part, end='')
+            print(mag + part + res if part == footer else part, end='')
 
     def jsonParts(self):
         encoder = json.JSONEncoder(indent=2, ensure_ascii=True, allow_nan=False)
-        for part in encoder.iterencode(self.data):
-            yield part.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
-        yield '\n'
+        parts = []
+        size = 0
+        for token in encoder.iterencode(self.data):
+            parts.append(token)
+            size += len(token)
+            if size >= 65536:
+                yield ''.join(parts).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
+                parts.clear()
+                size = 0
+        parts.append('\n')
+        yield ''.join(parts).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
 
-    @staticmethod
-    def fileChunks(path):
-        with open(path, 'rb') as source:
-            while True:
-                block = source.read(1024 * 1024)
-                if not block:
-                    break
-                yield block
 
     @staticmethod
     def atomicWrite(path, parts):
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', suffix='.tmp', dir=str(path.parent))
         try:
-            with os.fdopen(descriptor, 'wb') as destination:
-                for part in parts:
-                    destination.write(part.encode('utf-8') if isinstance(part, str) else part)
+            if isinstance(parts, os.PathLike):
+                os.close(descriptor)
+                shutil.copyfile(parts, temporary)
+            else:
+                with os.fdopen(descriptor, 'wb') as destination:
+                    for part in parts:
+                        destination.write(part.encode('utf-8') if isinstance(part, str) else part)
             os.replace(temporary, path)
         finally:
             if os.path.exists(temporary):
