@@ -17011,21 +17011,18 @@ class CustomWinAPIs():
         pVals = makeArgVals(uc, em, esp, len(pTypes))
         keyPath = ''
         retVal = 0
-
-        phkResult = pVals[2]
-        pVals[2] = hex(phkResult)
         try:
             lpSubKey = processTokens.tokenString(uc, em, pVals[1], False) if pVals[1] else ''
-            pVals[1] = lpSubKey
             rKey, hKey = registry.registryKeyFromHandle(pVals[0])
-            processThreads.checkThreadBuffer(uc, em, phkResult, em.arch // 8)
+            processThreads.checkThreadBuffer(uc, em, pVals[2], em.arch // 8)
             keyPath = registry.registryPathForOpen(rKey, lpSubKey, getattr(hKey, 'registryView', 0), em)
             foundKey = registry.findRegistryKey(keyPath)
             if foundKey is None:
                 raise HandleOperationError(0xC0000034, 'registry key does not exist', 2)
             hKey = pVals[0] if not lpSubKey else registry.newRegistryHandle(uc, em, foundKey, 0x2000000 | getattr(hKey, 'registryView', 0)).value
-            uc.mem_write(phkResult, hKey.to_bytes(em.arch // 8, 'little'))
-            pVals[2] = f'{hex(phkResult)} -> {hex(hKey)} ({foundKey.path})'
+            uc.mem_write(pVals[2], hKey.to_bytes(em.arch // 8, 'little'))
+            pVals[2] = f'{hex(pVals[2])} -> {hex(hKey)} ({foundKey.path})'
+            pVals[1] = lpSubKey
             art.registry_misc.add(keyPath)
         except (HandleOperationError, UcError, UnicodeError) as error:
             retVal = getattr(error, 'winError', 998)
