@@ -431,7 +431,7 @@ class DEVICE:
         self.children = children
         self.properties[DEVPKEY_Device_Children] = self.device_ids(children)
 
-    def getRegistryProperty(self, reg_property: DeviceRegistryProperty):
+    def registryPropertyKey(self, reg_property: DeviceRegistryProperty):
         from .registry import RegValueTypes as RVT
         DRP = DeviceRegistryProperty
         
@@ -472,7 +472,11 @@ class DEVICE:
             DRP.SPDRP_BASE_CONTAINERID:            (DEVPKEY_Device_BaseContainerId,       RVT.REG_SZ),
         }
 
-        prop_key, reg_type = regPropToDevProp.get(reg_property, (None, None))
+        return regPropToDevProp.get(reg_property, (None, None))
+
+    def getRegistryProperty(self, reg_property: DeviceRegistryProperty):
+        from .registry import RegValueTypes as RVT
+        prop_key, reg_type = self.registryPropertyKey(reg_property)
 
         if prop_key is None or reg_type is None:
             return (None, None)
@@ -501,6 +505,30 @@ class DeviceManager:
     _next_devnode = 0
 
     @classmethod
+    def forGuest(cls, filesystem):
+        from copy import copy
+        owner = getattr(filesystem, 'rootDir', None) or filesystem
+        inventory = getattr(owner, 'setupDevices', None)
+        if inventory is None and getattr(filesystem, 'setupDevicesRoot', owner) is owner:
+            inventory = getattr(filesystem, 'setupDevices', None)
+        if inventory is None:
+            inventory = cls()
+            inventory.devices = {}
+            for index,device in cls.DEVICE_LIST.items():
+                node = copy(device)
+                node.properties = dict(device.properties)
+                node.properties[DEVPKEY_Device_ClassGuid] = node.classguid
+                node.properties[DEVPKEY_Device_EnumeratorName] = node.enumerator
+                node.properties[DEVPKEY_Device_InstanceId] = node.instanceID
+                inventory.devices[index] = node
+            inventory.seedNodes = tuple(inventory.devices.values())
+            inventory.private = {}
+            inventory.nextNode = max(inventory.devices,default=-1)+1
+            inventory.nextToken = 1
+            owner.setupDevices = inventory
+        return inventory
+
+    @classmethod
     def registerDevice(cls, device: DEVICE, parent: DEVICE = None):
         """Registers a single device"""
         device.devnode = cls._next_devnode
@@ -519,8 +547,8 @@ class DeviceManager:
             cls.registerDevice(dev, parent)
 
     @classmethod
-    def findDevices(cls, classGUID: GUID = None, enumerator: str = None, interface: GUID = None, instanceID: str = None, deviceID: str = None):
-        devices = cls.DEVICE_LIST.values()
+    def findDevices(cls, classGUID: GUID = None, enumerator: str = None, interface: GUID = None, instanceID: str = None, deviceID: str = None, filesystem=None):
+        devices = (cls.forGuest(filesystem).devices if filesystem is not None else cls.DEVICE_LIST).values()
 
         if instanceID is not None:
             devices = filter(lambda dev: dev.instanceID.lower() == instanceID.lower(), devices)

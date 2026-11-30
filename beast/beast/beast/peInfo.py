@@ -1845,6 +1845,48 @@ class MemoryMap:
                 self.apiExcludedPages.add(page)
                 uc.ctl_remove_cache(page, page + 0x1000)
 
+    def touchWorkingSet(self, uc, address, size):
+        cold = getattr(self, 'trimmedPages', None)
+        if not cold or not size:
+            return
+        first = address & ~0xFFF
+        end = self.alignUp(address + size, 4096)
+        pages = range(first, end, 4096)
+        if len(pages) > len(cold):
+            pages = [page for page in cold if first <= page < end]
+        for page in pages:
+            group = cold.pop(page, None)
+            if group is not None:
+                group['remaining'] -= 1
+                if not group['remaining']:
+                    uc.hook_del(group['hook'])
+                    del self.trimmedRanges[group['base']]
+
+    def trimWorkingSet(self, uc):
+        from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+        if not hasattr(self, 'trimmedPages'):
+            self.trimmedPages = {}
+            self.trimmedRanges = {}
+        cold = self.trimmedPages
+        locked = getattr(self.perms, 'lockedPages', {})
+        def accessed(engine, access, address, size, value, data):
+            self.touchWorkingSet(engine, address, size)
+        groups = {}
+        for page, record in self.perms.mappedPages.items():
+            if page in cold or page in locked:
+                continue
+            owner = self._byName.get(record['owner'])
+            if owner and owner.get('kind') == 'private' and not owner.get('physical') and self.perms.getProtect(page, 1) in (2, 4, 8):
+                groups.setdefault(owner['base'], []).append(page)
+        for base, pages in groups.items():
+            group = self.trimmedRanges.get(base)
+            if group is None:
+                hook = uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, accessed, begin=base, end=self._byBase[base]['end'] - 1)
+                group = self.trimmedRanges[base] = {'base': base, 'hook': hook, 'remaining': 0}
+            group['remaining'] += len(pages)
+            cold.update(dict.fromkeys(pages, group))
+        return 1
+
     def lockVirtualMemory(self, uc, em, address, size, flags, unlock=False, budget=0x1F8000):
         from .DLLs.emu_helpers.handles import HandleOperationError
         limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
@@ -1878,6 +1920,7 @@ class MemoryMap:
             return base, end - base, 0 if complete else 0xC000002A
         if flags & 1 and (sum(bool(value & 1) for value in locked.values()) + sum(not value & 1 for value in previous)) * 0x1000 > budget:
             raise HandleOperationError(0xC00000A1, 'locked pages exceed the minimum working-set budget', 1453)
+        self.touchWorkingSet(uc, base, end - base)
         for page in pages:
             locked[page] = locked.get(page, 0) | flags
         return base, end - base, 0x40000019 if all(value & flags == flags for value in previous) else 0
@@ -1991,7 +2034,35 @@ class MemoryMap:
                 break
         return position - address
 
-    def allocateVirtualMemory(self, uc, em, baseAddress, regionSize, allocationType, protect, source, zeroBits=0):
+    def constrainedBase(self, requirements, base, size, limit, occupied, topDown):
+        from .DLLs.emu_helpers.handles import HandleOperationError
+        if not requirements or not any(requirements):
+            return base
+        low, high, alignment = requirements
+        if (base or low & 0xffff or low >= limit or high and (high >= limit or high < low or (high + 1) & 0xffff)
+                or alignment and (alignment < 0x10000 or alignment & (alignment - 1))):
+            raise HandleOperationError(0xc000000d, 'invalid memory address requirements', 87)
+        low, end, alignment = max(0x10000, low), high + 1 if high else limit, alignment or 0x10000
+        size = self.alignUp(size, 0x1000)
+        if topDown:
+            start = (end - size) & -alignment
+            for left, right in reversed(occupied):
+                if right <= start:
+                    break
+                if left < start + size:
+                    start = (left - size) & -alignment
+        else:
+            start = self.alignUp(low, alignment)
+            for left, right in occupied:
+                if left >= start + size:
+                    break
+                if right > start:
+                    start = self.alignUp(right, alignment)
+        if start < low or start + size > end:
+            raise HandleOperationError(0xc0000017, 'no free range satisfies address requirements', 8)
+        return start
+
+    def allocateVirtualMemory(self, uc, em, baseAddress, regionSize, allocationType, protect, source, zeroBits=0, requirements=None):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
         from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
         limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
@@ -2002,7 +2073,13 @@ class MemoryMap:
         physical = bool(allocationType & 0x400000)
         if physical and (allocationType & 0x3000 != 0x2000 or protect != 4):
             raise HandleOperationError(0xC000000D, 'AWE requires MEM_RESERVE and PAGE_READWRITE', winError=87)
-        if allocationType & ~0x503000 or not allocationType & 0x3000:
+        watched = bool(allocationType & 0x200000)
+        placeholder = bool(allocationType & 0x40000)
+        if watched and (not allocationType & 0x2000 or physical or placeholder):
+            raise HandleOperationError(0xc000000d, 'write-watch requires an ordinary reservation', 87)
+        if placeholder and (allocationType & ~0x100000 != 0x42000 or protect != 1):
+            raise HandleOperationError(0xc000000d, 'placeholders require MEM_RESERVE and PAGE_NOACCESS', 87)
+        if allocationType & ~0x743000 or not allocationType & 0x3000:
             raise HandleOperationError(0xC000000D, 'unsupported allocation flags')
         if zeroBits:
             raise HandleOperationError(0xC00000BB, 'ZeroBits constraints are not implemented')
@@ -2024,6 +2101,7 @@ class MemoryMap:
             else:
                 mergedRanges.append((begin, end))
         occupied = mergedRanges
+        baseAddress = self.constrainedBase(requirements, baseAddress, regionSize, limit, occupied, allocationType & 0x100000) if requirements else baseAddress
         if baseAddress == 0:
             alignedSize = self.alignUp(regionSize, 0x1000)
             if allocationType & 0x100000:
@@ -2055,6 +2133,8 @@ class MemoryMap:
             entry = None
         else:
             entry = self.containsAddr(allocLoc)
+            if entry is not None and entry.get('placeholder'):
+                raise HandleOperationError(0xc0000018, 'cannot commit an unreplaced placeholder', 487)
             if entry is not None and entry.get('physical'):
                 raise HandleOperationError(0xC000000D, 'AWE pages require MapUserPhysicalPages', winError=87)
             if entry is None or entry.get('kind') != 'private' or allocLoc + alignedSize > entry['end']:
@@ -2125,6 +2205,17 @@ class MemoryMap:
                     end = min(begin + size, owner['end'])
                     self.perms.protectRange(position, end - position, protect, source=source, owner=owner['name'])
                     position = end
+            if placeholder:
+                entry['placeholder'] = True
+            if watched:
+                from .sectionMemory import WriteWatch
+                tracker = getattr(uc, 'writeWatch', None) or WriteWatch(uc)
+                tracker.add(self, em, allocLoc, alignedSize)
+                entry['writeWatch'] = True
+            elif entry is not None and entry.get('writeWatch') and newRanges:
+                item = uc.writeWatch.ranges[entry['base']]
+                item['layout'] += 1
+                item['latest'] = None
         except Exception:
             for begin, size, permissions in existingRanges:
                 uc.mem_protect(begin, size, permissions)
@@ -2190,6 +2281,14 @@ class MemoryMap:
             if start < end:
                 uc.mem_unmap(start, end - start)
                 self.perms.removeRange(start, end - start)
+        if entry.get('writeWatch'):
+            if freeType == 0x8000:
+                uc.writeWatch.remove(entry['base'])
+            else:
+                item = uc.writeWatch.ranges[entry['base']]
+                item['layout'] += 1
+                item['latest'] = None
+        self.touchWorkingSet(uc, alignedBase, alignedSize)
         self.perms.removeRange(alignedBase, alignedSize)
         processProvenance.releaseRange(uc, alignedBase, alignedSize, 'MEM_RELEASE' if freeType == 0x8000 else 'MEM_DECOMMIT', 'memoryRelease' if freeType == 0x8000 else 'memoryDecommit', captureEventIds)
         if freeType == 0x8000:
@@ -2251,17 +2350,23 @@ class MemoryMap:
                     self.perms.pageOverrides[page] = record
             del self.perms.changeLog[oldLogLength:]
             raise
+        if entry is not None and entry.get('writeWatch'):
+            item = uc.writeWatch.ranges[entry['base']]
+            item['layout'] += 1
+            item['latest'] = None
         processProvenance.recordRange(uc, 'memoryProtect', source, alignedBase, alignedSize, protection=protect, oldProtection=oldProtect, requestedAddress=baseAddress, requestedSize=regionSize)
+        self.touchWorkingSet(uc, alignedBase, alignedSize)
         return alignedBase, alignedSize, oldProtect
 
 
-    def mapSectionView(self, uc, em, sectionHandle, baseAddress, sectionOffset, viewSize, protect, source, zeroBits=0, commitSize=0, inheritDisposition=2, allocationType=0, win32=False):
+    def mapSectionView(self, uc, em, sectionHandle, baseAddress, sectionOffset, viewSize, protect, source, zeroBits=0, commitSize=0, inheritDisposition=2, allocationType=0, win32=False, requirements=None):
         import ctypes
         from unicorn import UcError, UC_ERR_NOMEM
         from beast.beast.DLLs.emu_helpers.handles import getHandle
         from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, mapSectionAccess, sectionMaxBackingBytes, prepareFileSectionBacking
         from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
-        sec = getHandle(sectionHandle)
+        from beast.beast.DLLs.emu_helpers.handles import Handle
+        sec = sectionHandle if isinstance(sectionHandle, Handle) else getHandle(sectionHandle)
         obj = sec.data
         if not isinstance(obj, dict) or obj.get('kind') != 'section':
             raise SectionOperationError(0xC0000024, 'expected a section or file-mapping handle')
@@ -2277,7 +2382,12 @@ class MemoryMap:
             raise SectionOperationError(0xC00000BB, 'ZeroBits constraints are not implemented')
         if allocationType & 0x1000:
             raise SectionOperationError(0xC000000D, 'MEM_COMMIT is not a valid section mapping flag')
-        if allocationType & ~0x100000:
+        replace = bool(allocationType & 0x4000) and source == 'NtMapViewOfSectionEx'
+        placeholder = self.getByBase(baseAddress) if replace else None
+        if replace and (allocationType != 0x4000 or placeholder is None or not placeholder.get('placeholder')
+                        or placeholder['size'] != viewSize or sectionOffset & 0xfff or obj['imageInfo']):
+            raise SectionOperationError(0xc0000018, 'section does not exactly replace a placeholder', 487)
+        if allocationType & ~(0x104000 if replace else 0x100000):
             raise SectionOperationError(0xC00000BB, 'only ordinary committed views and MEM_TOP_DOWN are implemented')
         image = bool(obj['allocationAttributes'] & 0x01000000)
         if obj['allocationAttributes'] & 0x04000000:
@@ -2305,8 +2415,11 @@ class MemoryMap:
             raise SectionOperationError(0xC0000220, 'view address and offset require allocation-granularity alignment', winError=1132)
         if baseAddress and baseAddress < 0x10000:
             raise SectionOperationError(0xC0000018, 'requested view address is outside user address space', winError=487)
-        baseAddress &= ~0xFFFF
-        sectionOffset &= ~0xFFFF
+        if source == 'NtMapViewOfSectionEx' and not replace and (baseAddress & 0xffff or sectionOffset & 0xffff):
+            raise SectionOperationError(0xc0000220, 'section address and offset must be aligned', 1132)
+        if not replace:
+            baseAddress &= ~0xffff
+            sectionOffset &= ~0xffff
         maximum = obj['maxSize']
         if sectionOffset >= maximum:
             raise SectionOperationError(0xC000001F, 'section offset is beyond the end of the section', winError=87)
@@ -2316,7 +2429,7 @@ class MemoryMap:
             raise SectionOperationError(0xC000001F, 'view extends beyond the section', winError=87)
         if maximum > sectionMaxBackingBytes:
             raise SectionOperationError(0xC0000017, 'section backing exceeds sectionMaxBackingBytes')
-        occupied = [(entry['base'], entry['end']) for entry in self.all()]
+        occupied = [(entry['base'], entry['end']) for entry in self.all() if entry is not placeholder]
         occupied.extend((begin, end + 1) for begin, end, permissions in uc.mem_regions())
         occupied.extend((record['emu_va_start'] & ~0xFFF, self.alignUp(record['emu_va_end'], 0x1000)) for record in self.perms.baseRanges)
         occupied.extend((page, page + 0x1000) for page in self.perms.mappedPages)
@@ -2327,6 +2440,8 @@ class MemoryMap:
                 mergedRanges[-1] = (mergedRanges[-1][0], max(mergedRanges[-1][1], end))
             else:
                 mergedRanges.append((begin, end))
+        if requirements:
+            baseAddress = self.constrainedBase(requirements, baseAddress, mappedSize, limit, mergedRanges, allocationType & 0x100000)
         preferredBase = obj['imageInfo'].get('imageBase', 0) if image else 0
         if not baseAddress and preferredBase >= 0x10000 and preferredBase % 0x10000 == 0 and preferredBase + mappedSize <= limit and not any(begin < preferredBase + mappedSize and end > preferredBase for begin, end in mergedRanges):
             baseAddress = preferredBase
@@ -2401,8 +2516,12 @@ class MemoryMap:
         entry = None
         try:
             cacheProtect = (0x200 if obj['allocationAttributes'] & 0x10000000 else 0) | (0x400 if obj['allocationAttributes'] & 0x40000000 else 0)
+            if replace:
+                self.removeByName(placeholder['name'])
             entry = self.add('section_' + str(obj['sectionId']) + '_' + format(baseAddr, 'x'), baseAddr, mappedSize)
             entry.update(kind='mapped', memoryType=0x40000, allocationProtect=(protect & 0xFF) | cacheProtect, source=source, sectionId=obj['sectionId'], sectionOffset=sectionOffset, viewAccess=viewPermissions, inheritDisposition=inheritDisposition, processId=processId, processName=processName)
+            if replace:
+                entry['replacedPlaceholder'] = placeholder
             if image:
                 entry.update(memoryType=0x1000000, allocationProtect=0x80, imageSection=True, imageNoExecute=obj['allocationAttributes'] == 0x11000000, imageBacking=imageBacking, imageBackingAddress=imageBackingAddress, imagePrivatePages=set(), imageSharedPages={baseAddr + page * 0x1000 - sectionOffset for page in obj['imageSharedPages'] if sectionOffset <= page * 0x1000 < sectionOffset + mappedSize}, mappingStatus=0 if baseAddr == obj['imageInfo']['imageBase'] else 0x40000003, viewAccess=7)
                 for page in range(mappedSize // 0x1000):
@@ -2421,6 +2540,8 @@ class MemoryMap:
             self.perms.removeRange(baseAddr, mappedSize)
             if entry is not None:
                 self.removeByName(entry['name'])
+            if replace:
+                self._insert(placeholder)
             obj['views'].pop(viewKey, None)
             obj['viewCount'] = len(obj['views'])
             if not any(engine is uc for engine, address in obj['views']):
@@ -2513,7 +2634,7 @@ class MemoryMap:
         if not any(engine is uc for engine, address in obj['views']):
             uc.beastSectionBackings.pop(obj['sectionId'])
         if not obj['views']:
-            if not obj['handles']:
+            if not obj['handles'] and not obj.get('systemOwned'):
                 Handle.sectionObjects.pop(obj['sectionId'], None)
                 if Handle.sectionNames.get(obj['objectName']) is obj:
                     Handle.sectionNames.pop(obj['objectName'], None)
@@ -4538,8 +4659,9 @@ def resolveImportOwnerDll(dllLower):
     dllLower2=dllLower.replace(".dll","")
 
     if dllLower.startswith("api-ms"):
-        lookupDll=st.modsAlias[dllLower2]
-        return lookupDll+".dll"
+        owner = st.modsAlias.get(dllLower2)
+        if owner:
+            return owner + ".dll"
 
     return dllLower
 
@@ -6281,29 +6403,253 @@ def _disasm_format_mod_name(dll_name):
 
 
 
-def importedProcessExit(uc, em, address, target, dllName):
+def clusterCompatibilityExport(uc, em, address, target, entry):
     from unicorn import UcError
     process = em.process
-    exports = getattr(process, 'reverseExportsByName', {}).get(dllName.lower(), {})
-    record = exports.get('ExitProcess')
-    if record is None or record.get('va') != target:
-        return None
+    exports = process.reverseExportsByName.get(entry['dllName'].lower(), {})
+    restore = exports.get('RestoreClusterDatabase')
+    password = exports.get('SetClusterServiceAccountPassword')
+    if not restore or not password or restore.get('va') != target or password.get('va') != target:
+        return entry
+
+    shared = dict(entry, apiName='RestoreClusterDatabase / SetClusterServiceAccountPassword')
     try:
-        instruction = bytes(uc.mem_read(address, 6))
+        prefix = bytes(uc.mem_read(address, 2))
+        if prefix[0] == 0xf2 or 0x40 <= prefix[0] <= 0x4f:
+            address += 1
+            prefix = bytes(uc.mem_read(address, 2))
+        if prefix not in (b'\xff\x15', b'\xff\x25'):
+            return shared
+        disp = int.from_bytes(uc.mem_read(address + 2, 4), 'little', signed=True)
+        slot = address + 6 + disp
+        if int.from_bytes(uc.mem_read(slot, 8), 'little') != target:
+            return shared
     except UcError:
+        return shared
+
+    for info in process.peDict.values():
+        base = getattr(info, 'emBase', 0)
+        size = getattr(info, 'sizeOfImage', 0)
+        if not base or not size or not (base <= address < base + size and base <= slot <= base + size - 8):
+            continue
+        pe = getattr(info, 'pe', None)
+        if pe is None:
+            continue
+        preferredSlot = int(pe.OPTIONAL_HEADER.ImageBase) + slot - base
+        for directory in ('DIRECTORY_ENTRY_IMPORT', 'DIRECTORY_ENTRY_DELAY_IMPORT'):
+            for descriptor in getattr(pe, directory, ()):
+                if (descriptor.dll or b'').lower() != b'clusapi.dll':
+                    continue
+                for item in descriptor.imports:
+                    if item.address != preferredSlot:
+                        continue
+                    if not item.name and restore.get('ordinal') == item.ordinal == password.get('ordinal'):
+                        return shared
+                    name = item.name.decode('latin-1') if item.name else 'ord_' + str(item.ordinal)
+                    imported = exports.get(name)
+                    if imported is not None and imported.get('va') == target:
+                        return imported
+        break
+    return shared
+
+
+def registerImportSlot(uc, info, address, register):
+    from collections import deque
+    from capstone import Cs, CsError, CS_ARCH_X86, CS_MODE_64, CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET, CS_GRP_INT, CS_GRP_IRET
+    from capstone.x86_const import X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_RIP
+
+    if register == 4 or not hasattr(info, 'findRuntimeFunction'):
         return None
-    if instruction[:2] not in (b'\xff\x15', b'\xff\x25'):
+    function = info.findRuntimeFunction(address - info.emBase)
+    if function is None:
+        return None
+    begin = info.emBase + function.BeginAddress
+    end = info.emBase + function.EndAddress
+    if not begin <= address < end or end - begin > 0x10000 or end > info.emBase + info.sizeOfImage:
+        return None
+    code = bytes(uc.mem_read(begin, end - begin))
+    cache = getattr(info, 'registerImportSlots', None)
+    if cache is None:
+        cache = {}
+        info.registerImportSlots = cache
+    key = (begin, register)
+    previous = cache.get(key)
+    if previous is not None and previous[0] == code:
+        return previous[1].get(address)
+
+    families = (('rax', 'eax', 'ax', 'al', 'ah'), ('rcx', 'ecx', 'cx', 'cl', 'ch'),
+                ('rdx', 'edx', 'dx', 'dl', 'dh'), ('rbx', 'ebx', 'bx', 'bl', 'bh'),
+                ('rsp', 'esp', 'sp', 'spl'), ('rbp', 'ebp', 'bp', 'bpl'),
+                ('rsi', 'esi', 'si', 'sil'), ('rdi', 'edi', 'di', 'dil'))
+    family = families[register] if register < 8 else tuple('r' + str(register) + suffix for suffix in ('', 'd', 'w', 'b'))
+    nonvolatile = register in (3, 5, 6, 7, 12, 13, 14, 15)
+    decoder = Cs(CS_ARCH_X86, CS_MODE_64)
+    decoder.detail = True
+    flow = {}
+    unknown = None
+    preserve = object()
+    following = begin
+    try:
+        for ins in decoder.disasm(code, begin):
+            following = ins.address + ins.size
+            successors = [following] if following < end else []
+            definition = preserve
+            if ins.mnemonic == 'xbegin':
+                return None
+            if ins.group(CS_GRP_RET) or ins.group(CS_GRP_IRET):
+                successors = []
+            elif ins.group(CS_GRP_JUMP) or ins.mnemonic.startswith('loop'):
+                if not ins.operands or ins.operands[0].type != X86_OP_IMM:
+                    return None
+                destination = ins.operands[0].imm
+                if ins.mnemonic == 'jmp':
+                    successors = []
+                if begin <= destination < end:
+                    successors.append(destination)
+                if ins.mnemonic.startswith('loop') and register == 1:
+                    definition = unknown
+            elif ins.group(CS_GRP_CALL):
+                if not nonvolatile:
+                    definition = unknown
+            elif ins.group(CS_GRP_INT) or ins.mnemonic in ('ud2', 'hlt', 'syscall', 'sysenter'):
+                definition = unknown
+            elif any(ins.reg_name(reg) in family for reg in ins.regs_access()[1]):
+                definition = unknown
+                if ins.mnemonic == 'mov' and len(ins.operands) == 2:
+                    dst, src = ins.operands
+                    if dst.type == X86_OP_REG and ins.reg_name(dst.reg) == family[0] and src.type == X86_OP_MEM and src.size == 8:
+                        mem = src.mem
+                        if mem.base == X86_REG_RIP and not mem.index and not mem.segment:
+                            definition = following + mem.disp
+            flow[ins.address] = (definition, successors)
+        if following != end:
+            return None
+    except CsError:
+        return None
+
+    incoming = {begin: unknown}
+    pending = deque([begin])
+    while pending:
+        site = pending.popleft()
+        if site not in flow:
+            return None
+        definition, successors = flow[site]
+        slot = incoming[site] if definition is preserve else definition
+        for successor in successors:
+            if successor not in incoming:
+                incoming[successor] = slot
+                pending.append(successor)
+            elif incoming[successor] is not unknown and incoming[successor] != slot:
+                incoming[successor] = unknown
+                pending.append(successor)
+    slots = {site: slot for site, slot in incoming.items() if slot is not unknown}
+    if len(cache) >= 32:
+        cache.clear()
+    cache[key] = (code, slots)
+    return slots.get(address)
+
+
+def verifiedImportSlot(uc, em, address, target):
+    from unicorn import UcError
+    process = em.process
+    owner = next((info for info in process.peDict.values()
+                  if getattr(info, 'emBase', 0) and info.emBase <= address < info.emBase + (getattr(info, 'sizeOfImage', 0) or 0)), None)
+    if owner is None or getattr(owner, 'pe', None) is None:
         return None
     width = em.arch // 8
-    offset = int.from_bytes(instruction[2:], 'little', signed=width == 8)
-    slot = address + 6 + offset if width == 8 else offset
-    for info in process.peDict.values():
-        base = getattr(info, 'emBase', 0) or 0
-        if base <= address < base + (getattr(info, 'sizeOfImage', 0) or 0):
-            name, resolved = _disasm_import_name_from_slot(uc, slot, info, width, width * 2)
-            if resolved == target and name and name.casefold() in ('kernel32!exitprocess', 'kernelbase!exitprocess'):
-                return record
+    try:
+        ip = address
+        first, operand = uc.mem_read(ip, 2)
+        if first == 0xf2:
+            ip += 1
+            first, operand = uc.mem_read(ip, 2)
+        rex = 0
+        if width == 8 and 0x40 <= first <= 0x4f:
+            rex = first
+            ip += 1
+            first, operand = uc.mem_read(ip, 2)
+        if first != 0xff:
+            return None
+        if operand in (0x15, 0x25):
+            displacement = int.from_bytes(uc.mem_read(ip + 2, 4), 'little', signed=width == 8)
+            slot = ip + 6 + displacement if width == 8 else displacement
+        elif width == 8 and (operand & 0xf8) in (0xd0, 0xe0):
+            slot = registerImportSlot(uc, owner, address, (operand & 7) + 8 * (rex & 1))
+        else:
+            return None
+        if slot is None or not owner.emBase <= slot <= owner.emBase + owner.sizeOfImage - width:
+            return None
+        if int.from_bytes(uc.mem_read(slot, width), 'little') != target:
+            return None
+    except UcError:
+        return None
+
+    return owner, slot
+
+
+def sharedNamedImport(uc, em, address, target, entry, names):
+    from unicorn import UcError
+    process = em.process
+    dll = entry['dllName'].lower()
+    exports = process.reverseExportsByName.get(dll, {})
+    records = [exports.get(name) for name in names]
+    if entry['apiName'] not in names or not all(record and record.get('va') == target for record in records):
+        return entry
+    source = verifiedImportSlot(uc, em, address, target)
+    if source is None:
+        return entry
+    owner, slot = source
+    preferred = owner.pe.OPTIONAL_HEADER.ImageBase + slot - owner.emBase
+    for directory in ('DIRECTORY_ENTRY_IMPORT', 'DIRECTORY_ENTRY_DELAY_IMPORT'):
+        for descriptor in getattr(owner.pe, directory, ()):
+            if (descriptor.dll or b'').decode('latin-1').lower() != dll:
+                continue
+            for item in descriptor.imports:
+                if item.address != preferred:
+                    continue
+                if item.name:
+                    name = item.name.decode('latin-1')
+                    return exports[name] if name in names else entry
+                if item.ordinal is not None:
+                    matches = [record for record in records if record.get('ordinal') == item.ordinal]
+                    if len(matches) == 1:
+                        return matches[0]
+                return entry
+    return entry
+
+
+def sharedOrdinalImport(uc, em, address, target, entry):
+    source = verifiedImportSlot(uc, em, address, target)
+    if source is None:
+        return entry
+    owner, slot = source
+    width = em.arch // 8
+    name, resolved = _disasm_import_name_from_slot(uc, slot, owner, width, width * 2)
+    if not name or resolved != target:
+        return entry
+    dll, _, symbol = name.casefold().partition('!')
+    if dll != entry['dllName'].casefold().removesuffix('.dll') or not symbol.startswith('ord_'):
+        return entry
+    record = em.process.reverseExportsByName.get(entry['dllName'].lower(), {}).get(symbol)
+    return record if record and record.get('va') == target else entry
+
+
+def importedProcessExit(uc, em, address, target, dllName):
+    exports = getattr(em.process, 'reverseExportsByName', {}).get(dllName.lower(), {})
+    candidates = {name.casefold(): exports.get(name) for name in ('ExitProcess', 'FatalExit')}
+    if not all(record and record.get('va') == target for record in candidates.values()):
+        return None
+    source = verifiedImportSlot(uc, em, address, target)
+    if source is not None:
+        owner, slot = source
+        width = em.arch // 8
+        name, resolved = _disasm_import_name_from_slot(uc, slot, owner, width, width * 2)
+        if name and resolved == target:
+            dll, _, symbol = name.casefold().partition('!')
+            if dll in ('kernel32', 'kernelbase') and symbol in candidates:
+                return candidates[symbol]
     return None
+
 
 def _disasm_import_name_from_slot(mu, at_va, ownerInfo, ptr_sz, aw):
     try:

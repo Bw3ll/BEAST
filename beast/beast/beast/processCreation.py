@@ -1,4 +1,5 @@
 import ctypes
+import errno
 import ntpath
 import os
 import struct
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP, UC_X86_REG_EAX
-from unicorn import x86_const, UcError
+from unicorn import x86_const, UcError, UC_ERR_NOMEM
 from . import state, processTokens
 from . import processExecution
 from . import processThreads
@@ -19,12 +20,12 @@ from .processLoader import ProcessLoader
 
 def processCreationPolicy(flags):
     flags &= 0xFFFFFFFF
-    if flags & 0x00440003:
-        raise HandleOperationError(0xC00000BB, 'debugger, protected, or secure process creation is not modeled', 50)
+    if flags & 0x00440000:
+        raise HandleOperationError(0xC00000BB, 'protected or secure process creation is not modeled', 50)
     if flags & 0x18 == 0x18:
         raise HandleOperationError(0xC000000D, 'DETACHED_PROCESS conflicts with CREATE_NEW_CONSOLE', 87)
     priority = next((value for bit, value in ((0x20, 2), (0x40, 1), (0x4000, 5), (0x8000, 6), (0x80, 3), (0x100, 4)) if flags & bit), 0)
-    implemented = 4 | 8 | 0x10 | 0x200 | 0x400 | 0xC1E0 | 0x10000 | 0x80000 | 0x04000000 | 0x08000000
+    implemented = 3 | 4 | 8 | 0x10 | 0x200 | 0x400 | 0xC1E0 | 0x10000 | 0x80000 | 0x04000000 | 0x08000000
     return {'requestedFlags': flags, 'advisoryFlags': flags & ~implemented, 'priorityClass': priority, 'consoleMode': 'detached' if flags & 8 else 'new' if flags & 0x10 else 'none' if flags & 0x08000000 else 'inherit'}
 
 def readProcessString(uc, em, address, wide, limit=32767):
@@ -409,7 +410,7 @@ def createManagedProcess(uc, em, arguments, wide, options=None):
             raise HandleOperationError(0xC000003A, 'child current directory does not exist', 267)
     environment = readProcessEnvironment(uc, em, arguments[6], bool(flags & 0x400), not wide)
     guestPath, hostPath, imageData = resolveCreatedProcessImage(application, commandLine, parent, SimFileSystem)
-    startup.update(imagePath=guestPath, commandLine=commandLine if commandLine is not None else application, currentDirectory=directory, environment=environment)
+    startup.update(imagePath=guestPath, commandLineSource='supplied' if commandLine is not None else 'imageDefault', commandLine=commandLine if commandLine is not None else application, currentDirectory=directory, environment=environment)
     bundle = createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags, inheritHandles=bool(arguments[4] & 0xFFFFFFFF), processInherit=processInherit, threadInherit=threadInherit, token=(options or {}).get('token'))
     information = informationType()
     information.setValues(bundle['processHandle'].value, bundle['threadHandle'].value, bundle['processId'], bundle['threadId'])
@@ -459,7 +460,7 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
         process.loader = ProcessLoader(process, parent, hostPath or guestPath, getattr(state, 'processDllDirectories', ()))
         from .exceptions import prepareChildUnwindPage
         prepareChildUnwindPage(process)
-        process.loader.prepare(imageData)
+        process.loader.prepare(imageData, discardOnFailure=True)
         if process.peDict['main'].isDLL or not process.peDict['main'].entryPoint:
             raise HandleOperationError(0xC000007B, 'CreateProcess requires an executable image', 193)
         childState = processNative.processInformationState(process.em, process.processInfo)
@@ -469,8 +470,24 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
         if flags & 0x10000:
             childState['affinity'] = parentState['affinity']
         process.processGroupId = processId if flags & 0x200 and not flags & 0x10 else getattr(parentProcess, 'processGroupId', parentProcess.processInfo.getProcessID())
+        from .DLLs.emu_helpers.sharem_filesystem import SimConsoleInput
         process.consoleMode = policy['consoleMode']
-        if startup.get('standardHandles') is None and (flags & 8 or flags & 0x08000000 and not flags & 0x10 and int(process.peDict['main'].pe.OPTIONAL_HEADER.Subsystem) == 3):
+        process.consoleParentId = parentProcess.processInfo.getProcessID()
+        consoleProgram = int(process.peDict['main'].pe.OPTIONAL_HEADER.Subsystem) == 3
+        if process.consoleMode == 'inherit' and consoleProgram:
+            console = SimConsoleInput.forProcess(parentProcess.em)
+            if getattr(console, 'attached', True):
+                process.consoleInput = console
+        if not hasattr(process, 'consoleInput'):
+            process.consoleInput = SimConsoleInput()
+            process.consoleInput.attached = process.consoleMode == 'new'
+        process.jobObject = getattr(parentProcess, 'jobObject', None)
+        if process.jobObject is not None:
+            from .DLLs.emu_helpers.emuSubsystems import JobObjects
+            if flags & 0x01000000:
+                raise HandleOperationError(0xC0000022, 'job does not allow child breakaway', 5)
+            JobObjects.checkCapacity(process.jobObject)
+        if startup.get('standardHandles') is None and not getattr(process.consoleInput, 'attached', True):
             startup['standardHandles'] = [0, 0, 0]
         if inheritHandles:
             for handle in tuple(HandlesDict.values()):
@@ -493,8 +510,15 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
             handles.append(threadHandle)
             bundle['threadHandle'] = threadHandle
         return bundle
-    except BaseException:
+    except BaseException as error:
         rollbackProcessObjects(bundle)
+        if isinstance(error, OSError):
+            code = getattr(error, 'winerror', None)
+            if code in (8, 14, 1455) or error.errno == errno.ENOMEM:
+                raise HandleOperationError(0xC0000017, 'insufficient host memory for child process', 8) from error
+            if code == 998 or 'exception: access violation' in str(error).lower():
+                raise HandleOperationError(0xC0000005, 'child process memory initialization failed', 998) from error
+            raise HandleOperationError(0xC0000001, str(error), code or 31) from error
         raise
 
 def getManagedProcessExitCode(uc, em, value, output):
@@ -513,7 +537,7 @@ def getManagedProcessExitCode(uc, em, value, output):
     return 1
 
 
-def terminateManagedProcess(uc, em, value, exitCode, native=False):
+def terminateManagedProcess(uc, em, value, exitCode, native=False, source='managedTermination'):
     from .DLLs.hookAPIs import checkVirtualProcess
 
     if native and not value:
@@ -522,6 +546,11 @@ def terminateManagedProcess(uc, em, value, exitCode, native=False):
     process = state.processes.get(processId)
     if process is None:
         raise HandleOperationError(0xC00000BB, 'target process has no managed execution', 50)
+    terminateProcessState(uc, em, process, exitCode, source)
+    return 0 if native else 1
+
+def terminateProcessState(uc, em, process, exitCode, source):
+    processId = process.processInfo.getProcessID()
     if getattr(process, 'exited', False):
         raise HandleOperationError(0xC000010A, 'target process has already terminated', 5)
     if process is em.process:
@@ -533,7 +562,8 @@ def terminateManagedProcess(uc, em, value, exitCode, native=False):
         process.exitCode = exitCode & 0xFFFFFFFF
         if hasattr(process, 'startup'):
             closeCreatedProcessHandles(processId)
-    return 0 if native else 1
+        from .DLLs import hookAPIs
+        hookAPIs.art.processActivity().record(em, 'terminate', source=source, targetPid=processId, image=process.processInfo.getName(), exitCode=process.exitCode)
 
 
 def rollbackProcessObjects(bundle):
@@ -551,6 +581,19 @@ def publishProcessObjects(uc, em, bundle, outputs):
             uc.mem_write(address, data)
         if bundle['thread'] is not None:
             processExecution.queueProcessThread(processExecution.getSchedulerProcess(em), bundle['thread'])
+        child = bundle['process']
+        parentPort = getattr(em.process, 'guestDebugger', None)
+        flags = getattr(child,'creationFlags',0)
+        if bundle['thread'] is not None and (flags & 3 or parentPort is not None and parentPort.descendants):
+            from .DLLs.emu_helpers.emuSubsystems import GuestDebugger
+            owner = processExecution.ensureInitialThread(uc, em) if flags & 3 else parentPort.owner
+            port = GuestDebugger.attach(owner, child, False)
+            port.descendants = not bool(flags & 2)
+        job = getattr(child, 'jobObject', None)
+        while job is not None:
+            from .DLLs.emu_helpers.emuSubsystems import JobObjects
+            JobObjects.admit(job, child)
+            job = job.get('parent')
     except BaseException:
         try:
             for address, data in reversed(previous):
@@ -558,6 +601,8 @@ def publishProcessObjects(uc, em, bundle, outputs):
         finally:
             rollbackProcessObjects(bundle)
         raise
+    from .DLLs import hookAPIs
+    hookAPIs.art.processActivity().created(em, child, bundle['thread'])
 
 def runProcessApiOperation(operation, *arguments, native=False):
     try:
@@ -570,7 +615,7 @@ def runProcessApiOperation(operation, *arguments, native=False):
         emuSimVals.setLastErrorCode(errorCode)
         return 0
     except (UcError, MemoryError) as error:
-        status, code = (0xC0000017, 8) if isinstance(error, MemoryError) else (0xC0000005, 998)
+        status, code = (0xC0000017, 8) if isinstance(error, MemoryError) or error.errno == UC_ERR_NOMEM else (0xC0000005, 998)
         if native:
             return status
         emuSimVals.setLastErrorCode(code)
@@ -775,4 +820,41 @@ def setProcessDirectory(uc, em, address, wide):
             em.crt.free(previous)
     fs = sharem_filesystem.fileSystemFor(em)
     fs.currentDirPath, fs.currentDir = fullPath, node
+    return 1
+
+def createUserEnvironment(uc, em, output, token, inherit):
+    width = em.arch // 8
+    processThreads.checkThreadBuffer(uc, em, output, width)
+    target = None
+    if token:
+        target = processTokens.tokenHandle(token, 8).data
+        if target['tokenType'] == 1:
+            processTokens.tokenHandle(token, 10)
+    manager = processEnvironmentManager(em)
+    from .DLLs.emu_helpers.emuSubsystems import ProfileValues
+    data = processEnvironmentBytes(dict(ProfileValues(em, target, inherit).items.values()))
+    ptr = em.crt.malloc(uc, len(data), em.process.maps, emuSimVals, label='User environment block')
+    if not ptr:
+        raise MemoryError('user environment block')
+    try:
+        uc.mem_write(ptr, data)
+        if not hasattr(manager, 'userBlocks'):
+            manager.userBlocks = set()
+        manager.userBlocks.add(ptr)
+        uc.mem_write(output, ptr.to_bytes(width, 'little'))
+    except BaseException:
+        getattr(manager, 'userBlocks', set()).discard(ptr)
+        em.crt.free(ptr)
+        raise
+    return 1
+
+def destroyUserEnvironment(em, address):
+    manager = processEnvironmentManager(em)
+    if address not in getattr(manager, 'userBlocks', ()):
+        raise HandleOperationError(0xc000000d, 'environment block is not owned by this process', 87)
+    em.crt.free(address)
+    replay = getattr(em.process, 'profileReplay', None)
+    if replay is not None:
+        replay.blocks.pop(address, None)
+    manager.userBlocks.remove(address)
     return 1

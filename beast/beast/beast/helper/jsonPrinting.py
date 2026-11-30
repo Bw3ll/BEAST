@@ -59,12 +59,15 @@ class jsonPrint:
 			"emulation":[],
 			}
 		self.emulation_dict = { 
-			"api_calls":[],
-			"syscalls_emulation":[],
+			"calls":[],
 			"dlls":[],
 			"path_copy":[],
 			"path_move":[],
 			"path_misc":[],
+			"directories_created":[],
+			"directories_removed":[],
+			"file_hard_links":[],
+			"file_metadata_changes":[],
 			"file_hash":[],
 			"file_create":[],
 			"file_delete":[],
@@ -161,7 +164,7 @@ class jsonPrint:
 					# print (outfileName)
 
 			if beast_out_dir == "current_dir":
-				# output_dir = os.path.join(os.path.dirname(__file__), "sharem", "logs")
+				# output_dir = os.path.join(os.path.dirname(__file__), "beast", "logs")
 				output_dir = os.path.join(self.beast_out_dir)
 
 			else:
@@ -223,8 +226,9 @@ class jsonPrint:
 			self.jsonData['ssdeep'] = 'N/A'
 
 	def generateEmulationResults(self,apiList,logged_syscalls,em,art):
-		self.apis(apiList)
-		self.syscalls(logged_syscalls,em)
+		from .finalResults import BeastResults, CallJournal
+		calls = CallJournal.ordered(em, apiList, logged_syscalls)
+		self.emulation_dict['calls'] = BeastResults.jsonValue(BeastResults.callRecords(calls))
 		self.artifacts(art,apiList)
 
 		return self.emulation_dict
@@ -474,11 +478,17 @@ class jsonPrint:
 
 	def artifacts(self,art,apiList):
 		self.dlls(apiList)
+		self.emulation_dict['service_activity'] = list(getattr(art, 'service_activity', ()))
 		self.emulation_dict["path_misc"].extend(art.path_artifacts)
 		self.paths(art)
 		self.files(art)
 		self.emulation_dict["commandLine_artifacts"].extend(art.commandLine_artifacts)
-		self.emulation_dict["web_artifacts"].extend(art.web_artifacts)
+		self.emulation_dict["web_artifacts"].extend(sorted(art.webRecords(), key=str))
+		for group, key in (('credentialActivity', 'credential_activity'), ('dataProtection', 'data_protection'), ('accountActivity', 'account_activity'), ('certificateActivity', 'certificate_activity')):
+			self.emulation_dict[key] = list(art.identity_activity.groups.get(group, ()))
+		for group, key in (('dialogs', 'dialogs'), ('shutdownRequests', 'shutdown_requests'), ('clipboardActivity', 'clipboard_activity'), ('windowsHooks', 'windows_hooks')):
+			self.emulation_dict[key] = list(art.desktop_activity.groups.get(group, ()))
+		self.emulation_dict['network_activity'] = list(art.network_activity.events)
 		self.emulation_dict["exe_dll_artifacts"].extend(art.exe_dll_artifacts)
 		self.registry(art)
 		
@@ -500,6 +510,8 @@ class jsonPrint:
 		self.fileSysetemMovement(art.path_copy,'path_copy')
 		self.fileSysetemMovement(art.path_move,'path_move')
 		self.emulation_dict['path_misc'].extend(art.path_artifacts)
+		for field in ('directories_created', 'directories_removed'):
+			self.emulation_dict[field] = sorted(set(getattr(art, field, ())))
 
 
 #-------------------
@@ -514,15 +526,30 @@ class jsonPrint:
 		self.fileSysetemMovement(art.files_copy,'file_copy')
 		self.fileSysetemMovement(art.files_move,'file_move')
 		self.filehashes(art.files_hashes,'file_hash')
+		for output, field in (('file_io', 'file_io'), ('file_mapped_writes', 'mapped_writes')):
+			records = getattr(art, field, {})
+			rows = [records[k].copy() for k in sorted(records)]
+			if field == 'mapped_writes':
+				for row in rows:
+					row['offset'] = hex(row['offset'])
+			self.emulation_dict[output] = rows
+		self.emulation_dict['file_transactions'] = list(art.reportFileTransactions())
+		self.emulation_dict['file_resizes'] = list(getattr(art, 'file_resizes', ()))
+		self.emulation_dict['file_hard_links'] = [{'source': source, 'link': link} for source, link in sorted(set(getattr(art, 'files_links', ())))]
+		self.emulation_dict['file_metadata_changes'] = [dict(zip(('path', 'kind', 'field', 'before', 'after'), row)) for row in sorted(set(getattr(art, 'metadata_changes', ())))]
 
 #-------------------
 #     Registry 
 #-------------------
 	def registry(self,art):
 		self.emulation_dict["registry_miscellaneous"].extend(art.registry_misc)
+		self.emulation_dict['process_activity'] = list(art.processRecords())
+		self.emulation_dict['registry_activity'] = list(getattr(art, 'registry_activity', {}).values())
+		self.emulation_dict['registry_findings'] = list(getattr(art, 'registry_findings', {}).values())
 		self.registryActions(art)
 		self.registryTechniques(art)
 		self.registryHierarchy(art)
+		self.emulation_dict['registry_transactions'] = list(getattr(art, 'registry_transactions', {}).values())
 
 	def registryActions(self,art):
 		registryActionsDict = {}
@@ -534,8 +561,8 @@ class jsonPrint:
 			addedKeysList.append({"key_path":i,
 									"value":""})
 		for i in art.registry_edit_keys:
-			editedKeysList.append({"key_path":i[0],
-									"value":str([i[1],i[2]])})
+			parts = i if isinstance(i, tuple) else (i,)
+			editedKeysList.append({"key_path":parts[0], "value":list(parts[1:])})
 		for i in art.registry_delete_keys:
 			if(type(i) == tuple):
 				deletedKeysList.append({"key_path":i[0],
@@ -548,7 +575,7 @@ class jsonPrint:
 		registryActionsDict["edited_keys"] = editedKeysList
 		registryActionsDict["deleted_keys"] = deletedKeysList
 
-		self.emulation_dict['registry_actions'].extend(registryActionsDict)
+		self.emulation_dict['registry_actions'].append(registryActionsDict)
 
 	def registryTechniques(self,art):
 		registryTechniquesDict = {}
@@ -564,7 +591,7 @@ class jsonPrint:
 		registryTechniquesDict["persistence"] = persistence_list
 		registryTechniquesDict["credentials"] = credentials_list
 		registryTechniquesDict["discovery"] = discovery_list
-		self.emulation_dict["registry_techniques"].extend(registryTechniquesDict)
+		self.emulation_dict["registry_techniques"].append(registryTechniquesDict)
 
 	def registryHierarchy(self,art):
 		registryHierarchyDict = {}
@@ -590,7 +617,7 @@ class jsonPrint:
 		registryHierarchyDict["hkey_users"] = users_keys
 		registryHierarchyDict["hkey_current_config"] = current_config_keys
 
-		self.emulation_dict["registry_hierarchy"].extend(registryHierarchyDict)
+		self.emulation_dict["registry_hierarchy"].append(registryHierarchyDict)
 
 #####################
 ####   Helpers   ####

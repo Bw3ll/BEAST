@@ -3,6 +3,9 @@
 SystemEvents — virtual clock + Windows message/timer plumbing.
 """
 
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+import re
 import time as time
 from dataclasses import dataclass
 from collections import deque
@@ -109,11 +112,67 @@ class QueuedMessage:
     time_ms:  int
     is_timer: bool = False
     timer_id: int  = 0
+    category: int = 0x108
 
 
 # ════════════════════════════════════════════════════════════════════════════
 # SystemTimer — virtual clock + timer scheduling
 # ════════════════════════════════════════════════════════════════════════════
+class GuestTimeZone:
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    emptyDate = (0,) * 8
+
+    @staticmethod
+    @lru_cache(maxsize=32)
+    def resolve(name):
+        name = name.strip()
+        if name.upper() in ('UTC', 'GMT', 'Z'):
+            return timezone.utc
+        fixed = re.fullmatch(r'(?:UTC|GMT)?([+-])(\d{2}):(\d{2})', name, re.I)
+        if fixed:
+            sign, hours, minutes = fixed.groups()
+            if int(hours) >= 24 or int(minutes) >= 60:
+                raise ValueError('Invalid guest timezone offset ' + name)
+            offset = timedelta(hours=int(hours), minutes=int(minutes))
+            return timezone(-offset if sign == '-' else offset)
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            return ZoneInfo(name)
+        except ZoneInfoNotFoundError:
+            raise ValueError('Unknown guest timezone ' + name + '. Use UTC, a signed HH:MM offset, or install tzdata for IANA zones.') from None
+
+    @classmethod
+    def instant(cls, unixNs, zone=timezone.utc):
+        return (cls.epoch + timedelta(microseconds=unixNs // 1000)).astimezone(zone)
+
+    @classmethod
+    @lru_cache(maxsize=64)
+    def rules(cls, zone, year):
+        start = datetime(year, 1, 1, tzinfo=timezone.utc)
+        end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+        local = start.astimezone(zone)
+        standard = daylight = local
+        dates = [cls.emptyDate, cls.emptyDate]
+        while not isinstance(zone, timezone) and start < end:
+            step = min(start + timedelta(days=1), end)
+            later = step.astimezone(zone)
+            if later.utcoffset() != local.utcoffset():
+                lo, hi = 0, int((step - start).total_seconds())
+                while hi - lo > 1:
+                    mid = (lo + hi) // 2
+                    if (start + timedelta(seconds=mid)).astimezone(zone).utcoffset() == local.utcoffset():
+                        lo = mid
+                    else:
+                        hi = mid
+                wall = (start + timedelta(seconds=hi) + local.utcoffset()).replace(tzinfo=None)
+                summer = bool(later.dst())
+                dates[summer] = (wall.year, wall.month, (wall.weekday()+1)%7, wall.day, wall.hour, wall.minute, wall.second, 0)
+                standard, daylight = (local, later) if summer else (later, local)
+            start, local = step, later
+        bias = -int(standard.utcoffset().total_seconds()) // 60
+        change = -int((daylight.utcoffset()-standard.utcoffset()).total_seconds()) // 60
+        return bias, standard.tzname(), dates[0], daylight.tzname(), dates[1], change
+
 @dataclass
 class VirtualClockState:
     clockSpeed: int
@@ -121,6 +180,8 @@ class VirtualClockState:
     startTimeNs: int
     sleepTimeNs: int = 0
     executedInstructions: int = 0
+    systemSuspendNs: int = 0
+    lastUnbiasedTick: int = 0
 
 class SystemTimer:
     def __init__(self, clock_speed: int = 2_400_000_000,
@@ -195,35 +256,55 @@ class SystemTimer:
             self.clockState.executedInstructions += value - self._programCounter
         self._programCounter = value
         
+    @property
+    def guestZone(self):
+        return getattr(self.clockState, 'guestZone', timezone.utc)
+
+    def guestMoment(self, local=False):
+        return GuestTimeZone.instant(self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS, self.guestZone if local else timezone.utc)
+
+    def currentZoneBias(self):
+        return -int(self.guestMoment(True).utcoffset().total_seconds())
+
     def fileTimeToLocalFileTime(self, value):
-        virtualSeconds = (self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS) // 1000000000
-        daylight = time.daylight and time.localtime(virtualSeconds).tm_isdst > 0
-        biasSeconds = time.altzone if daylight else time.timezone
+        biasSeconds = self.currentZoneBias()
         result = value - biasSeconds * 10000000
         if result < 0 or result > 0xFFFFFFFFFFFFFFFF:
             raise ValueError('UTC FILETIME is outside the local FILETIME range')
         return result
 
     def currentTimeNs(self) -> int:
-        """Emulated time in nanoseconds since Windows epoch (Jan 1 1601)."""
-        instructions = (self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed
-        return self.start_time + self.sleep_time + instructions
+        elapsed = self.sleep_time + self.clockState.executedInstructions * 1_000_000_000 // self.clock_speed
+        adjustment = getattr(self.clockState, 'wallAdjustment', None)
+        if adjustment is None:
+            return self.start_time + elapsed
+        anchorElapsed, anchorWall, rate, _ = adjustment
+        return self.start_time + anchorWall + (elapsed - anchorElapsed) * rate // self.wallIncrement()
         
     def currentDateTime(self):
-        unixtime = self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS
-        return time.localtime(unixtime / 1_000_000_000)
+        return self.guestMoment(True).timetuple()
 
     def currentFileTime(self) -> int:
         """100-nanosecond intervals since Jan 1 1601 - native Windows time unit."""
         return self.currentTimeNs() // 100
 
     def currentTimeMs(self) -> int:
-        """Milliseconds since Windows epoch - for SYSTEMTIME conversions."""
-        return self.currentTimeNs() // 1_000_000
+        elapsed = self.sleep_time + self.clockState.executedInstructions * 1_000_000_000 // self.clock_speed
+        return (self.start_time + elapsed) // 1_000_000
 
     def currentTimeSinceBootNs(self) -> int:
         """Nanoseconds since system boot."""
         return self.boot_offset_ns + self.sleep_time + ((self.clockState.executedInstructions * 1_000_000_000) // self.clock_speed)
+
+    def unbiasedInterruptTime(self, resolution=0):
+        state = self.clockState
+        ticks = (self.currentTimeSinceBootNs() - state.systemSuspendNs) // 100
+        if not resolution:
+            return ticks
+        previous = state.lastUnbiasedTick
+        value = max(previous if previous <= ticks else 0, ticks - ticks % resolution)
+        state.lastUnbiasedTick = value
+        return value
 
     def currentTimeTicks(self) -> int:
         """Milliseconds since boot - for GetTickCount/GetTickCount64."""
@@ -242,15 +323,22 @@ class SystemTimer:
         return boot_cycles + sleep_cycles + self.clockState.executedInstructions
 
 
-    def emuSleep(self, sleepNs: int):
+    def emuSleep(self, sleepNs: int, systemSuspended=False):
         """Accumulate sleep time in nanoseconds."""
         self.sleep_time += sleepNs
+        if systemSuspended:
+            self.clockState.systemSuspendNs += sleepNs
 
     # ── ms <-> instruction-count scheduling helpers ─────────────────────────
 
     def instructionsForMs(self, ms: int) -> int:
         """Convert a millisecond duration to an equivalent instruction-count delta."""
         return (ms * 1_000_000 * self.clock_speed) // 1_000_000_000
+
+    def instructionsUntilMs(self, deadline):
+        ns = deadline * 1_000_000 - self.start_time - self.sleep_time
+        target = (ns * self.clock_speed + 999_999_999) // 1_000_000_000
+        return max(0, target - self.clockState.executedInstructions)
 
     def targetTimeMs(self, ms: int) -> int:
         """Absolute currentTimeMs() value at which `ms` ms will have elapsed."""
@@ -317,13 +405,37 @@ class SystemTimer:
         return value
 
     def localFileTimeToFileTime(self, value):
-        virtualSeconds = (self.currentTimeNs() - WINDOWS_EPOCH_OFFSET_NS) // 1000000000
-        daylight = time.daylight and time.localtime(virtualSeconds).tm_isdst > 0
-        biasSeconds = time.altzone if daylight else time.timezone
+        biasSeconds = self.currentZoneBias()
         result = value + biasSeconds * 10000000
         if result < 0 or result > 0xFFFFFFFFFFFFFFFF:
             raise ValueError('local FILETIME is outside the UTC FILETIME range')
         return result
+
+    def wallIncrement(self):
+        return getattr(self.clockState, 'timeIncrement100ns', 156250)
+
+    def timeAdjustment(self):
+        increment = self.wallIncrement()
+        state = getattr(self.clockState, 'wallAdjustment', None)
+        return (state[2], increment, state[3]) if state is not None else (increment, increment, True)
+
+    def setWallTime(self, fileTime):
+        elapsed = self.currentTimeSinceBootNs() - self.boot_offset_ns
+        rate, _, disabled = self.timeAdjustment()
+        self.clockState.wallAdjustment = (elapsed, fileTime * 100 - self.start_time, rate, disabled)
+
+    def untilWallTime(self, fileTime):
+        rate, increment, _ = self.timeAdjustment()
+        delta = max(0, fileTime - self.currentFileTime())
+        return (delta * increment + rate - 1) // rate
+
+    def setTimeAdjustment(self, rate, disabled):
+        if not disabled and not rate:
+            from ..DLLs.emu_helpers.handles import HandleOperationError
+            raise HandleOperationError(0xc000000d, 'time adjustment must be positive', 87)
+        elapsed = self.currentTimeSinceBootNs() - self.boot_offset_ns
+        wall = self.currentTimeNs() - self.start_time
+        self.clockState.wallAdjustment = (elapsed, wall, self.wallIncrement() if disabled else rate, bool(disabled))
 
 
 
@@ -333,11 +445,16 @@ class SystemTimer:
 
 class MessageQueue:
     def __init__(self, idle_activity_chance=0.05):
+        self.changedBits = 0
         self.queue = deque()   # real posted messages — highest priority
         self.idle_activity_chance = idle_activity_chance
 
-    def post(self, hwnd: int, message: int, wparam: int, lparam: int, time_ms: int):
-        self.queue.append(QueuedMessage(hwnd, message, wparam, lparam, time_ms))
+    def post(self, hwnd: int, message: int, wparam: int, lparam: int, time_ms: int, category=0x108):
+        self.enqueue(QueuedMessage(hwnd, message, wparam, lparam, time_ms, category=category))
+
+    def enqueue(self, message):
+        self.queue.append(message)
+        self.changedBits |= message.category
 
     def retrieve(self, timer, remove: bool):
         if self.queue:
@@ -431,9 +548,9 @@ class ScrollManager:
 
     def seedScrollActivity(self, em):
         now = em.timer.currentTimeMs()
-        em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, (sysEvents.WHEEL_DELTA << 16), 0, now)
+        em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, (sysEvents.WHEEL_DELTA << 16), 0, now, category=0x4)
         em.msgQueue.post(0, sysEvents.WM_VSCROLL, 0, 0, now)
-        em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, ((-sysEvents.WHEEL_DELTA) << 16) & 0xFFFFFFFF, 0, now)
+        em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, ((-sysEvents.WHEEL_DELTA) << 16) & 0xFFFFFFFF, 0, now, category=0x4)
 
 
 class TimingPollPlan:

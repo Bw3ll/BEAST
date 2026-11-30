@@ -5,6 +5,7 @@ from beast.beast.DLLs.emu_helpers.binaryArtifacts import isWindowsPath, recordBi
 import ctypes
 import hashlib
 import ntpath
+import os
 from .sharem_filesystem import checkTransactionFile
 sectionMaxBackingBytes = 800 * 1024 * 1024 *2
 
@@ -24,7 +25,11 @@ class SectionOperationError(HandleOperationError):
 
 
 def createSectionHandle(obj, handleType, access, inherit=False):
+    if obj.get("systemOwned") and access & 0x02000000:
+        access = (access & ~0x02000000) | KnownDllSections.readAccess
     access = mapSectionAccess(access)
+    if obj.get("systemOwned") and access & ~KnownDllSections.readAccess:
+        raise SectionOperationError(0xC0000022, "access denied for a system image section")
     handle = Handle(handleType, data=obj, name=obj["objectName"] or "Unnamed section", path=obj["filePath"] or "")
     handle.grantedAccess, handle.inherit = access, bool(inherit)
     handle.genericAccess = {0x80000000: 0x20005, 0x40000000: 0x20012, 0x20000000: 0x20008, 0x10000000: 0xF001F, 0x02000000: 0xF001F}
@@ -40,7 +45,7 @@ def addSectionHandle(handle):
 def releaseSectionHandle(handle):
     obj = handle.data
     obj["handles"].discard(handle.value)
-    if not obj["handles"] and not obj["viewCount"]:
+    if not obj["handles"] and not obj["viewCount"] and not obj.get("systemOwned") and not obj.get("permanent"):
         finalizeSectionArtifact(obj, "SectionDestroyed")
         Handle.sectionObjects.pop(obj["sectionId"], None)
         if Handle.sectionNames.get(obj["objectName"]) is obj:
@@ -232,7 +237,7 @@ def readObjectName(uc, address, em):
     return bytes(uc.mem_read(pointer, length)).decode("utf-16le", errors="surrogatepass") if length else ""
 
 
-def readObjectAttributes(uc, address, em):
+def readObjectAttributes(uc, address, em, lookup=False):
     if not address:
         return {"name": None, "attributes": 0, "inherit": False}
     size = (em.arch // 8)
@@ -248,8 +253,21 @@ def readObjectAttributes(uc, address, em):
         raise SectionOperationError(0xC00000BB, "explicit object security is not implemented")
     name = readObjectName(uc, nameVa, em) if nameVa else None
     if root:
-        raise SectionOperationError(0xC00000BB, "RootDirectory object handles are not implemented in this batch")
-    if name is not None and (not name or not name.startswith("\\") or "\0" in name):
+        handle = getHandle(root)
+        if handle.type != HandleType.Directory:
+            raise SectionOperationError(0xC0000024, "section RootDirectory is not an Object Manager directory")
+        if not name or chr(0) in name or name.startswith("\\"):
+            raise SectionOperationError(0xC000003B, "relative section name required")
+        if handle.data.private or getattr(handle.data, 'shadow', None):
+            from .emuSubsystems import ObjectDirectoryEntry
+            pieces = name.split(chr(92))
+            directory = ObjectDirectoryEntry.resolve(handle.data, pieces[:-1], bool(attributes & 0x40))
+            if not pieces[-1] or not directory or directory.kind != 'Directory':
+                raise SectionOperationError(0xc000003a, 'private object directory was not found')
+            name = directory.flatName(pieces[-1], bool(attributes & 0x40), lookup)
+        else:
+            name = ntpath.join(handle.data.path, name)
+    if name is not None and not isinstance(name, PrivateObjectPath) and (not name or not name.startswith("\\") or "\0" in name):
         raise SectionOperationError(0xC0000033, "native section names must be absolute object names")
     return {"name": name, "attributes": attributes, "inherit": bool(attributes & 2)}
 
@@ -286,15 +304,78 @@ def getFileMappingName(name):
     return directory + "\\" + name
 
 
-def normalizeSectionName(name):
-    if name is None:
+class KnownDllSections:
+    directories = (r"\KnownDlls", r"\KnownDlls32")
+    readAccess = 0x2002d
+    members = frozenset(("advapi32.dll", "clbcatq.dll", "combase.dll", "comdlg32.dll", "gdi32.dll",
+                         "gdi32full.dll", "imm32.dll", "kernel32.dll", "kernelbase.dll", "msvcrt.dll",
+                         "ntdll.dll", "ole32.dll", "oleaut32.dll", "rpcrt4.dll", "sechost.dll",
+                         "shell32.dll", "shlwapi.dll", "user32.dll", "win32u.dll", "ws2_32.dll"))
+
+    @staticmethod
+    def guestDirectory(directory):
+        return ntpath.join(r"C:\Windows", "System32" if directory == KnownDllSections.directories[0] else "SysWOW64")
+
+    @classmethod
+    def imagePath(cls, directory, name, nativeBits):
+        from ...dllResolver import getDllResolver
+        if name not in cls.members:
+            return None
+        resolver = getDllResolver()
+        image64 = directory == cls.directories[0] and nativeBits == 64
+        for root in resolver.systemDirectories(image64):
+            path = resolver.directPath(root, name)
+            if resolver.matches(path, image64):
+                return path
         return None
+
+    @classmethod
+    def openImage(cls, directory, leaf, insensitive, nativeBits):
+        name = leaf.lower() if insensitive else leaf
+        path = cls.imagePath(directory, name, nativeBits)
+        if path is None:
+            return None
+        try:
+            with open(path, "rb") as source:
+                size = os.fstat(source.fileno()).st_size
+                if size > sectionMaxFileBytes:
+                    raise SectionOperationError(0xC0000040, "system DLL exceeds the section size limit")
+                data = source.read(size)
+        except OSError as error:
+            raise SectionOperationError(0xC0000098, "unable to read the guest system DLL") from error
+        if len(data) != size:
+            raise SectionOperationError(0xC0000098, "incomplete guest system DLL image")
+        image = readSectionImage(data)
+        guestPath = ntpath.join(cls.guestDirectory(directory), name)
+        obj = registerSectionObject(directory + "\\" + name, image["sizeOfImage"], 0x02, 0x01000000,
+                                    guestPath, None, name, data, image, 0)
+        obj["systemOwned"] = True
+        return obj
+
+
+class PrivateObjectPath(str):
+    pass
+
+
+def normalizeSectionName(name, insensitive=False, nativeBits=64):
+    if name is None or isinstance(name, PrivateObjectPath):
+        return name
     directory, separator, leaf = name.rpartition("\\")
     if not separator or not leaf or "\0" in name:
         raise SectionOperationError(0xC0000033, "invalid section object name")
     for known in ("", "\\BaseNamedObjects", getSectionDirectory()):
         if directory.casefold() == known.casefold():
             return known + "\\" + leaf
+    for known in KnownDllSections.directories:
+        if known == KnownDllSections.directories[1] and nativeBits == 32:
+            continue
+        if directory == known or insensitive and directory.casefold() == known.casefold():
+            return known + "\\" + leaf
+    if Handle.nativeDirectoryRoot is not None:
+        from .emuSubsystems import ObjectDirectoryEntry
+        obj = ObjectDirectoryEntry.resolve(Handle.nativeDirectoryRoot, directory.strip("\\").split("\\"), insensitive)
+        if obj is not None and obj.kind == 'Directory':
+            return ntpath.join(obj.path, leaf)
     raise SectionOperationError(0xC000003A, "object directory is not available: " + directory)
 
 
@@ -309,6 +390,11 @@ def findSection(name, insensitive=False):
 def checkSectionName(name, insensitive=False):
     if name is None:
         return
+    if Handle.nativeDirectoryRoot is not None:
+        from .emuSubsystems import ObjectDirectoryEntry
+        entry = ObjectDirectoryEntry.resolve(Handle.nativeDirectoryRoot, name.strip("\\").split("\\"), insensitive, False)
+        if entry is not None:
+            raise SectionOperationError(0xC0000024, "name belongs to an Object Manager directory or link")
     for handle in HandlesDict.values():
         if handle.type not in (HandleType.Event, HandleType.Mutex, HandleType.Semaphore, HandleType.Timer):
             continue
@@ -497,9 +583,25 @@ def captureImageView(uc, obj, entry, reason):
     entry['imageCaptureHash'], entry['imageCaptureId'] = digest, captureId
     return captureId
     
-def createSectionObject(name, maximum, protect, attributes, fileValue, access, inherit, handleType, openExisting, insensitive=False, apiName=""):
-    name = normalizeSectionName(name)
-    existing = findSection(name, insensitive)
+def registerSectionObject(name, maximum, protect, attributes, filePath, fileNode, fileName, fileData, imageInfo, fileValue):
+    sectionId = Handle.nextSectionId
+    Handle.nextSectionId += 1
+    obj = {"kind": "section", "sectionId": sectionId, "objectName": name, "maxSize": maximum, "pageProtect": protect, "allocationAttributes": attributes, "filePath": filePath, "fileNode": fileNode, "fileName": fileName, "fileBytes": fileData, "imageInfo": imageInfo, "handles": set(), "viewCount": 0, "max_size": maximum, "page_protect": protect, "alloc_attr": attributes, "file_handle": fileValue, "backing_addr": None}
+    Handle.sectionObjects[sectionId] = obj
+    if name is not None:
+        Handle.sectionNames[name] = obj
+    return obj
+
+
+def createSectionObject(name, maximum, protect, attributes, fileValue, access, inherit, handleType, openExisting, insensitive=False, apiName="", nativeBits=64):
+    name = normalizeSectionName(name, insensitive, nativeBits)
+    if name and ntpath.dirname(name) in KnownDllSections.directories:
+        directory, leaf = ntpath.split(name)
+        existing = findSection(name, insensitive) or KnownDllSections.openImage(directory, leaf, insensitive, nativeBits)
+        if existing is None:
+            raise SectionOperationError(0xC0000022, "cannot create a guest object in the Known DLL directory")
+    else:
+        existing = findSection(name, insensitive)
     if existing is not None:
         if not openExisting:
             raise SectionOperationError(0xC0000035, "section name already exists")
@@ -525,6 +627,7 @@ def createSectionObject(name, maximum, protect, attributes, fileValue, access, i
     if fileValue:
         fileHandle = getHandle(fileValue)
         fileData = readSectionFile(fileHandle)
+        originalSize = len(fileData)
         fileAccess = getattr(fileHandle, "fileAccess", 0xC0000000)
         if not fileAccess & 0x90000001:
             raise SectionOperationError(0xC0000022, "file was not opened for reading")
@@ -552,34 +655,38 @@ def createSectionObject(name, maximum, protect, attributes, fileValue, access, i
         if image or not maximum:
             raise SectionOperationError(0xC000000D, "pagefile sections require a positive size and cannot use SEC_IMAGE")
         maximum = (maximum + 4095) & ~4095
-    sectionId = Handle.nextSectionId
-    Handle.nextSectionId += 1
-    obj = {"kind": "section", "sectionId": sectionId, "objectName": name, "maxSize": maximum, "pageProtect": protect, "allocationAttributes": attributes, "filePath": filePath, "fileNode": fileHandle.data if fileHandle else None, "fileName": fileHandle.name if fileHandle else "", "fileBytes": fileData, "imageInfo": imageInfo, "handles": set(), "viewCount": 0, "max_size": maximum, "page_protect": protect, "alloc_attr": attributes, "file_handle": fileValue, "backing_addr": None}
-    Handle.sectionObjects[sectionId] = obj
-    if name is not None:
-        Handle.sectionNames[name] = obj
+    obj = registerSectionObject(name, maximum, protect, attributes, filePath, fileHandle.data if fileHandle else None,
+                                fileHandle.name if fileHandle else "", fileData, imageInfo, fileValue)
     try:
         handle = createSectionHandle(obj, handleType, access, inherit)
     except Exception:
-        Handle.sectionObjects.pop(sectionId, None)
+        Handle.sectionObjects.pop(obj["sectionId"], None)
         if name is not None:
             Handle.sectionNames.pop(name, None)
         raise
     try:
         if fileData is not None:
             obj["captureId"] = captureSectionFile(obj, fileData, apiName)
-            if not image and maximum > len(readSectionFile(fileHandle)):
+            if not image and maximum > originalSize:
                 fileHandle.data.files[fileHandle.name] = fileData
+                from .. import hookAPIs
+                hookAPIs.art.recordFileResize(filePath, originalSize, maximum, 'sectionExtension', fileHandle.data)
     except Exception:
         handle.forceHandleRelease()
         raise
     return handle, False
 
-def openSectionObject(name, access, inherit=False, insensitive=False):
-    name = normalizeSectionName(name)
+def openSectionObject(name, access, inherit=False, insensitive=False, nativeBits=64):
+    if Handle.nativeDirectoryRoot is not None:
+        from .emuSubsystems import ObjectDirectoryEntry
+        name = ObjectDirectoryEntry.sectionPath(name, insensitive)
+    name = normalizeSectionName(name, insensitive, nativeBits)
     if name is None:
         raise SectionOperationError(0xC0000033, "section name is required")
     obj = findSection(name, insensitive)
+    directory, leaf = ntpath.split(name)
+    if obj is None and directory in KnownDllSections.directories:
+        obj = KnownDllSections.openImage(directory, leaf, insensitive, nativeBits)
     if obj is None:
         checkSectionName(name, insensitive)
         raise SectionOperationError(0xC0000034, "section name does not exist")
@@ -600,7 +707,7 @@ def querySection(uc, em, args, display):
     display[1] = "SectionBasicInformation" if infoClass == 0 else "SectionImageInformation" if infoClass == 1 else str(infoClass)
     if infoClass != 0:
         raise SectionOperationError(0xC0000003, "only SectionBasicInformation is implemented in this batch")
-    allocation = obj["allocationAttributes"] | (0x00800000 if obj["fileNode"] is not None else 0)
+    allocation = obj["allocationAttributes"] | (0x00800000 if obj["fileNode"] is not None or obj.get("systemOwned") else 0)
     payload = struct.pack("<QI4xq", 0, allocation, obj["maxSize"]) if em.arch == 64 else struct.pack("<IIq", 0, allocation, obj["maxSize"])
     if returnLength:
         checkOutputBuffer(uc, returnLength, width)
@@ -656,7 +763,7 @@ def openFileMapping(uc, em, args, wide, display, ansiEncoding="cp1252"):
     return openSectionObject(getFileMappingName(name), nativeAccess, bool(inherit)).value
 
 
-def createSection(uc, em, args, display):
+def createSection(uc, em, args, display, source="NtCreateSection"):
     output, access, attributesVa, maximumVa, protect, allocation, fileValue = args
     width = em.arch // 8
     checkOutputBuffer(uc, output, width)
@@ -665,7 +772,7 @@ def createSection(uc, em, args, display):
     display[1] = describeSectionAccess(access)
     display[2] = hex(attributesVa) + " (ObjectName=" + repr(attributes["name"]) + ", Attributes=" + describeHandleFlags(attributes["attributes"], sectionObjectAttributeNames) + ")" if attributesVa else "NULL"
     display[3], display[4], display[5] = hex(maximumVa) + " (" + str(maximum) + ")" if maximumVa else "NULL", describeSectionProtection(protect), describeSectionAttributes(allocation)
-    handle, exists = createSectionObject(attributes["name"], maximum, protect & 0xFFFFFFFF, allocation & 0xFFFFFFFF, fileValue, access, attributes["inherit"], HandleType.Section, bool(attributes["attributes"] & 0x80), bool(attributes["attributes"] & 0x40), "NtCreateSection")
+    handle, exists = createSectionObject(attributes["name"], maximum, protect & 0xFFFFFFFF, allocation & 0xFFFFFFFF, fileValue, access, attributes["inherit"], HandleType.Section, bool(attributes["attributes"] & 0x80), bool(attributes["attributes"] & 0x40), source, em.nativeSystemBits)
     try:
         uc.mem_write(output, handle.value.to_bytes(width, "little"))
     except Exception:
@@ -679,10 +786,10 @@ def openSection(uc, em, args, display):
     output, access, attributesVa = args
     width = em.arch // 8
     checkOutputBuffer(uc, output, width)
-    attributes = readObjectAttributes(uc, attributesVa, em)
+    attributes = readObjectAttributes(uc, attributesVa, em, lookup=True)
     display[1] = describeSectionAccess(access)
     display[2] = hex(attributesVa) + " (ObjectName=" + repr(attributes["name"]) + ", Attributes=" + describeHandleFlags(attributes["attributes"], sectionObjectAttributeNames) + ")" if attributesVa else "NULL"
-    handle = openSectionObject(attributes["name"], access, attributes["inherit"], bool(attributes["attributes"] & 0x40))
+    handle = openSectionObject(attributes["name"], access, attributes["inherit"], bool(attributes["attributes"] & 0x40), em.nativeSystemBits)
     try:
         uc.mem_write(output, handle.value.to_bytes(width, "little"))
     except Exception:
@@ -735,7 +842,9 @@ def prepareFileSectionBacking(uc, obj):
     maximum = (len(data) + 0xFFF) & ~0xFFF
     if maximum > sectionMaxBackingBytes:
         raise SectionOperationError(0xC0000017, 'file backing exceeds sectionMaxBackingBytes')
-    peers = [other for other in Handle.sectionObjects.values() if other.get('fileNode') is obj['fileNode'] and other.get('fileName') == obj['fileName'] and other.get('fileBacking') is not None]
+    from .emuSubsystems import FileIdentity
+    peers = [other for other in Handle.sectionObjects.values() if other.get('fileBacking') is not None
+             and FileIdentity.same(obj['fileNode'], obj['fileName'], other['fileNode'], other['fileName'])]
     backing = peers[0]['fileBacking'] if peers else None
     if any(other['fileBacking'] is not backing for other in peers):
         raise RuntimeError('file sections have inconsistent shared backing')
@@ -803,6 +912,7 @@ def flushFileSection(obj, offset, size):
     start = offset & ~0xFFF
     end = min((offset + size + 0xFFF) & ~0xFFF, backing['capacity'])
     changes = []
+    ranges = []
     updated = None
     written = 0
     try:
@@ -812,17 +922,23 @@ def flushFileSection(obj, offset, size):
             if digest == backing['pageHashes'][position // 0x1000]:
                 continue
             count = min(0x1000, max(0, len(data) - position))
-            if count:
+            if count and page[:count] != data[position:position + count]:
                 if updated is None:
                     updated = bytearray(data)
                 updated[position:position + count] = page[:count]
                 written += count
+                if ranges and ranges[-1][0] + ranges[-1][1] == position:
+                    ranges[-1] = (ranges[-1][0], ranges[-1][1] + count)
+                else:
+                    ranges.append((position, count))
             changes.append((position // 0x1000, digest))
         if updated is not None:
             checkTransactionFile(obj['fileNode'], obj['fileName'], True)
             obj['fileNode'].files[obj['fileName']] = bytes(updated)
             from .sharem_filesystem import touchFileMetadata
             touchFileMetadata(obj['fileNode'], obj['fileName'], True)
+            from .. import hookAPIs
+            hookAPIs.art.recordFileIo(obj['filePath'], True, written, obj['fileNode'], ranges)
     except MemoryError as error:
         raise SectionOperationError(0xC0000017, 'cannot flush simulated mapped file') from error
     for index, digest in changes:

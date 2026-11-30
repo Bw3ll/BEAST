@@ -31,7 +31,8 @@ configComments = {
 	"max_num_of_instr =": "Max number of assembly instructions to emulate.\n# Emulation time will increase with a higher value.",
 	"break_infinite_loops =":"Allows the option to break out of infinite loops",
 	"iterations_before_break =": "If break_infinit_loops is True, the max amount of iterations before a loop is terminated.",
-	"emulation_verbose_mode =": "If this is true, will write out to emulation.log file in the beast folder containing\n# the detail of every register during each assembly instruction emulation.",
+	"timeless_debugging =": "Write the BEAST instruction trace to emulationLog.txt.",
+	"emulation_verbose_mode =": "When api_file_output is verbose, this setting controls whether BEAST writes apiTrace.txt.",
 	"complete_code_coverage =": "Allows for the option to turn on and off Code Coverage.\n# Code Coverage allows beast to save the memory at each compare in the assembly.\n# When one branch from this compare is done emulating, beast will go back and\n# load the memory at the compare and then go down the other branch and continue emulation.",
 	"users =": "# These are core system values that must be set for beast emulation.\n# Set the users for the computer, this can include mulitple users, like so\n#\t['Administrator', 'beast_User1', 'beast_User2']",
 	"user_name = ": "computer main values [computer name, ip, ...]",
@@ -239,8 +240,9 @@ class Configuration(metaclass=Singleton):
 		self.args = args[0]
 		if 'verbose_Coverage_Logging' in self.args:
 			self.config.set('COMPLETE CODE COVERAGE CCC', 'verbose_Coverage_Logging', str(self.args['verbose_Coverage_Logging']))
-		for name in ('enable_check_divide_by_zero', 'enable_process_provenance', 'debugWinAPI', 'execution_diagnostics', 'save_binary_artifacts', 'capture_memory_artifacts', 'verbose_child_logs'):
+		for name in ('enable_check_divide_by_zero', 'enable_process_provenance', 'debugWinAPI', 'execution_diagnostics', 'save_binary_artifacts', 'capture_memory_artifacts', 'verbose_child_logs', 'prompt_for_dialog_responses'):
 			self.config.set('beast EMULATION', name, str(self.args.get(name, self.config.getboolean('beast EMULATION', name, fallback=False))))
+		self.config.set('beast EMULATION', 'generic_window_handles', str(self.args.get('generic_window_handles', self.config.getboolean('beast EMULATION', 'generic_window_handles', fallback=True))))
 
 		self.comments = self.config.getboolean("CONFIG","include_comments_in_this_file")
 
@@ -469,7 +471,7 @@ class Configuration(metaclass=Singleton):
 		self.emulation_max_num_of_instr = int(conr['beast EMULATION']['max_num_of_instr'])
 		self.emulation_iterations_before_break = int(conr['beast EMULATION']['iterations_before_break'])
 		self.emulation_break_infinite_loops = conr.getboolean('beast EMULATION', 'break_infinite_loops')
-		self.emulation_verbose_mode = conr.getboolean('beast EMULATION', 'timeless_debugging')
+		self.emulation_timeless_debugging = conr.getboolean('beast EMULATION', 'timeless_debugging')
 		self.emulation_complete_code_coverage = conr.getboolean('beast EMULATION',"complete_code_coverage")
 
 		self.emulation_windows_version = conr['beast EMULATION']['windows_version']
@@ -486,6 +488,9 @@ class Configuration(metaclass=Singleton):
 		emuObj.verbose = self.emulation_timeless_debugging
 		
 		em = EMU()
+		em.verbose = emuObj.verbose
+		from .helper.systemevents import GuestTimeZone
+		em.timer.clockState.guestZone = GuestTimeZone.resolve(conr.get('beast EMULATION SIMULATED VALUES', 'timezone', fallback='UTC'))
 		em.enableCheckDivideByZero = conr.getboolean('beast EMULATION', 'enable_check_divide_by_zero', fallback=False)
 		em.enableProcessProvenance = conr.getboolean('beast EMULATION', 'enable_process_provenance', fallback=False)
 		em.executionDiagnostics = conr.getboolean('beast EMULATION', 'execution_diagnostics', fallback=False)
@@ -493,6 +498,8 @@ class Configuration(metaclass=Singleton):
 		em.saveBinaryArtifacts = conr.getboolean('beast EMULATION', 'save_binary_artifacts', fallback=False)
 		em.captureMemoryArtifacts = conr.getboolean('beast EMULATION', 'capture_memory_artifacts', fallback=False)
 		em.verboseChildLogs = conr.getboolean('beast EMULATION', 'verbose_child_logs', fallback=False)
+		em.promptForDialogResponses = conr.getboolean('beast EMULATION', 'prompt_for_dialog_responses', fallback=False)
+		em.genericWindowHandles = conr.getboolean('beast EMULATION', 'generic_window_handles', fallback=True)
 		self.apiTraceConf(conr, em)
 		em.blockCacheLimit = conr.getint('beast EMULATION', 'block_cache_limit', fallback=200000)
 		if em.blockCacheLimit < 1:
@@ -521,6 +528,8 @@ class Configuration(metaclass=Singleton):
 
 		self.simulatedValues_current_user = conr['beast EMULATION SIMULATED VALUES']['current_user']
 		self.simulatedValues_computer_name = conr['beast EMULATION SIMULATED VALUES']['computer_name']
+		from .DLLs.emu_helpers.sim_values import emuSimVals
+		emuSimVals.computer_name = self.simulatedValues_computer_name
 		self.simulatedValues_temp_file_prefix = conr['beast EMULATION SIMULATED VALUES']['temp_file_prefix']
 		self.simulatedValues_default_registry_value = conr['beast EMULATION SIMULATED VALUES']['default_registry_value']
 		self.simulatedValues_computer_ip_address = conr['beast EMULATION SIMULATED VALUES']['computer_ip_address']
@@ -538,13 +547,16 @@ class Configuration(metaclass=Singleton):
 
 	def apiTraceConf(self, conr, em):
 		section = 'beast EMULATION'
-		defaults = {'api_console_output': 'true', 'api_file_output': 'verbose', 'api_suppress_repeats': 'true', 'api_pattern_max_length': '5', 'api_repeat_limit': '10', 'api_repeat_interval': '200'}
+		defaults = {'api_console_output': 'true', 'api_file_output': 'verbose', 'api_suppress_repeats': 'true', 'api_pattern_max_length': '5', 'api_repeat_limit': '10', 'api_repeat_interval': '200', 'api_limit_100_calls': 'true', 'noisy_api_limit_val': '100'}
 		for name, value in defaults.items():
 			if not conr.has_option(section, name):
 				conr.set(section, name, value)
 		fileMode = conr.get(section, 'api_file_output').strip().lower()
 		if fileMode not in ('off', 'verbose', 'on'):
 			raise ValueError('api_file_output must be off, verbose, or on')
+		noisyLimit = conr.getint(section, 'noisy_api_limit_val')
+		if noisyLimit < 0:
+			raise ValueError('noisy_api_limit_val must be zero or greater')
 		maximum = conr.getint(section, 'api_pattern_max_length')
 		limit = conr.getint(section, 'api_repeat_limit')
 		interval = conr.getint(section, 'api_repeat_interval')
@@ -552,7 +564,7 @@ class Configuration(metaclass=Singleton):
 			raise ValueError('api_pattern_max_length must be between 1 and 64')
 		if limit < 1 or interval < 1:
 			raise ValueError('api_repeat_limit and api_repeat_interval must be positive')
-		em.apiTraceSettings = {'console': conr.getboolean(section, 'api_console_output'), 'file': fileMode == 'on' or (fileMode == 'verbose' and conr.getboolean(section, 'emulation_verbose_mode', fallback=False)), 'suppress': conr.getboolean(section, 'api_suppress_repeats'), 'maximum': maximum, 'limit': limit, 'interval': interval}
+		em.apiTraceSettings = {'console': conr.getboolean(section, 'api_console_output'), 'file': fileMode == 'on' or (fileMode == 'verbose' and conr.getboolean(section, 'emulation_verbose_mode', fallback=False)), 'suppress': conr.getboolean(section, 'api_suppress_repeats'), 'maximum': maximum, 'limit': limit, 'interval': interval, 'limit100Calls': conr.getboolean(section, 'api_limit_100_calls'), 'noisyLimit': noisyLimit}
 		self.api_console_output = em.apiTraceSettings['console']
 		self.api_file_output = fileMode
 		self.api_suppress_repeats = em.apiTraceSettings['suppress']

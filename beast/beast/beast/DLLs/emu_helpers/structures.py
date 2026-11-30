@@ -11,6 +11,7 @@ from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
 from unicorn.x86_const import *
 from beast.beast.helper.ctypesUnion import LittleEndianUnion
 from beast.beast.helper.emu import EMU
+from beast.beast.helper.systemevents import WINDOWS_EPOCH_OFFSET_NS
 from beast.beast.helper.structHelpers import *
 # from beast.beast.peInfo import maps
 from unicorn import Uc
@@ -1589,7 +1590,7 @@ def systemTimeFromNs(timeNs: int) -> SYSTEMTIME:
     unix_sec = unix_ns / 1_000_000_000
     ms       = (unix_ns % 1_000_000_000) // 1_000_000
 
-    t = _time.localtime(unix_sec)
+    t = _time.gmtime(unix_ns // 1_000_000_000)
 
     st = SYSTEMTIME()
     st.wYear         = t.tm_year
@@ -2840,9 +2841,17 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
 
         return shared_data
 
-    def set_static_fields(self):
+    def set_guest_timezone(self, em):
+        from datetime import timezone
+        from ...helper.systemevents import GuestTimeZone
+        zone = em.timer.guestZone
+        moment = em.timer.guestMoment(True)
+        self._namedGuestZone = not isinstance(zone, timezone)
+        self.TimeZoneBias.from_time(-int(moment.utcoffset().total_seconds()) * 10_000_000)
+        self.TimeZoneId = 2 if moment.dst() else int(bool(GuestTimeZone.rules(zone, moment.year)[4][1]))
+
+    def set_static_fields(self, em=None):
         from ...modules import giveOsMajorMinorVersions
-        from ...parseconf import Configuration
 
         self.NtMajorVersion, self.NtMinorVersion, buildNumHex = giveOsMajorMinorVersions()
 
@@ -2875,16 +2884,7 @@ class KUSER_SHARED_DATA(LittleEndianStructure, metaclass=StructFieldsFromTypeHin
         self.ConsoleSessionForegroundProcessId = emuSimVals.getCurrentProcessId()
         self.EnclaveFeatureMask[0] = 0x100
 
-        tz = Configuration().simulatedValues_timezone
-        tz_hour, tz_min = tz[1:].split(":")
-        tz_hour, tz_min = int(tz_hour), int(tz_min)
-
-        tz_bias = int((tz_hour * 60 + tz_min) * 6e+8)
-
-        if tz[0] == "+":
-            tz_bias *= -1 # The sign is intentionally inversed because the bias is subtracted from SystemTime
-
-        self.TimeZoneBias.from_time(tz_bias)
+        self.set_guest_timezone(em if em is not None else EMU())
 
         # EnclaveFeatureMask ; low priority
 
@@ -4792,17 +4792,22 @@ class SYSTEMTIME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
     def writeToMemory(self, uc: Uc, address: int):
         uc.mem_write(address, bytes(self))
 
-    def setTime(self, utc: bool, customTime= 0):
-        if utc:
-            if customTime == 0:
-                timeVal = gmtime()
-            else:
-                timeVal = gmtime(customTime)
-        else:
-            if customTime == 0:
-                timeVal = localtime()
-            else:
-                timeVal = localtime(customTime)
+    def setGuestTime(self, moment):
+        self.wYear, self.wMonth, self.wDay = moment.year, moment.month, moment.day
+        self.wDayOfWeek = (moment.weekday() + 1) % 7
+        self.wHour, self.wMinute, self.wSecond = moment.hour, moment.minute, moment.second
+        self.wMilliseconds = moment.microsecond // 1000
+
+    def setTime(self, utc: bool, customTime=None, *, unixNs=None):
+        if unixNs is None:
+            unixNs = time_ns() if customTime is None else round(customTime * 1_000_000_000)
+        seconds, fraction = divmod(unixNs, 1_000_000_000)
+        try:
+            timeVal = gmtime(seconds) if utc else localtime(seconds)
+        except (OSError, OverflowError, ValueError):
+            epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+            calendar = epoch + timedelta(seconds=seconds)
+            timeVal = (calendar if utc else calendar.astimezone()).timetuple()
 
         self.wYear = timeVal.tm_year
         self.wMonth = timeVal.tm_mon
@@ -4813,7 +4818,7 @@ class SYSTEMTIME(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
         self.wHour = timeVal.tm_hour
         self.wMinute = timeVal.tm_min
         self.wSecond = timeVal.tm_sec
-        self.wMilliseconds = 0
+        self.wMilliseconds = fraction // 1_000_000
     
 
 # Struct SYSTEM_INFO
@@ -6233,7 +6238,7 @@ LPMSG_64BIT = POINTER_64BIT
 class MSG:
 
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT', 'DWORD']
+        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT']
         lookUps = {}
 
         # Struct Members
@@ -6243,13 +6248,12 @@ class MSG:
         lParam: LPARAM_32BIT
         time: DWORD
         pt: POINT
-        lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT', 'DWORD']
+        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT']
         lookUps = {}
 
         # Struct Members
@@ -6259,7 +6263,6 @@ class MSG:
         lParam: LPARAM_64BIT
         time: DWORD
         pt: POINT
-        lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
@@ -6273,88 +6276,15 @@ class MSG:
 # Alias Pointer Names:  *PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, *LPSYSTEM_LOGICAL_PROCESSOR_INFORMATION;
 
 def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(em: EMU):
-    payload = bytearray()
-
-    if em.arch == 32:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
-    else:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
-
-    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
-        entry = structClass()
-        entry.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
-        payload.extend(bytes(entry))
-
-    # Now we can define the topology
-    # First, start with the cores
-    addEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
-    addEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
-    addEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
-    addEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
-
-    # Secondly, the processor caches
-    for mask in [0x03, 0x0C, 0x30, 0xC0]:
-        addEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
-        addEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
-    addEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
-
-    # Finally, some containers
-    addEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
-    addEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
-
-    return len(payload)
+    from .emuSubsystems import SystemProfile
+    raw = SystemProfile(None, em).topology(legacy=True)
+    return len(raw)
 
 def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION(uc: Uc, address: int, em: EMU):
-    currentAddress = address
-    totalLength = 0
-
-    # JUST FOR DEBUGGING
-    payload = bytearray()
-    # END DEBUGGING
-
-    if em.arch == 32:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH32
-    else:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ARCH64
-
-    def writeEntry(mask, relationship, cacheLevel=0, cacheSize=0):
-        # Make a processor instance, write it to memory, then update the address tracker and the total bytes counter
-        nonlocal currentAddress, totalLength
-        info = structClass()
-        entrySize = info.GetProcessorInfo(mask, relationship, cacheLevel, cacheSize)
-
-        uc.mem_write(currentAddress, bytes(info))
-
-        # JUST FOR DEBUGGING
-        payload.extend(bytes(info))
-        # END DEBUGGING
-
-
-        currentAddress += entrySize
-        totalLength += entrySize
-
-    # Now we can define the topology
-    # First, start with the cores
-    writeEntry(mask=0x03, relationship=0)   # Core 1 (thread 0, 1)
-    writeEntry(mask=0x0C, relationship=0)   # Core 2 (thread 2, 3)
-    writeEntry(mask=0x30, relationship=0)   # Core 3 (thread 4, 5)
-    writeEntry(mask=0xC0, relationship=0)   # Core 4 (thread 6, 7)
-
-    # Secondly, the processor caches
-    for mask in [0x03, 0x0C, 0x30, 0xC0]:
-        writeEntry(mask=mask, relationship=2, cacheLevel=1, cacheSize=32768)    # 32KB L1 Data
-        writeEntry(mask=mask, relationship=2, cacheLevel=2, cacheSize=262144)   # 256KB L2
-    writeEntry(mask=0xFF, relationship=2, cacheLevel=3, cacheSize=8388608)      # 8MB Shared L3
-
-    # Finally, some containers
-    writeEntry(mask=0xFF, relationship=1) # NUMA Node 0 (covers entire affinity)
-    writeEntry(mask=0xFF, relationship=3) # Physical Package Socket 0
-
-    # JUST FOR DEBUGGING
-    bytes(payload)
-    # END DEBUGGING
-
-    return totalLength
+    from .emuSubsystems import SystemProfile
+    raw = SystemProfile(uc, em).topology(legacy=True)
+    uc.mem_write(address, raw)
+    return len(raw)
 
 # Struct Aliases:
 # get__SYSTEM_LOGICAL_PROCESSOR_INFORMATION = get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION
@@ -7048,102 +6978,15 @@ class SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX:
             return self.Size
 
 def get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(uc: Uc, address: int, em: EMU, relationshipFilter):
-
-    currentAddress = address
-    totalLength = 0
-
-    # JUST FOR DEBUGGING
-    payload = bytearray()
-    # END DEBUGGING
-
-    RelationALL = 0xFFFF
-
-    if em.arch == 32:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
-    else:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
-
-    def writeEntryEx(mask, relationship, cacheLevel=0, cacheSize=0):
-        nonlocal currentAddress, totalLength
-        if relationshipFilter == RelationALL or relationshipFilter == relationship:
-            info = structClass()
-            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
-
-            serializedData = bytes(info)[:entrySize]
-
-            uc.mem_write(currentAddress, serializedData)
-
-            # JUST FOR DEBUGGING
-            payload.extend(serializedData)
-            # END DEBUGGING
-
-            currentAddress += entrySize
-            totalLength += entrySize
-
-    # Now, we define the topology
-    # First, we define core blocks
-    writeEntryEx(relationship=0, mask=0x03)
-    writeEntryEx(relationship=0, mask=0x0C)
-    writeEntryEx(relationship=0, mask=0x30)
-    writeEntryEx(relationship=0, mask=0xC0)
-
-    # Secondly, we define the cache blocks now
-    for m in [0x03, 0x0C, 0x30, 0xC0]:
-        writeEntryEx(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
-        writeEntryEx(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
-    writeEntryEx(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
-
-    # Finally, let's define the NUMA, Package, and Processor Group blocks
-    writeEntryEx(relationship=1, mask=0xFF)
-    writeEntryEx(relationship=3, mask=0xFF)
-    writeEntryEx(relationship=4, mask=0xFF)
-
-    # JUST FOR DEBUGGING
-    bytes(payload)
-    # END DEBUGGING
-
-    return totalLength
+    from .emuSubsystems import SystemProfile
+    raw = SystemProfile(uc, em).topology(relationshipFilter)
+    uc.mem_write(address, raw)
+    return len(raw)
 
 def non_writing_get_SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(em: EMU, relationshipFilter):
-    payload = bytearray()
-
-    RelationALL = 0xFFFF
-
-    if em.arch == 32:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH32
-    else:
-        structClass = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.ARCH64
-
-    def addEntry(mask, relationship, cacheLevel=0, cacheSize=0):
-        if relationshipFilter == RelationALL or relationshipFilter == relationship:
-            info = structClass()
-            entrySize = info.GetProcessorInfo(em, mask, relationship, cacheLevel, cacheSize)
-
-            serializedData = bytes(info)[:entrySize]
-
-            # JUST FOR DEBUGGING
-            payload.extend(serializedData)
-            # END DEBUGGING
-
-    # Now, we define the topology
-    # First, we define core blocks
-    addEntry(relationship=0, mask=0x03)
-    addEntry(relationship=0, mask=0x0C)
-    addEntry(relationship=0, mask=0x30)
-    addEntry(relationship=0, mask=0xC0)
-
-    # Secondly, we define the cache blocks now
-    for m in [0x03, 0x0C, 0x30, 0xC0]:
-        addEntry(relationship=2, mask=m, cacheLevel=1, cacheSize=32768)
-        addEntry(relationship=2, mask=m, cacheLevel=2, cacheSize=262144)
-    addEntry(relationship=2, mask=0xFF, cacheLevel=3, cacheSize=8388608)
-
-    # Finally, let's define the NUMA, Package, and Processor Group blocks
-    addEntry(relationship=1, mask=0xFF)
-    addEntry(relationship=3, mask=0xFF)
-    addEntry(relationship=4, mask=0xFF)
-
-    return len(payload)
+    from .emuSubsystems import SystemProfile
+    raw = SystemProfile(None, em).topology(relationshipFilter)
+    return len(raw)
 
 class IpAdapterDnsSuffix(LittleEndianStructure):
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
@@ -7564,7 +7407,7 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr, family=0, flags=0, confi
 
         # 1. Size & Interface Indexing
         adapter.Length = structSize
-        adapter.IfIndex = i + 1
+        adapter.IfIndex = config['index']
 
         # Link to next adapter structure or 0 (NULL)
         adapter.Next = adapterAddresses[i + 1] if (i + 1) < numAdapters else 0
@@ -7606,29 +7449,29 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr, family=0, flags=0, confi
             adapter.Flags = flagsVal
 
         # 5. Operational Status & Metrics
-        adapter.Mtu = 1500
-        adapter.OperStatus = 1  # IfOperStatusUp
+        adapter.Mtu = config.get('mtu',1500)
+        adapter.OperStatus = config.get('operStatus',1)
         adapter.IfType = ifType
-        adapter.Ipv6IfIndex = i + 1
+        adapter.Ipv6IfIndex = config['index']
 
         # Construct realistic NET_LUID
-        luidVal = ((ifType & 0xFFFF) << 48) | ((i + 1) & 0xFFFFFFFF)
+        luidVal = config['luid']
         if hasattr(adapter.Luid, 'Value'):
             adapter.Luid.Value = luidVal
         else:
             adapter.Luid = luidVal
 
-        adapter.TransmitLinkSpeed = 1000000000
-        adapter.ReceiveLinkSpeed = 1000000000
-        adapter.Ipv4Metric = 25
-        adapter.Ipv6Metric = 25
+        adapter.TransmitLinkSpeed = config.get('transmitSpeed',1000000000)
+        adapter.ReceiveLinkSpeed = config.get('receiveSpeed',1000000000)
+        adapter.Ipv4Metric = config.get('ipv4Metric',25)
+        adapter.Ipv6Metric = config.get('ipv6Metric',25)
         adapter.CompartmentId = 1
         adapter.ConnectionType = 1
         adapter.TunnelType = 0
 
         # 6. Child Linked Lists
         unicastIps = config.get('unicastIps', [])
-        adapter.FirstUnicastAddress = createUnicastAddressList(uc, em, unicastIps, heap, unicastCls)
+        adapter.FirstUnicastAddress = createUnicastAddressList(uc, em, unicastIps, heap, unicastCls, config)
 
         multicastIps = config.get('multicastIps', ['224.0.0.1', 'ff02::1'])
         adapter.FirstMulticastAddress = createMulticastAddressList(uc, em, multicastIps, heap, multicastCls)
@@ -7639,7 +7482,7 @@ def createAdapters(uc: Uc, address: int, em: EMU, conr, family=0, flags=0, confi
         adapter.FirstAnycastAddress = 0
         adapter.FirstPrefix = 0
         adapter.FirstWinsServerAddress = 0
-        adapter.FirstGatewayAddress = 0
+        adapter.FirstGatewayAddress = createDnsServerList(uc,em,config.get('gateways',[]),heap,dnsServerCls) if flags & 128 else 0
 
         # Write struct bytes into emulated adapter array memory
         adapterBytes = ctypes.string_at(ctypes.addressof(adapter), structSize)
@@ -7665,23 +7508,24 @@ def createMulticastAddressList(uc, em, ipList, heap, multicastCls):
     return nodeAddresses[0]
 
 
-def createUnicastAddressList(uc, em, ips, heap, unicastCls):
+def createUnicastAddressList(uc, em, ips, heap, unicastCls, config=None):
     nextPointer = 0
     for host in reversed(ips):
         node = unicastCls()
         node.Length = C.sizeof(unicastCls)
         node.Flags = 1
         node.Next = nextPointer
-        address = makeSockaddr(host)
+        address = makeSockaddr(host,scope=config['index']) if config and ipaddress.ip_address(host).version == 6 and ipaddress.ip_address(host).is_link_local else makeSockaddr(host)
         node.Address.lpSockAddr = heap.write_bytes(bytes(address))
         node.Address.iSockAddrLength = C.sizeof(address)
-        node.PrefixOrigin = 3
-        node.SuffixOrigin = 3
+        node.PrefixOrigin = node.SuffixOrigin = 2 if config and config.get('type') == 24 else 3
         node.DadState = 4
         node.ValidLifetime = 0xFFFFFFFF
         node.PreferredLifetime = 0xFFFFFFFF
         node.LeaseLifetime = 0xFFFFFFFF
         node.OnLinkPrefixLength = 24 if isinstance(address, SOCKADDR_IN) else 64
+        if config:
+            node.OnLinkPrefixLength = config['prefixLengths'][host]
         nextPointer = heap.write_struct(node)
     return nextPointer
 
@@ -8120,8 +7964,10 @@ def get_QUERYSYSTEMINFORMATION(systemClass, systemInfoLength, em):
         info.currentTime = current_filetime
 
 
-        info.timeZoneBias = 300 * 60 * 10_000_000
-        info.timeZoneId = 2
+        info.timeZoneBias = em.timer.currentZoneBias() * 10_000_000
+        from ...helper.systemevents import GuestTimeZone
+        moment = em.timer.guestMoment(True)
+        info.timeZoneId = 2 if moment.dst() else int(bool(GuestTimeZone.rules(em.timer.guestZone, moment.year)[4][1]))
 
         info.reserved = 0
         info.bootTimeBias = 0
@@ -8242,9 +8088,10 @@ def get_QUERYSYSTEMINFORMATIONOld(systemClass, systemInfoLength, em):
         info.bootTime = boot_filetime  # Absolute boot timestamp
         info.currentTime = current_filetime  # Absolute current timestamp
 
-        # TimeZoneBias: 300 minutes for CDT (UTC-5)
-        info.timeZoneBias = 300 * 60 * 10_000_000
-        info.timeZoneId = 2  # Daylight savings active
+        info.timeZoneBias = em.timer.currentZoneBias() * 10_000_000
+        from ...helper.systemevents import GuestTimeZone
+        moment = em.timer.guestMoment(True)
+        info.timeZoneId = 2 if moment.dst() else int(bool(GuestTimeZone.rules(em.timer.guestZone, moment.year)[4][1]))
 
         info.reserved = 0
         info.bootTimeBias = 0
@@ -10844,7 +10691,7 @@ LPMSG_64BIT = POINTER_64BIT
 class tagMSG:
 
     class ARCH32(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT', 'DWORD']
+        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT']
         lookUps = {}
 
         # Struct Members
@@ -10854,13 +10701,12 @@ class tagMSG:
         lParam: LPARAM_32BIT
         time: DWORD
         pt: POINT
-        lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))
 
     class ARCH64(LittleEndianStructure, metaclass=StructFieldsFromTypeHints):
-        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT', 'DWORD']
+        types = ['HWND', 'UINT', 'WPARAM', 'LPARAM', 'DWORD', 'POINT']
         lookUps = {}
 
         # Struct Members
@@ -10870,7 +10716,6 @@ class tagMSG:
         lParam: LPARAM_64BIT
         time: DWORD
         pt: POINT
-        lPrivate: DWORD
 
         def writeToMemory(self, uc: Uc, address: int):
             uc.mem_write(address, bytes(self))

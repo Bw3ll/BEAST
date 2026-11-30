@@ -24,6 +24,8 @@ class EmulationState:
         self.maxLoop = 500000
         self.useBreakLoop2 = False
         self.loopStates = {}
+        self.promptForDialogResponses = False
+        self.genericWindowHandles = True
         self.loopBreakHotkey = False
         self.loopBreakInput = {}
         self.resetLoopBreakHotkey()
@@ -268,6 +270,9 @@ class EmulationState:
 
     def emuSleep(self, sleepNs: int):
         self.timer.emuSleep(sleepNs)
+        initial = getattr(getattr(self, 'process', None), 'initialThread', None)
+        if sleepNs and getattr(initial, 'schedulerSliceLimit', 0):
+            self.processExecutionPending = True
 
     def continueDialog(self, uc):
         from .systemevents import continueDialog
@@ -327,10 +332,13 @@ class ProcessEMU(EmulationState):
             for name in (
                 'arch', 'nativeSystemBits', 'maxCounter', 'debug', 'debugWinAPI', 'breakOutOfLoops', 'maxLoop', 'enableCheckDivideByZero', 'enableProcessProvenance',                      
                 'useBreakLoop2', 'stagnantLoopLimit', 'useBreakOutLifetimeLimit',
-                'loopBreakHotkey',
+                'loopBreakHotkey', 'promptForDialogResponses',
+                'genericWindowHandles',
                 'breakLoopLifetimeLimit', 'maxMultiplier', 'verbose',
                 'timelessDebugging', 'timeless_debugging_stack', 'winVersion',
-                'winSP', 'clock_speed', 'dxgiProfile', 'apiTraceSettings'
+                'winSP', 'clock_speed', 'dxgiProfile', 'apiTraceSettings',
+                'userDefaultLocale', 'systemDefaultLocale', 'userDefaultUILanguage', 'installUILanguage',
+                'userPreferredUILanguages', 'systemPreferredUILanguages'
 
             ):
                 if hasattr(settings, name):

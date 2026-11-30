@@ -1,6 +1,9 @@
 import copy
 import ctypes
+import json
 import struct
+from functools import lru_cache
+from pathlib import Path
 
 from unicorn import x86_const
 
@@ -10,6 +13,69 @@ from . import exceptions, processApc, processExecution, processThreads, processP
 from .DLLs.emu_helpers import sim_values
 from .DLLs.emu_helpers.handles import HandleOperationError
 from .DLLs.emu_helpers.structures import CONTEXT, readContext, snapshotContext
+
+
+class PrimaryStartupFrame:
+    modules = ('kernel32.dll', 'ntdll.dll', 'kernelbase.dll')
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def profiles():
+        path = Path(__file__).with_name('helper') / 'primaryStartupFrames.json'
+        try:
+            return json.loads(path.read_bytes())
+        except FileNotFoundError:
+            return []
+
+    @classmethod
+    def install(cls, uc, em, stack, modules, fallback):
+        width = em.arch // 8
+        slot = stack - width
+        sp = x86_const.UC_X86_REG_RSP if width == 8 else x86_const.UC_X86_REG_ESP
+        uc.reg_write(sp, slot)
+        uc.mem_write(slot, fallback.to_bytes(width, 'little'))
+        uc.mem_write(fallback, b'\x90' * width)
+        main = modules.get('main')
+        if getattr(main, 'pe', None) is None or main.pe.FILE_HEADER.Characteristics & 0x2000:
+            return
+        for profile in cls.profiles():
+            if profile['bits'] != em.arch:
+                continue
+            bases = {}
+            for name, identity in profile['modules'].items():
+                info = modules.get(name)
+                pe = getattr(info, 'pe', None)
+                if pe is None or [pe.FILE_HEADER.TimeDateStamp, pe.OPTIONAL_HEADER.SizeOfImage, pe.OPTIONAL_HEADER.CheckSum] != identity:
+                    break
+                bases[name] = info.emBase
+            else:
+                writes = {}
+                for offset, name, rva in profile['returns']:
+                    writes[offset] = bases[name] + rva
+                for offset, parent in profile['links']:
+                    writes[offset] = slot + parent if parent else 0
+                for offset in profile['zero']:
+                    writes[offset] = 0
+                for offset in profile['peb']:
+                    writes[offset] = em.process.winStructs.peb_addr
+                for offset, value in writes.items():
+                    uc.mem_write(slot + offset, value.to_bytes(width, 'little'))
+                if profile['links']:
+                    uc.reg_write(x86_const.UC_X86_REG_EBP, slot + profile['links'][0][0])
+                uc.beastPrimaryEntryReturn = writes[0]
+                uc.beastPrimaryEntrySlot = slot
+                uc.beastPrimaryEntryThread = sim_values.emuSimVals.currentThread
+                return
+
+    @staticmethod
+    def finish(uc, em, slot):
+        if slot != uc.beastPrimaryEntrySlot or sim_values.emuSimVals.currentThread != uc.beastPrimaryEntryThread:
+            return False
+        if getattr(em, 'restartCCInProgress', False) or getattr(em, 'coverageReplayThread', None) is not None:
+            uc.emu_stop()
+        else:
+            processExecution.terminateCurrentThread(uc, em, uc.reg_read(x86_const.UC_X86_REG_EAX))
+        return True
 
 
 def threadRegister(name):
@@ -216,6 +282,8 @@ def initializeThreadState(thread):
         process.maps.perms.addRegion(label, start, size + 0x1000 - commit, 1, label='stack guard', source='ProcessThread')
     thread.winStructs = copy.copy(process.winStructs)
     thread.winStructs.tib_addr = thread.tebAddress
+    if arch == 32:
+        loader.writePointer(thread.tebAddress + 0xc0, thread.winStructs.fast_addr)
     loader.writePointer(thread.tebAddress + width, thread.stackBase)
     loader.writePointer(thread.tebAddress + width * 2, thread.stackLimit)
     loader.writePointer(thread.tebAddress + (0x18 if arch == 32 else 0x30), thread.tebAddress)
@@ -439,7 +507,7 @@ def threadContextOperation(uc, em, handle, address, write=False, native=False):
     if thread is not None:
         if thread.state in ('completed', 'faulted', 'limited', 'stopped', 'error'):
             raise HandleOperationError(0xC000004B, 'thread no longer has a resumable context', 5)
-        if not current and (thread.suspendCount == 0 or thread.state != 'suspended'):
+        if not current and not getattr(thread.process, 'debugEventPending', False) and (thread.suspendCount == 0 or thread.state != 'suspended'):
             raise HandleOperationError(0xC00000BB, 'suspend the managed thread before accessing its context')
     elif write:
         raise HandleOperationError(0xC00000BB, 'setting the running primary context is not implemented')
@@ -542,6 +610,12 @@ class ThreadMetadata:
         if len(data) > 0xFFFE or len(data) & 1:
             raise HandleOperationError(0xC000000D, 'thread description exceeds UNICODE_STRING capacity', 87)
         self.target(value, 0x400).descriptionBytes = bytes(data)
+        return 0
+
+    def hideFromDebugger(self, value, length):
+        if length & 0xFFFFFFFF:
+            raise HandleOperationError(0xC0000004, 'ThreadHideFromDebugger takes no input bytes', 24)
+        self.target(value, 0x20).hiddenFromDebugger = True
         return 0
 
     def setNativeName(self, value, address, length):

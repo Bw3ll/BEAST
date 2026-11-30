@@ -25,7 +25,7 @@ class Variables(metaclass=Singleton):
 		self.shellSizeLimit = ''
 		self.bShellcodeAll = False
 		
-		###initilize our classes for sharem
+		###initilize our classes for beast
 		self.emu = EMU()
 		self.art = Artifacts_emulation()
 		self.emuObj = emulationOptions()
@@ -255,7 +255,7 @@ class Variables(metaclass=Singleton):
 		# self.commandLine_arg = ''
 		# self.registry_values = ''
 		# self.registry_keys = ''
-		# # Sharemu values = ''
+		# # BEAST emulator values = ''
 		# self.coverage_objects = ''
 		# self.programCounter = ''
 		# self.loggedList = ''
