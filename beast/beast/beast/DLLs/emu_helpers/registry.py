@@ -930,6 +930,7 @@ RegKey(RegistryClassesKey.userRoot)
 RegKey(RegistryClassesKey.machineRoot + r'\Drive').setValue(RegValueTypes.REG_SZ, 'Drive').setValue(RegValueTypes.REG_BINARY, bytearray.fromhex('d2 01 00 00'), 'EditFlags')
 RegKey("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography").setValue(RegValueTypes.REG_SZ, str(uuid.uuid4()), "MachineGuid")
 RegKey("HKEY_CURRENT_USER\\Control Panel\\Mouse").setValue(RegValueTypes.REG_SZ, "0", "SwapMouseButtons")
+RegKey("HKEY_CLASSES_ROOT\\Drive").setValue(RegValueTypes.REG_BINARY, b'\xd2\x01\x00\x00', "EditFlags")
 
 
 def registryDisplayPath(path):
