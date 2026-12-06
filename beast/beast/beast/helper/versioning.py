@@ -53,28 +53,79 @@ class SyscallProfile:
                 return None
             return {int(row[column], 16): row["System call"] for row in rows if row[column]}
 
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def x64ServiceLayouts():
+        with (SyscallProfile.directory / "nt64.csv").open(newline="", encoding="utf-8-sig") as source:
+            rows = csv.DictReader(source)
+            tables = {column: {} for column in rows.fieldnames if column != "System call"}
+            knownNames = set()
+            for row in rows:
+                name = row["System call"]
+                knownNames.add(name)
+                for column, table in tables.items():
+                    if row[column]:
+                        table[int(row[column], 16)] = name
+        layouts = {}
+        for column, table in tables.items():
+            names = frozenset(table.values())
+            if names not in layouts:
+                layouts[names] = (column, table)
+            elif layouts[names] is not None and layouts[names][1] != table:
+                layouts[names] = None
+        return knownNames, layouts
+
+    @classmethod
+    def x64ReferenceLayout(cls, module):
+        pe = getattr(module, 'pe', None)
+        if not getattr(module, 'systemWin', False) or getattr(getattr(pe, 'FILE_HEADER', None), 'Machine', None) != 0x8664:
+            return None
+        symbols = getattr(getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', ())
+        if not symbols:
+            return None
+        exports = {symbol.name.decode('ascii', 'replace'): None if symbol.forwarder else symbol.address for symbol in symbols if symbol.name and symbol.name.startswith((b'Nt', b'Zw'))}
+        knownNames, layouts = cls.x64ServiceLayouts()
+        paired = set()
+        for name, address in exports.items():
+            if name.startswith('Zw'):
+                canonical = 'Nt' + name[2:]
+                if not address or exports.get(canonical) != address:
+                    return None
+                paired.add(canonical)
+        if paired != knownNames.intersection(exports):
+            return None
+        return layouts.get(frozenset(paired))
+
     @classmethod
     def lookup(cls, uc, em, number):
         gui = bool(number & 0x1000)
-        table, complete = cls.services(em.winVersion, em.winSP, em.arch, gui, em.nativeSystemBits)
         process = getattr(uc, 'beastProcess', None)
         moduleName = 'win32u.dll' if gui else 'ntdll.dll'
         module = getattr(process, 'peDict', {}).get(moduleName)
+        image = getattr(module, 'pe', None)
         key = (em.winVersion, em.winSP, em.arch, em.nativeSystemBits, moduleName)
         cached = getattr(uc, 'beastServiceReferences', None)
         if cached is None:
             cached = uc.beastServiceReferences = {}
-        if key not in cached or cached[key][0] is not module:
+        if key not in cached or cached[key][0] is not module or cached[key][1] is not image:
             numbers, reference = cls.reference(em, module, gui)
-            cached[key] = module, numbers
+            layout = cls.x64ReferenceLayout(module) if em.arch == 64 and not gui else None
+            if layout is not None:
+                reference['dispatchTable'], table = layout
+                complete = True
+            else:
+                table, complete = cls.services(em.winVersion, em.winSP, em.arch, gui, em.nativeSystemBits)
+                if numbers:
+                    table = {**table, **numbers}
+            cached[key] = module, image, table, complete
             abi = 'native x64' if em.arch == 64 else 'WoW64 x86' if em.nativeSystemBits == 64 else 'native x86'
             if not getattr(em, 'syscallProfileInfo', None):
                 em.syscallProfileInfo = {'version': em.winVersion, 'release': em.winSP, 'abi': abi, 'references': {}}
             em.syscallProfileInfo['references'][moduleName] = reference
-            if reference.get('match') == 'different build' and getattr(em, 'apiTraceSettings', {}).get('console', True):
+            if layout is None and reference.get('match') == 'different build' and getattr(em, 'apiTraceSettings', {}).get('console', True):
                 print('[Syscall] ' + moduleName + ' ' + reference['fileVersion'] + ' differs from ' +
                       em.winVersion + ' ' + em.winSP + '. Using the selected profile.')
-        return cached[key][1].get(number) or table.get(number), complete
+        return cached[key][2].get(number), cached[key][3]
 
     @staticmethod
     def reference(em, module, gui):
@@ -94,7 +145,7 @@ class SyscallProfile:
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             return {}, {'match': 'version unavailable'}
         reference = {'fileVersion': '.'.join(str(part) for part in parts), 'match': 'exact build'}
-        if gui and getattr(getattr(pe, 'FILE_HEADER', None), 'Machine', None) != (0x14c if em.arch == 32 else 0x8664):
+        if (gui or em.arch == 64) and getattr(getattr(pe, 'FILE_HEADER', None), 'Machine', None) != (0x14c if em.arch == 32 else 0x8664):
             reference['match'] = 'different architecture'
             return {}, reference
         if parts[2] != expected:

@@ -1748,6 +1748,8 @@ class CrtCore:
         if name in ('_swprintf_c', '_vswprintf_c'):
             return False
         module = ntpath.basename(str(entry.get('dllName', ''))).lower().removesuffix('.dll')
+        if module == 'ntdll' and name == 'swprintf':
+            return True
         return module == 'msvcrt' or module.startswith('msvcr') and module[5:].isdigit()
 
     def formatBuffer(self, uc, em, address, capacity, formatAddress, arguments, wide=False, options=0, locale=0, secure=False, maxCount=None, positional=False):
@@ -1898,7 +1900,7 @@ class CrtCore:
         elif frame.action == 'exit':
             em.exitStatus = frame.exitCode
             em.api_control_transferred = True
-            processExecution.terminateCurrentProcess(uc, em, frame.exitCode)
+            processExecution.terminateCurrentProcess(uc, em, frame.exitCode, api=frame.action)
         else:
             emuHelpers.regWriteEax(uc, em, frame.result & ((1 << em.arch) - 1))
             if returning:
@@ -2006,6 +2008,22 @@ class CrtStartupState:
         self.data['wpgmptrVa'] = self.storeString(self.program, True)
         environment = processCreation.processEnvironmentManager(em).envVars
         self.initialEnvironment = [str(key) + '=' + str(value) for key, value in environment.items()]
+    def bindCommandLineCells(self, info):
+        if getattr(info, 'crtCommandLinesBound', False):
+            return
+        for name, cell in info.crtCommandLineCells.items():
+            field = name[1:]
+            key = field + 'GlobalVa'
+            value = self.data[field + 'Va']
+            if self.ready and self.data.get(key) and not getattr(self, 'boundCommandLineCells', {}).get(field):
+                value = int.from_bytes(self.uc.mem_read(self.data[key], self.ptrSize), 'little')
+            self.uc.mem_write(cell, value.to_bytes(self.ptrSize, 'little'))
+            self.data[key] = cell
+            if not hasattr(self, 'boundCommandLineCells'):
+                self.boundCommandLineCells = {}
+            self.boundCommandLineCells[field] = cell
+        info.crtCommandLinesBound = True
+
     def environmentValue(self, name):
         self.ensureGlobals()
         values = self.environmentValues if hasattr(self, 'environmentValues') else dict(item.split('=', 1) for item in self.initialEnvironment if '=' in item and not item.startswith('='))
@@ -2224,6 +2242,7 @@ class CrtStartupState:
                     self.uc.mem_write(cell, int(self.data[field]).to_bytes(4, 'little'))
             return
         slots = {'argc': 'argc', 'argvVa': 'argvGlobal', 'wargvVa': 'wargvGlobal', 'envVa': 'environGlobal', 'wenvVa': 'wenvironGlobal', 'initialEnvVa': 'initenvGlobal', 'initialWenvVa': 'winitenvGlobal', 'acmdlnVa': 'acmdlnGlobal', 'wcmdlnVa': 'wcmdlnGlobal', 'pgmptrVa': 'pgmptrGlobal', 'wpgmptrVa': 'wpgmptrGlobal'}
+        fields = tuple(field for field in fields if field[:-2] not in getattr(self, 'boundCommandLineCells', {}))
         for field in fields:
             value = int(self.data[field])
             if field == 'argc':
@@ -3579,23 +3598,16 @@ def finishCrtQuickExitCallbacks(uc, em):
 
 
 def initInittermContinueThunk(uc, em):
-    blk = peInfo.maps.getByName('__initterm_continue')
+    process = getattr(uc, 'beastProcess', None)
+    processMaps = process.maps if process is not None else peInfo.maps
+    names = process.runtimeThunkNames if process is not None else peInfo.runtimeThunkNames
+    blk = processMaps.getByName('__initterm_continue')
     if blk:
         base = int(blk['base'])
     else:
-        base = peInfo.maps.allocateRegion('__initterm_continue', 4096)
-        try:
-            uc.mem_map(base, 4096)
-        except Exception:
-            try:
-                uc.mem_read(base, 1)
-            except Exception:
-                raise
-    try:
-        uc.mem_write(base, b'\xcc' * 4096)
-    except Exception:
-        pass
-    peInfo.runtimeThunkNames[int(base)] = '__initterm_continue'
+        base = processMaps.allocateMappedRuntimeRegion(uc, '__initterm_continue', 4096)
+    uc.mem_write(base, b'\xcc' * 4096)
+    names[int(base)] = '__initterm_continue'
     return int(base)
 
 

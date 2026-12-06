@@ -958,7 +958,9 @@ class CustomCRTs:
     def _CxxThrowException(self, uc, eip, esp, export_dict, callAddr, em):
         from .hookAPIs import stackCleanup
         entry = em.activeApiExport
-        if entry['dllName'].lower() not in ('vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll', 'msvcr80.dll'):
+        owner = entry['dllName'].lower()
+        if (owner not in ('vcruntime140.dll', 'vcruntime140d.dll', 'msvcrt.dll', 'msvcr80.dll')
+                and not (em.arch == 32 and owner in ('msvcr71.dll', 'msvcr110.dll'))):
             return None
         stack = uc.reg_read(UC_X86_REG_RSP) if em.arch == 64 else esp
         value, metadata = makeArgVals(uc, em, stack, 2)
@@ -1497,6 +1499,8 @@ class CustomCRTs:
 
     @add_alias('__initterm_e')
     def _initterm_e(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        traceFile = not getattr(hookAPIs.outFile, 'discardChildLog', False)
+        traceInit = traceFile and hookAPIs.conr.emulation_verbose_mode
         try:
             pTypes = ['_PIFV *', '_PIFV *']
             pNames = ['First', 'Last']
@@ -1510,7 +1514,6 @@ class CustomCRTs:
                 first = emuHelpers.readPointer(uc, sp + 4, 4)
                 last = emuHelpers.readPointer(uc, sp + 8, 4)
                 pVals = [first, last]
-            traceInit = not getattr(hookAPIs.outFile, 'discardChildLog', False)
             if traceInit:
                 print('\n[INITTERM_E] entered')
                 print('[INITTERM_E] callAddr:', hex(int(callAddr)))
@@ -1528,20 +1531,22 @@ class CustomCRTs:
                     slot = first + i * ptrSize
                     try:
                         target = emuHelpers.readPointer(uc, slot, ptrSize)
-                        if traceInit:
+                        if traceFile:
                             owner = None
                             try:
-                                owner = peInfo.maps.containsAddr(int(target))
+                                process = getattr(uc, 'beastProcess', None)
+                                owner = (process.maps if process is not None else peInfo.maps).containsAddr(int(target))
                             except Exception:
                                 owner = None
                             ownerName = owner['name'] if owner else 'none'
                             slotRows.append((i, slot, target, ownerName))
-                            if target != 0:
+                            if traceInit and target != 0:
                                 print('[INITTERM_E] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
                         if target != 0:
                             callbacks.append(target)
                     except Exception as slotError:
-                        print('[INITTERM_E] slot read failed', i, hex(int(slot)), slotError)
+                        if traceInit:
+                            print('[INITTERM_E] slot read failed', i, hex(int(slot)), slotError)
                     i += 1
             elif traceInit:
                 print('[INITTERM_E] invalid or empty range')
@@ -1549,7 +1554,7 @@ class CustomCRTs:
             pVals[1] = hex(last)
             retVal = 0
             retValStr = hex(retVal)
-            if traceInit:
+            if traceFile:
                 try:
                     hookAPIs.outFile.write('\n\t[INITTERM_E] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
                     for i, slot, target, ownerName in slotRows:
@@ -1587,8 +1592,11 @@ class CustomCRTs:
             em.inittermState['logRecord'] = logged_calls
             return (logged_calls, 0)
         except Exception as e:
-            print('[INITTERM_E] exception:', e)
-            print(traceback.format_exc())
+            if traceFile:
+                hookAPIs.outFile.write(traceback.format_exc())
+            if traceInit:
+                print('[INITTERM_E] exception:', e)
+                print(traceback.format_exc())
             regWriteEax(uc, em, 0)
             logged_calls = ('_initterm_e', hex(callAddr), hex(0), 'int', [], [], [], False)
             return (logged_calls, 0)
@@ -1811,6 +1819,8 @@ class CustomCRTs:
 
     @add_alias('__initterm')
     def _initterm(self, uc: Uc, eip: int, esp: int, export_dict: dict, callAddr: int, em: EMU):
+        traceFile = not getattr(hookAPIs.outFile, 'discardChildLog', False)
+        traceInit = traceFile and hookAPIs.conr.emulation_verbose_mode
         try:
             pTypes = ['_PVFV *', '_PVFV *']
             pNames = ['First', 'Last']
@@ -1824,7 +1834,6 @@ class CustomCRTs:
                 first = emuHelpers.readPointer(uc, sp + 4, 4)
                 last = emuHelpers.readPointer(uc, sp + 8, 4)
                 pVals = [first, last]
-            traceInit = not getattr(hookAPIs.outFile, 'discardChildLog', False)
             if traceInit:
                 print('\n[INITTERM] entered')
                 print('[INITTERM] callAddr:', hex(int(callAddr)))
@@ -1842,26 +1851,28 @@ class CustomCRTs:
                     slot = first + i * ptrSize
                     try:
                         target = emuHelpers.readPointer(uc, slot, ptrSize)
-                        if traceInit:
+                        if traceFile:
                             owner = None
                             try:
-                                owner = peInfo.maps.containsAddr(int(target))
+                                process = getattr(uc, 'beastProcess', None)
+                                owner = (process.maps if process is not None else peInfo.maps).containsAddr(int(target))
                             except Exception:
                                 owner = None
                             ownerName = owner['name'] if owner else 'none'
                             slotRows.append((i, slot, target, ownerName))
-                            if target != 0:
+                            if traceInit and target != 0:
                                 print('[INITTERM] slot', i, 'slotVa', hex(int(slot)), 'target', hex(int(target)), 'owner', ownerName)
                         if target != 0:
                             callbacks.append(target)
                     except Exception as slotError:
-                        print('[INITTERM] slot read failed', i, hex(int(slot)), slotError)
+                        if traceInit:
+                            print('[INITTERM] slot read failed', i, hex(int(slot)), slotError)
                     i += 1
             elif traceInit:
                 print('[INITTERM] invalid or empty range')
             pVals[0] = hex(first)
             pVals[1] = hex(last)
-            if traceInit:
+            if traceFile:
                 try:
                     hookAPIs.outFile.write('\n\t[INITTERM] First=' + hex(int(first)) + ' Last=' + hex(int(last)) + ' nonzeroCallbacks=' + str(len(callbacks)))
                     for i, slot, target, ownerName in slotRows:
@@ -1897,8 +1908,11 @@ class CustomCRTs:
             logged_calls = ('_initterm', hex(callAddr), 'NONE', 'VOID', pVals, pTypes, pNames, False)
             return (logged_calls, 0)
         except Exception as e:
-            print('[INITTERM] exception:', e)
-            print(traceback.format_exc())
+            if traceFile:
+                hookAPIs.outFile.write(traceback.format_exc())
+            if traceInit:
+                print('[INITTERM] exception:', e)
+                print(traceback.format_exc())
             logged_calls = ('_initterm', hex(callAddr), 'NONE', 'VOID', [], [], [], False)
             return (logged_calls, 0)
 
@@ -3305,10 +3319,10 @@ class CustomCRTs:
             pNames = ['status']
             pVals = makeArgVals(uc, em, esp, len(pTypes))
             status = int(pVals[0])
-            try:
-                em.exitStatus = status
-            except Exception:
-                pass
+            from .. import processExecution
+            em.exitStatus = status
+            em.api_control_transferred = True
+            processExecution.terminateCurrentProcess(uc, em, status, api='_exit')
             pVals[0] = hex(status)
             if emuHelpers.crtExitDebug:
                 debugAPI('__exit: _exit status: {} callbacks not run'.format(hex(status)))

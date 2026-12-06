@@ -9,6 +9,7 @@ import pefile
 from unicorn.x86_const import UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS, UC_X86_REG_FS, UC_X86_REG_GDTR, UC_X86_REG_GS_BASE
 
 from .DLLs.emu_helpers.handles import HandleOperationError
+from .DLLs.emu_helpers.emuSubsystems import MfcModuleState
 from .DLLs.emu_helpers.structures import RTL_USER_PROCESS_PARAMETERS, UNICODE_STRING, envManager, writeHeap
 from .helper.versioning import giveOsMajorMinorVersions
 from .modules import Win32Addresses, Win64Addresses, WinDLL, forwardedExport
@@ -166,7 +167,7 @@ class ProcessLoader:
 
     def chooseAddress(self, size, preferred=0, alignment=0x10000):
         size = self.process.maps.alignUp(size, 0x1000)
-        limit = 0xFFFF0000 if self.process.em.arch == 32 else 0x800000000000
+        limit = self.process.maps.userAddressLimit(self.process.em)
         occupied = [(entry['base'], entry['end']) for entry in self.process.maps.all()]
         occupied.extend((begin, last + 1) for begin, last, permissions in self.process.uc.mem_regions())
         occupied.sort()
@@ -206,6 +207,46 @@ class ProcessLoader:
             return path.read_bytes()
         except OSError as error:
             raise HandleOperationError(0xC0000135, 'target image or DLL is unavailable: ' + str(path)) from error
+    def explicitSystemSource(self, name):
+        from .DLLs.emu_helpers.emuSubsystems import Wow64Redirection, fileSystemFor
+        em = self.process.em
+        root = fileSystemFor(em).rootDir
+        drive = ntpath.splitdrive(getattr(root, 'name', '') or 'C:')[0] or 'C:'
+        windows = ntpath.join(drive + '\\', 'Windows')
+        parent, leaf = ntpath.split(ntpath.normpath(name))
+        system32 = ntpath.join(windows, 'System32')
+        wow = ntpath.join(windows, 'SysWOW64')
+        native = ntpath.join(windows, 'Sysnative')
+        kind = {system32.lower(): 'system32', wow.lower(): 'wow', native.lower(): 'native'}.get(parent.lower())
+        if kind is None:
+            return None
+        os64 = getattr(em, 'nativeSystemBits', 64) == 64
+        redirected = os64 and em.arch == 32 and Wow64Redirection(em).active()
+        resolver = getDllResolver()
+        if (kind == 'native' and (not os64 or em.arch != 32)) or (kind == 'wow' and not os64):
+            return (None, None, None)
+        useWow = kind == 'wow' or (kind == 'system32' and redirected)
+        directory = wow if useWow else system32
+        physical = None
+        if resolver.windowsRoot:
+            if useWow:
+                physical = os.path.join(resolver.windowsRoot, 'SysWOW64')
+            elif not os64 and os.path.isdir(os.path.join(resolver.windowsRoot, 'SysWOW64')):
+                physical = os.path.join(resolver.windowsRoot, 'SysWOW64')
+            else:
+                physical = resolver.systemDirectories(True)[0]
+        return ntpath.join(directory, leaf), physical, (kind == 'system32' and (redirected or em.arch == 64 or not os64))
+
+    def systemGuestName(self, path, guestPath):
+        root = getDllResolver().windowsRoot
+        if root and os.path.isabs(path):
+            if os.path.normcase(os.path.splitdrive(root)[0]) != os.path.normcase(os.path.splitdrive(path)[0]):
+                return guestPath
+            relative = os.path.relpath(path, root)
+            if relative.split(os.sep)[0].casefold() == 'winsxs':
+                return ntpath.join(ntpath.dirname(ntpath.dirname(guestPath)), *relative.split(os.sep))
+        return guestPath
+
     def moduleSource(self, name, importer=None):
         name = processModuleName(name)
         directories = getattr(self, 'libraryDirectories', None)
@@ -232,7 +273,8 @@ class ProcessLoader:
             except FileNotFoundError:
                 pass
         directories = []
-        if importer and not importer.systemWin and importer.path:
+        if (importer and not importer.systemWin and importer.path
+                and getDllResolver().suppliedFolderKind(importer.path) is None):
             directories.append(os.path.dirname(importer.path))
         if explicit:
             roots = [(directory, directory) for directory in self.dllDirectories]
@@ -305,16 +347,23 @@ class ProcessLoader:
         name = self.resolveModuleName(name, importer)
         if name in self.process.peDict:
             return self.process.peDict[name]
-        data, path, system, preferred = self.runStep(name + ' source bytes', self.moduleSource, name, importer)
-        return self.loadImage(name, data, path, system, preferred)
+        try:
+            data, path, system, preferred = self.runStep(name + ' source bytes', self.moduleSource, name, importer)
+            return self.loadImage(name, data, path, system, preferred)
+        except HandleOperationError as error:
+            if not hasattr(error, 'module'):
+                error.module = name
+            raise
 
-    def loadImage(self, name, data, path, system=False, preferred=0, main=False):
+    def loadImage(self, name, data, path, system=False, preferred=0, main=False, resolveReferences=True):
         moduleLimit = int(getattr(self.process.em, 'processLoaderMaxModules', 4096))
         if moduleLimit and len(self.modules) >= moduleLimit:
             raise HandleOperationError(0xC0000017, 'increase processLoaderMaxModules to load additional images')
         try:
             pe = self.runStep(name + ' PE headers', ProcessPE, data=data, fast_load=True)
-            directoryIndices = (0,) if system else (0, 1, 3, 5, 9, 10, 13)
+            directoryIndices = (0,) if system or not resolveReferences else (0, 1, 3, 5, 9, 10, 13)
+            if system and pe.FILE_HEADER.Machine == 0x14c and name.lower() in MfcModuleState.guestFunctions:
+                pe.max_symbol_exports = max(getattr(pe, 'max_symbol_exports', 0), 65536)
             layout = self.imageLayout(pe, data, name)
             if main and self.sourceProcess is not None and self.missingChildStartup(pe, layout):
                 raise HandleOperationError(0xC000007B, 'child image is missing the entry point and startup directory bytes', 193)            
@@ -335,15 +384,21 @@ class ProcessLoader:
         for directory in ('DIRECTORY_ENTRY_IMPORT', 'DIRECTORY_ENTRY_DELAY_IMPORT'):
             for entry in getattr(pe, directory, []):
                 dll = entry.dll.decode('latin-1')
+                if (directory == 'DIRECTORY_ENTRY_DELAY_IMPORT' and self.process.em.arch == 32
+                        and processModuleName(dll) in MfcModuleState.guestFunctions):
+                    continue
                 for symbol in entry.imports:
                     offset = int(symbol.address) - originalBase
                     if offset < 0 or offset + arch // 8 > size:
                         self.loaderWarning(name + ': skipped unreadable import slot ' + hex(offset) + ' for ' + dll)
                         continue
                     requests.append((dll, symbol.name.decode('latin-1') if symbol.name else int(symbol.ordinal), offset))
+        if main:
+            self.process.maps.configureImageAddressSpace(pe)
         base = self.chooseAddress(size, preferred or originalBase)
         info = PEInfo()
         info.pe = pe
+        info.loaderReferencesUnresolved = not resolveReferences
         info.peName = name
         info.modName = name
         info.path = path
@@ -383,7 +438,7 @@ class ProcessLoader:
         self.runStep(name + ' index exports', self.indexExports, info)
         if system:
             self.process.maps._indexhookPages(name, base, size)
-        if not system:
+        if resolveReferences and not system:
             self.imports.extend((info, dll, symbol, offset) for dll, symbol, offset in requests)
         monitor = getattr(self.process, 'guestDebugger', None)
         if monitor is not None and not main:
@@ -391,6 +446,10 @@ class ProcessLoader:
             monitor.post(6, ensureInitialThread(self.process.uc,self.process.em), image=info)
         return info
     def indexExports(self, info, preserveExisting=False):
+        if (info.systemWin and info.pe.FILE_HEADER.Machine == 0x14c
+                and info.modName.lower() in MfcModuleState.guestFunctions and getattr(info.pe, 'max_symbol_exports', 0) < 65536):
+            info.pe.max_symbol_exports = 65536
+            info.pe.parse_data_directories(directories=[0])
         table = self.exports.setdefault(info.modName, {})
         public = self.process.reverseExportsByName.setdefault(info.modName, {})
         symbols = getattr(getattr(info.pe, 'DIRECTORY_ENTRY_EXPORT', None), 'symbols', [])
@@ -452,12 +511,21 @@ class ProcessLoader:
         if info.systemWin and info.modName.lower() in ('msvcp80.dll', 'msvcp90.dll'):
             from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
             CrtImportedData.indexLegacyStreams(self, info, table)
+        if info.systemWin and info.modName.lower() == 'msvcrt.dll':
+            from .peInfo import exportRvaIsData
+            cells = {name: table[name]['va'] for name in ('_acmdln', '_wcmdln')
+                     if name in table and not table[name].get('forwarder') and exportRvaIsData(info, table[name]['rva'])}
+            if cells:
+                info.crtCommandLineCells = cells
+                if self.process.em.process is self.process:
+                    self.process.em.crt.getStartupState(self.process.uc, legacy=False).bindCommandLineCells(info)
         if info.systemWin and info.modName.lower() == 'crtdll.dll' and not hasattr(info, 'legacyCrtCells'):
             from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
             CrtImportedData.bindLegacyCells(self.process, info, table)
-        if info.systemWin and self.process.em.arch == 32 and info.modName.lower() in ('mfc42.dll', 'mfc42u.dll'):
-            from .DLLs.emu_helpers.emuSubsystems import MfcModuleState
-            MfcModuleState.link(self, info, table, preserveExisting)
+        if info.systemWin and self.process.em.arch == 32 and info.modName.lower() in MfcModuleState.guestFunctions:
+            from .DLLs.emu_helpers.emuSubsystems import MfcOrdinalNames
+            MfcOrdinalNames.index(info, symbols, self.process)
+            info.mfcAdopted = preserveExisting
         if info.systemWin and self.process.em.arch == 64 and info.modName.lower() == 'msvcp_win.dll':
             from .DLLs.emu_helpers.emuSubsystems import CrtImportedData
             CrtImportedData.linkCppFilebuf(self, info)
@@ -493,10 +561,16 @@ class ProcessLoader:
             raise HandleOperationError(0xC0000017, f'increase processLoaderMaxForwarders to resolve {dll}!{symbol}')
 
         seen.add(key)
-        self.loadModule(dll, importer)
+        image = self.loadModule(dll, importer)
         record = self.exports.get(dll, {}).get(symbol)
+        if getattr(image, 'mfcOrdinalModule', None) and isinstance(symbol, str) and symbol.startswith('ord_'):
+            if not any(symbol in names for names in image.mfcPublicNames.values()):
+                record = None
         if record is None:
-            error = HandleOperationError(0xC0000139, 'target export is unavailable: ' + dll + '!' + str(symbol))
+            if isinstance(symbol, int):
+                error = HandleOperationError(0xC0000138, f'target ordinal is unavailable: {dll}!{symbol}')
+            else:
+                error = HandleOperationError(0xC0000139, f'target export is unavailable: {dll}!{symbol}')
             error.missingExport = (dll, symbol)
             raise error
 
@@ -536,6 +610,10 @@ class ProcessLoader:
                 for descriptor in getattr(pe, directory, ()):
                     dll = processModuleName(descriptor.dll.decode('latin-1'))
                     imported = self.process.peDict.get(self.resolveModuleName(dll, info))
+                    if directory == 'DIRECTORY_ENTRY_DELAY_IMPORT' and width == 4 and dll in MfcModuleState.guestFunctions:
+                        continue
+                    if getattr(imported, 'mfcOrdinalModule', None):
+                        MfcModuleState.activate(self, imported)
                     self.recordDependency(info, dll)
                     for entry in descriptor.imports:
                         symbol = int(entry.ordinal) if entry.import_by_ordinal else entry.name.decode('ascii')
@@ -550,9 +628,12 @@ class ProcessLoader:
                         token = ((1 << (width * 8 - 1)) | int(entry.ordinal)) if entry.import_by_ordinal else int(entry.hint_name_table_rva)
                         unresolved = current == 0 or current == token
                         record = self.exports.get(imported.modName, {}).get(symbol) if imported is not None else None
-                        if getattr(imported, 'mfcModuleStateQualified', False) and record is not None and not unresolved and current != record['va']:
+                        if record and symbol in getattr(imported, 'crtCommandLineCells', {}) and current != record['va']:
+                            previous = getattr(info, 'importedDataGlobals', {}).get((dll, symbol), {})
+                            unresolved = unresolved or current == previous.get('iatTarget')
+                        if getattr(imported, 'mfcApplicationRuntime', False) and record is not None and not unresolved and current != record['va']:
                             active = self.process.liveExportDict.get(record['va'], {})
-                            if active.get('nativeRuntimeCode') and active.get('dllName') == imported.modName:
+                            if active.get('dllName') == imported.modName:
                                 bound = getattr(info, 'mfcBoundImports', {}).get(offset)
                                 if bound is not None:
                                     unresolved = bound == (current, record['rva'])
@@ -567,7 +648,7 @@ class ProcessLoader:
                                     try:
                                         target = self.resolveExport(dll, symbol, importer=info)
                                     except HandleOperationError as error:
-                                        if error.status not in (0xc0000135, 0xc0000139):
+                                        if error.status not in (0xc0000135, 0xc0000138, 0xc0000139):
                                             raise
                                         unresolved = directory == 'DIRECTORY_ENTRY_IMPORT'
                                     else:
@@ -590,11 +671,17 @@ class ProcessLoader:
     def linkImports(self):
         while self.importCursor < len(self.imports):
             info, dll, symbol, offset = self.imports[self.importCursor]
-            self.loadModule(dll, info)
+            imported = self.loadModule(dll, info)
+            if getattr(imported, 'mfcOrdinalModule', None):
+                MfcModuleState.activate(self, imported)
             self.recordDependency(info, dll)
             address = self.resolveExport(dll, symbol, importer=info)
             self.process.uc.mem_write(info.emBase + offset, address.to_bytes(self.process.em.arch // 8, 'little'))
             self.importCursor += 1
+        for module in self.modules:
+            if getattr(module, 'mfcRuntimeBindingsPending', False):
+                MfcModuleState.bindRuntimeExports(self, module)
+                module.mfcRuntimeBindingsPending = False
 
     def protectImages(self, modules=None):
         for info in self.modules if modules is None else modules:
@@ -777,7 +864,7 @@ class ProcessLoader:
 
     def initializeTls(self):
         width = self.process.em.arch // 8
-        modules = [info for info in self.modules if not info.systemWin]
+        modules = [info for info in self.modules if not info.systemWin or getattr(info, 'mfcApplicationRuntime', False)]
 
         vector = self.reserveStructure(max(1, len(modules)) * width, width)
         self.writePointer(self.tebAddress + (0x2C if width == 4 else 0x58), vector)
@@ -812,6 +899,7 @@ class ProcessLoader:
         previous = {name: getattr(self.process, name).copy() for name in fields}
         previousWinStructs = self.process.winStructs
         previousName = self.process.maps.peName
+        previousLargeAddressAware = self.process.maps.largeAddressAware
         previousStack = (self.process.em.stack_top, self.process.em.stack_bottom)
         context = self.process.uc.context_save()
         loaderFields = ('imports', 'exports', 'initializers', 'modules', 'dependencies', 'initializationOrder',
@@ -851,6 +939,7 @@ class ProcessLoader:
             self.process.maps.apiWriteTracking = True
             return self.process
         except Exception as error:
+            self.process.maps.largeAddressAware = previousLargeAddressAware
             if discardOnFailure:
                 self.status = 'failed'
                 self.error = str(error)
@@ -875,8 +964,13 @@ class ProcessLoader:
             raise
             
 
+    @staticmethod
+    def moduleIdentity(info):
+        name = info.modName
+        return ntpath.normcase(ntpath.normpath(name)) if ntpath.dirname(name) else processModuleName(name)
+
     def recordDependency(self, info, name):
-        owner = processModuleName(info.modName)
+        owner = self.moduleIdentity(info)
         target = self.resolveModuleName(name, info)
         dependencies = self.dependencies.setdefault(owner, [])
         if target != owner and target not in dependencies:
@@ -885,13 +979,13 @@ class ProcessLoader:
     def buildInitializationOrder(self):
         modules = {}
         for info in self.modules:
-            modules.setdefault(processModuleName(info.modName), info)
+            modules.setdefault(self.moduleIdentity(info), info)
             for name in sorted(getattr(info, 'IAT', ()) or ()):
                 self.recordDependency(info, name)
         main = self.process.peDict.get('main')
         roots = [name for name, info in modules.items() if info is not main]
         if main is not None:
-            roots.append(processModuleName(main.modName))
+            roots.append(self.moduleIdentity(main))
         states = {}
         ordered = []
         for root in roots:
@@ -992,7 +1086,7 @@ class ProcessLoader:
             raise HandleOperationError(0xC000000D, 'unknown LoadLibraryEx flags', 87)
         if flags & 8 and flags & 0x1F00:
             raise HandleOperationError(0xC000000D, 'altered DLL search cannot be combined with LOAD_LIBRARY_SEARCH flags', 87)
-        if flags & ~0x1F6A:
+        if flags & ~0x1FEB:
             raise HandleOperationError(0xC00000BB, 'the requested DLL mapping or policy mode is not modeled', 50)
         if flags & 0x108 and not (ntpath.isabs(name) and ntpath.splitdrive(name)[0] or os.path.isabs(name)):
             raise HandleOperationError(0xC000000D, 'DLL load-directory search requires a fully qualified path', 87)
@@ -1142,7 +1236,7 @@ class ProcessLoader:
             for word, in struct.iter_unpack('<H', chunk):
                 yield word
 
-    def relocateMappedImage(self, pe, base, imageSize, name):
+    def relocateMappedImage(self, pe, base, imageSize, name, preserveExisting=False):
         originalBase = int(pe.OPTIONAL_HEADER.ImageBase)
         if base == originalBase:
             return
@@ -1153,6 +1247,7 @@ class ProcessLoader:
             if not found and pe.FILE_HEADER.Characteristics & 1:
                 self.loaderWarning(name + ': relocation-stripped flag conflicts with readable relocation records; using the records')
             found = True
+            original = pe.get_data(page, min(0x1000, imageSize - page)) if preserveExisting else None
             seen = set()
             for word in words:
                 if word in seen:
@@ -1174,7 +1269,15 @@ class ProcessLoader:
                     self.loaderWarning(name + ': ignored unusable relocation type ' + str(kind) + ' at ' + hex(offset))
                     continue
                 address = base + offset
-                value = int.from_bytes(self.process.uc.mem_read(address, width), 'little')
+                live = self.process.uc.mem_read(address, width)
+                if original is not None:
+                    start = offset - page
+                    raw = original[start:start + width]
+                    if len(raw) != width:
+                        raw = pe.get_data(offset, width)
+                    if live != raw:
+                        continue
+                value = int.from_bytes(live, 'little')
                 if kind == 1:
                     value += delta >> 16
                 elif kind == 4:
@@ -1185,11 +1288,11 @@ class ProcessLoader:
                 applied += 1
         if not found:
             self.loaderWarning(name + ': preferred address is occupied and no relocation records are available; attempting execution at ' + hex(base))
-        elif not applied:
+        elif not applied and not preserveExisting:
             self.loaderWarning(name + ': relocation directory supplied no usable fixups; execution may fault at the new base')
 
     def readTlsDirectory(self, info, callbacksOnly=False):
-        if info.systemWin:
+        if getattr(info, 'loaderReferencesUnresolved', False) or (info.systemWin and not getattr(info, 'mfcApplicationRuntime', False)):
             return {'present': False}
         try:
             uc = self.process.uc
@@ -1295,12 +1398,21 @@ class ProcessLoader:
         for info in process.peDict.values():
             if getattr(info, 'emBase', 0) and getattr(info, 'pe', None) is not None:
                 modules.setdefault(info.emBase, info)
-        self.modules = list(modules.values())
+        # Parallel DLL parsing can publish PE records in host worker completion order.
+        # Expose the primary loader's registration order to the guest.
+        self.modules = [modules.pop(main.emBase)]
+        for registered in process.globalMods.values():
+            info = modules.pop(registered.base, None)
+            if info is not None:
+                self.modules.append(info)
+        self.modules.extend(modules.values())
         self.initializers.clear()
         for info in self.modules:
             info.declaredSizeOfImage = int(info.pe.OPTIONAL_HEADER.SizeOfImage)
             entry = process.maps.getByBase(info.emBase)
             info.sizeOfImage = max(int(info.sizeOfImage or 0), int(entry['size']) if entry is not None else self.process.maps.alignUp(info.declaredSizeOfImage, 0x1000))
+            if getattr(info, 'compactPrimaryImage', False):
+                self.relocateMappedImage(info.pe, info.emBase, info.sizeOfImage, info.modName, preserveExisting=True)
             self.indexExports(info, preserveExisting=True)
             name = processModuleName(info.modName)
             process.peDict.setdefault(name, info)
@@ -1313,7 +1425,7 @@ class ProcessLoader:
         self.linkPrimaryImports()
         self.protectImages(self.modules[previousCount:])
         for info in self.modules:
-            if info.systemWin:
+            if info.systemWin and not getattr(info, 'mfcApplicationRuntime', False):
                 continue
             tls = dict(getattr(info, 'tls', {}) or {})
             tls.update(self.readTlsDirectory(info))
@@ -1346,6 +1458,7 @@ class ProcessLoader:
                     raise HandleOperationError(0xC000007B, str(error), 193) from error
             path = Path(directory) / name
             if path.is_file():
+                system = system or bool(getDllResolver().suppliedFolderKind(path))
                 return self.readFile(path), str(path.resolve()), system, 0
         raise HandleOperationError(0xC0000135, 'DLL was not found in the selected search directories: ' + name, 126)
   
@@ -1381,6 +1494,8 @@ def registeredProcessModules(em):
     return modules
 
 def loadedModulePath(em, info):
+    if getattr(info, 'guestLibraryPath', None):
+        return info.guestLibraryPath
     process = getattr(em, 'process', None)
     if process is not None and info is process.peDict.get('main'):
         path = str(getattr(info, 'path', '') or process.processInfo.getPath() or '')
@@ -1414,7 +1529,14 @@ def findLoadedProcessModule(em, name=None, address=None, containing=False):
     if not ntpath.splitext(requested)[1]:
         requested += '.dll'
     if ntpath.dirname(requested):
-        return next((info for info in modules if ntpath.normcase(ntpath.normpath(loadedModulePath(em, info))) == requested), None)
+        loader = getattr(process, 'loader', None)
+        view = loader.explicitSystemSource(requested) if loader and ntpath.isabs(requested) else None
+        if view:
+            if not view[0]:
+                return None
+            requested = ntpath.normcase(view[0])
+        return next((info for info in modules if ntpath.normcase(ntpath.normpath(loadedModulePath(em, info))) == requested
+                     or requested in getattr(info, 'guestLoadPaths', ())), None)
     loader = getattr(process, 'loader', None)
     if loader is not None:
         requested = loader.resolveModuleName(requested)
@@ -1540,21 +1662,21 @@ def beginProcessModuleUnload(uc, em, base):
     if info.loaderReferences:
         info.loaderReferences -= 1
     reachable = set()
-    modules = {item.modName: item for item in registeredProcessModules(em)}
+    modules = {loader.moduleIdentity(item): item for item in registeredProcessModules(em)}
     pending = [item for item in modules.values() if getattr(item, 'loaderPinned', False) or getattr(item, 'loaderReferences', 0) or getattr(item, 'loaderState', '') in ('pending', 'unloading')]
     while pending:
         item = pending.pop()
         if item.emBase in reachable:
             continue
         reachable.add(item.emBase)
-        names = loader.dependencies.get(processModuleName(item.modName), ())
-        pending.extend(target for target in modules.values() if processModuleName(target.modName) in names and target.emBase not in reachable)
+        names = loader.dependencies.get(loader.moduleIdentity(item), ())
+        pending.extend(modules[name] for name in names if name in modules and modules[name].emBase not in reachable)
     unused = [item for item in reversed(loader.buildInitializationOrder()) if item.emBase not in reachable and not getattr(item, 'imageUnmapped', False)]
     if not unused:
         return None
     callbacks = []
     for item in unused:
-        if not item.systemWin and getattr(item, 'loaderState', 'initialized') == 'initialized':
+        if (not item.systemWin or getattr(item, 'mfcApplicationRuntime', False)) and getattr(item, 'loaderState', 'initialized') == 'initialized':
             if item.isDLL and item.entryPoint:
                 callbacks.append((item, item.emBase + item.entryPoint, False))
             callbacks.extend((item, item.emBase + offset, False) for offset in (getattr(item, 'tls', None) or {}).get('callbacks', ()))
@@ -1625,7 +1747,7 @@ def finishProcessModuleUnload(operation):
             if getattr(module, 'base', 0) == base:
                 process.globalMods.pop(key, None)
         for key, value in tuple(process.modsAlias.items()):
-            if value in names or processModuleName(value) == processModuleName(info.modName):
+            if value in names or processModuleName(value) == loader.moduleIdentity(info):
                 process.modsAlias.pop(key, None)
         for key in tuple(process.runtimeThunkNames):
             if base <= key < end:
@@ -1639,9 +1761,10 @@ def finishProcessModuleUnload(operation):
         loader.modules[:] = [item for item in loader.modules if item is not info]
         loader.importCursor -= sum(1 for row in loader.imports[:loader.importCursor] if row[0] is info)
         loader.imports[:] = [row for row in loader.imports if row[0] is not info]
-        loader.dependencies.pop(processModuleName(info.modName), None)
+        identity = loader.moduleIdentity(info)
+        loader.dependencies.pop(identity, None)
         for dependencies in loader.dependencies.values():
-            dependencies[:] = [name for name in dependencies if name != processModuleName(info.modName)]
+            dependencies[:] = [name for name in dependencies if name != identity]
         loader.totalImageSize = max(0, loader.totalImageSize - info.sizeOfImage)
         info.loaderState = 'unloaded'
         info.imageUnmapped = True

@@ -1,4 +1,5 @@
 from struct import pack, unpack
+import struct
 import ctypes
 import os
 import pefile
@@ -1410,8 +1411,52 @@ def is_x64(path_to_binary: str) -> bool:
     except Exception:
         return False
 
-def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
-    # --- worker body ---------------------------------------------------------
+def supportsCompactX86Placement(info):
+    pe = info.pe
+    flags = pe.FILE_HEADER.Characteristics
+    header = pe.OPTIONAL_HEADER
+    if (not info.systemWin or header.Magic != 0x10b or not flags & 0x2000 or flags & 1
+            or not header.DllCharacteristics & 0x40 or len(header.DATA_DIRECTORY) <= 5):
+        return False
+    directory = header.DATA_DIRECTORY[5]
+    if (not directory.VirtualAddress or directory.Size < 10
+            or directory.VirtualAddress + directory.Size > header.SizeOfImage):
+        return False
+    # Only opt in when every relocation block and x86 pointer fixup can be applied.
+    try:
+        data = pe.get_data(directory.VirtualAddress, directory.Size)
+    except pefile.PEFormatError:
+        return False
+    if len(data) != directory.Size:
+        return False
+    cursor = 0
+    hasPointers = False
+    seenPages = set()
+    while cursor < len(data):
+        if cursor + 8 > len(data):
+            return False
+        page, length = struct.unpack_from('<II', data, cursor)
+        if page & 0xfff or page >= header.SizeOfImage or length < 8 or length & 1 or cursor + length > len(data):
+            return False
+        if page in seenPages:
+            return False
+        seenPages.add(page)
+        seenWords = set()
+        for word, in struct.iter_unpack('<H', memoryview(data)[cursor + 8:cursor + length]):
+            if word in seenWords:
+                return False
+            seenWords.add(word)
+            kind = word >> 12
+            if kind == 0:
+                continue
+            if kind != 3 or page + (word & 0xfff) + 4 > header.SizeOfImage:
+                return False
+            hasPointers = True
+        cursor += length
+    return hasPointers
+
+
+def readStartupDll(dllName, sourcePath, savePath, mods):
     dllFile = dllFileName(dllName)
     key     = dllFile.lower()
 
@@ -1440,15 +1485,6 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
     except Exception:
         pass
 
-    # harvest forwarders for this DLL
-    try:
-        addedFwd = harvestForwardersFromPe(pe, key)  # 'key' is dllFile.lower()
-        # if addedFwd:
-            # print(f"[forwarders] {dllFile}: {addedFwd} forwarded exports")
-    except Exception as _e_harv:
-        print(f"[forwarders] {dllFile}: harvest error: {_e_harv}")
-
-    # 3) headers for IAT/Delay-IAT only for NON-system
     is64 = (getattr(pe.OPTIONAL_HEADER, "Magic", 0) == 0x20B)
     if not isSystem:
         try:
@@ -1488,6 +1524,11 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
         hi = 0x60000000 if not is64 else 0x0000000060000000
         pref = maps.alignUp(hi + ((h & 0x7FFF) << 12), ALLOC_GRAN)
 
+    return info, pref
+
+
+def placeStartupDll(info, pref, dllName, mods):
+    key = info.modName.lower()
     # 6) publish map/peDict/mods under locks; keep them CONSISTENT
     with mapsLock:
         emBase, span = maps.chooseBase(info, hintBase=pref, preferImageBase=True)
@@ -1515,6 +1556,24 @@ def _buildPeInfoWorker(dllName, sourcePath, savePath, mods):
                 except Exception:
                     pass
 
+
+def _buildPeInfoWorker(dllName, sourcePath, savePath, mods, info=None):
+    if info is None:
+        info, pref = readStartupDll(dllName, sourcePath, savePath, mods)
+        placeStartupDll(info, pref, dllName, mods)
+    key = info.modName.lower()
+    pe = info.pe
+    isSystem = info.systemWin
+    is64 = pe.OPTIONAL_HEADER.Magic == 0x20b
+    # harvest forwarders for this DLL
+    try:
+        addedFwd = harvestForwardersFromPe(pe, key)  # 'key' is dllFile.lower()
+        # if addedFwd:
+            # print(f"[forwarders] {dllFile}: {addedFwd} forwarded exports")
+    except Exception as _e_harv:
+        print(f"[forwarders] {dllFile}: harvest error: {_e_harv}")
+
+    # 3) headers for IAT/Delay-IAT only for NON-system
     # 7) capture sections (for mapping later)
     secs = []
     if hasattr(pe, "sections"):
@@ -1741,6 +1800,10 @@ def beastLoadDll(name, genPeInfo1, mu ):
 
         # ---- parse PE (disable redirection while opening) ----
         pe = pefile.PE(path, fast_load=True)
+        if pe.FILE_HEADER.Machine == 0x14c and dllFile.lower().startswith('mfc'):
+            from .DLLs.emu_helpers.emuSubsystems import MfcOrdinalNames
+            if dllFile.lower() in MfcOrdinalNames.modules:
+                pe.max_symbol_exports = max(getattr(pe, 'max_symbol_exports', 0), 65536)
         pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
 
                 
@@ -1785,7 +1848,6 @@ def beastLoadDll(name, genPeInfo1, mu ):
 
         info.extractSEHCookie()
         info.extractSafeSEH()
-        info.extractExceptionsDirectory()
 
     # ---- choose base (no side effects) then register mapping ----
     # base, size = maps.chooseBase(info)
@@ -1798,25 +1860,6 @@ def beastLoadDll(name, genPeInfo1, mu ):
         # stamp VA for each section
         for sec in getattr(info, "sections", []) or []:
             sec["va"] = int(info.emBase) + int(sec.get("rva", 0) or 0)
-
-        # harvest forwarders for this DLL
-
-        newForwardKeys = set()
-
-        try:
-            addedFwd = harvestForwardersFromPe(pe, info.modName.lower(), addedKeys=newForwardKeys)
-
-            if addedFwd and debug:
-                print(cya, f"[forwarders] {info.modName.lower()}: {addedFwd} forwarded exports", res)
-        except Exception as _e_harv:
-            print(cya, f"[forwarders] {info.modName.lower()}: harvest error: {_e_harv}", res)
-
-        # try:
-        #     addedFwd = harvestForwardersFromPe(pe, info.modName.lower())  # 'key' is dllFile.lower()
-        #     if addedFwd and debug:
-        #         print(cya,f"[forwarders] {info.modName.lower()}: {addedFwd} forwarded exports",res)
-        # except Exception as _e_harv:
-        #     print(cya,f"[forwarders] {info.modName.lower()}: harvest error: {_e_harv}",res)
 
      # 3) parse policy: headers for all; IAT/Delay-IAT only for NON-system
             try:
@@ -1861,6 +1904,27 @@ def beastLoadDll(name, genPeInfo1, mu ):
                 except Exception:
                     pass
 
+
+        info.extractExceptionsDirectory()
+
+        # harvest forwarders for this DLL
+
+        newForwardKeys = set()
+
+        try:
+            addedFwd = harvestForwardersFromPe(pe, info.modName.lower(), addedKeys=newForwardKeys)
+
+            if addedFwd and debug:
+                print(cya, f"[forwarders] {info.modName.lower()}: {addedFwd} forwarded exports", res)
+        except Exception as _e_harv:
+            print(cya, f"[forwarders] {info.modName.lower()}: harvest error: {_e_harv}", res)
+
+        # try:
+        #     addedFwd = harvestForwardersFromPe(pe, info.modName.lower())  # 'key' is dllFile.lower()
+        #     if addedFwd and debug:
+        #         print(cya,f"[forwarders] {info.modName.lower()}: {addedFwd} forwarded exports",res)
+        # except Exception as _e_harv:
+        #     print(cya,f"[forwarders] {info.modName.lower()}: harvest error: {_e_harv}",res)
 
         # 7) capture sections (for mapping later)
         secs = []
@@ -1942,6 +2006,8 @@ def beastLoadDll(name, genPeInfo1, mu ):
         # input()
         # print (red,"lf",res,len(localForward),"tR", len(tempReverse))
         return tempReverse, localForward, info
+    except ImagePlacementError:
+        return None
     except Exception as e:
         print (e, traceback.format_exc())
 
@@ -2022,8 +2088,8 @@ def iter_and_dump_dlls(mu, em, export_dict, source_path, save_path, mods):
 
     mod_high_val = base
     return export_dict, mods, mod_high_val
-def buildDllAndExportMaps(dllName, sourcePath, savePath, mods):
-    key, mods = _buildPeInfoWorker(dllName, sourcePath, savePath, mods)
+def buildDllAndExportMaps(dllName, sourcePath, savePath, mods, info=None):
+    key, mods = _buildPeInfoWorker(dllName, sourcePath, savePath, mods, info)
     pe = peDict[key].pe
     localReverse, localForward = {}, {}
     exports = getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None)
@@ -2053,10 +2119,29 @@ def iter_and_dump_dlls2_threaded(mu, em, reverseExports, forwarders, source_path
         maxWorkers = min(4, os.cpu_count() or 1)
     buildFuts = {}
     with ThreadPoolExecutor(max_workers=maxWorkers) as executor:
+        prepared = {}
+        if em.arch == 32 and not maps.largeAddressAware:
+            # Parse concurrently, then reserve immovable images first, in stable registration order.
+            reads = {name: executor.submit(readStartupDll, name, source_path, save_path, mods) for name in mods}
+            for name, future in reads.items():
+                info, hint = future.result()
+                info.compactPrimaryImage = supportsCompactX86Placement(info)
+                prepared[name] = (info, hint)
+            for name in sorted(prepared, key=lambda name: prepared[name][0].compactPrimaryImage):
+                info, hint = prepared[name]
+                try:
+                    placeStartupDll(info, hint, name, mods)
+                except ImagePlacementError:
+                    mods.pop(name, None)
         for dllName in mods:
-            buildFuts[executor.submit(buildDllAndExportMaps, dllName, source_path, save_path, mods)] = dllName
+            info = prepared[dllName][0] if prepared else None
+            buildFuts[executor.submit(buildDllAndExportMaps, dllName, source_path, save_path, mods, info)] = dllName
         for future in as_completed(buildFuts):
-            localReverse, localForward = future.result()
+            try:
+                localReverse, localForward = future.result()
+            except ImagePlacementError:
+                mods.pop(buildFuts[future], None)
+                continue
             reverseExports.update(localReverse)
             forwarders.update(localForward)
 
@@ -2437,10 +2522,10 @@ def initMods2(uc, em, reverseExports, forwarders, source_path, save_path,fullPat
                 mods[dllName] = WinDLL(dllName, path[:-4] if path.lower().endswith('.dll') else path,
                                        path[:-4] if path.lower().endswith('.dll') else path)
                 mods[dllName].absPath = path
-        allDlls = list(mods)
         t0 = time.perf_counter()
 
         reverseExports, forwarders, mods, mod_high_val = iter_and_dump_dlls2_threaded(uc, em, reverseExports, forwarders, source_path, save_path, mods)
+        allDlls = list(mods)
         st.globalMods=mods
         t1 = time.perf_counter()
 

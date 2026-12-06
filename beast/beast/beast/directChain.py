@@ -91,7 +91,8 @@ class DirectChainGate:
         try:
             from unicorn.unicorn_py3.unicorn import uclib, uc_hook_h, HOOK_CODE_CFUNC, HOOK_MEM_ACCESS_CFUNC, uccallback
             library = ctypes.CDLL(str(Path(__file__).resolve().parent / 'direct_chain_native' / name))
-            if (library.beastChainVersion() != 7 or library.beastChainStateSize() != ctypes.sizeof(DirectChainState)
+            self.abiVersion = library.beastChainVersion()
+            if (self.abiVersion != 7 or library.beastChainStateSize() != ctypes.sizeof(DirectChainState)
                     or library.beastCountPlanSize() != ctypes.sizeof(CountPlan)
                     or library.beastReadHookSize() != ctypes.sizeof(GuardReadHook)):
                 self.status = 'incompatible helper version'

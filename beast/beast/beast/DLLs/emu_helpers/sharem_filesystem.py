@@ -2367,8 +2367,7 @@ def createNativeDirectory(em, path, record=True):
     if record:
         hookAPIs.art.directories_created.append(fullPath)
     return parent.childrenDir[name]
-def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=False):    
-    from beast.beast.DLLs import hookAPIs
+def resolveFileTransfer(uc, em, sourceAddress, targetAddress, flags, wide, copying=False):    
     from .handles import HandleOperationError
     source = readSimFilePath(uc, sourceAddress, wide) if sourceAddress else ''
     target = readSimFilePath(uc, targetAddress, wide) if targetAddress else ''
@@ -2381,7 +2380,7 @@ def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=
     if sourcePath.casefold() == targetPath.casefold():
         if copying:
             fileFailure(0xC0000043, 'cannot copy a file over itself', 32)
-        return 1
+        return None
     targetParent, targetName = ntpath.split(targetPath.rstrip('\\'))
     try:
         targetParent, targetNode, leaf, targetDirectory = fileEntry(em, targetParent + '\\' if targetParent.endswith(':') else targetParent)
@@ -2397,9 +2396,7 @@ def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=
         fileFailure(0xC0000035, 'destination already exists', 80 if copying else 183)
     if existingName is not None and getattr(targetNode, 'fileAttributes', {}).get(existingName, 0) & (3 if copying else 1):
         fileFailure(0xC0000022, 'destination attributes prevent replacement', 5)
-    from .emuSubsystems import DirectoryRecords, FileIdentity
-    priorParent = sourceNode.parentDir if directory else sourceNode
-    priorName = sourceNode.name if directory else sourceName
+    from .emuSubsystems import FileIdentity
     if copying and existingName is not None and FileIdentity.same(sourceNode,sourceName,targetNode,existingName):
         fileFailure(0xC0000043, 'cannot copy over a hard link to the source', 32)
     if copying and directory:
@@ -2412,6 +2409,23 @@ def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=
         requiredShare = 1 if copying else 4
         if sourceMatch and not getattr(handle, 'fileShare', 7) & requiredShare or targetMatch:
             fileFailure(0xC0000043, 'file transfer conflicts with an open handle', 32)
+    if not directory:
+        checkTransactionFile(sourceNode, sourceName, not copying)
+        checkTransactionFile(targetNode, existingName or targetName, True)
+        sourceMetadata = fileMetadata(sourceNode, sourceName)
+        if copying and sourceMetadata.get('rangeLocks') is not None:
+            sourceMetadata['rangeLocks'].check(em, None, 0, sourceMetadata['size'])
+    return sourcePath, sourceNode, sourceName, directory, targetPath, targetNode, targetName, existingName
+
+def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=False):
+    from beast.beast.DLLs import hookAPIs
+    from .emuSubsystems import DirectoryRecords, FileIdentity
+    entries = resolveFileTransfer(uc, em, sourceAddress, targetAddress, flags, wide, copying)
+    if entries is None:
+        return 1
+    sourcePath, sourceNode, sourceName, directory, targetPath, targetNode, targetName, existingName = entries
+    priorParent = sourceNode.parentDir if directory else sourceNode
+    priorName = sourceNode.name if directory else sourceName
     if directory:
         oldParent = sourceNode.parentDir
         if oldParent is None:
@@ -2423,11 +2437,7 @@ def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=
             if handle.path.casefold().startswith(sourcePath.rstrip('\\').casefold() + '\\') or handle.path.casefold() == sourcePath.casefold():
                 handle.path = targetPath + handle.path[len(sourcePath):]
     else:
-        checkTransactionFile(sourceNode, sourceName, not copying)
-        checkTransactionFile(targetNode, existingName or targetName, True)
         sourceMetadata = fileMetadata(sourceNode, sourceName)
-        if copying and sourceMetadata.get('rangeLocks') is not None:
-            sourceMetadata['rangeLocks'].check(em, None, 0, sourceMetadata['size'])
         if copying and existingName is not None:
             targetName = existingName
         elif existingName is not None:
@@ -2441,6 +2451,7 @@ def transferFilePath(uc, em, sourceAddress, targetAddress, flags, wide, copying=
         fileMetadata(targetNode, targetName)
         if copying:
             targetNode.fileMetadata[targetName]['write'] = sourceMetadata['write']
+            targetNode.fileMetadata[targetName].pop('copyRestart', None)
         else:
             if getattr(sourceNode.files, 'groups', {}).get(sourceName):
                 FileIdentity.bind(sourceNode,sourceName,targetNode,targetName)
@@ -2515,7 +2526,11 @@ class SimFileReadOperation:
             self.record[2] = str(result) if self.crt else 'TRUE' if result else 'FALSE'
             count = max(0, result) if self.crt else int.from_bytes(uc.mem_read(self.countAddress, 4), 'little') if self.countAddress and (result or getattr(self, 'outputIndices', None)) else 0
             indices = getattr(self, 'outputIndices', (1, 3))
-            self.record[4][indices[0]] = hex(self.buffer) + (' -> ' + repr(bytes(uc.mem_read(self.buffer, min(count * getattr(self, 'width', 1), 64)))) if count else '')
+            if self.record[0] == 'ReadFile':
+                from .emuSubsystems import FileSupport
+                self.record[4][indices[0]] = FileSupport.readFilePreview(uc, self.buffer, count if result else 0)
+            else:
+                self.record[4][indices[0]] = hex(self.buffer) + (' -> ' + repr(bytes(uc.mem_read(self.buffer, min(count * getattr(self, 'width', 1), 64)))) if count else '')
             if not self.crt:
                 self.record[4][indices[1]] = hex(self.countAddress) + ' -> ' + str(count)
             if hasattr(self, 'consoleRecordsWide'):
@@ -2576,6 +2591,8 @@ def clearFileError(em, callAddr):
 
 def writeFileError(em, callAddr, operation, code, error, status=None):
     from .emuSubsystems import NoisyApis
+    if code == 2 and isinstance(error, (HandleOperationError, FileOperationError)) and not Configuration().emulation_verbose_mode:
+        return
     message = str(error)
     if isinstance(error, (HandleOperationError, FileOperationError)):
         if not NoisyApis.showFileError(em, callAddr, operation, status, code, message):

@@ -27,12 +27,16 @@ configComments = {
 	"shellentry =": "Defines the entry location of the shellcode",
 	"self.search_save_bin_file =": "Whether to save the emulated shellcode to a binary file for further analysis\n#\tOptions:[True,False]",
 	"print_format_style =": "Reading format for different viewing experiences\n#\tOPTIONS:[left,right]",
+	"Run_Offline_Mode =": "Run a PE once in block mode and save its reports without opening the menus.",
 	"startup_enabled =": "If set to TRUE, will run beast with this current config and generate output directly.\n# Set to FALSE, allows the use of menus to do operations, along with editing this config.",
 	"max_num_of_instr =": "Max number of assembly instructions to emulate.\n# Emulation time will increase with a higher value.",
 	"break_infinite_loops =":"Allows the option to break out of infinite loops",
 	"iterations_before_break =": "If break_infinit_loops is True, the max amount of iterations before a loop is terminated.",
 	"timeless_debugging =": "Write the BEAST instruction trace to emulationLog.txt.",
-	"emulation_verbose_mode =": "When api_file_output is verbose, this setting controls whether BEAST writes apiTrace.txt.",
+	"api_console_output =": "Display live WinAPI calls.",
+	"execution_diagnostics =": "Collect execution profiling and timing information.",
+	"emulation_verbose_mode =": "Show routine loader, CRT initializer, and file-not-found messages on screen.",
+	"Supress_Calls_Output =": "Hide the Calls listing on screen. Saved reports keep the call details.",
 	"complete_code_coverage =": "Allows for the option to turn on and off Code Coverage.\n# Code Coverage allows beast to save the memory at each compare in the assembly.\n# When one branch from this compare is done emulating, beast will go back and\n# load the memory at the compare and then go down the other branch and continue emulation.",
 	"users =": "# These are core system values that must be set for beast emulation.\n# Set the users for the computer, this can include mulitple users, like so\n#\t['Administrator', 'beast_User1', 'beast_User2']",
 	"user_name = ": "computer main values [computer name, ip, ...]",
@@ -100,6 +104,7 @@ class Configuration(metaclass=Singleton):
 
 		##[beast STARTUP]
 		self.startup_enabled = False
+		self.run_offline_mode = False
 
 		##[beast DECRYPT]
 		self.decrypt_fast_mode = True
@@ -117,10 +122,10 @@ class Configuration(metaclass=Singleton):
 
 		##[beast EMULATION]
 		self.emulation_max_num_of_instr = 900000
+		self.emulation_verbose_mode = False
 		self.emulation_timeless_debugging = False
 		self.emulation_break_infinite_loops = True
 		self.emulation_iterations_before_break = 5000
-		self.emulation_verbose_mode = False
 		self.timeless_debugging_stack = False
 		self.emulation_multiline = True
 		self.emulation_print_emulation_result = True
@@ -212,6 +217,7 @@ class Configuration(metaclass=Singleton):
 		_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), self.cfgFile)
 		conf.read(_path)
 		self.config = conf
+		self.run_offline_mode = conf.getboolean('beast STARTUP', 'Run_Offline_Mode', fallback=False)
 		#initialize the config
 		
 		
@@ -232,15 +238,21 @@ class Configuration(metaclass=Singleton):
 	def changeConf(self, *args):
 
 		conf = configparser.RawConfigParser()
-		configNames = {'debugwinapi': 'debugWinAPI', 'verbose_coverage_logging': 'verbose_Coverage_Logging'}
+		configNames = {'debugwinapi': 'debugWinAPI', 'verbose_coverage_logging': 'verbose_Coverage_Logging', 'supress_calls_output': 'Supress_Calls_Output', 'run_offline_mode': 'Run_Offline_Mode'}
 		conf.optionxform = lambda key: configNames.get(key.lower(), key.lower())
 		_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), self.cfgFile)
 		conf.read(_path)
 		self.config = conf
 		self.args = args[0]
+		section = 'beast EMULATION'
+		self.config.remove_option(section, 'api_file_output')
+		if 'api_console_output' in self.args:
+			self.config.set(section, 'api_console_output', str(self.args['api_console_output']))
+		if 'Supress_Calls_Output' in self.args:
+			self.config.set(section, 'Supress_Calls_Output', str(self.args['Supress_Calls_Output']))
 		if 'verbose_Coverage_Logging' in self.args:
 			self.config.set('COMPLETE CODE COVERAGE CCC', 'verbose_Coverage_Logging', str(self.args['verbose_Coverage_Logging']))
-		for name in ('enable_check_divide_by_zero', 'enable_process_provenance', 'debugWinAPI', 'execution_diagnostics', 'save_binary_artifacts', 'capture_memory_artifacts', 'verbose_child_logs', 'prompt_for_dialog_responses'):
+		for name in ('enable_check_divide_by_zero', 'enable_process_provenance', 'debugWinAPI', 'execution_diagnostics', 'emulation_verbose_mode', 'save_binary_artifacts', 'capture_memory_artifacts', 'verbose_child_logs', 'prompt_for_dialog_responses'):
 			self.config.set('beast EMULATION', name, str(self.args.get(name, self.config.getboolean('beast EMULATION', name, fallback=False))))
 		self.config.set('beast EMULATION', 'generic_window_handles', str(self.args.get('generic_window_handles', self.config.getboolean('beast EMULATION', 'generic_window_handles', fallback=True))))
 
@@ -466,11 +478,11 @@ class Configuration(metaclass=Singleton):
 	def emulationConf(self,conr):
 
 		self.emulation_print_emulation_result = conr.getboolean('beast EMULATION', 'print_emulation_result')
-		self.emulation_verbose_mode = conr.getboolean('beast EMULATION', 'emulation_verbose_mode')
 		self.emulation_multiline = conr.getboolean('beast EMULATION', 'emulation_multiline')
 		self.emulation_max_num_of_instr = int(conr['beast EMULATION']['max_num_of_instr'])
 		self.emulation_iterations_before_break = int(conr['beast EMULATION']['iterations_before_break'])
 		self.emulation_break_infinite_loops = conr.getboolean('beast EMULATION', 'break_infinite_loops')
+		self.emulation_verbose_mode = conr.getboolean('beast EMULATION', 'emulation_verbose_mode', fallback=False)
 		self.emulation_timeless_debugging = conr.getboolean('beast EMULATION', 'timeless_debugging')
 		self.emulation_complete_code_coverage = conr.getboolean('beast EMULATION',"complete_code_coverage")
 
@@ -547,13 +559,10 @@ class Configuration(metaclass=Singleton):
 
 	def apiTraceConf(self, conr, em):
 		section = 'beast EMULATION'
-		defaults = {'api_console_output': 'true', 'api_file_output': 'verbose', 'api_suppress_repeats': 'true', 'api_pattern_max_length': '5', 'api_repeat_limit': '10', 'api_repeat_interval': '200', 'api_limit_100_calls': 'true', 'noisy_api_limit_val': '100'}
+		defaults = {'api_console_output': 'true', 'Supress_Calls_Output': 'false', 'api_suppress_repeats': 'true', 'api_pattern_max_length': '5', 'api_repeat_limit': '10', 'api_repeat_interval': '200', 'api_limit_100_calls': 'true', 'noisy_api_limit_val': '100'}
 		for name, value in defaults.items():
 			if not conr.has_option(section, name):
 				conr.set(section, name, value)
-		fileMode = conr.get(section, 'api_file_output').strip().lower()
-		if fileMode not in ('off', 'verbose', 'on'):
-			raise ValueError('api_file_output must be off, verbose, or on')
 		noisyLimit = conr.getint(section, 'noisy_api_limit_val')
 		if noisyLimit < 0:
 			raise ValueError('noisy_api_limit_val must be zero or greater')
@@ -564,9 +573,8 @@ class Configuration(metaclass=Singleton):
 			raise ValueError('api_pattern_max_length must be between 1 and 64')
 		if limit < 1 or interval < 1:
 			raise ValueError('api_repeat_limit and api_repeat_interval must be positive')
-		em.apiTraceSettings = {'console': conr.getboolean(section, 'api_console_output'), 'file': fileMode == 'on' or (fileMode == 'verbose' and conr.getboolean(section, 'emulation_verbose_mode', fallback=False)), 'suppress': conr.getboolean(section, 'api_suppress_repeats'), 'maximum': maximum, 'limit': limit, 'interval': interval, 'limit100Calls': conr.getboolean(section, 'api_limit_100_calls'), 'noisyLimit': noisyLimit}
+		em.apiTraceSettings = {'console': conr.getboolean(section, 'api_console_output'), 'suppressCallsOutput': conr.getboolean(section, 'Supress_Calls_Output'), 'suppress': conr.getboolean(section, 'api_suppress_repeats'), 'maximum': maximum, 'limit': limit, 'interval': interval, 'limit100Calls': conr.getboolean(section, 'api_limit_100_calls'), 'noisyLimit': noisyLimit}
 		self.api_console_output = em.apiTraceSettings['console']
-		self.api_file_output = fileMode
 		self.api_suppress_repeats = em.apiTraceSettings['suppress']
 		self.api_pattern_max_length = maximum
 		self.api_repeat_limit = limit

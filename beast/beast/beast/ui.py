@@ -151,32 +151,20 @@ def showOptions(shellBit, rawHex, name,hMd5):
 
 	optionsLabel = yel + optionsLabel + res
 	if not rawHex:
-		options = cya+"""
-   h		{}
-   l		{}
-   z		{}
-   p		{}
-   k		{}
-   m		{}
-   e		{}
-   i		{}
-   a		{}
-   c		{}
-   q		{}
-   x		{}
-	""".format( res +"Display options."+cya, 
-				res+"Emulation submenu."+cya,
-				res+"Do everything with current selections."+cya,
-				res+"Print Menu - print outputs to file"+cya,	
-				res+"Find strings."+cya,
-				res+"Find modules in the IAT and beyond."+cya,
-				res+"Find imports."+cya,
-				res+"Show basic "+showType+" info."+cya,
-				res+"Change architecture, 32-bit or 64-bit."+yel +" [ "+cya+str(shellBit)+"-bit"+yel+" ]"+cya,
-				res +"Save current configuration."+cya,
-				res+"Quick find all."+cya,
-				res+"Exit."+cya,
-				)
+		options = cya + "\n"
+		options += "   h\t\t" + res +"Display options."+cya + "\n"
+		options += "   l\t\t" + res+"Emulation submenu."+cya + "\n"
+		# options += "   z\t\t" + res+"Do everything with current selections."+cya + "\n"
+		# options += "   p\t\t" + res+"Print Menu - print outputs to file"+cya + "\n"
+		# options += "   k\t\t" + res+"Find strings."+cya + "\n"
+		# options += "   m\t\t" + res+"Find modules in the IAT and beyond."+cya + "\n"
+		# options += "   e\t\t" + res+"Find imports."+cya + "\n"
+		options += "   i\t\t" + res+"Show basic "+showType+" info."+cya + "\n"
+		# options += "   a\t\t" + res+"Change architecture, 32-bit or 64-bit."+yel +" [ "+cya+str(shellBit)+"-bit"+yel+" ]"+cya + "\n"
+		options += "   c\t\t" + res +"Save current configuration."+cya + "\n"
+		# options += "   q\t\t" + res+"Quick find all."+cya + "\n"
+		options += "   x\t\t" + res+"Exit."+cya + "\n"
+		options += "\t"
 	else:
 		options = cya+"""
    h		{}
@@ -371,7 +359,7 @@ def cpTechMenu(maxDistance):
 
 # def displayCurrentSelections(bpPushRet, bpCallPop, bpFstenv, bpSyscall, bpHeaven, bpPEB, bpStrings, bpEvilImports, bpModules, bpPushStrings, bDisass, bpAll): #Displays current print selections
 
-def printMenu(bpPushRet, bpCallPop, bpFstenv, bpSyscall, bpHeaven, bpPEB, bExportAll, bpStrings, bpEvilImports, bpModules, bpPushStrings, bDisass, bpAll,outDir, emulation_verbose, emulation_multiline, bPrintEmulation, p2screen=None):
+def printMenu(bpPushRet, bpCallPop, bpFstenv, bpSyscall, bpHeaven, bpPEB, bExportAll, bpStrings, bpEvilImports, bpModules, bpPushStrings, bDisass, bpAll,outDir, suppressCallsOutput, emulation_multiline, bPrintEmulation, p2screen=None):
 	
 
 	if p2screen:
@@ -384,8 +372,8 @@ def printMenu(bpPushRet, bpCallPop, bpFstenv, bpSyscall, bpHeaven, bpPEB, bExpor
 	iMenu += " {} {} \t\t[".format(gre + "j"+ res, whi + "- Export all to JSON." + res)
 	iMenu += cya + "x" + res if bExportAll else " "
 	iMenu += "]\n"
-	iMenu += " {} {} \t\t[".format(gre + "e"+ res, whi + "- Emulation verbose print style." + res)
-	iMenu += cya + "x" + res if emulation_verbose else " "
+	iMenu += " {} {} \t\t[".format(gre + "e"+ res, whi + "- Suppress Calls listing on screen." + res)
+	iMenu += cya + "x" + res if suppressCallsOutput else " "
 	iMenu += "]\n"
 	iMenu += " {} {} \t[".format(gre + "m"+ res, whi + "- Multiline print style of artifacts." + res)
 	iMenu += cya + "x" + res if emulation_multiline else " "
@@ -914,7 +902,7 @@ def stringMenu(bAsciiStrings, bWideCharStrings, bPushStackStrings, bAllStrings, 
 # 		self.breakLoop = True
 # 		self.numOfIter = 500000
 
-def emulatorUI(emuObj, em1,emulation_multiline, emulation_verbose):
+def emulatorUI(emuObj, em1,emulation_multiline, suppressCallsOutput):
 
 	# print(mag+"\tPlease note the setup.py MUST be run first before emulation will work!"+res)
 
@@ -940,7 +928,7 @@ def emulatorUI(emuObj, em1,emulation_multiline, emulation_verbose):
 	maxinst = emuObj.maxEmuInstr
 	var = Variables()
 	em = var.emu
-	arch = em.arch
+	# arch = em.arch
 	bloop = em.maxLoop #emuObj.breakLoop  old
 	# iternum = emuObj.numOfIter
 	ent = em.entryOffset
@@ -962,64 +950,71 @@ def emulatorUI(emuObj, em1,emulation_multiline, emulation_verbose):
 	else:
 		stackTDTog = " "
 
-	if emulation_verbose:
-		emuVerbose = "x"
-	else:
-		emuVerbose = " "
+	# if suppressCallsOutput:
+		# callsHidden = "x"
+	# else:
+		# callsHidden = " "
 
 
-	if emulation_multiline:
-		emuMultiLine = "x"
-	else:
-		emuMultiLine = " "
+	# if emulation_multiline:
+		# emuMultiLine = "x"
+	# else:
+		# emuMultiLine = " "
 
 	if em.codeCoverage:
 		emuCoCo = "x"
 	else:
 		emuCoCo = " "
-	# iMenu += " {} {} \t\t[".format(gre + "e"+ res, whi + "- Emulation verbose print style." + res)
-	# iMenu += cya + "x" + res if emulation_verbose else " "
+	# iMenu += " {} {} \t\t[".format(gre + "e"+ res, whi + "- Suppress Calls listing on screen." + res)
+	# iMenu += cya + "x" + res if suppressCallsOutput else " "
 	# iMenu += "]\n"
 	# iMenu += " {} {} \t[".format(gre + "m"+ res, whi + "- Emulation multiline print style." + res)
 	# iMenu += cya + "x" + res if emulation_multiline else " "
 	# iMenu += "]\n"
 
 
-	text += "  {}        \n".format(cya + "z"+res+" -"+yel+"  Initiate emulation."+ res)
-	text += "  {}{:>5}[{}]\n".format(cya + "s"+res+" -"+yel+"  Select Windows syscall OSBuild."+ res, "", cya + osBuild+ res)
+	text += "  {}        \n".format(cya + "y"+res+" -"+yel+"  Initiate emulation "+whi+"(block mode, fastest)"+ res)
+	text += "  {}        \n".format(cya + "z"+res+" -"+yel+"  Initiate emulation "+whi+"(instruction mode, slowest)"+ res)
+	text += "  {}{:>5}[{}]\n".format(cya + "s"+res+" -"+yel+"  Select Windows syscall OSBuild"+ res, "", cya + osBuild+ res)
 
-	text += "  {}        \n".format(cya + "d"+res+" -"+yel+"  Edit Simulated Values."+ res)
-	text += "  {}{:>3} [{}]\n".format(cya + "m"+res+" -"+yel+"  Maximum instructions to emulate."+ res, "", cya + str(maxinst)+ res)
+	text += "  {}        \n".format(cya + "d"+res+" -"+yel+"  Edit Simulated Values"+ res)
+	text += "  {}{:>3} [{}]\n".format(cya + "m"+res+" -"+yel+"  Maximum instructions to emulate"+ res, "", cya + str(maxinst)+ res)
 
 
-	text += "  {}{:>1} [{}]\n".format(cya + "v"+res+" -"+yel+"  Verbose mode (Timeless Debugging)."+ res, "", cya + vmodeTog+ res)
+	text += "  {}{:>1} [{}]\n".format(cya + "v"+res+" -"+yel+"  Verbose mode (Timeless Debugging, Slower!)"+ res, "", cya + vmodeTog+ res)
 	text += "\t{}\n".format(gre + "Log all Assembly executed to "+cya +"emulationLog.txt" + res)
 
-	text += "  {}{:>1}[{}]\n".format(cya + "t"+res+" -"+yel+"  Save stack with Timeless Debugging."+ res, "", cya + stackTDTog+ res)
+	text += "  {}{:>1}[{}]\n".format(cya + "t"+res+" -"+yel+"  Save stack with Timeless Debugging"+ res, "", cya + stackTDTog+ res)
 	text += "\t{}\n".format(gre + "Log stack values +/- 0xA0 to "+cya +"stackLog.txt" + red + "\n\tWarning:" + whi + " Slow" + res)
 
-	text += "  {}{:>13}[{}]\n".format(cya + "c"+res+" -"+yel+"  Complete code coverage."+ res, "", cya + emuCoCo+ res)
+	text += "  {}{:>7}[{}]\n".format(cya + "c"+res+" -"+yel+"  Enable Complete Code Coverage"+ res, "", cya + emuCoCo+ res)
 
 	text += "  {}{:>13}{}\n".format(cya + "o"+res+" -"+yel+"  Access Complete Code Coverage Submenu"+ res, "", cya + ""+ res)
 	
-	text += "  {}{:>13}       [{}]\n".format(cya + "a"+res+" -"+yel+"  CPU Architecture"+ res, "", cya + str(arch)+ res)
+	# text += "  {}{:>13}       [{}]\n".format(cya + "a"+res+" -"+yel+"  CPU Architecture"+ res, "", cya + str(arch)+ res)
 	# text += "\t{}\n".format(whi + "* x86_64"+whi + " Under Development" + res)
-	text += "  {}{:>7} [{}]\n".format(cya + "b"+res+" -"+yel+"  Break out of infinite loops."+ res, "", cya + bloopTog+ res)
-	text += "  y - PE execution mode. [%s]\n" % ("block" if getattr(em1, "hybridExecution", False) else "instruction")
+	text += "  {}{:>7} [{}]\n".format(cya + "b"+res+" -"+yel+"  Break out of infinite loops"+ res, "", cya + bloopTog+ res)
+	# text += "  y - PE execution mode. [%s]\n" % ("block" if getattr(em1, "hybridExecution", False) else "instruction")
 
-	text += "  {}{:>1} [{}]\n".format(cya + "n"+res+" -"+yel+"  Number of iterations before break."+ res, "", cya + str(bloop)+ res)
+	text += "  {}{:>1} [{}]\n".format(cya + "n"+res+" -"+yel+"  Number of iterations before break"+ res, "", cya + str(bloop)+ res)
 
 
-	text += "  {}{:>1} [{}]\n".format(cya + "p"+res+" -"+yel+"  Emulation verbose print style.    "+ res, "", cya + str(emuVerbose)+ res)
+	# text += "  {}{:>1} [{}]\n".format(cya + "p"+res+" -"+yel+"  Suppress Calls listing on screen.    "+ res, "", cya + str(callsHidden)+ res)
 	
-	text += "  {}{:>1} [{}]\n".format(cya + "e"+res+" -"+yel+"  Change entry point offset.        "+ res, "", cya + hex(ent)+ res)
+	text += "  {}{:>1} [{}]\n".format(cya + "e"+res+" -"+yel+"  Change entry point offset        "+ res, "", cya + hex(ent)+ res)
+	text += "\t(not implemented)\n"
 
 
 
-	text += "  {}{:>1}[{}]\n".format(cya + "w"+res+" -"+yel+"  Multiline print style of artifacts."+ res, "", cya + str(emuMultiLine)+ res)
+	# text += "  {}{:>1}[{}]\n".format(cya + "w"+res+" -"+yel+"  Multiline print style of artifacts."+ res, "", cya + str(emuMultiLine)+ res)
 
-	
-
+	for key, label, enabled in (
+		("p", "Suppress Calls summary on screen", suppressCallsOutput),
+		("l", "Show live WinAPI calls on screen", em1.apiTraceSettings.get("console", True)),
+		("u", "Verbose On-Screen Output", Configuration().emulation_verbose_mode),
+	):
+		mark = "x" if enabled else " "
+		text += f"  {cya}{key}{res} -{yel}  {label:<36}{res}[{cya}{mark}{res}]\n"
 
 	text += "  {}        \n".format(cya + "h"+res+" -"+yel+"  Show this menu."+ res)
 

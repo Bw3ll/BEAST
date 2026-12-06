@@ -18,6 +18,11 @@ class WindowApiError(Exception):
         self.winError = winError
         super().__init__(message)
 
+
+class WindowCallDidNotReturn(str):
+    callState = 'threadExited'
+
+
 def signedWindowValue(value, width=4):
     value &= (1 << (width * 8)) - 1
     return value - (1 << (width * 8)) if value & (1 << (width * 8 - 1)) else value
@@ -135,14 +140,24 @@ def windowReturnAddress(uc, em):
         em.process.windowReturnAddress = address
     return address
 
-def beginWindowOperation(uc, em, esp, paramCount, record, operation, failure=0, outputs=None, thread=None, onResult=None):
+def beginWindowOperation(uc, em, esp, paramCount, record, operation, failure=0, outputs=None, thread=None, onResult=None, resumeAddress=None):
     if thread is None:
         thread = getWindowThread(uc, em)
     elif not hasattr(thread, 'windowFrames'):
         thread.windowFrames = []
     width = em.arch // 8
-    frame = {'operation': operation, 'context': uc.context_save(), 'returnAddress': int.from_bytes(uc.mem_read(esp, width), 'little'), 'returnSp': esp + width + (paramCount * 4 if width == 4 else 0), 'apiSp': esp, 'record': record, 'failure': failure, 'hook': None, 'waiting': None, 'outputs': outputs or []}
+    returnSp = esp
+    if resumeAddress is None:
+        resumeAddress = int.from_bytes(uc.mem_read(esp, width), 'little')
+        returnSp += width + (paramCount * 4 if width == 4 else 0)
+    frame = {'operation': operation, 'context': uc.context_save(), 'returnAddress': resumeAddress, 'returnSp': returnSp, 'apiSp': esp, 'record': record, 'failure': failure, 'hook': None, 'waiting': None, 'outputs': outputs or []}
     frame['onResult'] = onResult
+    trace = getattr(em, 'apiTrace', None)
+    if trace is not None and trace.pending and isinstance(record, (tuple, list)) and len(record) >= 4:
+        call = trace.pending[-1]
+        if record[1] == hex(call.address) and record[0] == call.name and str(record[3]).strip().casefold() != 'void':
+            frame['apiTraceCall'] = call
+            trace.detach(call)
     thread.windowFrames.append(frame)
     em.api_control_transferred = True
     advanceWindowOperation(uc, em, thread, frame, None)
@@ -161,6 +176,9 @@ def advanceWindowOperation(uc, em, thread, frame, value):
         uc.reg_write(UC_X86_REG_RSP if width == 8 else UC_X86_REG_ESP, frame['returnSp'])
         uc.reg_write(UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP, frame['returnAddress'])
         hookAPIs.regWriteEax(uc, em, result)
+        traceCall = frame.get('apiTraceCall')
+        if traceCall is not None:
+            traceCall.owner.end(traceCall, result)
         if callable(frame['record']):
             if result == 0:
                 frame['waiting'] = None
@@ -203,6 +221,9 @@ def advanceWindowOperation(uc, em, thread, frame, value):
         emuSimVals.lastErrorCode = getattr(error, 'winError', getattr(error, 'code', 998))
         hookAPIs.regWriteEax(uc, em, frame['failure'] & mask)
         failure = frame['failure'] & mask
+        traceCall = frame.get('apiTraceCall')
+        if traceCall is not None:
+            traceCall.owner.end(traceCall, failure)
         if callable(frame['record']):
             frame['record'] = frame['record']()
         status = frame['onResult'](failure) if frame.get('onResult') else hex(failure)
@@ -226,12 +247,16 @@ def advanceWindowOperation(uc, em, thread, frame, value):
     stack = frame['apiSp']
     frame['hook'] = request.get('hook')
     required = width * (len(arguments) + 1) if width == 4 else 40 + 8 * max(0, len(arguments) - 4)
-    callbackSp = ((stack - required - 16) & ~15) + (12 if width == 4 else 8)
-    if callbackSp < thread.stackLimit or callbackSp + required > thread.stackBase:
+    marker = request.get('x86StackMarker') if width == 4 else None
+    trailer = pack('<I', uc.reg_read(UC_X86_REG_ESI)) + marker if marker else b''
+    size = required + len(trailer)
+    callbackSp = ((stack - size - 16) & ~15) + (12 if width == 4 else 8)
+    if callbackSp < thread.stackLimit or callbackSp + size > thread.stackBase:
         raise RuntimeError('window callback would exceed the owner thread stack')
     returnAddress = windowReturnAddress(uc, em)
     if width == 4:
-        uc.mem_write(callbackSp, b''.join((int(item) & mask).to_bytes(width, 'little') for item in [returnAddress] + list(arguments)))
+        parameters = b''.join((int(item) & mask).to_bytes(width, 'little') for item in [returnAddress] + list(arguments))
+        uc.mem_write(callbackSp, parameters + trailer)
     else:
         uc.mem_write(callbackSp, returnAddress.to_bytes(width, 'little') + bytes(32) + b''.join((int(item) & mask).to_bytes(width, 'little') for item in arguments[4:]))
         for register, item in zip((UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9), arguments):
@@ -251,8 +276,18 @@ def continueWindowOperation(uc, em, thread):
         frame['waiting'] = None
     else:
         stack = uc.reg_read(UC_X86_REG_RSP if width == 8 else UC_X86_REG_ESP)
-        if stack != frame['expectedSp']:
-            raise RuntimeError('window callback stack mismatch: expected ' + hex(frame['expectedSp']) + ', got ' + hex(stack))
+        expected = frame['expectedSp']
+        request = frame['callback']
+        marker = request.get('x86StackMarker') if width == 4 else None
+        if marker:
+            if bytes(uc.mem_read(expected + width, width)) != marker:
+                raise RuntimeError('USER32 callback stack marker changed at ' + hex(expected + width))
+            argumentSp = expected - width * len(request['arguments'])
+            if stack in (argumentSp, expected + width):
+                uc.reg_write(UC_X86_REG_ESP, expected)
+                stack = expected
+        if stack != expected:
+            raise RuntimeError('window callback stack mismatch: expected ' + hex(expected) + ', got ' + hex(stack))
         value = uc.reg_read(UC_X86_REG_RAX if width == 8 else UC_X86_REG_EAX)
     frame['hook'] = None
     advanceWindowOperation(uc, em, thread, frame, value)
@@ -277,14 +312,14 @@ def settleWindowWait(thread):
     else:
         ready = ready or (wait.get('deadline') is not None and thread.process.em.currentTimeMs()>=wait['deadline'])
         ready = ready or bool(getattr(thread, 'winEvents', None))
-        ready = ready or selectWindowMessage(thread, wait['desktop'], wait['hwnd'], wait['minimum'], wait['maximum'], False) is not None
+        ready = ready or selectWindowMessage(thread, wait['desktop'], wait['hwnd'], wait['minimum'], wait['maximum'], False, probe=True) is not None
     if ready and not thread.suspendCount:
         thread.waitRequest = None
         thread.pendingWait = False
         thread.state = 'ready'
     return ready
 
-def selectWindowMessage(thread, desktop, hwnd, minimum, maximum, remove, categories=0):
+def selectWindowMessage(thread, desktop, hwnd, minimum, maximum, remove, categories=0, *, probe=False):
     manager = getattr(thread.process,'xfsManager',None)
     if manager and manager.requests:
         manager.pump()
@@ -307,15 +342,22 @@ def selectWindowMessage(thread, desktop, hwnd, minimum, maximum, remove, categor
     for timerId in sorted(thread.windowTimer.pending_timers):
         timer = thread.windowTimer.pending_timers[timerId]
         if timer.active and thread.windowTimer.hasElapsedMs(timer.target_time_ms) and (allowed is None or timer.hwnd in allowed) and (minimum == maximum == 0 or minimum <= 275 <= maximum):
-            from .helper.systemevents import QueuedMessage
-            if remove:
-                thread.windowTimer.consumeTimer(timer.timer_id)
-            return QueuedMessage(timer.hwnd, 275, getattr(timer, 'publicId', timer.timer_id), timer.proc_addr, thread.windowTimer.currentTimeTicks() & 0xFFFFFFFF, True, timer.timer_id)
+            message = thread.windowQueue.timerMessage(thread.windowTimer, timer, remove, probe=probe)
+            message.point = getattr(thread, 'cursorPosition', (0, 0))
+            return message
 
     return None
 
 def windowCallback(target, arguments, name, hook=None):
     return {'target': int(target), 'arguments': tuple(arguments), 'name': name, 'hook': hook}
+
+def callUser32Procedure(target, name, hwnd, message, wParam, lParam):
+    request = windowCallback(target, (hwnd, message, wParam, lParam), name)
+    request['x86StackMarker'] = pack('<I', 0xDCBAABCD)
+    return (yield request)
+
+def dispatchWindowTimer(em, target, hwnd, timerId):
+    return callUser32Procedure(target, 'TIMERPROC', hwnd, 0x113, timerId, em.timer.currentTimeTicks() & 0xFFFFFFFF)
 
 def enumerateWindowOperation(desktop, handles, target, argument):
     for hwnd in handles:
@@ -357,7 +399,7 @@ def hookWindowOperation(uc, em, desktop, hookId, code, wParam, lParam, chain=Non
                     if checkResult and not result:
                         raise WindowApiError(1114, 'hook DLL initialization failed')
                 for info in loading['modules']:
-                    info.loaderState = 'modeled' if info.systemWin else 'initialized'
+                    info.loaderState = 'modeled' if info.systemWin and not getattr(info, 'mfcApplicationRuntime', False) else 'initialized'
             except BaseException:
                 hookAPIs.rollbackNativeLibrary(loading)
                 raise
@@ -494,12 +536,6 @@ def retrieveWindowOperation(uc, em, desktop, output, hwnd, minimum, maximum, rem
         MessageWait.acknowledgeRead(thread, mask)
         if message is not None:
             message.queueObserved = True
-            if getattr(message, 'is_timer', False) and not remove:
-                if not hasattr(thread, 'observedMessageTimers'):
-                    thread.observedMessageTimers = set()
-                timer = thread.windowTimer.pending_timers.get(message.timer_id)
-                if timer is not None:
-                    thread.observedMessageTimers.add((timer.timer_id, timer.target_time_ms))
             if getattr(message, 'keyboardInput', False):
                 eaten = yield from hookWindowOperation(uc, em, desktop, 2, 0 if remove else 3, message.wparam, message.lparam)
                 if eaten:
@@ -595,7 +631,7 @@ def deliverWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide,
                 releaseWindowScratch(uc, em, address)
         procedure = window.get('wndProc', 0)
         if procedure and procedure != window.get('class', {}).get('builtinProc') and not direct:
-            result = yield windowCallback(procedure, (window['hWnd'].value, message, wParam, messagePointer), 'WNDPROC')
+            result = yield from callUser32Procedure(procedure, 'WNDPROC', window['hWnd'].value, message, wParam, messagePointer)
         elif window.get('dialog') is not None and not direct:
             result = yield from window['dialog'].dispatch(message, wParam, messagePointer, wide)
         else:
@@ -620,7 +656,7 @@ def deliverWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide,
 
 def defaultWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide):
     from .DLLs import hookAPIs
-    if 'autoCompleteFlags' in window and message==258:
+    if message==258 and ('autoCompleteFlags' in window or 'editTextLimit' in window):
         from .DLLs.emu_helpers.emuSubsystems import DesktopControls
         controls = DesktopControls(uc,em)
         if controls.editChar(window,wParam):
@@ -669,9 +705,11 @@ def defaultWindowMessage(uc, em, desktop, window, message, wParam, lParam, wide)
     if message == 16:
         yield from destroyWindowOperation(uc, em, desktop, window)
         return 0
-    if message in (0xD0, 0xD1, 0x44C) and window.get('class', {}).get('richEdit10'):
+    if message in (0xD0, 0xD1, 0xD6, 0x426, 0x44C) and window.get('class', {}).get('richEdit10'):
         from .DLLs.emu_helpers.emuSubsystems import RichEditControl
         return (yield from RichEditControl.message(uc, em, window, message, wParam, lParam))
+    if message in (0xC5, 0xD5) and window['className'].casefold() == 'edit':
+        return (yield from DialogSession.controlMessage(uc, em, desktop, window, message, wParam, lParam, wide))
     if window['className'].casefold() == 'button' and 240 <= message <= 245:
         return (yield from DialogSession.controlMessage(uc, em, desktop, window, message, wParam, lParam, wide))
     if window['className'].casefold() != 'syslistview32':
@@ -830,6 +868,10 @@ def readWindowGroup(uc, em, address):
     return layout.from_buffer_copy(bytes(uc.mem_read(address, size)) + bytes(ctypes.sizeof(layout) - size))
 
 def createWindowOperation(uc, em, desktop, window, createValue):
+    if (window.get('class', {}).get('builtin') and window['className'].casefold() == 'toolbarwindow32'
+            and 'toolbar' not in window):
+        from .DLLs.emu_helpers.emuSubsystems import ToolbarControl
+        window['toolbar'] = ToolbarControl(em, 0, 0, 0, 0)
     address = windowScratch(uc, em, bytes(createValue))
     try:
         from .DLLs import hookAPIs
@@ -962,6 +1004,9 @@ def releaseThreadWindows(thread):
         thread.sentMessages.clear()
     for frame in reversed(getattr(thread, 'windowFrames', [])):
         frame['operation'].close()
+        record = frame['record']
+        if isinstance(record, list) and record[2] == 'PENDING':
+            record[2] = WindowCallDidNotReturn('thread exited before return')
     if hasattr(thread, 'windowFrames'):
         thread.windowFrames.clear()
 
@@ -1135,7 +1180,7 @@ class DialogSession:
                         self.thread.windowQueue.queue.appendleft(queued)
                         self.end(0)
                     elif queued.message == 275 and queued.lparam:
-                        yield windowCallback(queued.lparam, (queued.hwnd, 275, queued.wparam, queued.time_ms), 'TIMERPROC')
+                        yield from dispatchWindowTimer(self.em, queued.lparam, queued.hwnd, queued.wparam)
                     else:
                         target = self.desktop.getWindowData(queued.hwnd)
                         if target is not None:
@@ -1167,7 +1212,7 @@ class DialogSession:
         procedure = int.from_bytes(self.window['extra'][width:width * 2], 'little')
         self.window['extra'][:width] = bytes(width)
         if procedure:
-            handled = yield windowCallback(procedure, (self.window['hWnd'].value, message, wParam, lParam), 'DLGPROC')
+            handled = yield from callUser32Procedure(procedure, 'DLGPROC', self.window['hWnd'].value, message, wParam, lParam)
             if message in (272, 47, 46, 57, 55, 306, 307, 308, 309, 310, 311, 312):
                 return handled
             if handled:
@@ -1184,6 +1229,12 @@ class DialogSession:
 
     @classmethod
     def controlMessage(cls, uc, em, desktop, window, message, wParam, lParam, wide):
+        if message == 0xC5:
+            limit = wParam & 0xffffffff
+            window['editTextLimit'] = min(limit, 0x7ffffffe) if limit else (1 if window.get('style', 0) & 4 else 0x7ffffffe)
+            return 0
+        if message == 0xD5:
+            return window.get('editTextLimit', 32767)
         if message == 240:
             return window.get('checkState', 0)
         if message == 241:

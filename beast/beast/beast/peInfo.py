@@ -15,6 +15,7 @@ from .modules import *
 from . import state as st
 from . import exceptions as exp
 from . import processProvenance
+from .parseconf import Configuration
 from .DLLs.emu_helpers import sectionHelpers
 from .dllResolver import getDllResolver
 
@@ -161,7 +162,8 @@ class PEInfo:
                 cookie_va = getattr(lcd, "SecurityCookie", 0)
 
                 if cookie_va:
-                    print(f"[PE] Security cookie VA: {hex(cookie_va)}")
+                    if Configuration().emulation_verbose_mode:
+                        print(f"[PE] Security cookie VA: {hex(cookie_va)}")
                     exp.eh4cookieaddr = cookie_va
                     
         except Exception as e:
@@ -182,7 +184,8 @@ class PEInfo:
             dll_chars = int(getattr(pe.OPTIONAL_HEADER, "DllCharacteristics", 0) or 0)
             self.no_seh = bool(dll_chars & 0x0400)
             if self.no_seh:
-                print(f"[SafeSEH] {self.modName}: NO_SEH flag set — no handlers allowed in this image")
+                if Configuration().emulation_verbose_mode:
+                    print(f"[SafeSEH] {self.modName}: NO_SEH flag set — no handlers allowed in this image")
                 return
 
             if not hasattr(pe, "DIRECTORY_ENTRY_LOAD_CONFIG"):
@@ -215,7 +218,8 @@ class PEInfo:
             self.safeseh_table = handlers
             self.safeseh_count = seh_count
             self.safeseh_enabled = True
-            print(f"[SafeSEH] {self.modName}: {seh_count} handler RVA(s) registered")
+            if Configuration().emulation_verbose_mode:
+                print(f"[SafeSEH] {self.modName}: {seh_count} handler RVA(s) registered")
         except Exception as e:
             print(f"[SafeSEH] {self.modName}: parse error: {e}")
 
@@ -245,12 +249,14 @@ class PEInfo:
             #     return
 
             if not hasattr(pe, "DIRECTORY_ENTRY_EXCEPTION"):
-                print(f"[PDATA] {self.modName}: no DIRECTORY_ENTRY_EXCEPTION present")
+                if Configuration().emulation_verbose_mode:
+                    print(f"[PDATA] {self.modName}: no DIRECTORY_ENTRY_EXCEPTION present")
                 return
 
             rt_funcs = pe.DIRECTORY_ENTRY_EXCEPTION
             if not rt_funcs:
-                print(f"[PDATA] {self.modName}: exception directory empty")
+                if Configuration().emulation_verbose_mode:
+                    print(f"[PDATA] {self.modName}: exception directory empty")
                 return
 
             entries = []
@@ -328,6 +334,8 @@ class PEInfo:
             self.pdata_by_begin = {e["begin_rva"]: e for e in entries}
             self.pdata_present  = True
 
+            if not Configuration().emulation_verbose_mode:
+                return
             nHandlers = sum(1 for e in entries if e["exception_handler_rva"])
             nChained  = sum(1 for e in entries if e["has_chaininfo"])
             print(f"[PDATA] {self.modName}: {len(entries)} RUNTIME_FUNCTION entries, "
@@ -699,7 +707,7 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                         base   = int(sec.get("va", 0) or 0)
                         vsize  = int(sec.get("vsize", 0) or 0)
                         data   = sec.get("data", b"") or b""
-                        raw_sz = int(sec.get("raw_size", len(data)) or len(data))
+                        raw_sz = len(data)
 
                         eff_vsize = max(vsize, raw_sz)
                         if eff_vsize == 0 and raw_sz == 0:
@@ -809,7 +817,7 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                                 base   = int(sec.get("va", 0) or 0)
                                 vsize  = int(sec.get("vsize", 0) or 0)
                                 data   = sec.get("data", b"") or b""
-                                raw_sz = int(sec.get("raw_size", len(data)) or len(data))
+                                raw_sz = len(data)
 
                                 eff_vsize = max(vsize, raw_sz)
                                 if eff_vsize == 0 and raw_sz == 0:
@@ -860,15 +868,18 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                             numPatched, _ = applyRelocations(info.pe, mu, info.emBase)
                             if debug:
 
-                                print(f"[{mod_name}] relocations applied: {numPatched} (base=0x{info.emBase:x})")
+                                if Configuration().emulation_verbose_mode:
+                                    print(f"[{mod_name}] relocations applied: {numPatched} (base=0x{info.emBase:x})")
                         else:
                             if debug:
 
-                                print(f"[{mod_name}] no relocations needed (delta=0 or no reloc table)")
+                                if Configuration().emulation_verbose_mode:
+                                    print(f"[{mod_name}] no relocations needed (delta=0 or no reloc table)")
                 else:
                     if debug:
 
-                        print(f"[{mod_name}] relocation skipped (no PE object or base)")
+                        if Configuration().emulation_verbose_mode:
+                            print(f"[{mod_name}] relocation skipped (no PE object or base)")
             except Exception as e:
                 print(f"[{mod_name}] relocation step failed: {e}")
 
@@ -888,6 +899,8 @@ def addSingleImgToEmulation(name, mu, zero_fill=True):
                 if debug:
                     print (red, "end", info.peName, info.modName,res)
 
+        except ImagePlacementError:
+            return False
         except Exception as e_outer:
             saveForLater += f"[{mod_name}] unexpected error - {e_outer}\n"
             saveForLater += traceback.format_exc() + "\n"
@@ -1079,7 +1092,7 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
                         base   = int(sec.get("va", 0) or 0)
                         vsize  = int(sec.get("vsize", 0) or 0)
                         data   = sec.get("data", b"") or b""
-                        raw_sz = int(sec.get("raw_size", len(data)) or len(data))
+                        raw_sz = len(data)
 
                         eff_vsize = max(vsize, raw_sz)
                         if eff_vsize == 0 and raw_sz == 0:
@@ -1198,7 +1211,7 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
                                 base   = int(sec.get("va", 0) or 0)
                                 vsize  = int(sec.get("vsize", 0) or 0)
                                 data   = sec.get("data", b"") or b""
-                                raw_sz = int(sec.get("raw_size", len(data)) or len(data))
+                                raw_sz = len(data)
 
                                 eff_vsize = max(vsize, raw_sz)
                                 if eff_vsize == 0 and raw_sz == 0:
@@ -1249,11 +1262,14 @@ def addImgsToEmulation(peDict, mu, zero_fill=True):
                     if not info.systemWin:
                         if shouldApplyRelocations(info.pe, info.emBase):
                             numPatched, _ = applyRelocations(info.pe, mu, info.emBase)
-                            print(f"[{mod_name}] relocations applied: {numPatched} (base=0x{info.emBase:x})")
+                            if Configuration().emulation_verbose_mode:
+                                print(f"[{mod_name}] relocations applied: {numPatched} (base=0x{info.emBase:x})")
                         else:
-                            print(f"[{mod_name}] no relocations needed (delta=0 or no reloc table)")
+                            if Configuration().emulation_verbose_mode:
+                                print(f"[{mod_name}] no relocations needed (delta=0 or no reloc table)")
                 else:
-                    print(f"[{mod_name}] relocation skipped (no PE object or base)")
+                    if Configuration().emulation_verbose_mode:
+                        print(f"[{mod_name}] relocation skipped (no PE object or base)")
             except Exception as e:
                 print(f"[{mod_name}] relocation step failed: {e}")
 
@@ -1744,6 +1760,10 @@ def binaryToStr(binary, mode = None):
 PAGE_SIZE = 0x1000
 ALLOC_GRAN = 0x10000
 
+class ImagePlacementError(RuntimeError):
+    pass
+
+
 class MemoryMap:
     def __init__(self):
         self._byName = {}
@@ -1758,6 +1778,20 @@ class MemoryMap:
         self.apiWriteTracking = False
         self.apiProcess = None
         self.apiLoading = set()
+        from collections import deque
+        self.recentReleases = deque(maxlen=64)
+        self.largeAddressAware = True
+
+    def configureImageAddressSpace(self, pe):
+        header = getattr(pe, 'FILE_HEADER', None)
+        self.largeAddressAware = header is None or bool(header.Characteristics & 0x0020)
+
+    def userAddressLimit(self, em, native=False):
+        if em.arch == 64:
+            return 0x800000000000
+        if getattr(em, 'nativeSystemBits', 64) == 64 and (self.largeAddressAware or native):
+            return 0xFFFF0000
+        return 0x7FFF0000
 
 
 
@@ -1889,7 +1923,7 @@ class MemoryMap:
 
     def lockVirtualMemory(self, uc, em, address, size, flags, unlock=False, budget=0x1F8000):
         from .DLLs.emu_helpers.handles import HandleOperationError
-        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        limit = self.userAddressLimit(em)
         if size <= 0 or address < 0x10000 or address + size > limit:
             raise HandleOperationError(0xC000000D, 'invalid page-lock range', 87)
         base = address & ~0xFFF
@@ -1979,21 +2013,61 @@ class MemoryMap:
                                     targetUc.ctl_remove_cache(targetPage, targetPage + 0x1000)
             page += 0x1000
 
-    def allocateRegion(self, name, size, baseHint=None):
-        """
-        Reserve an arbitrary RWX block for runtime data (e.g., TLS).
-        Registers it via self.add(name.lower(), base, size) and returns the base.
-        """
-        size    = self.alignUp(int(size), PAGE_SIZE)
-        start    = self.alignUp(self.maxEnd() or (baseHint or 0x70000000), ALLOC_GRAN)
-        cand    = start
-        step    = self.alignUp(size, ALLOC_GRAN)
-        for _ in range(4096):
-            if self.isRangeFree(cand, size):
-                self.add(name.lower(), cand, size)
-                return cand
-            cand += step
-        raise RuntimeError("allocateRegion: unable to reserve region")
+    def virtualMemoryStatus(self, uc, em):
+        low = 0x10000
+        limit = self.userAddressLimit(em)
+        cursor = low
+        available = 0
+        for begin, end in self.occupiedAddressRanges(uc.mem_regions()):
+            if begin >= limit:
+                break
+            if end > cursor:
+                available += max(0, begin - cursor)
+                cursor = min(end, limit)
+        return limit - low, available + limit - cursor
+
+    def occupiedAddressRanges(self, engineRegions):
+        occupied = [(entry['base'], entry['end']) for entry in self._byBase.values()]
+        occupied.extend((begin, last + 1) for begin, last, permissions in engineRegions)
+        occupied.extend((row['emu_va_start'] & ~(PAGE_SIZE - 1),
+                         self.alignUp(row['emu_va_end'], PAGE_SIZE)) for row in self.perms.baseRanges)
+        occupied.extend((page, page + PAGE_SIZE) for page in self.perms.mappedPages)
+        return sorted(occupied)
+
+    def allocateRegion(self, name, size, baseHint=None, uc=None):
+        """Reserve a page-rounded block of unused guest addresses for BEAST runtime data."""
+        size = self.alignUp(int(size), PAGE_SIZE)
+        if size <= 0:
+            raise ValueError("allocateRegion requires a positive size")
+        process = self.apiProcess
+        em = genPeInfo
+        if process is not None:
+            if uc is not None and uc is not process.uc:
+                raise ValueError("runtime allocation belongs to a different process")
+            uc = process.uc
+            em = process.em
+        elif uc is not None:
+            em = generalPeInfo()
+            em.set(bool(uc.query(UC_QUERY_MODE) & UC_MODE_64))
+        limit = self.userAddressLimit(em)
+        occupied = self.occupiedAddressRanges(uc.mem_regions() if uc is not None else ())
+        start = max(ALLOC_GRAN, self.maxEnd() or baseHint or 0x70000000)
+        candidate = self.bottomUpBase(start, size, ALLOC_GRAN, occupied)
+        if candidate + size > limit:
+            candidate = self.bottomUpBase(ALLOC_GRAN, size, ALLOC_GRAN, occupied)
+            if candidate + size > limit:
+                raise RuntimeError("allocateRegion: unable to reserve region")
+        self.add(name.lower(), candidate, size)
+        return candidate
+
+    def allocateMappedRuntimeRegion(self, uc, name, size):
+        base = self.allocateRegion(name, size, uc=uc)
+        try:
+            mapRuntimeRegion(uc, base, size)
+        except Exception:
+            self.removeByBase(base)
+            raise
+        return base
 
     def _removeEntry(self, e):
         self.removeImageApis(e)
@@ -2017,7 +2091,7 @@ class MemoryMap:
         return True
 
     def getVirtualAccessSize(self, uc, em, address, size, access=0):
-        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        limit = self.userAddressLimit(em)
         if size <= 0 or address < 0x10000 or address >= limit:
             return 0
         end = min(address + size, limit)
@@ -2033,6 +2107,15 @@ class MemoryMap:
             if position == end:
                 break
         return position - address
+
+    def bottomUpBase(self, low, size, alignment, occupied):
+        start = self.alignUp(low, alignment)
+        for left, right in occupied:
+            if left >= start + size:
+                break
+            if right > start:
+                start = self.alignUp(right, alignment)
+        return start
 
     def constrainedBase(self, requirements, base, size, limit, occupied, topDown):
         from .DLLs.emu_helpers.handles import HandleOperationError
@@ -2052,12 +2135,7 @@ class MemoryMap:
                 if left < start + size:
                     start = (left - size) & -alignment
         else:
-            start = self.alignUp(low, alignment)
-            for left, right in occupied:
-                if left >= start + size:
-                    break
-                if right > start:
-                    start = self.alignUp(right, alignment)
+            start = self.bottomUpBase(low, size, alignment, occupied)
         if start < low or start + size > end:
             raise HandleOperationError(0xc0000017, 'no free range satisfies address requirements', 8)
         return start
@@ -2065,7 +2143,7 @@ class MemoryMap:
     def allocateVirtualMemory(self, uc, em, baseAddress, regionSize, allocationType, protect, source, zeroBits=0, requirements=None):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
         from beast.beast.DLLs.emu_helpers.sim_values import emuSimVals
-        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        limit = self.userAddressLimit(em)
         allocationType &= 0xFFFFFFFF
         protect &= 0xFFFFFFFF
         if regionSize <= 0 or regionSize >= limit or baseAddress < 0 or baseAddress >= limit:
@@ -2089,11 +2167,7 @@ class MemoryMap:
             raise HandleOperationError(0xC0000045, 'invalid protection modifiers', winError=87)
         reserve = bool(allocationType & 0x2000) or baseAddress == 0
         committedRegions = sorted(uc.mem_regions())
-        occupied = [(entry['base'], entry['end']) for entry in self.all()]
-        occupied.extend((begin, last + 1) for begin, last, permissions in committedRegions)
-        occupied.extend((record['emu_va_start'] & ~0xFFF, self.alignUp(record['emu_va_end'], 0x1000)) for record in self.perms.baseRanges)
-        occupied.extend((page, page + 0x1000) for page in self.perms.mappedPages)
-        occupied.sort()
+        occupied = self.occupiedAddressRanges(committedRegions)
         mergedRanges = []
         for begin, end in occupied:
             if mergedRanges and begin <= mergedRanges[-1][1]:
@@ -2113,13 +2187,10 @@ class MemoryMap:
                         break
                     allocLoc = (begin - alignedSize) & ~0xFFFF
             else:
-                allocLoc = self.alignUp(max(0x10000, emuSimVals.availMem if self.allocationCursor is None else self.allocationCursor), 0x10000)
-                for begin, end in occupied:
-                    if end <= allocLoc:
-                        continue
-                    if begin >= allocLoc + alignedSize:
-                        break
-                    allocLoc = self.alignUp(end, 0x10000)
+                cursor = emuSimVals.availMem if self.allocationCursor is None else self.allocationCursor
+                allocLoc = self.bottomUpBase(max(0x10000, cursor), alignedSize, 0x10000, occupied)
+                if em.arch == 32 and allocLoc + alignedSize > limit:
+                    allocLoc = self.bottomUpBase(0x10000, alignedSize, 0x10000, occupied)
             if allocLoc < 0x10000 or allocLoc + alignedSize > limit:
                 raise HandleOperationError(0xC0000017, 'no suitable address range')
         else:
@@ -2298,7 +2369,7 @@ class MemoryMap:
 
     def protectVirtualMemory(self, uc, em, baseAddress, regionSize, protect, source):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
-        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        limit = self.userAddressLimit(em)
         protect &= 0xFFFFFFFF
         if regionSize <= 0 or baseAddress < 0x10000 or baseAddress + regionSize > limit:
             raise HandleOperationError(0xC000000D, 'invalid protection address or size')
@@ -2370,7 +2441,7 @@ class MemoryMap:
         obj = sec.data
         if not isinstance(obj, dict) or obj.get('kind') != 'section':
             raise SectionOperationError(0xC0000024, 'expected a section or file-mapping handle')
-        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        limit = self.userAddressLimit(em)
         protect &= 0xFFFFFFFF
         allocationType &= 0xFFFFFFFF
         inheritDisposition &= 0xFFFFFFFF
@@ -2458,13 +2529,10 @@ class MemoryMap:
                     break
                 baseAddr = (begin - mappedSize) & ~0xFFFF
         else:
-            baseAddr = self.alignUp(max(0x10000, emuSimVals.availMem if self.allocationCursor is None else self.allocationCursor), 0x10000)
-            for begin, end in mergedRanges:
-                if end <= baseAddr:
-                    continue
-                if begin >= baseAddr + mappedSize:
-                    break
-                baseAddr = self.alignUp(end, 0x10000)
+            cursor = emuSimVals.availMem if self.allocationCursor is None else self.allocationCursor
+            baseAddr = self.bottomUpBase(max(0x10000, cursor), mappedSize, 0x10000, mergedRanges)
+            if em.arch == 32 and baseAddr + mappedSize > limit:
+                baseAddr = self.bottomUpBase(0x10000, mappedSize, 0x10000, mergedRanges)
         if baseAddr < 0x10000 or baseAddr + mappedSize > limit:
             raise SectionOperationError(0xC0000017, 'no suitable address range for the view')
         imageBacking, imageBackingAddress = None, 0
@@ -2645,7 +2713,7 @@ class MemoryMap:
 
     def flushSectionView(self, uc, em, baseAddress, size):
         from beast.beast.DLLs.emu_helpers.sectionHelpers import SectionOperationError, flushFileSection
-        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        limit = self.userAddressLimit(em)
         if baseAddress < 0x10000 or baseAddress >= limit or size < 0 or size > limit - baseAddress:
             raise SectionOperationError(0xC00000F0, 'invalid flush address or size', winError=87)
         entry = self.containsAddr(baseAddress)
@@ -2664,7 +2732,7 @@ class MemoryMap:
 
     def flushInstructionCache(self, uc, em, baseAddress=0, size=0):
         from beast.beast.DLLs.emu_helpers.handles import HandleOperationError
-        limit = 0xFFFF0000 if em.arch == 32 else 0x800000000000
+        limit = self.userAddressLimit(em)
         if baseAddress < 0 or baseAddress >= limit or size < 0 or baseAddress and size > limit - baseAddress:
             raise HandleOperationError(0xC000000D, 'invalid instruction-cache range')
         if not baseAddress:
@@ -2787,12 +2855,55 @@ class MemoryMap:
             for s in getattr(info, "sections", []) or []:
                 rva = int(s.get("rva", 0) or 0)
                 vsz = int(s.get("vsize", 0) or 0)
-                raw = int(s.get("raw_size", 0) or 0)
+                data = s.get("data")
+                raw = len(data) if data is not None else int(s.get("raw_size", 0) or 0)
                 endRva = rva + max(vsz, raw)
                 if endRva > maxEndRva:
                     maxEndRva = endRva
             sizeOfImage = self.alignUp(maxEndRva, PAGE_SIZE)
         return (sizeOfImage, preferredBase)
+
+    def chooseX86ImageBase(self, info, name, size, preferred, hint):
+        process = self.apiProcess
+        limit = self.userAddressLimit(process.em if process is not None else generalPeInfo())
+        existing = self.getByName(name) if name else None
+        if existing is not None:
+            base = existing['base']
+            if base < ALLOC_GRAN or base + size > min(existing['end'], limit):
+                raise ImagePlacementError("chooseBase: registered range cannot contain the image")
+            info.emBase = base
+            return base, size
+
+        uc = getattr(process, 'uc', None)
+        occupied = self.occupiedAddressRanges(uc.mem_regions() if uc is not None else ())
+        if getattr(info, 'compactPrimaryImage', False):
+            # Scan disjoint gaps so nested engine and guest records cannot hide a collision.
+            gapStart = ALLOC_GRAN
+            candidate = 0
+            for left, right in occupied:
+                gapEnd = min(left, limit)
+                base = (gapEnd - size) & -ALLOC_GRAN
+                if base >= gapStart:
+                    candidate = base
+                gapStart = max(gapStart, right)
+                if gapStart >= limit:
+                    break
+            else:
+                base = (limit - size) & -ALLOC_GRAN
+                if base >= gapStart:
+                    candidate = base
+            if not candidate:
+                raise ImagePlacementError("chooseBase: no aligned image range fits in the process address space")
+            return candidate, size
+        assigned = int(getattr(info, 'emBase', 0) or 0)
+        high = self.alignUp(max(self.maxEnd(), int(getattr(info, 'imageBase', 0) or 0x10000000)), ALLOC_GRAN)
+        for candidate in (assigned, self.alignUp(preferred, ALLOC_GRAN), self.alignUp(hint or 0, ALLOC_GRAN), high):
+            if candidate % ALLOC_GRAN == 0 and ALLOC_GRAN <= candidate <= limit - size and self.bottomUpBase(candidate, size, ALLOC_GRAN, occupied) == candidate:
+                return candidate, size
+        candidate = self.bottomUpBase(ALLOC_GRAN, size, ALLOC_GRAN, occupied)
+        if candidate + size > limit:
+            raise ImagePlacementError("chooseBase: no aligned image range fits in the process address space")
+        return candidate, size
 
     def chooseBase(self, info, hintBase=None, preferImageBase=True, maxProbes=1024):
         sizeOfImage, preferredBase = self.computeImageSpan(info)
@@ -2804,6 +2915,12 @@ class MemoryMap:
             name = (getattr(info, "modName", None) or getattr(info, "peName", None) or "").lower()
         except Exception:
             name = ""
+
+        process = self.apiProcess
+        header = getattr(getattr(info, 'pe', None), 'OPTIONAL_HEADER', None)
+        isX86 = process.em.arch == 32 if process is not None else getattr(header, 'Magic', getattr(info, 'magic', 0)) == 0x10B
+        if isX86:
+            return self.chooseX86ImageBase(info, name, sizeOfImage, preferredBase if preferImageBase else 0, hintBase)
 
         # --- Sticky semantics ---
         # 0) If PEInfo already has an emBase, honor it unconditionally (do not "free-check" against self).
@@ -2860,17 +2977,8 @@ class MemoryMap:
         if nSlots <= 0:
             raise ValueError("nSlots must be > 0")
 
-        totalSize = self.alignUp(nSlots * slotStride, 0x1000)
-        start     = self.alignUp(self.maxEnd() or (baseHint or 0x70000000), 0x10000)
-
-        cand = start
-        for _ in range(4096):
-            if self.isRangeFree(cand, totalSize):
-                self.add(name.lower(), cand, totalSize)
-                return cand, totalSize, slotStride
-            cand += self.alignUp(totalSize, 0x10000)
-
-        raise RuntimeError("allocateSlotsBlock: unable to reserve region")
+        totalSize = self.alignUp(nSlots * slotStride, PAGE_SIZE)
+        return self.allocateRegion(name, totalSize, baseHint), totalSize, slotStride
 
     # helper: decide if a module should be hookable
     def _is_hookable_module(self, name):
@@ -3282,8 +3390,7 @@ class MemoryPermMap:
         for sec in getattr(info, "sections", []) or []:
             rva = int(sec.get("rva", 0) or 0)
             vsize = int(sec.get("vsize", 0) or 0)
-            rawsz = int(sec.get("raw_size", 0) or 0)
-            size = max(vsize, rawsz)
+            size = max(vsize, len(sec.get("data") or b""))
             if size <= 0:
                 continue
 
@@ -4047,6 +4154,8 @@ def resolveForwards(info, mu, reverseExports, forwardedExports, peDict, show_fir
                 print("resolveImportOwnerDll forward problem", e)
                 lookupDll = dllLower
 
+            if isDelay and ptr_sz == 4 and dllLower in ("mfc42.dll", "mfc42u.dll"):
+                continue
             if isDelay:
                 baseThunk = int(getattr(getattr(imp, "struct", None), "pIAT", 0) or 0)
                 if baseThunk == 0:
@@ -4295,24 +4404,9 @@ def memoryIsMapped(mu, va, size=1):
 
 
 def mapRuntimeRegion(mu, base, size):
-    base = int(base)
-    size = alignUp(int(size), 0x1000)
-
-    try:
-        mu.mem_read(base, 1)
-        return True
-    except Exception:
-        pass
-
-    try:
-        mu.mem_map(base, size)
-        return True
-    except Exception:
-        try:
-            mu.mem_read(base, 1)
-            return True
-        except Exception:
-            raise
+    """Back a fresh runtime reservation. Unicorn rejects any overlap in the range."""
+    mu.mem_map(int(base), alignUp(int(size), PAGE_SIZE))
+    return True
 
 
 def writePtr(mu, va, val, ptrSize):
@@ -4379,29 +4473,25 @@ def exportRvaIsData(targetInfo, exportRva):
 
 
 def getOrCreateCrtRuntimeData(info, mu, ptrSize):
-    global maps
+    process = getattr(mu, "beastProcess", None)
+    processMaps = process.maps if process is not None else maps
 
     ptrSize = int(ptrSize)
 
-    if hasattr(maps, "crtRuntimeData"):
-        crtData = maps.crtRuntimeData
+    if hasattr(processMaps, "crtRuntimeData"):
+        crtData = processMaps.crtRuntimeData
         if int(crtData.get("ptrSize", ptrSize)) == ptrSize:
             return crtData
 
     size = 0x4000
-    base = maps.allocateRegion("__crt_runtime_data", size)
-    mapRuntimeRegion(mu, base, size)
+    base = processMaps.allocateMappedRuntimeRegion(mu, "__crt_runtime_data", size)
 
     try:
         mu.mem_write(int(base), b"\x00" * int(size))
     except Exception:
         pass
 
-    mainInfo = None
-    try:
-        mainInfo = peDict.get("main")
-    except Exception:
-        mainInfo = None
+    mainInfo = (process.peDict if process is not None else peDict).get("main")
 
     progName = None
 
@@ -4443,7 +4533,7 @@ def getOrCreateCrtRuntimeData(info, mu, ptrSize):
     fmodeVa = storeRuntimeBlob(mu, state, packDword(0), 4)
     commodeVa = storeRuntimeBlob(mu, state, packDword(0), 4)
 
-    maps.crtRuntimeData = {
+    processMaps.crtRuntimeData = {
         "ptrSize": ptrSize,
         "base": int(base),
         "size": int(size),
@@ -4477,25 +4567,25 @@ def getOrCreateCrtRuntimeData(info, mu, ptrSize):
         "winver": 0x0A00,
     }
 
-    return maps.crtRuntimeData
+    return processMaps.crtRuntimeData
 
 
 def allocateImportedDataStorage(mu, ptrSize, slotSize=0x100):
-    global maps
+    process = getattr(mu, "beastProcess", None)
+    processMaps = process.maps if process is not None else maps
 
     ptrSize = int(ptrSize)
     slotSize = alignUp(int(slotSize), ptrSize)
 
-    state = getattr(maps, "importedDataStorage", None)
+    state = getattr(processMaps, "importedDataStorage", None)
 
     if not state or alignUp(state["next"], ptrSize) + slotSize > state["end"]:
-        index = int(getattr(maps, "importedDataStorageIndex", 0)) + 1
-        maps.importedDataStorageIndex = index
+        index = int(getattr(processMaps, "importedDataStorageIndex", 0)) + 1
+        processMaps.importedDataStorageIndex = index
 
         name = "__imported_data_storage" if index == 1 else "__imported_data_storage_%d" % index
         size = 0x10000
-        base = maps.allocateRegion(name, size)
-        mapRuntimeRegion(mu, base, size)
+        base = processMaps.allocateMappedRuntimeRegion(mu, name, size)
 
         try:
             mu.mem_write(int(base), b"\x00" * int(size))
@@ -4508,7 +4598,7 @@ def allocateImportedDataStorage(mu, ptrSize, slotSize=0x100):
             "end": int(base) + int(size),
         }
 
-        maps.importedDataStorage = state
+        processMaps.importedDataStorage = state
 
     va = alignUp(state["next"], ptrSize)
     state["next"] = va + slotSize
@@ -4520,7 +4610,7 @@ def allocateImportedDataStorage(mu, ptrSize, slotSize=0x100):
 
     return int(va)
 
-def shouldResolveImportedDataTarget(info, ownerDll, importName):
+def shouldResolveImportedDataTarget(info, ownerDll, importName, modules=None):
     name = importName.decode(errors="ignore") if isinstance(importName, bytes) else str(importName or "")
     name = name.strip()
     if not name:
@@ -4534,7 +4624,7 @@ def shouldResolveImportedDataTarget(info, ownerDll, importName):
     except Exception:
         pass
     try:
-        mainInfo = peDict.get("main")
+        mainInfo = (peDict if modules is None else modules).get("main")
         if name in getattr(mainInfo, "crtDataGlobalSpecs", {}):
             return True
     except Exception:
@@ -4545,7 +4635,9 @@ def shouldResolveImportedDataTarget(info, ownerDll, importName):
 def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa, ptrSize):
     if not funcName:
         return int(targetVa)
-    if not shouldResolveImportedDataTarget(info, ownerDll, funcName):
+    process = getattr(mu, "beastProcess", None)
+    modules = process.peDict if process is not None else peDict
+    if not shouldResolveImportedDataTarget(info, ownerDll, funcName, modules):
         return targetVa
 
     ownerDll = str(ownerDll).lower()
@@ -4564,12 +4656,12 @@ def resolveImportedDataTarget(info, mu, ownerDll, funcName, exportRva, targetVa,
     except Exception:
         spec = None
 
-    targetInfo = None
-    try:
-        targetInfo = peDict.get(ownerDll)
-    except Exception:
-        targetInfo = None
+    targetInfo = modules.get(ownerDll)
 
+    cell = getattr(targetInfo, 'crtCommandLineCells', {}).get(funcName)
+    if cell and getattr(targetInfo, 'crtCommandLinesBound', False):
+        info.importedDataGlobals[(ownerDll, funcName)] = {'iatTarget': cell, 'exportRva': int(exportRva), 'known': True, 'initialized': True}
+        return cell
     isDataExport = exportRvaIsData(targetInfo, exportRva)
 
     if spec is None and not isDataExport:
@@ -4801,7 +4893,7 @@ def resolveIAT(info, mu, reverseExports):
                 # --- write absolute VA into IAT slot ---
                 try:
                     mu.mem_write(iatVa, struct.pack(pack, targetVa))
-                    if ptr_sz == 4 and dllLower == "mfc42.dll" and funcKey is None and ordNum is not None:
+                    if ptr_sz == 4 and dllLower in ("mfc42.dll", "mfc42u.dll") and funcKey is None and ordNum is not None:
                         if not hasattr(info, "mfcBoundImports"):
                             info.mfcBoundImports = {}
                         info.mfcBoundImports[iatRva] = (targetVa, int(exportRva))
@@ -4811,7 +4903,7 @@ def resolveIAT(info, mu, reverseExports):
 
         if missing:
             print(f"[{getattr(info,'modName',info.peName)}] IAT resolved {count}, missing {missing}")
-        else:
+        elif Configuration().emulation_verbose_mode:
             print(f"[{getattr(info,'modName',info.peName)}] IAT resolved {count} (all)")
         # print("end resolveIAT()")
 
@@ -5232,6 +5324,8 @@ def resolveDelayIAT(info, mu, reverseExports):
         # iterate all delay-import descriptors
         for ddesc in pe.DIRECTORY_ENTRY_DELAY_IMPORT:
             dllLower = ddesc.dll.decode(errors="ignore").lower()
+            if not is64 and dllLower in ("mfc42.dll", "mfc42u.dll"):
+                continue
             try:
                 lookupDll = resolveImportOwnerDll(dllLower)
             except Exception as e:
@@ -5360,11 +5454,10 @@ def resolveDelayIAT(info, mu, reverseExports):
                     print(f"[{getattr(info,'modName',info.peName)}] delay-IAT write failed @ 0x{iatVa:04X}: {ex}")
 
         # summary
-        print (2)
 
         if missing:
             print(red,f"[{getattr(info,'modName',info.peName)}] delay-IAT resolved {count}, missing {missing}",res)
-        else:
+        elif Configuration().emulation_verbose_mode:
             print(f"[{getattr(info,'modName',info.peName)}] delay-IAT resolved {count} (all)")
 
         return count
@@ -5809,12 +5902,7 @@ def setupTLSRuntime(info, mu, maps, threadId=0, verbose=False):
     if not block_base:
         total_sz = maps.alignUp((raw_sz or 0) + (zero_f or 0) or 1, PAGE_SIZE)
         name = f"__tls__{getattr(info,'modName',getattr(info,'peName','mod'))}_{threadId}"
-        block_base = maps.allocateRegion(name, total_sz)
-        try:
-            mu.mem_map(block_base, total_sz)
-        except Exception:
-            # already mapped; probe to confirm
-            _ = mu.mem_read(block_base, 1)
+        block_base = maps.allocateMappedRuntimeRegion(mu, name, total_sz)
 
     # 2) copy template + zero-fill
     if raw_rva and raw_sz:
@@ -6852,6 +6940,68 @@ def disasmToText(mu, start_va, end_va=None, num_bytes=None, is64=None, default_b
         out.append(line)
 
     return "\n".join(out) + "\n"
+
+def managedDefaultEntry(info):
+    pe = getattr(info, 'pe', None)
+    if pe is None or getattr(info, 'isDLL', False) or info.entryPoint:
+        return None
+    directories = pe.OPTIONAL_HEADER.DATA_DIRECTORY
+    if len(directories) <= 14 or not directories[14].VirtualAddress or directories[14].Size < 72:
+        return None
+
+    def fileOffset(rva, size):
+        section = pe.get_section_by_rva(rva)
+        if section is None or size <= 0:
+            return None
+        delta = rva - section.get_VirtualAddress_adj()
+        offset = section.get_PointerToRawData_adj() + delta
+        if delta < 0 or delta + size > section.SizeOfRawData or offset + size > len(pe.__data__):
+            return None
+        return offset
+
+    header = fileOffset(directories[14].VirtualAddress, 72)
+    if header is None:
+        return None
+    data = pe.__data__
+    size, metadataRva, metadataSize, flags, entry = struct.unpack_from('<I4xIIII', data, header)
+    if not 72 <= size <= directories[14].Size or metadataSize < 20 or not entry:
+        return None
+    root = fileOffset(metadataRva, metadataSize)
+    if root is None or data[root:root + 4] != b'BSJB':
+        return None
+    if flags & 0x10:
+        section = pe.get_section_by_rva(entry)
+        if section is not None and section.Characteristics & 0x20000000 and fileOffset(entry, 1) is not None:
+            return {'nativeRva': entry}
+        return None
+    table = entry >> 24
+    row = entry & 0xffffff
+    if table not in (6, 38) or not row:
+        return None
+    end = root + metadataSize
+    cursor = root + 16 + ((struct.unpack_from('<I', data, root + 12)[0] + 3) & ~3)
+    if cursor + 4 > end:
+        return None
+    streams = struct.unpack_from('<H', data, cursor + 2)[0]
+    cursor += 4
+    for _ in range(streams):
+        if cursor + 9 > end:
+            return None
+        start, length = struct.unpack_from('<II', data, cursor)
+        name = cursor + 8
+        term = data.find(b'\0', name, min(end, name + 32))
+        if term < 0 or start + length > metadataSize:
+            return None
+        cursor = root + ((term + 1 - root + 3) & ~3)
+        if data[name:term] not in (b'#~', b'#-') or length < 24:
+            continue
+        tables = root + start
+        mask = struct.unpack_from('<Q', data, tables + 8)[0]
+        rowOffset = 24 + 4 * bin(mask & ((1 << table) - 1)).count('1')
+        if mask & (1 << table) and rowOffset + 4 <= length and row <= struct.unpack_from('<I', data, tables + rowOffset)[0]:
+            return {'token': f'0x{entry:08X}', 'flags': f'0x{flags:X}', 'nativeEntryRva': 0}
+    return None
+
 
 def findEmuStart(genPeInfo1, peDict, verbose=True):
     """

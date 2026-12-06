@@ -36,7 +36,7 @@ class Heap:
         self.memoryError = UcError
         self.bisect = bisect_left
         self.alignment = 16 if em.arch == 64 else 8
-        self.limit = 0x800000000000 if em.arch == 64 else 0xFFFF0000
+        self.limit = self.maps.userAddressLimit(em)
         self.options = int(options) & 0xFFFFFFFF
         self.maximumSize = (int(maximumSize) + 0xFFF) & ~0xFFF
         self.initialSize = (max(int(size), 1) + 0xFFF) & ~0xFFF

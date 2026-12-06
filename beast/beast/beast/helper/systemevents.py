@@ -456,18 +456,26 @@ class MessageQueue:
         self.queue.append(message)
         self.changedBits |= message.category
 
+    def timerMessage(self, clock, pending, remove, *, probe=False):
+        message = QueuedMessage(
+            hwnd=pending.hwnd, message=WM_TIMER,
+            wparam=getattr(pending, 'publicId', pending.timer_id), lparam=pending.proc_addr,
+            time_ms=clock.currentTimeTicks() & 0xFFFFFFFF, is_timer=True,
+            timer_id=pending.timer_id, category=0x10,
+        )
+        if not probe:
+            clock.consumeTimer(pending.timer_id)
+            if not remove:
+                self.enqueue(message)
+        return message
+
     def retrieve(self, timer, remove: bool):
         if self.queue:
             return self.queue.popleft() if remove else self.queue[0]
 
         t = timer.dueTimer()
         if t is not None:
-            if remove:
-                timer.consumeTimer(t.timer_id)
-            return QueuedMessage(
-                hwnd=t.hwnd, message=WM_TIMER, wparam=t.timer_id, lparam=t.proc_addr,
-                time_ms=timer.currentTimeMs(), is_timer=True, timer_id=t.timer_id,
-            )
+            return self.timerMessage(timer, t, remove)
         if remove and random.random() < self.idle_activity_chance:
             msg, wparam = random.choice([
                 (WM_MOUSEWHEEL, (WHEEL_DELTA << 16)),
@@ -475,7 +483,7 @@ class MessageQueue:
                 (WM_VSCROLL, 0),
             ])
             return QueuedMessage(hwnd=0, message=msg, wparam=wparam, lparam=0,
-                                  time_ms=timer.currentTimeMs())
+                                  time_ms=timer.currentTimeTicks() & 0xFFFFFFFF)
 
         return None
 
@@ -547,7 +555,7 @@ class ScrollManager:
         return self.bars[key]
 
     def seedScrollActivity(self, em):
-        now = em.timer.currentTimeMs()
+        now = em.timer.currentTimeTicks() & 0xFFFFFFFF
         em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, (sysEvents.WHEEL_DELTA << 16), 0, now, category=0x4)
         em.msgQueue.post(0, sysEvents.WM_VSCROLL, 0, 0, now)
         em.msgQueue.post(0, sysEvents.WM_MOUSEWHEEL, ((-sysEvents.WHEEL_DELTA) << 16) & 0xFFFFFFFF, 0, now, category=0x4)

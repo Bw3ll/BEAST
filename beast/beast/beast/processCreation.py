@@ -16,7 +16,6 @@ from . import processThreads
 from .DLLs.emu_helpers.handles import Handle, HandleType, HandleOperationError, HandlesDict, processHandleGenericAccess
 from .DLLs.emu_helpers.sim_values import emuSimVals
 import copy
-from .processLoader import ProcessLoader
 
 def processCreationPolicy(flags):
     flags &= 0xFFFFFFFF
@@ -134,7 +133,7 @@ def readCreatedProcessImage(guestPath, parent, fileSystem, seedOnly=False):
     return None
 
 
-def resolveCreatedProcessImage(application, commandLine, parent, fileSystem):
+def resolveCreatedProcessImage(application, commandLine, parent, fileSystem, workingDirectory=None):
     from .DLLs.emu_helpers import structures
 
     if application:
@@ -155,6 +154,7 @@ def resolveCreatedProcessImage(application, commandLine, parent, fileSystem):
     pathValue = next((str(value) for key, value in environment.items() if key.casefold() == 'path'), '')
     systemRoot = next((str(value) for key, value in environment.items() if key.casefold() == 'systemroot'), r'C:\Windows')
     parentPath = getattr(parent.loader, 'processPath', '') or parent.processInfo.getPath() or ''
+    currentDirectory = workingDirectory or fileSystem.currentDirPath
     seedCandidates = []
     for name in names:
         if not name or '"' in name or len(name) >= 32767:
@@ -162,12 +162,12 @@ def resolveCreatedProcessImage(application, commandLine, parent, fileSystem):
         if not application and not ntpath.splitext(name)[1] and not name.endswith('.'):
             name += '.exe'
         if ntpath.dirname(name) or application:
-            directories = [fileSystem.currentDirPath]
+            directories = [currentDirectory]
         else:
-            directories = [ntpath.dirname(parentPath), fileSystem.currentDirPath, ntpath.join(systemRoot, 'System32'), systemRoot]
+            directories = [ntpath.dirname(parentPath), currentDirectory, ntpath.join(systemRoot, 'System32'), systemRoot]
             directories.extend(item.strip('"') for item in pathValue.split(';') if item)
         for directory in dict.fromkeys(directories):
-            guestPath = ntpath.normpath(ntpath.join(directory or fileSystem.currentDirPath, name))
+            guestPath = ntpath.normpath(ntpath.join(currentDirectory, directory or currentDirectory, name))
             seedCandidates.append(guestPath)
             result = readCreatedProcessImage(guestPath, parent, fileSystem)
             if result is not None:
@@ -295,9 +295,15 @@ def prepareCreatedProcessEntry(process, activate=False):
         loader.startupContext.reg_write(x86_const.UC_X86_REG_RCX, argument)
     callbacks = []
     for info in ordered:
-        info.loaderState = 'modeled' if info.systemWin else 'pending'
-        if info.systemWin:
+        if getattr(info, 'crtCommandLineCells', None):
+            process.em.crt.getStartupState(uc, legacy=False).bindCommandLineCells(info)
+        modeled = info.systemWin and not getattr(info, 'mfcApplicationRuntime', False)
+        info.loaderState = 'modeled' if modeled else 'pending'
+        if modeled:
             continue
+        if getattr(info, 'mfcStartupCells', None):
+            from .DLLs.emu_helpers.emuSubsystems import MfcModuleState
+            MfcModuleState.bindStartupCells(loader, info)
         tls = loader.readTlsDirectory(info, callbacksOnly=True)
         moduleCallbacks = [(info, info.emBase + offset, False) for offset in tls.get('callbacks', ())]
         if (info is not startupMain or loader.startupMainDll) and info.isDLL and info.entryPoint:
@@ -316,7 +322,10 @@ def prepareCreatedProcessEntry(process, activate=False):
             code.extend(b'\x48\xB9' + struct.pack('<Q', info.emBase) + b'\xBA\x01\x00\x00\x00\x49\xB8' + struct.pack('<Q', reserved) + b'\x48\xB8' + struct.pack('<Q', address) + b'\xFF\xD0')
         else:
             code.extend(b'\x68' + struct.pack('<I', reserved) + b'\x6A\x01\x68' + struct.pack('<I', info.emBase) + b'\xB8' + struct.pack('<I', address) + b'\xFF\xD0')
-        events[len(code)] = ('entry' if checkResult else 'tls', info, last)
+        kind = 'entry' if checkResult else 'tls'
+        if checkResult and info is startupMain and loader.startupMainDll:
+            kind = 'mainEntry'
+        events[len(code)] = (kind, info, last)
         code.extend(b'\x90')
         if checkResult:
             code.extend(b'\x85\xC0\x0F\x84\x00\x00\x00\x00')
@@ -359,25 +368,44 @@ def hookProcessInitialization(uc, address, size, loader):
         uc.hook_del(loader.startupHook)
         loader.startupHook = None
         processExecution.terminateCurrentProcess(uc, loader.process.em, 0xC0000142)
+        entry = getattr(loader, 'mainDllEntryReturn', None)
+        if entry is not None and entry['returnValue'] == 0 and getattr(loader.process, 'exited', False):
+            loader.process.dllEntryStop = entry
         return
     if kind == 'complete':
         loader.initializationState = 'initialized'
         for module in loader.initializationOrder:
             if not getattr(module, 'imageUnmapped', False) and getattr(module, 'loaderState', None) != 'failed':
-                module.loaderState = 'modeled' if module.systemWin else 'initialized'
+                module.loaderState = 'modeled' if module.systemWin and not getattr(module, 'mfcApplicationRuntime', False) else 'initialized'
         uc.hook_del(loader.startupHook)
         loader.startupHook = None
+        managed = getattr(loader.process.peDict['main'], 'managedEntry', None)
+        if managed and loader.process.execution.primary and not loader.entryPoint:
+            loader.process.managedEntryStop = managed
+            loader.process.em.peRunMetadata['managedEntry'] = managed
+            processExecution.terminateCurrentProcess(uc, loader.process.em, 0)
+            return
         uc.context_restore(loader.startupContext)
         if loader.startupMainDll:
             processExecution.terminateCurrentThread(uc, loader.process.em, 0)
+            if getattr(loader.process, 'exited', False) and getattr(loader, 'mainDllEntryReturn', None) is not None:
+                loader.process.dllEntryStop = loader.mainDllEntryReturn
             return
         pc = x86_const.UC_X86_REG_EIP if loader.process.em.arch == 32 else x86_const.UC_X86_REG_RIP
         uc.reg_write(pc, loader.startupContext.reg_read(pc))
         return
-    if kind == 'entry' and not uc.reg_read(UC_X86_REG_EAX):
-        info.loaderState = 'failed'
-        loader.initializationError = info.modName + ': DLL_PROCESS_ATTACH returned FALSE'
-        return
+    if kind in ('entry', 'mainEntry'):
+        result = uc.reg_read(UC_X86_REG_EAX)
+        if kind == 'mainEntry':
+            loader.mainDllEntryReturn = {
+                'entryPoint': f'0x{info.emBase + info.entryPoint:0{loader.process.em.arch // 4}X}',
+                'returnValue': result,
+            }
+            kind = 'entry'
+        if not result:
+            info.loaderState = 'failed'
+            loader.initializationError = info.modName + ': DLL_PROCESS_ATTACH returned FALSE'
+            return
     loader.initializationLog.append((info.modName, kind, address))
     info.loaderState = 'initialized' if last else 'initializing'
 
@@ -457,6 +485,7 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
         process.creationPolicy = dict(policy)
         parentState = processNative.processInformationState(parentProcess.em, parentProcess.processInfo)
         process.em.errorMode = 0 if flags & 0x04000000 else parentState['hardErrorMode'] ^ 1
+        from .processLoader import ProcessLoader
         process.loader = ProcessLoader(process, parent, hostPath or guestPath, getattr(state, 'processDllDirectories', ()))
         from .exceptions import prepareChildUnwindPage
         prepareChildUnwindPage(process)
@@ -512,6 +541,10 @@ def createProcessObjects(uc, em, guestPath, hostPath, imageData, startup, flags=
         return bundle
     except BaseException as error:
         rollbackProcessObjects(bundle)
+        if isinstance(error, HandleOperationError) and (hasattr(error, 'module') or hasattr(error, 'missingExport')):
+            from .DLLs.hookAPIs import recordLibraryFailure
+            # The attempted child has no report after rollback. Its caller owns the failed request.
+            error.loaderFailureRecorded = recordLibraryFailure(em, guestPath, 'child image imports', guestPath, error)
         if isinstance(error, OSError):
             code = getattr(error, 'winerror', None)
             if code in (8, 14, 1455) or error.errno == errno.ENOMEM:
@@ -546,15 +579,15 @@ def terminateManagedProcess(uc, em, value, exitCode, native=False, source='manag
     process = state.processes.get(processId)
     if process is None:
         raise HandleOperationError(0xC00000BB, 'target process has no managed execution', 50)
-    terminateProcessState(uc, em, process, exitCode, source)
+    terminateProcessState(uc, em, process, exitCode, source, api=source if source != 'managedTermination' else None)
     return 0 if native else 1
 
-def terminateProcessState(uc, em, process, exitCode, source):
+def terminateProcessState(uc, em, process, exitCode, source, api=None):
     processId = process.processInfo.getProcessID()
     if getattr(process, 'exited', False):
         raise HandleOperationError(0xC000010A, 'target process has already terminated', 5)
     if process is em.process:
-        processExecution.terminateCurrentProcess(uc, em, exitCode)
+        processExecution.terminateCurrentProcess(uc, em, exitCode, api)
     else:
         for thread in tuple(process.threads.values()):
             processExecution.completeProcessThread(thread, exitCode)
@@ -608,7 +641,8 @@ def runProcessApiOperation(operation, *arguments, native=False):
     try:
         return operation(*arguments)
     except HandleOperationError as error:
-        print(f'[PROCESS ERROR] status=0x{error.status:08X} {error}')
+        if not getattr(error, 'loaderFailureRecorded', False):
+            print(f'[PROCESS ERROR] status=0x{error.status:08X} {error}')
         if native:
             return error.status
         errorCode = {0xC000007B: 193, 0xC0000135: 126, 0xC0000139: 127}.get(error.status, error.winError)

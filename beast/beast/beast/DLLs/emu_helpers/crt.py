@@ -787,13 +787,10 @@ def ensureCrtDwordVa(uc, crtData, field, defaultVal=0):
 
 def writeCrtDwordState(uc, crtData, field, value):
     value = int(value) & 4294967295
-    crtData[field] = value
     vaName = field + 'Va'
     if vaName in crtData and int(crtData.get(vaName, 0) or 0) != 0:
-        try:
-            uc.mem_write(int(crtData[vaName]), int(value).to_bytes(4, 'little'))
-        except Exception as e:
-            print('[CRT STATE] failed writing', field, hex(int(crtData[vaName])), e)
+        uc.mem_write(int(crtData[vaName]), value.to_bytes(4, 'little'))
+    crtData[field] = value
     return value
 
 

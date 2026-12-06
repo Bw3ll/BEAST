@@ -1,5 +1,4 @@
 import ctypes
-import hashlib
 import ntpath
 import os
 import re
@@ -312,18 +311,21 @@ class WindowsPathQuery:
         return None
 
 
-MFC42U_X86_HASHES = frozenset((
-    '1accefc72a3831f82a56cbf0c50aa3556a5cbcd60bc8e46a54891e23f2a3f334',
-    'b11d844f75b4ba99231f912d8c97db3ff6b541fbd8ce547975087c4cf54e534e',
-))
-
-
 class DllResolver:
     def __init__(self, windowsRoot=None, nativeQuery=None, schemaPaths=None):
         self.lock = threading.RLock()
         self.nativeQuery = nativeQuery if nativeQuery is not None else (WindowsPathQuery() if os.name == 'nt' else None)
         self.windowsRoot = os.path.abspath(windowsRoot) if windowsRoot else (self.nativeQuery.windowsDirectory() if self.nativeQuery else '')
         self.schemaPaths = schemaPaths or {}
+        supplied = os.path.normcase(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'Supplied_System_DLLs'))
+        self.suppliedDirectories = {}
+        self.suppliedFolderKinds = {supplied: True}
+        for is64, arch in ((False, 'x86'), (True, 'x64')):
+            archDir = os.path.join(supplied, arch)
+            applicationDir = os.path.join(archDir, 'applications')
+            self.suppliedDirectories[is64] = (archDir, supplied, applicationDir)
+            self.suppliedFolderKinds[archDir] = True
+            self.suppliedFolderKinds[applicationDir] = False
         self.primaryPath = ''
         self.searchDirectories = ()
         self.defaultIs64 = False
@@ -338,7 +340,6 @@ class DllResolver:
             self.machineCache = {}
             self.resolutions = {}
             self.schemaErrors = {}
-            self.mfcHashes = {}
             self.scanCount = 0
             self.systemPathRoots = None
 
@@ -359,10 +360,10 @@ class DllResolver:
                 native = alternate
         return (native,) if is64 else (os.path.join(self.windowsRoot, 'SysWOW64'), native)
 
-    def machine(self, path):
+    def machine(self, path, requireDll=False):
         try:
             stat = os.stat(path)
-            key = (os.path.abspath(path), stat.st_size, stat.st_mtime_ns)
+            key = (os.path.abspath(path), stat.st_size, stat.st_mtime_ns, requireDll)
             with self.lock:
                 if key in self.machineCache:
                     return self.machineCache[key]
@@ -376,6 +377,8 @@ class DllResolver:
                 stream.seek(offset)
                 header = stream.read(26)
                 if len(header) != 26 or header[:4] != b'PE\0\0':
+                    return None
+                if requireDll and not struct.unpack_from('<H', header, 22)[0] & 0x2000:
                     return None
                 machine = struct.unpack_from('<H', header, 4)[0]
                 magic = struct.unpack_from('<H', header, 24)[0]
@@ -481,28 +484,23 @@ class DllResolver:
         name = 'clusapi_guest64.dll' if is64 else 'clusapi_guest32.dll'
         return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'DLLs', name)
 
-    @staticmethod
-    def unicodeMfcReference():
-        return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'DLLs', 'reference', 'x86', 'mfc42u.dll')
+    def suppliedFolderKind(self, path):
+        if not path:
+            return None
+        directory = os.path.dirname(os.path.normcase(os.path.abspath(path)))
+        return self.suppliedFolderKinds.get(directory)
 
-    def qualifiedUnicodeMfc(self, path):
-        try:
-            st = os.stat(path)
-            key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns)
-            with self.lock:
-                if key not in self.mfcHashes:
-                    if not 0 < st.st_size <= 4 * 1024 * 1024:
-                        return False
-                    with open(path, 'rb') as src:
-                        self.mfcHashes[key] = hashlib.sha256(src.read()).hexdigest() in MFC42U_X86_HASHES
-                return self.mfcHashes[key]
-        except OSError:
-            return False
+    def suppliedImage(self, name, is64):
+        expected = 0x8664 if is64 else 0x14c
+        for folder in self.suppliedDirectories[is64]:
+            path = self.directPath(folder, name)
+            if path and self.machine(path, requireDll=True) == expected:
+                return DllResolution(os.path.abspath(path), name, 'supplied DLL directory')
+        return None
 
     def isSystemPath(self, path):
-        if path and os.path.basename(path).lower() == 'mfc42u.dll':
-            if os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(self.unicodeMfcReference())):
-                return self.qualifiedUnicodeMfc(path)
+        if self.suppliedFolderKind(path):
+            return True
         if path and os.path.basename(path).lower() in ('clusapi_guest32.dll', 'clusapi_guest64.dll'):
             candidate = self.clusterGuestImage(os.path.basename(path).lower() == 'clusapi_guest64.dll')
             if os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(candidate)):
@@ -543,7 +541,7 @@ class DllResolver:
         primaryPath = self.primaryPath if primaryPath is None else str(primaryPath or '')
         configured = self.searchDirectories if configuredSearch else ()
         directories = [self.directory(path) for path in (*searchDirectories, *configured) if path]
-        if importer and os.path.isfile(importer):
+        if importer and os.path.isfile(importer) and self.suppliedFolderKind(importer) is None:
             directories.insert(0, os.path.dirname(importer))
         if primaryPath and os.path.isfile(primaryPath):
             directories.append(os.path.dirname(primaryPath))
@@ -578,13 +576,10 @@ class DllResolver:
                     if candidates:
                         result = DllResolution(candidates[0], name, 'recursive fallback; binding not proven', candidates)
                         break
-            if systemSearch and not is64 and name == 'mfc42u.dll':
-                reference = self.unicodeMfcReference()
-                if os.path.isfile(reference) and (result is None or (
-                        result.method != 'activation-context search' and self.isSystemPath(result.path)
-                        and not self.qualifiedUnicodeMfc(result.path))):
-                    if self.qualifiedUnicodeMfc(reference):
-                        result = DllResolution(reference, name, 'qualified x86 MFC reference')
+            if result is None and systemSearch and configuredSearch:
+                extra = self.suppliedImage(name, is64)
+                if extra:
+                    return extra
             if result is None and systemSearch and name == 'clusapi.dll':
                 path = self.clusterGuestImage(is64)
                 if self.matches(path, is64):

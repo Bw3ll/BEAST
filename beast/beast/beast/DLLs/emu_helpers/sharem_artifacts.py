@@ -1,6 +1,7 @@
 import re
 
 class Artifacts_regex:
+	environmentName = re.compile(r'(?:[\w(). -]+|=[A-Za-z]:)=')
 	def __init__(self):
 		self.total_findPath = None
 		self.find_totalFiles = None
@@ -32,11 +33,25 @@ class Artifacts_regex:
 		self.total_findPaths = find_letterDrives2 +"|"+find_letterDrives2_2+"|"+find_letterDrives+"|"+find_letterDrives_2+"|"+find_relativePaths+"|"+find_relativePaths_2+"|"+find_networkShares+"|"+find_networkShares_2+"|"+find_environment+"|"+find_environment_2
 
 	def pathTexts(self, value):
-		import ast
 		if isinstance(value, (list, tuple)):
 			for item in value:
 				yield from self.pathTexts(item)
 			return
+		for text in self.decodedPathTexts(value):
+			if '\x00' not in text and text[:5].upper() != 'PATH=':
+				yield text
+				continue
+			for item in text.split('\x00'):
+				if not item:
+					continue
+				if item[:5].upper() == 'PATH=':
+					yield from re.findall(r'(?:[^;"]|"[^"]*")+', item[5:])
+					continue
+				assignment = self.environmentName.match(item)
+				yield item[assignment.end():] if assignment else item
+
+	def decodedPathTexts(self, value):
+		import ast
 		if isinstance(value, (bytes, bytearray)):
 			data = bytes(value)
 		else:
@@ -55,6 +70,12 @@ class Artifacts_regex:
 				return
 			match = re.fullmatch(r"""(?:0x[0-9a-fA-F]+\s*->\s*)?(b(?:'.*'|".*"))(?: \[preview truncated\])?""", text)
 			if match is None:
+				# ReadFile logs use binaryToStr's groups of four bytes. Feed the
+				# decoded bytes through the same artifact extraction as older reports.
+				hexPreview = re.fullmatch(r'0x[0-9a-fA-F]+ -> ((?:[0-9a-f]{8} )*(?:[0-9a-f]{2}){1,4})(?: \[(?:preview truncated(?:, Possible PE)?|Possible PE)\])?', text)
+				if hexPreview:
+					yield from self.decodedPathTexts(bytes.fromhex(hexPreview.group(1)))
+					return
 				quoted = re.fullmatch(r"""0x[0-9a-fA-F]+\s*->\s*((?:'.*'|".*"))""", text)
 				if quoted is not None:
 					try:
@@ -67,6 +88,15 @@ class Artifacts_regex:
 				data = ast.literal_eval(match.group(1))
 			except (ValueError, SyntaxError):
 				return
+		if data[1:2] == b'\x00' and b'=\x00' in data:
+			try:
+				text = data.decode('utf-16-le')
+			except UnicodeDecodeError:
+				pass
+			else:
+				if '\x00' in text and self.environmentName.match(text):
+					yield text
+					return
 		for run in re.finditer(rb'[ -~]{3,}', data):
 			yield run.group().decode('ascii')
 		for run in re.finditer(rb'(?:[ -~]\x00){3,}', data):

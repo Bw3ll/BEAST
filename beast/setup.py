@@ -44,6 +44,7 @@ setup(
     long_description="Words",
     url='https://github.com/',
     include_package_data=True,
+    package_data={'beast.beast': ['DLLs/x86/mfc.json', 'Supplied_System_DLLs/BEAST_DLL_GUIDE.md', ]},
     packages=find_packages(),
     install_requires=REQUIREMENTS,
     classifiers=[
